@@ -188,7 +188,7 @@ def test_namespaced_checkout_uses_its_own_engine_and_defaults(
 
 def test_child_failure_keeps_diagnostic_log_and_emits_no_manifest(checkout: Path, tmp_path: Path) -> None:
     stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
-    with pytest.raises(RuntimeError, match="exit code 9"):
+    with pytest.raises(RuntimeError, match=r"exit code 9.*intentional child error"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(_config(tmp_path, "failure"))]))
     logs = list((tmp_path / "output").glob("*/fastmss.log"))
     assert len(logs) == 1
@@ -278,7 +278,8 @@ def test_pipeline_executes_composite_on_actor_pool(checkout: Path, tmp_path: Pat
     assert Path(results[0].data["audio_filepath"]).is_file()
 
 
-def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sample_rate", [8000, 16000, 24000])
+def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path, sample_rate: int) -> None:
     pytest.importorskip("lhotse")
     pytest.importorskip("pyroomacoustics")
     import numpy as np
@@ -289,7 +290,6 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path)
     sources = tmp_path / "sources"
     sources.mkdir()
     cuts = []
-    sample_rate = 16000
     duration = 0.6
     for index, frequency in enumerate((220, 330)):
         audio = sources / f"speaker-{index}.wav"
@@ -316,7 +316,7 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path)
                 supervisions=[supervision],
             )
         )
-    CutSet.from_cuts(cuts).to_file(sources / "source_train.jsonl.gz")
+    CutSet.from_cuts(cuts).resample(16000).to_file(sources / "source_train.jsonl.gz")
     from omegaconf import OmegaConf
 
     config = _config(tmp_path)
@@ -341,7 +341,7 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path)
     )
     stage = FastMSSSimulationStage(
         output_dir=str(tmp_path / "generated"),
-        overrides=["duration=2", "hmm_params.p_ind=[0,1,0,0]"],
+        overrides=["duration=2", "hmm_params.p_ind=[0,1,0,0]", "save_spk=true"],
         isolate_work_dirs=True,
         max_meetings=1,
         timeout_seconds=60,
@@ -357,10 +357,17 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path)
     assert len(rows) == 1
     row = rows[0].data
     waveform, actual_rate = sf.read(row["audio_filepath"])
-    assert actual_rate == sample_rate
+    assert actual_rate == 16000
     assert np.isfinite(waveform).all()
     assert np.max(np.abs(waveform)) > 0
-    assert row["duration"] == pytest.approx(len(waveform) / sample_rate, abs=1e-5)
+    assert row["duration"] == pytest.approx(len(waveform) / actual_rate, abs=1e-5)
+    audio_path = Path(row["audio_filepath"])
+    for index, frequency in enumerate((220, 330)):
+        speaker_audio, speaker_rate = sf.read(audio_path.with_stem(f"{audio_path.stem}-spk-speaker-{index}"))
+        frequencies = np.fft.rfftfreq(len(speaker_audio), 1 / speaker_rate)
+        peak = frequencies[np.argmax(np.abs(np.fft.rfft(speaker_audio))[1:]) + 1]
+        assert speaker_rate == actual_rate
+        assert peak == pytest.approx(frequency, abs=2)
     annotations = Path(row["rttm_filepath"]).read_text().splitlines()
     assert {line.split()[7] for line in annotations} == {"speaker-0", "speaker-1"}
     assert row["num_speakers"] == 2
@@ -406,6 +413,42 @@ def test_preflight_uses_cli_overrides_over_yaml_settings(checkout: Path, tmp_pat
     )
     groups = stage.process(FileGroupTask(dataset_name="simulation", data=[str(config)]))
     assert ManifestReaderStage().process(groups[0])[0].data["text"] == "hello"
+
+
+@pytest.mark.parametrize("sample_rate", [8000, 24000])
+def test_sample_rate_mismatch_fails_pipeline_before_engine_runs(
+    checkout: Path, tmp_path: Path, sample_rate: int
+) -> None:
+    import wave
+
+    lhotse = pytest.importorskip("lhotse")
+    from omegaconf import OmegaConf
+
+    audio_path = tmp_path / "speech.wav"
+    with wave.open(str(audio_path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(sample_rate)
+        audio.writeframes(b"\x00\x00" * sample_rate)
+    cut = lhotse.Recording.from_file(audio_path).to_cut()
+    lhotse.CutSet.from_cuts([cut]).to_file(tmp_path / "speech_train.jsonl.gz")
+    config = _config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            OmegaConf.to_yaml(
+                {
+                    "manifest_dir": str(tmp_path),
+                    "manifest_prefix": "speech",
+                    "dset_splits": ["train"],
+                    "samplerate": 16000,
+                }
+            )
+        )
+    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    with pytest.raises(RuntimeError, match=rf"{sample_rate} Hz.*16000 Hz.*Resample"):
+        stage.process(FileGroupTask(dataset_name="sample-rate", data=[str(config)]))
+    assert not list((tmp_path / "output").glob("*/arguments.json"))
+    assert not list((tmp_path / "output").rglob("*.wav"))
 
 
 def test_real_runner_isolates_yaml_and_override_caches_and_preserves_yaml_identity(checkout: Path, tmp_path: Path):

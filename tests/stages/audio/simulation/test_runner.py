@@ -18,6 +18,7 @@ import gzip
 import json
 import runpy
 import sys
+import wave
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,6 +143,110 @@ def runner_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleName
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(sys, "argv", ["_runner.py", str(script), f"--config-path={configs}", "--config-name=meeting"])
     return SimpleNamespace(root=root, script=script, config=config, output=output)
+
+
+def _speech_inputs(tmp_path: Path, rates: tuple[int, ...]) -> tuple[dict, object]:
+    lhotse = pytest.importorskip("lhotse")
+    cuts = []
+    for index, rate in enumerate(rates):
+        path = tmp_path / f"source-{index}.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(rate)
+            audio.writeframes(b"\x00\x00" * rate)
+        cuts.append(lhotse.Recording.from_file(path).to_cut())
+    cutset = lhotse.CutSet.from_cuts(cuts)
+    cutset.to_file(tmp_path / "speech_train.jsonl.gz")
+    return {
+        "manifest_dir": str(tmp_path),
+        "manifest_prefix": "speech",
+        "dset_splits": ["train"],
+        "samplerate": 16000,
+    }, cutset
+
+
+@pytest.mark.parametrize("sample_rate", [8000, 24000])
+def test_runner_rejects_source_sample_rate_before_entrypoint(
+    runner_recipe: SimpleNamespace, tmp_path: Path, sample_rate: int
+) -> None:
+    from omegaconf import OmegaConf
+
+    inputs, _ = _speech_inputs(tmp_path, (16000, sample_rate))
+    with runner_recipe.config.open("a") as stream:
+        stream.write(OmegaConf.to_yaml(inputs))
+    with pytest.raises(ValueError, match=rf"source-1.*{sample_rate} Hz.*16000 Hz.*Resample"):
+        _runner.main()
+    assert not runner_recipe.output.exists()
+
+
+@pytest.mark.parametrize("stage", [0, 4])
+def test_runner_checks_cached_sample_rate_when_preparation_is_reused(
+    runner_recipe: SimpleNamespace, tmp_path: Path, stage: int
+) -> None:
+    from omegaconf import OmegaConf
+
+    inputs, cuts = _speech_inputs(tmp_path, (8000,))
+    cached = tmp_path / "protected data" / "manifests"
+    cached.mkdir(parents=True)
+    cuts.to_file(cached / "all_cuts.jsonl.gz")
+    if stage == 0:
+        (cached / ".done_stage1").touch()
+    inputs.update(manifest_dir=str(tmp_path / "unavailable source"), stage=stage)
+    with runner_recipe.config.open("a") as stream:
+        stream.write(OmegaConf.to_yaml(inputs))
+    with pytest.raises(ValueError, match=r"all_cuts.*8000 Hz.*16000 Hz.*Resample"):
+        _runner.main()
+    assert not runner_recipe.output.exists()
+
+
+@pytest.mark.parametrize("sample_rate", [8000, 24000])
+def test_runner_accepts_effective_sample_rate_after_lhotse_resampling(
+    runner_recipe: SimpleNamespace, tmp_path: Path, sample_rate: int
+) -> None:
+    from omegaconf import OmegaConf
+
+    inputs, cuts = _speech_inputs(tmp_path, (sample_rate,))
+    audio = tmp_path / "source-0.wav"
+    original = audio.read_bytes()
+    cuts.resample(16000).to_file(tmp_path / "speech_train.jsonl.gz")
+    with runner_recipe.config.open("a") as stream:
+        stream.write(OmegaConf.to_yaml(inputs))
+    _runner.main()
+    assert (runner_recipe.output / "observed.json").is_file()
+    assert audio.read_bytes() == original
+
+
+def test_runner_sample_rate_uses_resolved_cli_override(runner_recipe: SimpleNamespace, tmp_path: Path) -> None:
+    from omegaconf import OmegaConf
+
+    inputs, _ = _speech_inputs(tmp_path, (8000,))
+    inputs["samplerate"] = 8000
+    with runner_recipe.config.open("a") as stream:
+        stream.write(OmegaConf.to_yaml(inputs))
+    sys.argv.append("samplerate=16000")
+    with pytest.raises(ValueError, match=r"8000 Hz.*16000 Hz"):
+        _runner.main()
+
+
+def test_runner_sample_rate_validates_planned_inputs(runner_recipe: SimpleNamespace, tmp_path: Path) -> None:
+    inputs, _ = _speech_inputs(tmp_path, (24000,))
+    inputs.update(n_meetings=1, duration=1, min_max_spk=[2, 2])
+    planned = runner_recipe.config.with_name("planned.json")
+    planned.write_text(json.dumps(inputs))
+    sys.argv.extend([f"--planned-config={planned}", "--isolate-work-dirs"])
+    with pytest.raises(ValueError, match=r"24000 Hz.*16000 Hz"):
+        _runner.main()
+    assert not (planned.parent / "observed.json").exists()
+
+
+def test_runner_sample_rate_does_not_block_manifest_only_stage(runner_recipe: SimpleNamespace) -> None:
+    with runner_recipe.config.open("a") as stream:
+        stream.write(
+            "samplerate: 16000\nmanifest_dir: /unavailable\nmanifest_prefix: source\ndset_splits: [train]\nstage: 5\n"
+        )
+    _runner.main()
+    assert (runner_recipe.output / "observed.json").is_file()
 
 
 @pytest.mark.parametrize(

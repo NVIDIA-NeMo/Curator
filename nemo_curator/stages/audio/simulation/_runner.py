@@ -31,6 +31,7 @@ from collections import defaultdict
 from pathlib import Path
 
 _MIN_SPEAKERS = 2
+_MEETING_STAGE = 4
 
 
 def validate_config(config: dict) -> None:
@@ -44,6 +45,39 @@ def validate_config(config: dict) -> None:
     ):
         msg = "FastMSS save_anechoic=true requires reverberate=true and reverb_prob=1; dry meetings are unsupported."
         raise ValueError(msg)
+
+
+def _speech_manifests(config: dict) -> list[Path]:
+    """Select the same source or prepared CutSets as the native recipe."""
+    data_dir = Path(config.get("data_dir") or config["output_dir"])
+    prepared = data_dir / "manifests"
+    if config.get("stage", 0) > 1 or (prepared / ".done_stage1").exists():
+        return [prepared / "all_cuts.jsonl.gz"]
+    return [
+        Path(config["manifest_dir"]) / f"{config['manifest_prefix']}_{split}.jsonl.gz"
+        for split in config["dset_splits"]
+    ]
+
+
+def validate_source_sample_rates(config: dict) -> None:
+    """Reject mismatched effective CutSet rates without decoding or resampling."""
+    required = {"samplerate", "manifest_dir", "manifest_prefix", "dset_splits"}
+    if not required.issubset(config) or config.get("stage", 0) > _MEETING_STAGE:
+        return  # Custom entry points may not use the native speech manifest protocol.
+    if (Path(config["output_dir"]) / "manifests" / ".done_stage4").exists():
+        return
+    from lhotse import CutSet
+
+    expected = config["samplerate"]
+    for manifest in _speech_manifests(config):
+        for cut in CutSet.from_file(manifest):
+            if cut.sampling_rate != expected:
+                msg = (
+                    f"FastMSS speech sample rate mismatch: cut {cut.id!r} in {manifest} has "
+                    f"{cut.sampling_rate} Hz; configured samplerate is {expected} Hz. "
+                    f"Resample the input audio or Lhotse cuts to {expected} Hz during preparation."
+                )
+                raise ValueError(msg)
 
 
 def enrich_manifest(output_dir: Path) -> None:
@@ -191,6 +225,7 @@ def main() -> None:
         args.script = str(package.locate_file(installed_script))
         os.environ["FASTMSS_ROOT"] = str(package.locate_file("fastmss"))
     resolved, output_dir = _execution_config(args, overrides)
+    validate_source_sample_rates(resolved)
     # Match direct script execution; the sibling Curator fastmss.py would shadow
     # the upstream fastmss package if this runner's directory stayed first.
     sys.path[0] = str(Path(args.script).parent)
