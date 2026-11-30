@@ -603,7 +603,7 @@ class CanaryDecoding:
             "kv_cache_free_gpu_memory_fraction": self.kv_cache_free_gpu_memory_fraction,
             "cross_kv_cache_fraction": self.cross_kv_cache_fraction,
         }
-        # KVCacheType is imported for parity with the reference runner's config path.
+        # Keeps the KVCacheType import in use.
         _ = KVCacheType
         return ModelRunnerCpp.from_dir(**runner_kwargs)
 

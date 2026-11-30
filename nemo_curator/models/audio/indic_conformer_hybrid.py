@@ -358,12 +358,10 @@ class IndicConformerHybridASR:
         tensorrt_engine_dir: str | None = None,
         rnnt_precision: Literal["fp32", "fp16", "bf16"] = "fp32",
         empty_audio_marks_skip: bool = True,
+        use_cuda_graph_decoder: bool = True,
     ):
         if not model_id:
             msg = "IndicConformerHybridASR.model_id must be non-empty"
-            raise ValueError(msg)
-        if revision is not None:
-            msg = "IndicConformerHybridASR does not support revision pinning"
             raise ValueError(msg)
         if decode_mode not in {"ctc", "rnnt"}:
             msg = f"Unsupported IndicConformer decode mode: {decode_mode!r}"
@@ -381,6 +379,7 @@ class IndicConformerHybridASR:
         self.tensorrt_engine_dir = tensorrt_engine_dir
         self.rnnt_precision = rnnt_precision
         self.empty_audio_marks_skip = empty_audio_marks_skip
+        self.use_cuda_graph_decoder = use_cuda_graph_decoder
         self._model: Any = None
         self._device: Any = None
         self._num_langs: int = 0
@@ -406,7 +405,7 @@ class IndicConformerHybridASR:
         return model_id
 
     @classmethod
-    def _resolve_nemo_path(cls, model_id: str) -> str:
+    def _resolve_nemo_path(cls, model_id: str, revision: str | None = None) -> str:
         """Resolve a local checkpoint or an already-cached Hugging Face repo ID."""
         local_checkpoint = cls._existing_local_checkpoint(model_id)
         if local_checkpoint is not None:
@@ -418,7 +417,7 @@ class IndicConformerHybridASR:
         from huggingface_hub import snapshot_download
 
         try:
-            snapshot_dir = Path(snapshot_download(model_id, local_files_only=True))
+            snapshot_dir = Path(snapshot_download(model_id, revision=revision, local_files_only=True))
             cached = sorted(snapshot_dir.rglob("*.nemo"))
             if cached:
                 return str(cached[0])
@@ -446,16 +445,16 @@ class IndicConformerHybridASR:
             msg = f"Local NeMo checkpoint not found: {self.model_id}"
             raise FileNotFoundError(msg)
         if self._offline():
-            self._resolve_nemo_path(self.model_id)
+            self._resolve_nemo_path(self.model_id, self.revision)
             return
 
         from huggingface_hub import HfApi, hf_hub_download
 
-        files = [f for f in HfApi().list_repo_files(self.model_id) if f.endswith(".nemo")]
+        files = [f for f in HfApi().list_repo_files(self.model_id, revision=self.revision) if f.endswith(".nemo")]
         if not files:
             msg = f"No .nemo file found in HuggingFace repo '{self.model_id}'"
             raise RuntimeError(msg)
-        hf_hub_download(self.model_id, files[0])
+        hf_hub_download(self.model_id, files[0], revision=self.revision)
 
     def _resolve_tensorrt_bundle(self) -> tuple[dict[str, Any], Path, Path]:
         """Validate and resolve the three local TensorRT bundle artifacts."""
@@ -498,7 +497,7 @@ class IndicConformerHybridASR:
             self._trt_metadata, model_path, engine_path = self._resolve_tensorrt_bundle()
             nemo_path = str(model_path)
         else:
-            nemo_path = self._resolve_nemo_path(self.model_id)
+            nemo_path = self._resolve_nemo_path(self.model_id, self.revision)
 
         import nemo.collections.asr as nemo_asr
 
@@ -829,7 +828,7 @@ class IndicConformerHybridASR:
             preserve_alignments=False,
             preserve_frame_confidence=False,
             loop_labels=True,
-            use_cuda_graph_decoder=self._device.type == "cuda",
+            use_cuda_graph_decoder=self.use_cuda_graph_decoder and self._device.type == "cuda",
         )
         self._rnnt_decoders[lang] = decoder
         return decoder

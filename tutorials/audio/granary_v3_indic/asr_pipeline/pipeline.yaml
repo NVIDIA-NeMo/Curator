@@ -1,0 +1,147 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v3 Indic ASR: Indic Transcribe, with Parakeet-Riva (hi) or IndicConformer recovery; see README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/indic
+
+documentation: |
+  Read the metadata stage's clips, keep the 22 Indic languages, transcribe with Indic Transcribe
+  (TensorRT-LLM) and Parakeet-Riva / IndicConformer recovery. indic_asr.jsonl holds the selected
+  clips with both transcripts and the chosen one; text_pipeline/pipeline.yaml enriches it.
+
+# The metadata stage's output, and the ASR output for the text stage.
+manifest_path: ${output_dir}/metadata.jsonl
+output_path: ${output_dir}/indic_asr.jsonl
+
+stages:
+  - ${shared.manifest_reader}
+
+  # Only clips in the 22 Indic languages below reach ASR.
+  - _target_: nemo_curator.stages.audio.common.PreserveByValueConditionsStage
+    _convert_: all
+    conditions:
+      - {input_value_key: source_lang, target_value: as, operator: eq}
+      - {input_value_key: source_lang, target_value: bn, operator: eq}
+      - {input_value_key: source_lang, target_value: brx, operator: eq}
+      - {input_value_key: source_lang, target_value: doi, operator: eq}
+      - {input_value_key: source_lang, target_value: gu, operator: eq}
+      - {input_value_key: source_lang, target_value: hi, operator: eq}
+      - {input_value_key: source_lang, target_value: kn, operator: eq}
+      - {input_value_key: source_lang, target_value: kok, operator: eq}
+      - {input_value_key: source_lang, target_value: ks, operator: eq}
+      - {input_value_key: source_lang, target_value: mai, operator: eq}
+      - {input_value_key: source_lang, target_value: ml, operator: eq}
+      - {input_value_key: source_lang, target_value: mni, operator: eq}
+      - {input_value_key: source_lang, target_value: mr, operator: eq}
+      - {input_value_key: source_lang, target_value: ne, operator: eq}
+      - {input_value_key: source_lang, target_value: or, operator: eq}
+      - {input_value_key: source_lang, target_value: pa, operator: eq}
+      - {input_value_key: source_lang, target_value: sa, operator: eq}
+      - {input_value_key: source_lang, target_value: sat, operator: eq}
+      - {input_value_key: source_lang, target_value: sd, operator: eq}
+      - {input_value_key: source_lang, target_value: ta, operator: eq}
+      - {input_value_key: source_lang, target_value: te, operator: eq}
+      - {input_value_key: source_lang, target_value: ur, operator: eq}
+    condition_logic: or
+    missing_value_policy: drop
+  - ${shared.resample_clip}
+
+  - _target_: nemo_curator.stages.audio.inference.indic_transcribe.InferenceIndicTranscribeStage
+    keep_waveform: true
+    name: IndicTranscribe_primary
+    engine_dir: ${model_dir}/indic_transcribe
+    num_beams: 4
+    max_new_tokens: 347
+    pnc: false
+    kv_cache_free_gpu_memory_fraction: 0.1
+    cross_kv_cache_fraction: 0.1
+    sample_rate_key: sample_rate
+    pred_text_key: primary_model_prediction
+    # A whole GPU: the KV cache takes the memory still free at start-up, which a shared GPU can leave at zero.
+    resources:
+      gpus: 1
+  - ${shared.whisper_hallucination_primary}
+
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: true
+    name: ParakeetRiva_recovery
+    skip_if_output_exists: true
+    adapter_target: nemo_curator.models.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter
+    supported_language_codes: [hi]
+    unsupported_language_marks_skip: false
+    preserve_existing_skip: true
+    max_audio_sec_per_actor: 2400.0
+    pred_text_key: fallback_model_prediction
+    model_id: ${model_dir}/indic_parakeet/model.nemo
+    batch_size: 64
+    adapter_kwargs:
+      engine_dir: ${model_dir}/indic_parakeet
+      chunking_mode: engine
+      empty_audio_marks_skip: false
+    resources:
+      gpu_memory_gb: 16
+
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: false
+    name: IndicConformer_recovery
+    skip_if_output_exists: true
+    # One checkpoint per language: the Hindi checkpoint returns unusable text for other languages.
+    adapter_target: nemo_curator.models.audio.indic_conformer_monolingual.IndicConformerMonolingualASR
+    supported_language_codes: [as, bn, brx, doi, gu, kn, kok, ks, mai, ml, mni, mr, ne, or, pa, sa, sat, sd, ta, te, ur]
+    unsupported_language_marks_skip: false
+    preserve_existing_skip: true
+    max_audio_sec_per_actor: 2400.0
+    pred_text_key: fallback_model_prediction
+    model_id: ai4bharat/indicconformer_stt_{lang}_hybrid_ctc_rnnt_large
+    batch_size: 64
+    adapter_kwargs:
+      decode_mode: rnnt
+      rnnt_precision: fp32
+      # One pinned revision per language repository.
+      revisions:
+        as: d9df41c03b3d1bb4feaecd30336b6e93d9fa6f92  # pragma: allowlist secret - public model revision
+        bn: 15a1cd06245262b914f27ed445a604b7b278d187  # pragma: allowlist secret - public model revision
+        brx: a08215146d4f151baf4f5f2da3c33fc7db491312  # pragma: allowlist secret - public model revision
+        doi: cec284aa8c214b280d4b42a3232b72af5936816c  # pragma: allowlist secret - public model revision
+        gu: 85fd7b5800dbeb55daa535c9d5c9bd38874859c7  # pragma: allowlist secret - public model revision
+        hi: deada84ce880997c56ee933aa21571d768264700  # pragma: allowlist secret - public model revision
+        kn: c42a17ebe0c461cb230664c2e46c42f381973a5b  # pragma: allowlist secret - public model revision
+        kok: 8854a2466e4c99306d0625447d9f6f04be44a19a  # pragma: allowlist secret - public model revision
+        ks: b3f2225f4103cf2167ea5f2ff502495ec1404599  # pragma: allowlist secret - public model revision
+        mai: 5f8353c8f4ba564a013791a10790ee2552e63825  # pragma: allowlist secret - public model revision
+        ml: e96d81e42e5fe73f282b0322d422a48b461a4ca6  # pragma: allowlist secret - public model revision
+        mni: e8a01b57208b1c8a6d6f0636854a4be67b16fc06  # pragma: allowlist secret - public model revision
+        mr: 17a1e9f2735eab2ca190a01cbf690ace63be6141  # pragma: allowlist secret - public model revision
+        ne: cd09ba7720f3b17d259f6bfd03e1463bc5ba517d  # pragma: allowlist secret - public model revision
+        or: 79cf9832955bcda272326930f1b4119bf4e98812  # pragma: allowlist secret - public model revision
+        pa: ca37d62ad0b1c42947d82df62c3c778ddc1ea14d  # pragma: allowlist secret - public model revision
+        sa: 68ee6ba0e9ea7566600e8bfffdb34c66363c255b  # pragma: allowlist secret - public model revision
+        sat: 507c3075499820394497b5c6fc73541ae5c9e585  # pragma: allowlist secret - public model revision
+        sd: fc40c265a95640e7821fe1128e957bffd63ce0b1  # pragma: allowlist secret - public model revision
+        ta: 8c31aa8d04964b8fc87e4eaaee7916f7d2c024da  # pragma: allowlist secret - public model revision
+        te: 4133836fef3b0687fdffaa32512f3496657c0b48  # pragma: allowlist secret - public model revision
+        ur: 0b43717b228f8956d36a226ab0e84a26b1b0412f  # pragma: allowlist secret - public model revision
+      use_cuda_graph_decoder: false  # the CUDA-graph RNNT decoder hit an illegal memory access with mixed Indic languages
+      empty_audio_marks_skip: false
+    # A whole GPU: with up to 21 checkpoints (about 1 GB each) and long batches a worker outgrows a 24 GB share.
+    resources:
+      gpus: 1
+  - ${shared.whisper_hallucination_asr}
+
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.manifest_writer_stage}

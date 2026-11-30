@@ -1,48 +1,24 @@
 # Granary v2 audio tutorials
 
-Prepare speech clips and metadata, choose an ASR pipeline, then enrich the
-transcripts. Each tutorial contains its complete pipeline YAML and documents its
-environment, sample data, input and output fields, and validation commands.
+Granary v2 runs English and European recordings to enriched transcripts with three stage YAMLs, in order:
 
-| Step | Tutorial | Result |
+| Stage | YAML | Result |
 | --- | --- | --- |
-| Prepare recordings | [Metadata extraction](metadata/README.md) | Opus speech clips with speaker, sound-event and language metadata |
-| Transcribe Hindi clips | [Indic ASR](indic_asr/README.md) | Indic Transcribe and Parakeet predictions, selected and cleaned transcripts, and WER |
-| Transcribe with Qwen3-Omni | [Qwen Omni ASR](qwen_omni_asr/README.md) | Transcripts checked for hallucinations and cleaned for downstream use |
-| Process transcripts | [Text pipeline](text_pipeline/README.md) | Entity recovery, punctuation, language verification, normalization and text features |
+| Metadata | [metadata/pipeline.yaml](metadata/README.md) | Opus speech clips with speaker, sound-event and language metadata (`metadata.jsonl`) |
+| ASR | `asr_pipeline/<group>/pipeline.yaml`, one per [ASR group](asr_pipeline/README.md) | The group's languages, transcribed by a primary and a recovery model, the better transcript selected and cleaned |
+| Text | [text_pipeline/pipeline.yaml](text_pipeline/README.md) | Punctuation, language check, normalization, captions, code switching, speech QA, ITN and disfluency removal |
 
-Choose the ASR tutorial that matches your language and models. Follow each
-tutorial's input contract when passing manifests between steps; the bundled
-examples can also be run independently.
+[asr_pipeline/README.md](asr_pipeline/README.md) has the environment, sample data, commands, outputs and observed
+throughput. Each stage folder's `common.yaml` holds the stages and settings its YAMLs run. Each ASR group's folder
+holds its `pipeline.yaml` and a README that lists its languages, what each model gets (prompt, language name or code)
+and its stages in order; the two Qwen3-Omni groups keep their prompts in their own `prompts/`.
+[asr_pipeline/prompts/regex.yaml](asr_pipeline/prompts/regex.yaml) holds the ASR text-cleanup rules and
+[text_pipeline/prompts/](text_pipeline/prompts) the text prompts. The 22 Indic languages run in
+[Granary v3 Indic](../granary_v3_indic/README.md).
 
-Run commands from the repository root. All four tutorials use
-`nemo_curator/config/run.py`; their READMEs provide the configuration paths and
-required arguments. Environment and hardware requirements are specific to each
-tutorial.
+Every stage in a stage YAML's `stages` list runs, in order; the YAMLs have no switch to turn a stage off. To skip a
+stage, remove it from the list, after checking that no later stage reads the keys it writes.
 
-The [benchmarks](../../../benchmarking/README.md#audio-benchmark-data-setup)
-remain under `benchmarking/` and use these tutorial configurations on larger
-datasets.
-
-## Observed throughput
-
-The latest completed EOS comparison ran on 2026-10-20 using Curator
-`8d275057`. Each Xenna/Ray Data pair used the same frozen input cohort,
-tutorial environment, models and stage settings, with eight NVIDIA H100
-80 GB GPUs allocated per run.
-
-| Pipeline | Benchmark cohort | Xenna streaming | Ray Data |
-| --- | --- | ---: | ---: |
-| Metadata | 30,631 recordings / 107.76357 source audio hours | 472.309 audio-hours/hour | 166.251 audio-hours/hour |
-| Indic ASR | 216,164 Hindi clips / 531.75763 audio hours | 3,604.471 audio-hours/hour | 387.649 audio-hours/hour |
-| Qwen Omni ASR | 22,710 English clips / 80.61259 audio hours | 406.615 audio-hours/hour | 228.424 audio-hours/hour |
-| Text pipeline | 14,290 English transcript rows | 30.283 rows/second | 12.217 rows/second |
-
-These whole-node rates use pipeline time, not full-process time. The text
-pipeline reused an already-running server; its 510.097-second startup is
-excluded. Audio pipelines include model startup. Each tutorial's throughput
-section gives the clocks, per-allocated-GPU rates and output checks.
-All inputs are accounted for, including retained flagged rows, but generated
-outputs differ between executors. These measurements compare each executor
-pair; different models, cohorts and timing boundaries prevent treating the
-four pipelines as a common speed or accuracy ranking.
+Run commands from the repository root. Every stage YAML runs through `nemo_curator/config/run.py`; the text stage uses
+a server started from its YAML's `inference_server` block, as the README shows. The
+[stage benchmarks](../../../benchmarking/README.md#granary-stage-benchmarks) run the same YAMLs on larger cohorts.

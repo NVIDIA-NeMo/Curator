@@ -1,0 +1,75 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Stages and settings of the ASR YAMLs, which list the stages they run as ${shared.<name>}.
+manifest_path: ???
+model_dir: ???
+output_dir: ???
+workspace_dir: ${output_dir}/asr_workspace
+model_id: Qwen/Qwen3-Omni-30B-A3B-Instruct
+model_revision: 26291f793822fb6be9555850f06dfe95f2d7e695  # pragma: allowlist secret
+recovery_model_id: Qwen/Qwen3-ASR-0.6B
+recovery_model_revision: 5eb144179a02acc5e5ba31e748d22b0cf3e303b0  # pragma: allowlist secret
+regex_yaml: tutorials/audio/granary_v2/asr_pipeline/prompts/regex.yaml
+regex_rule_set: default
+
+backend: ray_data
+# Both flagged: keep the primary, flag cleared, if the two differ by at most 20% (words; characters if unspaced).
+min_agreement_pct: 80.0
+
+ray_client:
+  _target_: nemo_curator.core.client.RayClient
+  include_dashboard: false
+  num_cpus: 128
+  object_store_memory: 536870912000
+
+shared:
+  manifest_reader:
+    _target_: nemo_curator.stages.audio.common.ManifestReader
+    manifest_path: ${manifest_path}
+
+  # AudioSegmentWriter removed the parent WAV path; resample the emitted Opus clip.
+  resample_clip:
+    _target_: nemo_curator.stages.audio.tagging.ResampleAudioStage
+    name: ResampleClip
+    resampled_audio_dir: ${workspace_dir}/audio_resampled
+    # Decode the Opus clip once and keep the 16-bit samples in the task for ASR.
+    keep_waveform_in_task: true
+    write_to_disk: false
+
+  whisper_hallucination_primary: &whisper_hallucination
+    _target_: nemo_curator.stages.audio.text_filtering.WhisperHallucinationStage
+    name: WhisperHallucination_primary
+    common_hall_file: tutorials/audio/whisper_hallucination/phrases.txt
+    text_key: primary_model_prediction
+    language_key: source_lang
+    long_word_threshold_by_lang: {ml: 35, sa: 50}  # long Malayalam and Sanskrit compounds are legitimate
+    loose_phrase_match: false
+
+  whisper_hallucination_asr:
+    <<: *whisper_hallucination
+    name: WhisperHallucination_asr
+    text_key: fallback_model_prediction
+    overwrite: true
+    recovery_value: Recovered:ASR
+
+  select_best_prediction_stage:
+    _target_: nemo_curator.stages.audio.text_filtering.SelectBestPredictionStage
+    use_ground_truth_for_short_audio: false
+    min_agreement_pct: ${min_agreement_pct}
+    agreement_wer_key: omni_asr_agreement_wer
+    metric_key: omni_asr_agreement_metric
+  regex_substitution_stage:
+    _target_: nemo_curator.stages.audio.text_filtering.RegexSubstitutionStage
+    text_key: best_prediction
+    output_text_key: cleaned_text
+    regex_params_yaml: ${regex_yaml}
+    rule_set: ${regex_rule_set}
+  abbreviation_concat_stage:
+    _target_: nemo_curator.stages.audio.text_filtering.AbbreviationConcatStage
+    text_key: cleaned_text
+    output_text_key: abbreviated_text
+
+  manifest_writer_stage:
+    _target_: nemo_curator.stages.audio.ManifestWriterStage
+    output_path: ${output_path}
+    mode: error

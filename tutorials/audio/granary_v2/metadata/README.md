@@ -1,36 +1,18 @@
-# Granary Metadata Extraction
+# Granary v2 metadata stage
 
-Extract speech clips and metadata from recordings: who spoke when, where speech
-occurs, which sounds are present, and which language was spoken. The pipeline
-writes one Opus file per speech segment and a JSONL manifest. It does not
-transcribe the audio.
+[pipeline.yaml](pipeline.yaml) is the metadata stage of the Granary v2 English and European pipelines. It
+writes one Opus file per speech segment and `metadata.jsonl`, the input of each ASR group; see
+[asr_pipeline/README.md](../asr_pipeline/README.md) for the commands that run it. It takes its stage settings from
+[common.yaml](common.yaml), runs Silero VAD and SED on torch, and selects languages with SpeechBrain and
+Whisper only (no Indic Transcribe).
 
-```mermaid
-flowchart TD
-    read["Read recording manifest"] --> resample["Resample to mono 16 kHz WAV"]
-    resample --> load["Load waveform"]
-    load --> diarize["Sortformer: speaker turns and RTTM"]
-    diarize --> vad["Silero TensorRT: split speech segments"]
-    vad --> sed["CNN14 TensorRT: sound-event probabilities"]
-    sed --> events["Label sound events"]
-    events --> speechbrain["SpeechBrain: primary language prediction"]
-    speechbrain --> canary["Indic Transcribe: secondary language prediction"]
-    canary --> whisper["Whisper: tertiary language prediction"]
-    whisper --> select["Select language; retain rejection reasons"]
-    select --> audio["Write speech clips as Opus"]
-    audio --> metadata["Write JSONL metadata"]
-```
+## Prepare the models
 
-## 1. Build and prepare the shared environment
-
-Use Linux x86_64 with Docker Buildx and the NVIDIA Container Toolkit. The
-same image, model directory, runtime settings, and [pipeline.yaml](pipeline.yaml)
-serve the tutorial and benchmark. Model preparation happens before either run.
-The shared configuration requires 128 logical CPUs, eight H100 80 GB GPUs,
-and a 500 GiB Ray object store (`536870912000` bytes). Provide at least that much
-shared memory plus RAM for models and workers; 1 TiB host RAM is recommended.
-Docker uses `--ipc=host` to expose the host shared-memory capacity. A smaller
-allocation has not been validated.
+These steps prepare the `model_dir` that the metadata stages of both Granary trees and the Indic ASR and text stages
+read. The English and
+European pipelines need `sortformer.nemo`, `sed.pth`, `speechbrain/` and `whisper.pt`; the
+[Indic pipeline](../../granary_v3_indic/README.md) also needs `indic_transcribe/` and the two TensorRT engines. Use
+Linux x86_64 with Docker Buildx and the NVIDIA Container Toolkit.
 
 ### Build the image
 
@@ -39,7 +21,6 @@ CPU, and process use. These limits apply to the build worker, not only the Docke
 client. Do not build concurrently with another memory-intensive workload. The
 example reserves host CPUs 1–2; those CPUs must exist on the build host.
 
-<!-- granary-eos: builder -->
 ```bash
 docker buildx create --name curator-granary-bounded --driver docker-container \
   --driver-opt image=moby/buildkit:v0.33.1 \
@@ -55,7 +36,6 @@ Before continuing, check that `Memory` and `MemorySwap` are both `12884901888`,
 `CpusetCpus` is `1-2`, `CpuQuota` is `200000`, `CpuPeriod` is `100000`, and
 `PidsLimit` is `2048`. Reuse this builder only while those limits still match.
 
-<!-- granary-eos: build -->
 ```bash
 docker buildx build --builder curator-granary-bounded --no-cache --load --target granary \
   -f docker/audio/Dockerfile.trt_llm -t curator-granary-metadata .
@@ -63,14 +43,14 @@ docker buildx build --builder curator-granary-bounded --no-cache --load --target
 
 The `granary` target extends the dedicated Python 3.12 / Torch `2.9.1+cu128` /
 TensorRT `10.14.1.48.post1` / TensorRT-LLM `1.2.1` environment. It installs the
-[reference NeMo commit](https://github.com/ipmedenn/NeMo/tree/5d56c27c0e80f4cd8c93b28bacca5f98440a45f9)
+[pinned NeMo commit](https://github.com/ipmedenn/NeMo/tree/5d56c27c0e80f4cd8c93b28bacca5f98440a45f9)
 without resolving or replacing Torch dependencies. The exact eight-speaker
 `8spk-r087-3-50k.nemo` checkpoint requires that fork's RoPE encoder;
 released NeMo 3.0.0 cannot restore it.
 
 The image also installs CUDA forward-compatibility package
 `cuda-compat-13-3=610.57.04-1ubuntu1` and prepends `/usr/local/cuda-13.3/compat` to
-`LD_LIBRARY_PATH`. This is needed on EOS's older host driver for TensorRT's
+`LD_LIBRARY_PATH`. This is needed on hosts with an older driver for TensorRT's
 CUDA 13 runtime; Torch uses CUDA 12.8. Keep this loader path for every Python
 process and worker. The image sets `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
 `MKL_NUM_THREADS`, and `NUMBA_NUM_THREADS` to `1`, and
@@ -81,25 +61,22 @@ versions when comparing runs; use that same immutable image for both executors.
 
 ### Supply the private model inputs and open the container
 
-Obtain the reference eight-speaker Sortformer checkpoint and the compatible
+Obtain the eight-speaker Sortformer checkpoint and the compatible
 Indic Transcribe engine bundle from their owners. They have no public download
 in this tutorial. A public four-speaker checkpoint changes the workload, and a
 Canary `.nemo` alone does not replace its engine bundle. The hashes below identify
 the previously validated H100 bundle; a different bundle needs its own validation.
-Fresh Canary conversion is not established by this recipe. The separate
-[Indic ASR conversion notes](../indic_asr/README.md#canary) describe its external
-converter and required source checkpoint.
+Fresh Canary conversion is not established by this recipe.
 
 Arrange the supplied inputs as `sortformer.nemo` and `indic_transcribe/` inside one
-directory. On EOS this may be an existing verified model directory, mounted
+directory. This may be an existing verified model directory, mounted
 read-only. Set `GRANARY_MODEL_INPUTS` to its absolute host path. Use a fresh work
 directory; it holds all generated models, samples, outputs, and logs. Optional
 cached public checkpoints can also live under `GRANARY_MODEL_INPUTS`, using the
 same relative paths as their download destinations below.
 
-<!-- granary-eos: container -->
 ```bash
-export GRANARY_MODEL_INPUTS=/absolute/path/to/reference-model-inputs
+export GRANARY_MODEL_INPUTS=/absolute/path/to/model-inputs
 mkdir -p granary-metadata-work/models granary-metadata-work/data \
   granary-metadata-work/outputs granary-metadata-work/ray-logs
 docker run --rm -it --gpus all --ipc=host \
@@ -113,13 +90,12 @@ docker run --rm -it --gpus all --ipc=host \
 ### Initialize the runtime
 
 Run every remaining command **inside this container**, from `/opt/Curator`.
-For EOS/Pyxis, use the same image and mount destinations. Initialize the runtime
+With other container runtimes, use the same image and mount destinations. Initialize the runtime
 once in the parent shell before any Python command. Clear inherited distributed
 ranks so NeMo does not initialize a Slurm/MPI training group. Ray's CLI and
 explicit-address clients share one private authentication file; never print or
 archive its contents.
 
-<!-- granary-eos: environment -->
 ```bash
 set -euo pipefail
 set +x
@@ -154,9 +130,9 @@ python -c "import speechbrain, whisper; print('Language-ID imports passed')"
 
 This copies only the expected files after verifying their SHA-256 hashes. It
 reuses an identical destination and refuses a conflicting one. The source mount
-is never modified.
+is never modified. For the English and European pipelines alone, remove the
+`indic_transcribe/` entries from `files`.
 
-<!-- granary-eos: private-assets -->
 ```bash
 python - <<'PYCODE'
 import hashlib
@@ -203,7 +179,6 @@ by revision. It copies a matching cached download from `/model-inputs` when
 available, otherwise downloads the pinned URL. Existing different files fail;
 partial downloads never become model files.
 
-<!-- granary-eos: public-assets -->
 ```bash
 python - <<'PYCODE'
 import hashlib
@@ -265,27 +240,24 @@ PYCODE
 
 ### Build the two TensorRT engines
 
-Build these inside the same image on the H100 that will run inference. Use a
+Only the Indic pipeline uses these engines. Build them inside the same image on the H100 that will run inference. Use a
 new `/models` directory if engine outputs already exist; the builders refuse
 to overwrite them. Silero exports its installed official 16 kHz weights and
 validates the recurrent engine. Its default FP32 profiles cover batches 1–64.
 
-<!-- granary-eos: engine-silero -->
 ```bash
 python -m nemo_curator.models.audio.vad.build_silero_tensorrt_engine \
   --output /models/silero.plan --min-batch 1 --opt-batch 16 --max-batch 64
 ```
 
-SED uses the downloaded CNN14 checkpoint and the Granary 16 kHz frontend:
+SED uses the downloaded CNN14 checkpoint and its published 32 kHz frontend:
 1,024-sample window, 320-sample hop, 64 mel bins, and 527 classes. The profile
-covers the graph's maximum 40-second speech segment. The builder's default
-sample rate is 32 kHz, so retain the explicit `--sample-rate 16000`.
+covers the graph's maximum 40-second speech segment. The stage upsamples its own
+copy of each 16 kHz segment; every other stage keeps the 16 kHz waveform.
 
-<!-- granary-eos: engine-sed -->
 ```bash
 python -m nemo_curator.models.audio.sed.build_sed_tensorrt_engine \
-  --checkpoint /models/sed.pth --output /models/sed.plan \
-  --sample-rate 16000 --fp16
+  --checkpoint /models/sed.pth --output /models/sed.plan --fp16
 ```
 
 Keep the generated `silero.plan.json` and `sed.plan.json` provenance sidecars
@@ -313,212 +285,38 @@ The completed layout is:
     └── preprocessor/mel_basis.pt
 ```
 
-Keep `/models` unchanged between tutorial and benchmark runs. Subsequent run
+Keep `/models` unchanged between runs. Subsequent run
 containers can mount that directory read-only; all worker caches go under
 `output_dir`. Do not enable Hugging Face offline mode until the public-model
 and sample-download steps have completed.
 
-## 2. Download two sample recordings
-
-Reuse the public Hindi sample downloader from the Indic ASR tutorial:
-
-<!-- granary-eos: samples -->
-```bash
-python tutorials/audio/granary_v2/indic_asr/download_samples.py --output-dir /work/data/fleurs
-```
-
-This downloads two Google FLEURS recordings, 12.24 and 10.26 seconds long,
-under the dataset's CC BY 4.0 license. It pins the dataset revision, verifies
-file hashes, and refuses to overwrite different files.
-
-Create a recording manifest with absolute audio paths. Keep the dataset
-provenance; the parent recording's transcript is not a transcript of each
-future speech segment:
-
-<!-- granary-eos: manifest -->
-```bash
-python - <<'PY'
-import json
-from pathlib import Path
-
-root = Path('/work/data/fleurs')
-rows = [json.loads(line) for line in (root / 'manifest.jsonl').read_text().splitlines()]
-with (root / 'metadata_input.jsonl').open('x') as output:
-    for row in rows:
-        item = {key: row[key] for key in ('audio_item_id', 'duration', 'dataset', 'dataset_revision', 'license')}
-        item['audio_filepath'] = str((root / row['audio_filepath']).resolve(strict=True))
-        output.write(json.dumps(item, ensure_ascii=False) + '\n')
-PY
-```
-
-This creates `metadata_input.jsonl` once; reuse it for both executors.
-
-## 3. Run the pipeline
-
-All stages and model settings are listed in [pipeline.yaml](pipeline.yaml).
-Run one pipeline at a time and use a new output directory and log filename
-for every run:
-
-<!-- granary-eos: tutorial-xenna -->
-```bash
-set -o pipefail
-test ! -e /work/outputs/xenna && test ! -e /work/outputs/xenna.log && {
-  python nemo_curator/config/run.py \
-    --config-path ../../tutorials/audio/granary_v2/metadata --config-name pipeline \
-    manifest_path=/work/data/fleurs/metadata_input.jsonl \
-    model_dir=/models output_dir=/work/outputs/xenna \
-    backend=xenna execution_mode=streaming \
-    2>&1 | tee /work/outputs/xenna.log
-}
-```
-
-To run the same graph with Ray Data:
-
-<!-- granary-eos: tutorial-ray-data -->
-```bash
-set -o pipefail
-test ! -e /work/outputs/ray_data && test ! -e /work/outputs/ray_data.log && {
-  python nemo_curator/config/run.py \
-    --config-path ../../tutorials/audio/granary_v2/metadata --config-name pipeline \
-    manifest_path=/work/data/fleurs/metadata_input.jsonl \
-    model_dir=/models output_dir=/work/outputs/ray_data backend=ray_data \
-    2>&1 | tee /work/outputs/ray_data.log
-}
-```
-
-`execution_mode` selects Xenna streaming or batch scheduling; Ray Data ignores
-that setting. Console logs and Ray worker logs persist under
-`granary-metadata-work` on the host.
-
-## 4. Inspect the output
-
-For the Xenna command, the host output directory is
-`granary-metadata-work/outputs/xenna`:
-
-```text
-xenna/
-├── metadata.jsonl       # One row per speech segment, plus no-speech audit rows
-├── audio/              # Emitted Opus speech clips
-├── rttm/               # Recording-level speaker turns
-├── resampled/          # Intermediate mono 16 kHz WAV recordings
-└── speechbrain_cache/  # Worker-local model loading files
-```
-
-Print every output row from both executors and check that emitted clips exist:
-
-<!-- granary-eos: inspect -->
-```bash
-python - <<'PY'
-import json
-from pathlib import Path
-
-for executor in ('xenna', 'ray_data'):
-    path = Path('/work/outputs') / executor / 'metadata.jsonl'
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert rows, f'{executor}: no speech segments or no-speech audit rows were written'
-    for row in rows:
-        if not row.get('vad_empty'):
-            clip = Path(row['audio_filepath'])
-            assert clip.is_file() and clip.stat().st_size > 0, clip
-            assert row['start_ms'] < row['end_ms']
-            assert row['duration'] > 0
-        assert 'waveform' not in row and '_sed_framewise' not in row
-        print(json.dumps(row, ensure_ascii=False, indent=2))
-    print(f'{executor}: {len(rows)} output rows')
-PY
-```
-
-| Field | Meaning |
-| --- | --- |
-| `audio_filepath` | Absolute path to the emitted Opus clip. A `vad_empty` audit row keeps the original recording path and has no new clip. |
-| `original_file` | Original recording used to create the speech segment. |
-| `audio_item_id` | Stable identifier for this speech segment; distinct from sibling segments from the same recording. |
-| `start_ms`, `end_ms` | Segment offsets in the original recording, in integer milliseconds. |
-| `duration`, `sample_rate` | Duration of the segment waveform in seconds and its working sample rate, 16,000 Hz. Opus decoders may expose a different playback sample rate. |
-| `num_speakers`, `rttm_filepath` | Number of diarization speaker labels overlapping this segment, and the recording-level RTTM path relative to `rttm/`. |
-| `sed_events` | Sound labels with `start_time` and `end_time` in seconds relative to this segment; each includes its broader `superclass`. |
-| `source_lang` | Selected language code, empty when predictions are missing, or `skipped` when models disagree. |
-| `additional_notes`, `_skipme` | Model labels/confidences, selection notes, and rejection reasons. Inspect these even when the process succeeds. |
-| `vad_empty` | A recording produced no usable speech; retained so it is distinguishable from a missing input. |
-
-A nonempty `_skipme` does not silently drop the segment. Speech clips with
-rejected language predictions remain available for inspection. Do not use
-those rows as accepted language-labeled training data without reviewing them.
-
-## What each stage does
-
-1. **Read and resample:** read JSONL, create a mono 16 kHz floating-point WAV, then load its
-   waveform. The original audio path remains available for provenance.
-2. **Sortformer:** diarize the whole recording and save speaker turns as RTTM.
-3. **VAD:** split speech at threshold 0.5 with 1,000 ms minimum silence,
-   100 ms padding, and segment lengths from 0.5 to 40 seconds. Each segment
-   receives the number of overlapping diarization speakers.
-4. **SED:** run CNN14 through TensorRT, then label individual sound classes
-   at probability threshold 0.5. This labels clips; it does not filter them.
-5. **Language identification:** run SpeechBrain, Indic Transcribe, and Whisper on
-   each eligible segment. They inspect up to the first 10, 40, and 30 seconds,
-   respectively; clips below one second have no model language prediction.
-6. **Language selection:** accept Whisper's English prediction; otherwise
-   require all three models to agree for Indic languages, or SpeechBrain and
-   Whisper to agree for non-Indic languages. Preserve rejection reasons.
-7. **Write:** encode the speech waveform as Opus and write JSON-safe metadata.
-   Remove waveform arrays and recording-level diarization arrays from each
-   row; retain the RTTM path and per-segment speaker count.
-
 ## Observed throughput
 
-The 2026-10-20 EOS runs used Curator `8d275057` and the immutable Granary image
-documented above. One run per executor processed the same 30,631 LibriSpeech
-recordings, totaling 107.76357 source audio hours,
-with identical model bundles and pipeline settings. Each run received one node
-with 8 × NVIDIA H100 80GB HBM3 GPUs.
+The 2026-12-09 stage benchmarks ran this YAML on each English and European ASR group's cohort, on one node with eight
+NVIDIA H100 80 GB GPUs per run, in the `curator-granary-full` image. Each run used the group's metadata command from
+[benchmarking/README.md](../../../../benchmarking/README.md#granary-stage-benchmarks), as written on Ray Data and with
+`--executor=xenna` added on Xenna; that README lists each group's `<cohort>`:
 
-| Measurement | Xenna streaming | Ray Data |
-| --- | ---: | ---: |
-| Full benchmark process | 863.954 seconds | 2,374.678 seconds |
-| Pipeline time | 821.388 seconds | 2,333.515 seconds |
-| Whole-node pipeline throughput | **472.309 audio-hours/hour** | **166.251 audio-hours/hour** |
-| Pipeline throughput per allocated GPU | **59.039 audio-hours/GPU-hour** | **20.781 audio-hours/GPU-hour** |
-
-Pipeline time measures `Pipeline.run()`, including model startup, all stages,
-and executor shutdown. Full process time also includes imports, input checks,
-and output validation. Data and model staging and scheduler queue time are
-excluded. Throughput uses source audio hours and the pipeline clock; it does
-not use the shorter total duration of the emitted speech segments.
-
-Both runs covered every recording and produced 38,416 speech clips plus one
-retained no-speech row. Segment identities, intervals, speaker counts, final
-language decisions, skip flags, SED events, and all 30,631 RTTM files matched.
-Language audit notes differed on 15,626 rows. All encoded Opus file hashes
-differed; only two retained pairs were decoded and compared directly, and those
-samples matched. These checks do not establish full-corpus decoded-audio parity.
-
-All eight Xenna GPUs and seven Ray Data GPUs recorded at least 30 seconds of
-sampled processing activity. Ray Data's GPU 7 recorded only eight seconds and
-0.828% mean utilization. Per-GPU throughput divides whole-node throughput by
-all eight allocated GPUs; it does not establish scaling efficiency.
-NeMo-CI jobs: Xenna `497618497`; Ray Data `497618498`.
-
-## Use your own recordings
-
-Supply a JSONL manifest with one recording per row and absolute local paths
-visible at the same location to every worker:
-
-```json
-{"audio_filepath":"/data/recording.wav","audio_item_id":"recording_001"}
+```bash
+python benchmarking/scripts/audio_granary_metadata_benchmark.py \
+  --yaml-config=tutorials/audio/granary_v2/metadata/pipeline.yaml \
+  --benchmark-results-path=/results/<group>_metadata --model-dir=/models \
+  --input-manifest=/datasets/<cohort>/manifest.jsonl
 ```
 
-Use unique `audio_item_id` values containing only letters, numbers, underscores,
-or hyphens. WAV and FLAC inputs are supported by the supplied container.
-Change `manifest_path` and choose fresh output/log paths in the command above.
+| ASR group (cohort) | Recordings | Speech clips | Ray Data | Xenna |
+| --- | ---: | ---: | ---: | ---: |
+| `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 90,579 | 126,139 | 94.8 min, **29.3** | 44.3 min, **62.6** |
+| `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 132,486 | 162,077 | 211.9 min, **21.2** | 59.6 min, **75.5** |
+| `european_parakeet_v3_whisper` (226 h, MLS Polish, YODAS-Granary Polish and Hungarian) | 44,653 | 67,277 | 50.3 min, **33.7** | 26.6 min, **63.8** |
+| `european_whisper_parakeet_v3` (230 h, YODAS-Granary Ukrainian, Liepa-3 Lithuanian) | 95,467 | 98,885 | 94.8 min, **18.2** | 37.9 min, **45.6** |
+| `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 88,886 | 89,807 | 88.4 min, **16.6** | 33.4 min, **44.0** |
+| `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 5,727 | 11,354 | 12.1 min, **30.0** | 8.3 min, **43.4** |
 
-This draft loads each resampled recording into memory before diarization and
-segmentation. Start with short recordings: it does not implement the production
-reader's bounded file-streaming behavior for recordings up to 11 hours.
-VAD processes one parent recording per task to preserve Curator's fan-out
-identity contract, instead of the production runner's batch of 64 parents.
-The Silero engine still batches recurrent windows internally.
-
-The graph preserves the optimized reference model choices and processing
-settings. Numerical parity with the production pipeline and long-recording
-memory scaling have not been established.
+Times are `time_taken_s`, which includes model start-up. Throughput is in source audio hours per GPU hour: the cohort's
+audio hours divided by eight GPUs times `time_taken_s`. Both executors wrote the same speech clips, and their
+language-ID rejections differed by at most 20 clips per cohort. Ray Data's rate falls on cohorts of many recordings
+(18.2 and 16.6 on the Ukrainian-Lithuanian and Thai-Persian cohorts' 89,000 to 95,000 recordings), and on the
+Italian-Spanish-French cohort it fell after about 100,000 clips. Main's metadata benchmark measured 20.8 (Ray Data) and
+59.0 (Xenna) audio hours per GPU hour on 107.8 hours of LibriSpeech on the same kind of node (2026-10-20, its
+whole-node rates divided by eight); on the 370-hour LibriSpeech cohort this YAML runs at 29.3 and 62.6.

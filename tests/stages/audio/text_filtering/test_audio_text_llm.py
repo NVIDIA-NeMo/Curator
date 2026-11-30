@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from cloudpickle import dumps, loads
-from openai import APIStatusError, APITimeoutError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.backends.ray_data.utils import is_actor_stage
@@ -34,6 +34,21 @@ from nemo_curator.models.client.llm_client import GenerationConfig
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.text_filtering.audio_text_llm import AudioTextLLMStage
 from nemo_curator.tasks import AudioTask
+
+# The serving frontend's detokenizer panic, the only failure isolate_failed_requests isolates.
+_PANIC_MESSAGE = 'JoinError::Panic(Id(7), "byte index 5 is not a char boundary; it is inside a multi-byte character")'
+
+
+def _panic() -> httpx.Response:
+    return httpx.Response(500, json={"error": {"message": _PANIC_MESSAGE, "type": "server_error"}})
+
+
+# vLLM's rejection of a request whose prompt plus max_tokens exceeds max_model_len.
+_TOO_LONG_MESSAGE = (
+    "This model's maximum context length is 2048 tokens. However, you requested 512 output tokens and your prompt "
+    "contains 1600 input tokens, for a total of 2112 tokens. Please reduce the length of the input prompt or the "
+    "number of requested output tokens."
+)
 
 
 def _completion(content: str | None, finish_reason: str = "stop") -> httpx.Response:
@@ -48,6 +63,13 @@ def _completion(content: str | None, finish_reason: str = "stop") -> httpx.Respo
                 {"index": 0, "finish_reason": finish_reason, "message": {"role": "assistant", "content": content}}
             ],
         },
+    )
+
+
+def _panic_on_fail(reply: str) -> Callable[[httpx.Request], httpx.Response]:
+    """Panic on the request whose text is "fail"; answer every other request with ``reply``."""
+    return lambda request: (
+        _panic() if json.loads(request.content)["messages"][-1]["content"] == "fail" else _completion(reply)
     )
 
 
@@ -552,11 +574,21 @@ def test_flagged_rows_preserve_existing_output(
     assert clients == []
 
 
-@pytest.mark.parametrize("data", [{}, {"text": None}, {"text": 12}, {"text": ["hello"]}])
+@pytest.mark.parametrize("data", [{"text": 12}, {"text": ["hello"]}])
 def test_active_rows_require_a_string_transcript(data: dict, endpoint: Callable) -> None:
     clients = endpoint(lambda _request: _completion("unused"))
-    with pytest.raises((TypeError, ValueError, KeyError)):
+    with pytest.raises(TypeError):
         _stage().process_batch([AudioTask(data=data)])
+    assert clients == []
+
+
+@pytest.mark.parametrize("data", [{}, {"text": None}])
+def test_missing_or_none_transcript_is_skipped_as_empty(data: dict, endpoint: Callable) -> None:
+    clients = endpoint(lambda _request: _completion("unused"))
+    stage = _stage()
+    (task,) = stage.process_batch([AudioTask(data=dict(data))])
+    assert task.data[stage.output_text_key] == ""
+    assert task.data["additional_notes"][stage.name] == "skipped (empty)"
     assert clients == []
 
 
@@ -580,8 +612,8 @@ def test_templated_prompts_resolve_each_rows_language_and_rules(endpoint: Callab
         ]
     )
     assert [body["messages"] for body in requests] == [
-        [{"role": "user", "content": "Fix hi: Keep Devanagari.\nनमस्ते {text}"}],
-        [{"role": "user", "content": "Fix en: Keep English.\nhello"}],
+        [{"role": "user", "content": "Fix Hindi: Keep Devanagari.\nनमस्ते {text}"}],
+        [{"role": "user", "content": "Fix English: Keep English.\nhello"}],
     ]
     assert all(body["max_tokens"] == 40 and body["top_k"] == 4 for body in requests)
 
@@ -623,14 +655,12 @@ def test_missing_required_prompt_context_raises(
     assert clients == []
 
 
-@pytest.mark.parametrize(
-    ("content", "finish_reason"), [("", "stop"), ("  ", "stop"), (None, "stop"), ("partial", "length")]
-)
+@pytest.mark.parametrize("content", ["", "  ", None])
 @pytest.mark.parametrize("validation_mode", ["none", "itn"])
 def test_completions_follow_reference_validation_policy(
-    content: str | None, finish_reason: str, endpoint: Callable, validation_mode: str
+    content: str | None, endpoint: Callable, validation_mode: str
 ) -> None:
-    endpoint(lambda _request: _completion(content, finish_reason))
+    endpoint(lambda _request: _completion(content))
     task = AudioTask(data={"text": "original", "additional_notes": {"previous": "keep"}})
     stage = _stage(name="punctuation", validation_mode=validation_mode)
     stage.process(task)
@@ -643,6 +673,11 @@ def test_completions_follow_reference_validation_policy(
     ("mode", "text", "response", "accepted"),
     [
         ("none", "hello", "new words are allowed", True),
+        ("pnc", "hello world how are you", "Hello world, how are you?", True),
+        ("pnc", "data base", "database.", True),
+        ("pnc", "istanbul güzel", "İstanbul güzel.", True),
+        ("pnc", "तुम कहाँ जा रहे हो", "तुम कहाँ जा रहे हो?", True),
+        ("pnc", "کیا حال ہے", "کیا حالات ہے؟", False),
         ("itn", "one two three four five six seven eight nine ten", "one two three", True),
         ("itn", "one two three four five six seven eight nine ten", "one two", False),
         ("itn", "one two three four five six seven", "one", True),
@@ -653,6 +688,12 @@ def test_completions_follow_reference_validation_policy(
         ("tn", "नमस्ते दुनिया", "namaste duniya", False),
         ("tn", "नमस्ते दुनिया", "नमस्ते दुनिया।", True),
         ("tn", "नमस्ते दुनिया", "Here is the normalized text: नमस्ते दुनिया", False),
+        ("cs", "मेरा लैपटॉप खराब है", "मेरा laptop खराब है", True),
+        ("cs", "मेरा फ़ोन टू जी है", "मेरा phone 2G है", False),
+        ("cs", "उसका स्कूल में दाखिला", "उस का school \u0947 में दाखिला", False),
+        ("cs", "मेरा कंप्यूटर नया है", "मेरा কম্পিউটার नया है", False),
+        ("cs", "मेरा लैपटॉप खराब है", "मेरा laptop खराब है" + " बहुत" * 19, True),
+        ("cs", "मेरा लैपटॉप खराब है", "मेरा laptop खराब है" + " बहुत" * 20, False),
     ],
 )
 def test_validation_preserves_reference_behavior(
@@ -688,6 +729,54 @@ def test_http_failure_does_not_apply_partial_batch_results_and_closes_client(end
     assert all("additional_notes" not in task.data for task in tasks)
     assert clients
     assert all(client.is_closed() for client in clients)
+
+
+def test_panicked_language_id_request_flags_only_its_row(endpoint: Callable) -> None:
+    endpoint(_panic_on_fail("English"))
+    stage = _stage(
+        mode="language_id",
+        output_text_key="detected_language",
+        max_retries=0,
+        max_concurrent_requests=1,
+        isolate_failed_requests=True,
+    )
+    tasks = [AudioTask(data={"text": text, "source_lang": "en"}) for text in ("good", "fail")]
+    stage.process_batch(tasks)
+    assert not tasks[0].data.get("_skipme")
+    assert tasks[1].data["detected_language"] == "fail"
+    assert tasks[1].data["_skipme"].startswith("Unparseable language")
+    assert tasks[1].data["additional_notes"][stage.name] == "skipped (generation_error)"
+    stage.teardown()
+
+
+def test_a_panicked_row_is_isolated_and_the_others_apply(endpoint: Callable) -> None:
+    endpoint(_panic_on_fail("new output"))
+    stage = _stage(max_retries=0, max_concurrent_requests=1, isolate_failed_requests=True)
+    good = AudioTask(data={"text": "good", "processed_text": "old output"})
+    tasks = stage.process_batch([good, AudioTask(data={"text": "fail"}), AudioTask(data={"_skipme": "prior filter"})])
+    assert tasks[0].data["processed_text"] == "new output"
+    assert tasks[1].data["processed_text"] == "fail"
+    assert tasks[1].data["additional_notes"][stage.name] == "skipped (generation_error)"
+    stage.teardown()
+
+
+@pytest.mark.parametrize("failure", [400, 500, "connection"])
+def test_isolation_still_raises_every_other_failure(endpoint: Callable, failure: int | str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["messages"][-1]["content"] == "fail":
+            if failure == "connection":
+                msg = "connection refused"
+                raise httpx.ConnectError(msg, request=request)
+            return httpx.Response(failure, json={"error": {"message": "busy", "type": "server_error"}})
+        return _completion("new output")
+
+    endpoint(handle)
+    stage = _stage(max_retries=0, max_concurrent_requests=1, isolate_failed_requests=True)
+    tasks = [AudioTask(data={"text": "good"}), AudioTask(data={"text": "fail"})]
+    with pytest.raises((APIStatusError, APIConnectionError)):
+        stage.process_batch(tasks)
+    assert all("processed_text" not in task.data for task in tasks)
+    stage.teardown()
 
 
 @pytest.mark.parametrize("status", [408, 409, 429, 500, 503])
@@ -749,7 +838,7 @@ def test_invalid_limits_and_destructive_field_collisions_fail_early(options: dic
 def test_missing_plain_language_uses_reference_english_default() -> None:
     stage = _stage(prompt="Fix {language}: {text}")
     assert stage._build_messages("hello", {}) == [{"role": "user", "content": "Fix English: hello"}]
-    assert stage._build_messages("hello", {"source_lang": " hi "}) == [{"role": "user", "content": "Fix hi: hello"}]
+    assert stage._build_messages("hello", {"source_lang": " hi "}) == [{"role": "user", "content": "Fix Hindi: hello"}]
 
 
 def test_recovery_renders_two_fields_cleans_output_and_preserves_skip_inputs(endpoint: Callable) -> None:
@@ -862,6 +951,145 @@ def test_parallel_http_failure_is_atomic_across_operations(endpoint: Callable) -
     assert clients[0].is_closed()
 
 
+@pytest.mark.parametrize(("error", "expected"), [(None, "original"), ("SKIP", "SKIP")])
+def test_parallel_operation_failure_is_isolated(endpoint: Callable, error: str | None, expected: str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["messages"][0]["content"] == "Fail":
+            return _panic()
+        return _completion("changed")
+
+    endpoint(handle)
+    stage = _stage(
+        prompt="",
+        max_retries=0,
+        isolate_failed_requests=True,
+        operations=[
+            {"name": "caption", "prompt": "Caption", "output_text_key": "caption", "generation_error_text": error},
+            {"name": "qa", "prompt": "Fail", "output_text_key": "qa", "generation_error_text": error},
+        ],
+    )
+    task = AudioTask(data={"text": "original"})
+    stage.process(task)
+    assert task.data["caption"] == "changed"
+    assert task.data["qa"] == expected
+    assert task.data["additional_notes"]["qa"] == "skipped (generation_error)"
+
+
+@pytest.mark.parametrize(("error", "expected"), [(None, "original"), ("SKIP", "SKIP")])
+def test_reply_stopped_at_max_tokens_is_discarded_and_flags_the_row(
+    endpoint: Callable, error: str | None, expected: str
+) -> None:
+    endpoint(lambda _request: _completion("original but cut", "length"))
+    stage = _stage(generation_error_text=error)
+    task = AudioTask(data={"text": "original"})
+    stage.process(task)
+    assert task.data["processed_text"] == expected
+    assert task.data["_skipme"] == f"Output truncated:{stage.name}"
+    assert task.data["additional_notes"][stage.name] == "fallback (output_truncated)"
+    assert stage._custom_metrics["num_truncated_outputs"] == stage._custom_metrics["num_fallbacks"] == 1.0
+    stage.teardown()
+
+
+@pytest.mark.parametrize(("error", "expected"), [(None, "too long"), ("SKIP", "SKIP")])
+def test_request_longer_than_the_context_flags_only_its_row(
+    endpoint: Callable, error: str | None, expected: str
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        text = json.loads(request.content)["messages"][-1]["content"]
+        if text == "too long":
+            return httpx.Response(
+                400, json={"error": {"message": _TOO_LONG_MESSAGE, "type": "BadRequestError", "code": 400}}
+            )
+        return _completion("Cut", "length") if text == "cut off" else _completion("Fine.")
+
+    endpoint(handle)
+    stage = _stage(max_retries=0, max_concurrent_requests=1, generation_error_text=error)
+    tasks = [AudioTask(data={"text": text}) for text in ("fine", "too long", "cut off")]
+    stage.process_batch(tasks)
+    assert [task.data["processed_text"] for task in tasks] == ["Fine.", expected, error or "cut off"]
+    # A request rejected before generation and a reply cut off at max_tokens get different skip reasons.
+    assert [task.data.get("_skipme", "") for task in tasks] == [
+        "",
+        f"Input too long:{stage.name}",
+        f"Output truncated:{stage.name}",
+    ]
+    assert tasks[1].data["additional_notes"][stage.name] == "skipped (input_too_long)"
+    assert stage._custom_metrics["num_inputs_too_long"] == stage._custom_metrics["num_truncated_outputs"] == 1.0
+    stage.teardown()
+
+
+@pytest.mark.parametrize(
+    ("reply", "error", "expected", "note"),
+    [
+        ("cafe\u0301", None, "caf\u00e9", "applied (modified)"),
+        ("bro\ufffdken", None, "original", "fallback (invalid_characters)"),
+        ("bro\ufffdken", "SKIP", "SKIP", "fallback (invalid_characters)"),
+    ],
+)
+def test_replies_are_nfc_and_a_reply_with_a_replacement_character_falls_back(
+    endpoint: Callable, reply: str, error: str | None, expected: str, note: str
+) -> None:
+    endpoint(lambda _request: _completion(reply))
+    stage = _stage(validation_mode="none", generation_error_text=error)
+    task = AudioTask(data={"text": "original"})
+    stage.process(task)
+    assert task.data["processed_text"] == expected
+    assert task.data["additional_notes"][stage.name] == note
+    assert not task.data.get("_skipme")
+    stage.teardown()
+
+
+def test_reply_stopped_at_max_tokens_keeps_an_existing_flag(endpoint: Callable) -> None:
+    endpoint(lambda _request: _completion("cut", "length"))
+    stage = _stage(ignore_skip_me=True)
+    task = AudioTask(data={"text": "original", "_skipme": "earlier filter"})
+    stage.process(task)
+    assert task.data["processed_text"] == "original"
+    assert task.data["_skipme"] == "earlier filter"
+    stage.teardown()
+
+
+def test_language_label_stopped_at_max_tokens_is_discarded(endpoint: Callable) -> None:
+    endpoint(lambda _request: _completion("English", "length"))
+    stage = _stage(mode="language_id", output_text_key="detected_language")
+    task = AudioTask(data={"text": "hello there", "source_lang": "en"})
+    stage.process(task)
+    assert task.data["detected_language"] == "hello there"
+    assert task.data["_skipme"] == f"Output truncated:{stage.name}"
+    assert task.data["additional_notes"][stage.name] == "fallback (output_truncated)"
+    stage.teardown()
+
+
+def test_parallel_operation_stopped_at_max_tokens_flags_the_row(endpoint: Callable) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        cut_off = json.loads(request.content)["messages"][0]["content"] == "Cut"
+        return _completion("changed", "length" if cut_off else "stop")
+
+    endpoint(handle)
+    stage = _stage(
+        prompt="",
+        operations=[
+            {"name": "caption", "prompt": "Caption", "output_text_key": "caption"},
+            {"name": "qa", "prompt": "Cut", "output_text_key": "qa", "generation_error_text": "SKIP"},
+        ],
+    )
+    task = AudioTask(data={"text": "original"})
+    stage.process(task)
+    assert task.data["caption"] == "changed"
+    assert task.data["qa"] == "SKIP"
+    assert task.data["_skipme"] == "Output truncated:qa"
+    assert task.data["additional_notes"] == {"caption": "applied (modified)", "qa": "fallback (output_truncated)"}
+    stage.teardown()
+
+
+@pytest.mark.parametrize(
+    "option", [{"generation_error_text": 0}, {"isolate_failed_requests": "yes"}, {"ignore_skip_me": "yes"}]
+)
+def test_invalid_option_types_fail_early(option: dict) -> None:
+    with pytest.raises(TypeError, match=next(iter(option))):
+        _stage(**option)
+
+
 @pytest.mark.parametrize(
     "second",
     [
@@ -875,3 +1103,70 @@ def test_parallel_http_failure_is_atomic_across_operations(endpoint: Callable) -
 def test_parallel_groups_reject_conflicting_or_dependent_operations(second: dict) -> None:
     with pytest.raises(ValueError, match="Parallel operations"):
         _stage(prompt="", operations=[{"name": "first", "prompt": "First", "output_text_key": "out"}, second])
+
+
+def test_other_model_languages_pass_through_untouched(endpoint: Callable) -> None:
+    sent = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"][-1]["content"])
+        return _completion("Sindhi")
+
+    endpoint(handle)
+    others = {"fasttext": ["HI"], "indiclid": []}
+    stage = _stage(mode="language_id", output_text_key="detected_language", other_model_languages=others)
+    tasks = stage.process_batch(
+        [
+            AudioTask(data={"text": "sindhi text", "source_lang": "sd"}),
+            AudioTask(data={"text": "hindi text", "source_lang": "hi"}),
+        ]
+    )
+    assert sent == ["sindhi text"]
+    assert tasks[0].data["detected_language"] == "Sindhi"
+    assert tasks[0].data["additional_notes"]["LLMLanguageVerification"] == "passed (Sindhi-sd)"
+    assert tasks[1].data == {"text": "hindi text", "source_lang": "hi"}
+    contract = stage.describe()
+    assert "detected_language" not in contract.writes.data_keys
+    assert ["detected_language", "additional_notes"] in [w.writes.data_keys for w in contract.conditional_writes]
+    stage.teardown()
+
+
+def test_other_model_languages_that_route_nothing_do_not_require_a_language() -> None:
+    others = {"fasttext": [], "indiclid": []}
+    contract = _stage(mode="language_id", output_text_key="detected_language", other_model_languages=others).describe()
+    assert contract.reads.data_keys == ["text"]
+    assert "source_lang" in contract.optional_reads.data_keys
+    routed = _stage(
+        mode="language_id", output_text_key="detected_language", other_model_languages={"fasttext": ["hi"]}
+    )
+    assert routed.describe().reads.data_keys == ["text", "source_lang"]
+
+
+def test_other_model_languages_need_a_language_on_each_row(endpoint: Callable) -> None:
+    endpoint(lambda _request: _completion("unused"))
+    with pytest.raises(ValueError, match="must be a non-empty string for routed inference"):
+        _stage(other_model_languages={"fasttext": ["hi"]}).process_batch([AudioTask(data={"text": "text"})])
+
+
+@pytest.mark.parametrize(
+    ("others", "error", "match"),
+    [
+        ({"fasttext": ["hi"], "indiclid": ["HI"]}, ValueError, "listed under both"),
+        (["hi"], TypeError, "map each model"),
+        ({"fasttext": "hi"}, TypeError, "list of language codes"),
+        ({"fasttext": [""]}, TypeError, "non-empty language codes"),
+    ],
+)
+def test_other_model_languages_are_validated(others: object, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        _stage(other_model_languages=others)
+
+
+def test_ignore_skip_me_processes_flagged_rows_and_keeps_the_flag(endpoint: Callable) -> None:
+    endpoint(lambda _request: _completion("English"))
+    stage = _stage(mode="language_id", output_text_key="detected_language", ignore_skip_me=True)
+    (task,) = stage.process_batch([AudioTask(data={"text": "hello", "source_lang": "en", "_skipme": "prior filter"})])
+    assert task.data["detected_language"] == "English"
+    assert task.data["_skipme"] == "prior filter"
+    assert task.data["additional_notes"]["LLMLanguageVerification"] == "skipped (already flagged)"
+    stage.teardown()

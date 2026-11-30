@@ -1,0 +1,251 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Stages, settings and text server of the Indic text YAML, which lists the stages it runs as ${shared.<name>}.
+defaults:
+  - prompts: [pnc_restoration, language_id, text_normalization, captioning, code_switching, speech_qa,
+      itn_restoration, disfluency_removal, pnc_restoration_indic, pnc_language_rules, itn_restoration_indic, itn_language_rules]
+  - _self_
+manifest_path: ???
+model_dir: ???
+output_dir: ???
+endpoint: ???
+text_key: abbreviated_text
+language_key: source_lang
+
+backend: ray_data
+batch_size: 128
+num_workers: 12
+max_concurrent_requests: 256
+request_timeout_s: 600
+max_retries: 3
+# The serving frontend's detokenizer panic (some Kashmiri outputs) keeps its row's text instead of failing the batch.
+isolate_failed_text_requests: true
+# Process rows even when _skipme is set. Language verification still never replaces an existing skip reason.
+ignore_skip_me: false
+
+# PnC prompt: generic, or indic (per-language punctuation marks).
+pnc_prompt: generic
+pnc_restoration_stages: {generic: '${shared.pn_c_restoration}', indic: '${shared.pn_c_restoration_indic}'}
+# Languages a CPU model checks instead of the LLM (fasttext: lid.176, indiclid: IndicLID-FTN); see README.md.
+language_id_split:
+  fasttext: []
+  indiclid: []
+fasttext_lid_model_path: ${model_dir}/lid.176.bin
+indiclid_lid_model_path: ${model_dir}/indiclid-ftn/model_baseline_roman.bin
+
+model_identifier: RedHatAI/gemma-4-31B-it-FP8-dynamic
+model_name: ${model_identifier}
+# Required only when starting the configured server; keep caches runtime/GPU-specific.
+cache_root: ???
+
+ray_client:
+  _target_: nemo_curator.core.client.RayClient
+  include_dashboard: false
+  num_cpus: 128
+  object_store_memory: 536870912000
+
+# One replica starts with the server, so the replicas' own vLLM environment (below) is built before the first request.
+text_min_replicas: 1
+
+# The Indic image has only vLLM's CPU build, so the replicas install vLLM 0.22 (Torch 2.11) in their own environment.
+# torchao stays below 0.15 (the image has 0.15): vLLM imports 0.15 or later at start-up, which starts CUDA before
+# vLLM sets the replica's GPUs, so every replica would load on GPUs 0 and 1.
+text_model:
+  runtime_env:
+    uv:
+      packages:
+        - vllm==0.22.0+cu129
+        - transformers==5.8.0
+        - torchao==0.14.1
+      uv_pip_install_options:
+        - --torch-backend
+        - cu129
+        - --index-strategy
+        - unsafe-best-match
+        - --extra-index-url
+        - https://wheels.vllm.ai/0.22.0/cu129
+    env_vars:
+      VLLM_USE_DEEP_GEMM: "0"
+      # FlashInfer JIT-compiles sampling kernels; the image's CUDA 12.9 toolkit matches the worker's Torch.
+      CUDA_HOME: /usr/local/cuda-12.9
+      CUDA_PATH: /usr/local/cuda-12.9
+      FLASHINFER_NVCC: /usr/local/cuda-12.9/bin/nvcc
+      VLLM_CACHE_ROOT: ${cache_root}/vllm
+      TORCHINDUCTOR_CACHE_DIR: ${cache_root}/torchinductor
+      TRITON_CACHE_DIR: ${cache_root}/triton
+    config:
+      setup_timeout_seconds: 1800
+  engine_kwargs:
+    # Two GPUs per replica and at most four replicas: one 8-GPU node.
+    tensor_parallel_size: 2
+    # Fits the longest request, Manipuri ITN: a 6,607-token prompt plus input and reply under 512 tokens each.
+    max_model_len: 8192
+    # Leaves room for the few GiB other processes hold on a GPU when a replica starts.
+    gpu_memory_utilization: 0.85
+    kv_cache_dtype: auto
+    max_num_seqs: 256
+    trust_remote_code: true
+    revision: 2563c2cd050cdba6957ac04da0f71c05766708f7  # pragma: allowlist secret - public model revision
+    compilation_config:
+      cache_dir: ${cache_root}/vllm/compile
+    max_num_batched_tokens: 8192
+    # language_model_only skips Gemma-4's vision and audio towers.
+    language_model_only: true
+
+# The text model server; README.md starts it before the stages and passes its endpoint to the text stage.
+inference_server:
+  _target_: nemo_curator.core.serve.InferenceServer
+  _convert_: all
+  name: audio_text_processing
+  health_check_timeout_s: 1200
+  models:
+    - _target_: nemo_curator.core.serve.RayServeModelConfig
+      model_identifier: ${model_identifier}
+      model_name: ${model_name}
+      # Serve scales on request load within these bounds; a replica starts only when two GPUs are free.
+      deployment_config:
+        autoscaling_config:
+          min_replicas: ${text_min_replicas}
+          max_replicas: 4
+          # Ray's LLM default is 1e9, which never scales up. Half of max_num_seqs keeps a queue short.
+          target_ongoing_requests: 128
+      runtime_env: ${text_model.runtime_env}
+      engine_kwargs: ${text_model.engine_kwargs}
+
+# Shared HTTP-client settings; each stage below supplies its own operation.
+text_stage: &text_stage
+  _target_: nemo_curator.stages.audio.text_filtering.AudioTextLLMStage
+  _convert_: all
+  endpoint: ${endpoint}
+  model_name: ${model_name}
+  language_key: ${language_key}
+  batch_size: ${batch_size}
+  num_workers_override: ${num_workers}
+  max_concurrent_requests: ${max_concurrent_requests}
+  request_timeout_s: ${request_timeout_s}
+  max_retries: ${max_retries}
+  ignore_skip_me: ${ignore_skip_me}
+  isolate_failed_requests: ${isolate_failed_text_requests}
+
+shared:
+  manifest_reader:
+    _target_: nemo_curator.stages.audio.common.ManifestReader
+    manifest_path: ${manifest_path}
+
+  pn_c_restoration: &pnc_restoration
+    <<: *text_stage
+    name: PnCRestoration
+    prompt: ${prompts.pnc_restoration}
+    text_key: ${text_key}
+    output_text_key: pnc_text
+    validation_mode: pnc
+    generation_config: &text_generation
+      # A reply cut off here is discarded and its row flagged, so no later request outgrows max_model_len.
+      max_tokens: 512
+      temperature: 0.0
+      top_p: 1.0
+      seed: 0
+      extra_kwargs:
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+
+  # Indic PnC (opt-in: pnc_prompt=indic): each row gets the punctuation marks for its source_lang.
+  pn_c_restoration_indic:
+    <<: *pnc_restoration
+    prompt: ${prompts.pnc_restoration_indic}
+    language_rules: ${prompts.pnc_language_rules}
+
+  # Its own stage, before the fused one: a language mismatch flags the row, so the later text stages skip it.
+  language_id:
+    <<: *text_stage
+    name: LanguageID
+    prompt: ${prompts.language_id}
+    text_key: pnc_text
+    output_text_key: llm_language_prediction
+    mode: language_id
+    generation_config: *text_generation
+    # Rows in a language listed for a CPU model pass through to that model's stage.
+    other_model_languages: ${language_id_split}
+
+  # One stage per CPU model: each checks only its language_id_split languages and loads nothing for an empty list.
+  fast_text_language_id: &text_language_id
+    _target_: nemo_curator.stages.audio.text_filtering.TextLanguageIDStage
+    _convert_: all
+    name: FastTextLanguageID
+    adapter_target: nemo_curator.models.audio.text_lid.FastTextLIDAdapter
+    adapter_kwargs: {model_path: '${fasttext_lid_model_path}'}
+    languages: ${language_id_split.fasttext}
+    text_key: pnc_text
+    source_lang_key: ${language_key}
+    ignore_skip_me: ${ignore_skip_me}
+  indic_l_i_d_language_id:
+    <<: *text_language_id
+    name: IndicLIDLanguageID
+    adapter_target: nemo_curator.models.audio.text_lid.IndicLIDAdapter
+    adapter_kwargs: {model_path: '${indiclid_lid_model_path}'}
+    languages: ${language_id_split.indiclid}
+
+  text_normalization:
+    <<: *text_stage
+    name: TextNormalization
+    prompt: ${prompts.text_normalization}
+    text_key: pnc_text
+    output_text_key: tn_raw
+    validation_mode: tn
+    generation_config: *text_generation
+
+  # Run captioning, code switching, and speech QA concurrently.
+  fused_text_l_l_m:
+    <<: *text_stage
+    name: FusedTextLLM
+    operations:
+      - name: Captioning
+        text_key: tn_raw
+        output_text_key: captioning_text
+        generation_config: *text_generation
+        prompt: ${prompts.captioning}
+      - name: CodeSwitching
+        text_key: tn_raw
+        output_text_key: code_switched_text
+        generation_config: *text_generation
+        prompt: ${prompts.code_switching}
+        validation_mode: cs
+      - name: SpeechQA
+        text_key: tn_raw
+        output_text_key: speech_qa_text
+        generation_config: *text_generation
+        # A rejected request yields no Q/A pair, as the prompt's own SKIP answer does; never the transcript.
+        generation_error_text: SKIP
+        prompt: ${prompts.speech_qa}
+
+  i_t_n_restoration: &itn_restoration
+    <<: *text_stage
+    name: ITNRestoration
+    prompt: ${prompts.itn_restoration}
+    text_key: tn_raw
+    output_text_key: itn_raw
+    validation_mode: itn
+    generation_config: *text_generation
+
+  # Indic ITN: each row gets the rules for its source_lang. The generic ITN check does not fit Indic numerals.
+  i_t_n_restoration_indic:
+    <<: *itn_restoration
+    prompt: ${prompts.itn_restoration_indic}
+    language_rules: ${prompts.itn_language_rules}
+    validation_mode: none
+
+  disfluency_removal:
+    <<: *text_stage
+    name: DisfluencyRemoval
+    prompt: ${prompts.disfluency_removal}
+    text_key: itn_raw
+    output_text_key: itn_clean
+    validation_mode: itn
+    min_word_retention_ratio: 0.5
+    generation_config: *text_generation
+
+  manifest_writer_stage:
+    _target_: nemo_curator.stages.audio.ManifestWriterStage
+    output_path: ${output_path}
+    mode: error

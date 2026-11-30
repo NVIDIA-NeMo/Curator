@@ -1,0 +1,33 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 text enrichment for every English and European ASR group; see ../asr_pipeline/README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/text
+
+documentation: |
+  Enrich ASR transcripts with eight text operations on the managed text model (inference_server):
+  PnC, language ID, text normalization, captioning, code switching, speech QA, ITN and
+  disfluency removal. Reads one ASR group's output and writes the enriched rows.
+
+# One ASR group's output (asr_pipeline/<group>, <stem>_asr.jsonl) and the enriched output, e.g. <stem>.jsonl.
+manifest_path: ???
+output_path: ???
+
+stages:
+  - ${shared.manifest_reader}
+  - ${shared.pn_c_restoration}
+  - ${shared.language_id}
+  - ${shared.text_normalization}
+  - ${shared.fused_text_l_l_m}
+  - ${shared.i_t_n_restoration}
+  - ${shared.disfluency_removal}
+  - ${shared.manifest_writer_stage}

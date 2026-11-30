@@ -313,6 +313,46 @@ def test_cross_model_disagreement_preserves_hallucination_skip() -> None:
     assert task.data["primary_fallback_agreement_metric"] == "wer"
 
 
+@pytest.mark.parametrize(
+    ("primary_check", "skip_after"),
+    [("passed", ""), ("hallucination (long_word)", "Hallucination:WhisperHallucination_asr")],
+)
+def test_only_a_flagged_recovery_leaves_the_primary_unflagged(primary_check: str, skip_after: str) -> None:
+    task = AudioTask(
+        data={
+            "primary_model_prediction": "one two three",
+            "fallback_model_prediction": "completely different transcript",
+            "_skipme": "Hallucination:WhisperHallucination_asr",
+            "additional_notes": {
+                "WhisperHallucination_primary": primary_check,
+                "WhisperHallucination_asr": "hallucination (repeated_ngrams)",
+            },
+        }
+    )
+
+    SelectBestPredictionStage().process(task)
+
+    assert task.data["best_prediction"] == "one two three"
+    assert task.data["best_prediction_source"] == "primary"
+    assert task.data["_skipme"] == skip_after
+
+
+def test_indic_vowel_signs_count_in_cross_model_agreement() -> None:
+    # के and कि differ only in the vowel sign; the danda is punctuation.
+    task = AudioTask(
+        data={
+            "primary_model_prediction": "राम के घर",
+            "fallback_model_prediction": "राम कि घर।",
+            "_skipme": "Hallucination",
+        }
+    )
+
+    SelectBestPredictionStage().process(task)
+
+    assert task.data["primary_fallback_agreement_wer"] == 33.33
+    assert task.data["_skipme"] == "Hallucination"
+
+
 def test_near_identical_japanese_predictions_are_recovered_with_cer() -> None:
     task = AudioTask(
         data={
@@ -430,7 +470,21 @@ def test_scans_all_recovery_notes_like_reference() -> None:
     assert task.data["best_prediction_source"] == "fallback"
 
 
-def test_rerunning_cross_model_agreement_scans_the_prior_recovery_note() -> None:
+def test_a_note_that_only_contains_recovered_is_not_a_recovery() -> None:
+    task = AudioTask(
+        data={
+            "primary_model_prediction": "primary transcript",
+            "fallback_model_prediction": "fallback transcript",
+            "additional_notes": {"ASR_recovery": "/models/recovered/qwen3-asr"},
+        }
+    )
+    SelectBestPredictionStage().process(task)
+
+    assert task.data["best_prediction"] == "primary transcript"
+    assert task.data["best_prediction_source"] == "primary"
+
+
+def test_rerunning_cross_model_agreement_ignores_its_own_prior_note() -> None:
     task = AudioTask(
         data={
             "primary_model_prediction": "Hello, world!",
@@ -443,12 +497,12 @@ def test_rerunning_cross_model_agreement_scans_the_prior_recovery_note() -> None
     stage.process(task)
     stage.process(task)
 
-    assert task.data["best_prediction"] == "hello world"
-    assert task.data["best_prediction_source"] == "fallback"
+    assert task.data["best_prediction"] == "Hello, world!"
+    assert task.data["best_prediction_source"] == "primary"
     assert task.data["_skipme"] == ""
     assert "primary_fallback_agreement_wer" not in task.data
     assert "primary_fallback_agreement_metric" not in task.data
-    assert task.data["additional_notes"]["SelectBestPrediction"] == "used fallback"
+    assert task.data["additional_notes"]["SelectBestPrediction"] == "used primary"
 
 
 def test_declares_every_mutated_output_key() -> None:
@@ -478,8 +532,30 @@ def test_keeps_primary_by_default() -> None:
     assert [task.data["best_prediction"] for task in tasks] == ["one", "two"]
 
 
+@pytest.mark.parametrize("skip", ["", "Hallucination:WhisperHallucination_asr"])
+def test_empty_primary_uses_a_non_empty_recovery_and_keeps_flags(skip: str) -> None:
+    task = AudioTask(
+        data={"primary_model_prediction": "", "fallback_model_prediction": "a valid transcript", "_skipme": skip}
+    )
+
+    SelectBestPredictionStage().process(task)
+
+    assert task.data["best_prediction"] == "a valid transcript"
+    assert task.data["best_prediction_source"] == "fallback"
+    assert task.data["_skipme"] == skip
+    assert task.data["additional_notes"] == {"SelectBestPrediction": "used fallback (empty primary)"}
+
+
+def test_empty_primary_and_recovery_keep_the_primary() -> None:
+    task = AudioTask(data={"primary_model_prediction": " ", "fallback_model_prediction": ""})
+
+    SelectBestPredictionStage().process(task)
+
+    assert (task.data["best_prediction"], task.data["best_prediction_source"]) == (" ", "primary")
+
+
 def test_reference_decision_parity_precedence_and_fallthrough() -> None:
-    """Golden decisions from reference selector commit 8469455fbd18de74928f21e1cc241358fc8d9e08."""
+    """Golden decisions the selector must keep."""
     cases = [
         (
             "short audio precedes force and recovery",
