@@ -98,7 +98,8 @@ def test_missing_supervisions_fail_instead_of_emitting_unlabelled_meetings(tmp_p
 @pytest.fixture
 def runner_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Use real Hydra composition and script execution without simulator dependencies."""
-    root = tmp_path / "installed toolkit"
+    installation = tmp_path / "installed toolkit"
+    root = installation / "fastmss"
     recipes = root / "recipes"
     recipes.mkdir(parents=True)
     (recipes / "default.yaml").write_text("n_meetings: 7\nmin_max_spk: [2, 2]\noutput_dir: null\n")
@@ -129,7 +130,10 @@ def runner_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleName
         f"data_dir: {json.dumps(str(tmp_path / 'protected data'))}\n"
         f"rir_dir: {json.dumps(str(tmp_path / 'protected rirs'))}\n"
     )
-    package = SimpleNamespace(files=["recipes/sim.py", "recipes/default.yaml"], locate_file=lambda path: root / path)
+    package = SimpleNamespace(
+        files=["fastmss/recipes/sim.py", "fastmss/recipes/default.yaml"],
+        locate_file=lambda path: installation / path,
+    )
     original_distribution = metadata.distribution
     monkeypatch.setattr(
         metadata, "distribution", lambda name: package if name == "fastmss" else original_distribution(name)
@@ -141,14 +145,22 @@ def runner_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleName
 
 
 @pytest.mark.parametrize(
-    ("installed", "isolate", "cap"), [(False, False, -1), (False, True, 2), (True, False, -1), (True, True, 2)]
+    ("script_path", "isolate", "cap"),
+    [
+        (None, False, -1),
+        (None, True, 2),
+        ("recipes/sim.py", False, -1),
+        ("recipes/sim.py", True, 2),
+        ("./recipes/sim.py", True, 2),
+        ("fastmss/recipes/sim.py", True, 2),
+    ],
 )
 def test_runner_executes_selected_recipe_with_effective_defaults_and_limits(
-    runner_recipe: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, installed: bool, isolate: bool, cap: int
+    runner_recipe: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, isolate: bool, cap: int, script_path: str | None
 ) -> None:
     original = runner_recipe.config.read_bytes()
-    if installed:
-        sys.argv[1] = "recipes/sim.py"
+    if script_path is not None:
+        sys.argv[1] = script_path
         sys.argv.append("--installed-fastmss")
         monkeypatch.setenv("FASTMSS_ROOT", "/obsolete-installation")
     if isolate:
@@ -211,7 +223,7 @@ def test_runner_reports_missing_worker_distribution(
     assert not runner_recipe.output.exists()
 
 
-@pytest.mark.parametrize("files", [None, ["recipes/another.py"]])
+@pytest.mark.parametrize("files", [None, ["fastmss/recipes/another.py"]])
 def test_runner_rejects_distribution_without_requested_recipe(
     runner_recipe: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, files: list[str] | None
 ) -> None:
