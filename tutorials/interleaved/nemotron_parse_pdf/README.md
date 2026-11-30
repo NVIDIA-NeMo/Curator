@@ -35,7 +35,8 @@ container, install it from the checkout's root with:
 bash docker/common/install_cv2.sh
 ```
 
-This uses the checkout's lockfile to preserve the image's CUDA dependencies.
+This installs the OpenCV dependencies using the checkout's constraints and
+overrides while keeping the installed NumPy version.
 Verify with `python -c "import cv2"`.
 
 The NeMo Curator container includes the `etcd` and `nats-server` binaries that
