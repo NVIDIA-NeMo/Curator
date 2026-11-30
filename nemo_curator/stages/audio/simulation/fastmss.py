@@ -72,6 +72,20 @@ def _validate_rttm(path: Path, meeting_duration: float) -> None:
         raise ValueError(msg)
 
 
+def _checkout_entrypoint(root: Path, script_path: str) -> tuple[Path, str]:
+    """Resolve the standard packaged recipe without changing custom entry points."""
+    script = (root / script_path).resolve()
+    packaged_script = (root / "fastmss" / "recipes" / "sim.py").resolve()
+    if packaged_script.is_file() and (
+        script == packaged_script or (Path(script_path) == Path("recipes/sim.py") and not script.is_file())
+    ):
+        if not packaged_script.is_relative_to(root):
+            msg = "script_path must resolve inside fastmss_root"
+            raise ValueError(msg)
+        return packaged_script.parent.parent, "recipes/sim.py"
+    return root, script_path
+
+
 @dataclass
 class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGroupTask]):
     """Run one FastMSS simulation per input YAML and emit its manifest path.
@@ -89,7 +103,9 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
     Source speech and noise datasets are provided by users.
 
     Args:
-        fastmss_root: Optional checkout override; defaults to the installed FastMSS distribution.
+        fastmss_root: Optional package/legacy checkout directory containing recipes.
+            Current checkout roots with fastmss/recipes are detected automatically.
+            Defaults to the installed FastMSS distribution.
         output_dir: Shared local filesystem directory for generated artifacts.
         script_path: Python entry point relative to the selected FastMSS source root.
         python_executable: Worker Python with FastMSS and its dependencies installed.
@@ -161,6 +177,7 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
             msg = "script_path must resolve inside fastmss_root"
             raise ValueError(msg)
         if self.fastmss_root is not None:
+            root, self.script_path = _checkout_entrypoint(root, self.script_path)
             self.fastmss_root = str(root)
         self.resources = Resources(cpus=float(self.jobs_per_config))
 
@@ -206,7 +223,9 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
         env = os.environ.copy()
         if self.fastmss_root is not None:
             env["FASTMSS_ROOT"] = self.fastmss_root
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, (self.fastmss_root, env.get("PYTHONPATH"))))
+            root = Path(self.fastmss_root)
+            import_root = str(root.parent) if (root / "__init__.py").is_file() else None
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (self.fastmss_root, import_root, env.get("PYTHONPATH"))))
         if self.isolate_work_dirs:
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env.update(TMPDIR=str(run_dir), TEMP=str(run_dir), TMP=str(run_dir))
@@ -367,7 +386,9 @@ class FastMSS(AgentReady, CompositeStage[EmptyTask, AudioTask]):
 
     Args:
         config_paths: Local YAML files, directories or globs for independent shards.
-        fastmss_root: Optional checkout override; defaults to the installed FastMSS distribution.
+        fastmss_root: Optional package/legacy checkout directory containing recipes.
+            Current checkout roots with fastmss/recipes are detected automatically.
+            Defaults to the installed FastMSS distribution.
         output_dir: Shared output directory for mixtures, RTTM and manifests.
         script_path: Hydra Python entry point relative to the checkout.
         python_executable: Python with FastMSS dependencies installed on workers.
