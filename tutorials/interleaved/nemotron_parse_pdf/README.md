@@ -220,10 +220,14 @@ images = [Image.open(io.BytesIO(b)) for b in df[df["modality"] == "image"]["bina
 | `--page-budget-extraction-config` | — | Resolved extraction-identity JSON required with `--pages-per-task` |
 | `--max-pdfs` | — | Cap total PDFs (for testing) |
 | `--dpi` | 300 | PDF rendering resolution |
+| `--raster-max-size WIDTH HEIGHT` | `1664 2048` | Fit each page within this pixel cap while preserving aspect ratio. In page mode, match `render.raster_max_size` in the extraction config. |
 | `--max-pages` | 50 | Legacy per-PDF limit; page mode processes the complete manifest selection |
 | `--text-in-pic` | off | Predict text inside images (v1.2+ feature) |
 | `--nemotron-parse-path` | — | Complete local Parse 3.5 repository required for managed Dynamo in `main.py` or the benchmark |
 | `--reuse-encoded-images` | off | Reuse verified rendered PNG bytes for served Parse 3.5 `single` mode only |
+| `--persistent-rendering` | off | Reuse a PDFium subprocess and reset it between ranges. Requires POSIX and PyPDFium2 5.7.1 or 5.15.0. Curator uses a fresh child when reuse is unavailable. |
+| `--overlap-rendering` | off | Send completed render ranges while the remaining ranges render. Requires served Parse 3.5 `single` mode, Ray Data, and `--pages-per-task` from 1 to 64. |
+| `--stream-page-tasks` | off | Render the next task while current requests finish and publish each PDF when all its ranges arrive. Requires `--overlap-rendering` and its page-mode setup. |
 | `--repetition-detection MAX_PATTERN_SIZE MIN_COUNT [MIN_PATTERN_SIZE]` | off | Stop a repeated generation and retain the page as a failure. Use `--pages-per-task` and an external vLLM endpoint that declares the field in its OpenAPI schema. A gateway must forward it to every identically configured replica. The extraction config must record the same values. Both launchers reject this option unless `--inference-server-endpoint` is given. See [Stop Repeated Output](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stop-repeated-output). |
 
 ## Served Nemotron Parse 3.5
