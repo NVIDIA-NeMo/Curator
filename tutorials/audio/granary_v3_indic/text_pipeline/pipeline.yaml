@@ -1,0 +1,35 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v3 Indic text enrichment; see ../README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/text
+
+documentation: |
+  Enrich the Indic ASR transcripts with eight text operations on the managed text model
+  (inference_server, Gemma-4-31B-it-FP8): PnC, language ID, text normalization, captioning, code
+  switching, speech QA, ITN and disfluency removal.
+
+# The ASR stage's output, and the enriched output.
+manifest_path: ${output_dir}/indic_asr.jsonl
+output_path: ${output_dir}/indic.jsonl
+
+stages:
+  - ${shared.manifest_reader}
+  - ${pnc_restoration_stages.${pnc_prompt}}
+  - ${shared.language_id}
+  - ${shared.fast_text_language_id}
+  - ${shared.indic_l_i_d_language_id}
+  - ${shared.text_normalization}
+  - ${shared.fused_text_l_l_m}
+  - ${shared.i_t_n_restoration_indic}
+  - ${shared.disfluency_removal}
+  - ${shared.manifest_writer_stage}

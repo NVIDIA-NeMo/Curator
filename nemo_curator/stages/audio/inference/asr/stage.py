@@ -85,6 +85,7 @@ _LANG_CODE_TO_NAME: dict[str, str] = {
     "mk": "Macedonian",
     "ml": "Malayalam",
     "mr": "Marathi",
+    "ms": "Malay",
     "mt": "Maltese",
     "nl": "Dutch",
     "no": "Norwegian",
@@ -100,11 +101,12 @@ _LANG_CODE_TO_NAME: dict[str, str] = {
     "ta": "Tamil",
     "te": "Telugu",
     "th": "Thai",
-    "tl": "Tagalog",
+    "tl": "Filipino",  # Qwen3-ASR registers Tagalog as Filipino; Whisper reads the code, not this name
     "tr": "Turkish",
     "uk": "Ukrainian",
     "ur": "Urdu",
     "vi": "Vietnamese",
+    "yue": "Cantonese",
     "zh": "Chinese",
 }
 
@@ -319,11 +321,17 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 writes=IOSpec(data_keys=[self.skip_me_key]),
                 condition="the configured policy marks an adapter skip or audio preparation failure",
             ),
-            ConditionalWrite(
-                writes=IOSpec(data_keys=[self.notes_key]),
-                condition="language routing or adapter-specific result handling emits notes",
-            ),
         ]
+        # Every transcribed row gets a note: the model, or why its language was skipped.
+        if self.skip_if_output_exists:
+            conditional_writes.append(
+                ConditionalWrite(
+                    writes=IOSpec(data_keys=[self.notes_key]),
+                    condition="the row is transcribed; reused rows keep their existing notes",
+                )
+            )
+        else:
+            writes.append(self.notes_key)
         if self.language_key is not None:
             if self.skip_if_output_exists:
                 conditional_writes.append(
@@ -784,8 +792,14 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 f"lang_not_supported:{unsupported_language}",
                 self.notes_key,
             )
-        elif self.language_key is not None:
-            task.data[self.language_key] = str(result.extras.get("language_code") or item["language_code"] or "")
+        else:
+            _set_note(task.data, self.name, self.model_id or self.adapter_target, self.notes_key)
+            # Clear another group's lang_not_supported note; SelectBestPredictionStage reads it as unsupported.
+            notes = task.data[self.notes_key]
+            if str(notes.get(self.pred_text_key, "")).startswith("lang_not_supported"):
+                del notes[self.pred_text_key]
+            if self.language_key is not None:
+                task.data[self.language_key] = str(result.extras.get("language_code") or item["language_code"] or "")
 
     def _resolve_skip_reason(self, result: ASRResult) -> str:
         """Return the configured machine-readable reason for a skipped result."""

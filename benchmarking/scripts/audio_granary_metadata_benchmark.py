@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark the Granary metadata tutorial on a staged audio manifest."""
+"""Benchmark a Granary metadata stage YAML (English or Indic tree) on a staged recordings manifest."""
 
 from __future__ import annotations
 
@@ -24,13 +24,16 @@ from pathlib import Path
 from typing import Any
 
 import soundfile as sf
+from hydra import compose, initialize_config_dir
 from loguru import logger
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from utils import write_benchmark_results
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
 
-_PIPELINE_CONFIG = Path(__file__).resolve().parents[2] / "tutorials/audio/granary_v2/metadata/pipeline.yaml"
+_AUDIO_DIR = Path(__file__).resolve().parents[2] / "tutorials/audio"
+# granary_v2 serves the English (and European) ASR groups, granary_v3_indic the Indic one.
+_TREES = ("granary_v2", "granary_v3_indic")
 _LID_REJECTIONS = {
     "skipped due to disagreement between langID models.",
     "skipped due to missing langID predictions.",
@@ -248,44 +251,55 @@ def _check_fresh_outputs(results_path: Path) -> None:
             raise FileExistsError(msg)
 
 
+def _resolved_config(cfg: DictConfig) -> dict[str, Any]:
+    """Resolve every key but ``shared``, whose unused stage templates can refer to keys this YAML does not set."""
+    return {
+        key: OmegaConf.to_container(cfg[key], resolve=True) if OmegaConf.is_config(cfg[key]) else cfg[key]
+        for key in cfg
+        if key != "shared"
+    }
+
+
 def run_audio_granary_metadata_benchmark(
     benchmark_results_path: str,
     input_manifest: str,
     model_dir: str,
-    executor: str | None = None,
-    execution_mode: str | None = None,
+    tree: str,
+    override: list[str],
 ) -> dict[str, Any]:
-    """Run the tutorial unchanged and validate fan-out coverage and output artifacts."""
+    """Run the tree's metadata stage YAML and validate fan-out coverage and output artifacts."""
     results_path = Path(benchmark_results_path).resolve()
     _check_fresh_outputs(results_path)
     input_durations = _read_input_durations(Path(input_manifest))
     if not Path(model_dir).is_dir():
         msg = f"Model directory does not exist: {model_dir}"
         raise FileNotFoundError(msg)
-    cfg = OmegaConf.load(_PIPELINE_CONFIG)
-    cfg.manifest_path = str(Path(input_manifest).resolve())
-    cfg.output_dir = str(results_path / "results")
-    cfg.model_dir = str(Path(model_dir).resolve())
-    if executor is not None:
-        cfg.backend = executor
-    if execution_mode is not None:
-        cfg.execution_mode = execution_mode
+    config_path = _AUDIO_DIR / tree / "metadata/pipeline.yaml"
+    overrides = [
+        f"manifest_path={Path(input_manifest).resolve()}",
+        f"output_dir={results_path / 'results'}",
+        f"model_dir={Path(model_dir).resolve()}",
+        *override,
+    ]
+    with initialize_config_dir(config_dir=str(config_path.parent), version_base=None):
+        cfg = compose(config_path.stem, overrides=overrides)
     pipeline = create_pipeline_from_yaml(cfg)
     executor_obj = create_executor_from_yaml(cfg)
     with create_ray_client_from_yaml(cfg):
         start = time.perf_counter()
-        pipeline.run(executor=executor_obj)
+        tasks = pipeline.run(executor=executor_obj) or []
         run_time_s = time.perf_counter() - start
     metrics = _collect_output_metrics(Path(cfg.output_dir) / "metadata.jsonl", input_durations)
     return {
         "params": {
-            "executor": cfg.backend,
-            "execution_mode": cfg.execution_mode if cfg.backend == "xenna" else None,
+            "tree": tree,
+            "overrides": override,
+            "backend": cfg.backend,
             "input_manifest": cfg.manifest_path,
             "model_dir": cfg.model_dir,
             "benchmark_results_path": str(results_path),
-            "pipeline_config_path": str(_PIPELINE_CONFIG),
-            "pipeline_config": OmegaConf.to_container(cfg, resolve=True),
+            "pipeline_config_path": str(config_path),
+            "pipeline_config": _resolved_config(cfg),
         },
         "metrics": {
             "is_success": True,
@@ -296,17 +310,21 @@ def run_audio_granary_metadata_benchmark(
                 metrics["total_audio_duration_hours"] * 3600 / run_time_s if run_time_s else 0.0
             ),
         },
-        "tasks": [],
+        "tasks": tasks,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark-results-path", required=True)
-    parser.add_argument("--input-manifest", required=True)
-    parser.add_argument("--model-dir", required=True)
-    parser.add_argument("--executor", choices=["xenna", "ray_data"], default=None)
-    parser.add_argument("--execution-mode", choices=["streaming", "batch"], default=None)
+    parser.add_argument("--input-manifest", required=True, help="JSONL of recordings: audio_filepath, duration")
+    parser.add_argument("--model-dir", required=True, help="Prepared models directory")
+    parser.add_argument(
+        "--tree", required=True, choices=_TREES, help="tutorials/audio folder whose metadata YAML runs"
+    )
+    parser.add_argument(
+        "--override", action="append", default=[], help="Hydra override for the stage YAML, e.g. backend=xenna"
+    )
     parser.add_argument("--save-tasks", action=argparse.BooleanOptionalAction, default=False)
     args = parser.parse_args()
     save_tasks = vars(args).pop("save_tasks")

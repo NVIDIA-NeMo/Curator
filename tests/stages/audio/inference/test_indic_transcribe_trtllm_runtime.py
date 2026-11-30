@@ -329,7 +329,7 @@ def test_canary_tokenizer_builds_prompts_and_decodes_text(tmp_path: Path) -> Non
     assert tokenizer.tokens_to_ids(["<|pnc|>"]) == [7]
     assert tokenizer.ids_to_tokens([200, 201]) == ["▁namaste", "!"]
     assert tokenizer.ids_to_text([2, 200, 201, 3, 200]) == "namaste!"
-    assert tokenizer.ids_to_text([200, 999], "hi-IN") == "namaste <unk>"
+    assert tokenizer.ids_to_text([200, 999], "hi-IN") == "namaste"  # a piece outside the vocabulary is dropped
     assert tokenizer.ids_to_text([300, 301, 302], "ja-JP") == "日, 本"
     assert tokenizer.word_separator("ja-JP") == ""
     assert tokenizer.word_separator("hi-IN") == " "

@@ -1,0 +1,3 @@
+# Qwen3-Omni ASR prompt for every language but English; the adapter fills {language} with its name, e.g. German.
+omni_asr: |-
+  Transcribe the {language} audio into text exactly as the speaker says it. Write numbers as spoken words.
