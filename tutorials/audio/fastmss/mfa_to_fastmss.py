@@ -283,7 +283,7 @@ def simulate(args: argparse.Namespace) -> Path:
     roots = {
         "native_inputs_path": str(native_inputs),
         "engine_path": str(package.locate_file("fastmss")),
-        "recipe_path": str(package.locate_file("recipes")),
+        "recipe_path": str(package.locate_file("fastmss/recipes")),
         "worker_lock_path": str(output / "worker-lock.json"),
     }
     requests = output / "requests.jsonl"

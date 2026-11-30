@@ -90,7 +90,7 @@ def test_prepared_cutset_is_accepted_by_native_request_planner(aligned_manifest:
         str(requests),
         native_inputs_path=str(config.parent),
         engine_path=str(package.locate_file("fastmss")),
-        recipe_path=str(package.locate_file("recipes")),
+        recipe_path=str(package.locate_file("fastmss/recipes")),
         worker_lock_path=str(tmp_path / "worker.json"),
     )
     assert count == len(requests.read_text().splitlines()) == 4
@@ -173,7 +173,7 @@ def generated_meeting(tmp_path_factory: pytest.TempPathFactory) -> AudioTask:
     roots = {
         "native_inputs_path": str(config.parent),
         "engine_path": str(package.locate_file("fastmss")),
-        "recipe_path": str(package.locate_file("recipes")),
+        "recipe_path": str(package.locate_file("fastmss/recipes")),
         "worker_lock_path": str(root / "worker-lock.json"),
     }
     requests = root / "requests.jsonl"

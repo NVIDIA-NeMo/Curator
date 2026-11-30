@@ -42,6 +42,12 @@ plain `pip install fastmss` is not an equivalent installation route. MFA 3.4.1 i
 the version used for the integration check. Pass an existing matching English
 dictionary and acoustic model, for example local `english_us_arpa` files.
 
+The dependency is pinned to the original `popcornell/FastMSS` repository, including
+its Apache-2.0 updates and packaged recipes under `fastmss/recipes`. The worker
+sets `FASTMSS_ROOT` to the installed `fastmss` package directory, so inherited
+defaults remain available through `${oc.env:FASTMSS_ROOT}/recipes`. Request
+planning tracks that recipe directory together with the engine and source inputs.
+
 See the official [MFA alignment guide](https://montreal-forced-aligner.readthedocs.io/en/latest/user_guide/workflows/alignment.html)
 for MFA's model and corpus conventions. The [official English demo](https://github.com/MontrealCorpusTools/librispeech-demo/tree/v1.0.0)
 provides real speech and transcripts for a small demonstration.
