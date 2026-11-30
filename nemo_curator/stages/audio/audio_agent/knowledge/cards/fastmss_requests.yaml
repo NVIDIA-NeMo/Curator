@@ -12,14 +12,15 @@ resource:
   bound: cpu
 provenance:
   model_card_url: null
-  card_version: 5
-  last_validated: '2026-11-18'
+  card_version: 6
+  last_validated: '2026-11-30'
 tags: []
 params_of_note:
   native_inputs_path: Read-only local tree covering YAML/defaults, embedded MonoCut manifests and all prepared
     source WAVs. Lazy Lhotse transforms are rejected; materialize their results first.
   engine_path: Explicit local FastMSS package directory; tracked through the existing dependency protocol.
-  recipe_path: Explicit sibling recipes directory with standard sim.py and packaged defaults; tracked as a dependency.
+  recipe_path: Explicit fastmss/recipes directory with sim.py and packaged defaults; legacy sibling recipes
+    directories are also supported. Tracked as a dependency; nested recipes are admitted once with the engine.
   request_key: Planning object identifying one requested meeting, its effective native job, ordinal and complete
     dependency fingerprint.
   worker_lock_path: Planning-time JSON lock of the real worker Python, engine origin and dependency versions; validated

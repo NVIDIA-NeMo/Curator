@@ -231,12 +231,12 @@ def test_worker_lock_does_not_reduce_the_native_input_admission_budget(
 ) -> None:
     from nemo_curator.stages.audio.simulation import requests as module
 
-    files = [
+    files = {
         path
         for root in (native_job.inputs, native_job.engine, native_job.recipes)
         for path in root.rglob("*")
         if path.is_file()
-    ]
+    }
     boundary = len(files) if budget == "_MAX_FILES" else sum(path.stat().st_size for path in files)
     monkeypatch.setattr(module, budget, boundary)
     recipe = request_recipe(native_job)
@@ -423,7 +423,7 @@ def native_job(tmp_path: Path) -> SimpleNamespace:
     engine = toolkit / "fastmss"
     engine.mkdir(parents=True)
     (engine / "__init__.py").touch()
-    recipes = toolkit / "recipes"
+    recipes = engine / "recipes"
     recipes.mkdir()
     (recipes / "default.yaml").write_text(
         "min_max_spk: [2, 2]\nn_jobs: 1\nstage: 0\noutput_dir: null\nmin_spk_utt: 1\nsamplerate: 16000\n"
@@ -467,6 +467,19 @@ def roots(job: SimpleNamespace) -> dict:
         "recipe_path": str(job.recipes),
         "worker_lock_path": str(job.root / "worker-lock.json"),
     }
+
+
+def test_legacy_sibling_checkout_still_generates_complete_meetings(native_job: SimpleNamespace) -> None:
+    native_job.recipes = native_job.recipes.rename(native_job.engine.parent / "recipes")
+    recipe = request_recipe(native_job)
+    tasks = source_rows(recipe)
+    generator = build_stages(recipe)[0][1]
+    rows = generator.process_batch(tasks)
+    assert len(rows) == len(tasks) == 4
+    for row in rows:
+        assert row.data.text == "reference"
+        assert Path(row.data.audio_filepath).is_file()
+        assert Path(row.data.rttm_filepath).is_file()
 
 
 def request_recipe(job: SimpleNamespace, renamed: bool = False, *, filter_rows: bool = False) -> Recipe:
@@ -707,7 +720,7 @@ def real_native_job(native_job: SimpleNamespace) -> SimpleNamespace:
     package = distribution("fastmss")
     assert package.version == "0.1.0"
     native_job.engine = Path(package.locate_file("fastmss"))
-    native_job.recipes = Path(package.locate_file("recipes"))
+    native_job.recipes = Path(package.locate_file("fastmss/recipes"))
     native_job.config.write_text(
         native_job.config.read_text().replace("n_meetings: 4", "n_meetings: 2")
         + "\nmin_spk_utt: 1\nsplit_fa_factor: null\nmin_max_spk: [2,2]\nmax_concurrent_speakers: 2\n"
@@ -736,7 +749,7 @@ def test_real_native_bulk_and_adapter_preserve_effective_configuration(real_nati
     job = real_native_job
     recipe = request_recipe(job)
     native = FastMSSSimulationStage(
-        fastmss_root=str(job.engine.parent),
+        fastmss_root=str(job.engine),
         output_dir=str(job.root / "direct"),
         isolate_work_dirs=True,
         python_executable=sys.executable,
