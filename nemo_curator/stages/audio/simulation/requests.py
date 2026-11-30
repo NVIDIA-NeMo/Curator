@@ -231,11 +231,19 @@ class _NativeInputs:
         if (
             Path(self.engine_path).name != "fastmss"
             or Path(self.recipe_path).name != "recipes"
-            or Path(self.engine_path).parent != Path(self.recipe_path).parent
+            or Path(self.recipe_path).parent not in (Path(self.engine_path), Path(self.engine_path).parent)
             or not (Path(self.recipe_path) / "sim.py").is_file()
         ):
-            msg = "Requests require sibling fastmss/ and standard recipes/sim.py trees"
+            msg = "Requests require fastmss/recipes/sim.py or legacy sibling fastmss/ and recipes/ trees"
             raise ValueError(msg)
+
+    def _dependency_roots(self) -> list[Path]:
+        """Visit packaged recipes once when the engine tree already contains them."""
+        roots = [Path(self.native_inputs_path), Path(self.engine_path)]
+        recipes = Path(self.recipe_path)
+        if not recipes.is_relative_to(Path(self.engine_path)):
+            roots.append(recipes)
+        return roots
 
     def _write_worker_lock(self, destination: Path) -> None:
         lock = Path(self.worker_lock_path).expanduser().resolve()
@@ -277,8 +285,8 @@ class _NativeInputs:
         digest = hashlib.sha256()
         count = size = 0
         deadline = time.monotonic() + 60
-        for name in ("native_inputs_path", "engine_path", "recipe_path"):
-            root = Path(getattr(self, name))
+        digest.update(json.dumps([self.native_inputs_path, self.engine_path, self.recipe_path]).encode())
+        for root in self._dependency_roots():
             digest.update(str(root).encode())
             for current, directories, files in os.walk(root):
                 directories.sort()
@@ -331,8 +339,7 @@ class _NativeInputs:
             )
 
         try:
-            for name in ("native_inputs_path", "engine_path", "recipe_path"):
-                root = Path(getattr(self, name))
+            for root in self._dependency_roots():
                 record(root)
                 for current, directories, files in os.walk(root):
                     for entry in [*directories, *files]:

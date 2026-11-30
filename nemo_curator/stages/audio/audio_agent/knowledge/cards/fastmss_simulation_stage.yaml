@@ -5,7 +5,7 @@ params_of_note:
   isolate_work_dirs: "Only true is wrappable: data_dir and rir_dir are redirected under each fresh run directory."
   max_meetings: "-1 uses configured count; positive cap requires one config in the input group."
   output_dir: "All generated artifacts live below fresh child directories in isolated mode."
-  fastmss_root: "Optional trusted checkout override, otherwise installed pinned distribution."
+  fastmss_root: "Optional trusted package or checkout root; current fastmss/recipes checkouts are detected. Otherwise uses the pinned installed distribution."
   timeout_seconds: "Child process-group timeout; failures retain logs for diagnosis."
 notes:
   - "Consumes list-valued FileGroupTask data naming local .yaml configs, not audio rows. Emits FileGroupTask manifest paths; use FastMSSManifestReaderStage to obtain AudioTasks."
@@ -18,4 +18,4 @@ category: ingest
 model_id: null
 domain: {language: any, style: any}
 resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: cpu}
-provenance: {model_card_url: null, card_version: 1, last_validated: "2026-11-11"}
+provenance: {model_card_url: null, card_version: 2, last_validated: "2026-11-30"}

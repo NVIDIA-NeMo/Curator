@@ -182,11 +182,14 @@ def main() -> None:
         except PackageNotFoundError as error:
             msg = "FastMSS is not installed in the worker Python; install nemo-curator[audio_simulation]."
             raise RuntimeError(msg) from error
-        if args.script not in {str(path) for path in package.files or []}:
-            msg = f"Installed FastMSS does not provide the recipe: {args.script}"
+        installed_script = Path(args.script)
+        if installed_script.parts[:1] != ("fastmss",):
+            installed_script = Path("fastmss") / installed_script
+        if installed_script.as_posix() not in {str(path) for path in package.files or []}:
+            msg = f"Installed FastMSS does not provide the recipe: {installed_script}"
             raise FileNotFoundError(msg)
-        args.script = str(package.locate_file(args.script))
-        os.environ["FASTMSS_ROOT"] = str(package.locate_file(""))
+        args.script = str(package.locate_file(installed_script))
+        os.environ["FASTMSS_ROOT"] = str(package.locate_file("fastmss"))
     resolved, output_dir = _execution_config(args, overrides)
     # Match direct script execution; the sibling Curator fastmss.py would shadow
     # the upstream fastmss package if this runner's directory stayed first.

@@ -142,6 +142,50 @@ def test_custom_entry_point(checkout: Path, tmp_path: Path) -> None:
     assert Path(groups[0].data[0]).is_file()
 
 
+@pytest.mark.parametrize(
+    ("package_root", "script_path"),
+    [
+        (False, "recipes/sim.py"),
+        (True, "recipes/sim.py"),
+        (False, "./recipes/sim.py"),
+        (False, "fastmss/recipes/sim.py"),
+    ],
+)
+def test_namespaced_checkout_uses_its_own_engine_and_defaults(
+    checkout: Path, tmp_path: Path, package_root: bool, script_path: str
+) -> None:
+    package = checkout / "fastmss"
+    package.mkdir()
+    (package / "__init__.py").write_text("checkout_identity = 'selected checkout'\n")
+    recipes = (checkout / "recipes").rename(package / "recipes")
+    (recipes / "default.yaml").write_text("native_default: inherited from selected checkout\n")
+    script = recipes / "sim.py"
+    script.write_text(
+        _ENTRY_POINT
+        + "\nimport fastmss\n"
+        + "assert fastmss.checkout_identity == 'selected checkout'\n"
+        + "assert Path(fastmss.__file__).resolve().parent == Path(__file__).resolve().parent.parent\n"
+        + "assert cfg.native_default == 'inherited from selected checkout'\n"
+    )
+    config = _config(tmp_path)
+    config.write_text(
+        "defaults: [default, _self_]\n"
+        "hydra:\n  searchpath: ['file://${oc.env:FASTMSS_ROOT}/recipes']\n" + config.read_text()
+    )
+    original = {path: path.read_bytes() for path in package.rglob("*") if path.is_file()}
+    stage = FastMSSSimulationStage(
+        fastmss_root=str(package if package_root else checkout),
+        script_path=script_path,
+        output_dir=str(tmp_path / "output"),
+        isolate_work_dirs=True,
+    )
+    groups = stage.process(FileGroupTask(dataset_name="namespaced checkout", data=[str(config)]))
+    row = FastMSSManifestReaderStage().process(groups[0])[0]
+    assert row.data.text == "hello"
+    assert Path(row.data.rttm_filepath).is_file()
+    assert {path: path.read_bytes() for path in package.rglob("*") if path.is_file()} == original
+
+
 def test_child_failure_keeps_diagnostic_log_and_emits_no_manifest(checkout: Path, tmp_path: Path) -> None:
     stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(RuntimeError, match="exit code 9"):
