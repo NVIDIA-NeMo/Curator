@@ -20,11 +20,13 @@ import re
 import threading
 import unicodedata
 import weakref
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from http import HTTPStatus
 from typing import ClassVar, Literal
 
 from loguru import logger
+from openai import BadRequestError, InternalServerError
 from openai.types.chat import ChatCompletion
 
 from nemo_curator.models.client.llm_client import GenerationConfig
@@ -38,10 +40,35 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StageContract,
     StaticHints,
 )
-from nemo_curator.stages.audio.text_filtering.language_utils import verify_language
+from nemo_curator.stages.audio.text_filtering.language_utils import LANG_CODE_TO_NAME, verify_language
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
+
+# Turkish dotted and dotless i fold to i, so capitalizing Turkish is not a change of letters.
+_TURKISH_I = str.maketrans({"\u0130": "i", "I": "i", "\u0131": "i"})
+
+
+def _letters(text: str) -> str:
+    """The letters, combining marks and digits of ``text``, NFC and case-folded."""
+    folded = unicodedata.normalize("NFC", text.translate(_TURKISH_I)).casefold()
+    return "".join(c for c in folded if unicodedata.category(c)[0] in "LMN")
+
+
+def _is_detokenizer_panic(exc: BaseException) -> bool:
+    """Return whether ``exc`` is the serving frontend's Rust detokenizer UTF-8 boundary panic."""
+    message = str(exc)
+    return (
+        isinstance(exc, InternalServerError)
+        and exc.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        and "JoinError::Panic" in message
+        and "is not a char boundary" in message
+    )
+
+
+def _is_input_too_long(exc: BaseException) -> bool:
+    """Return whether ``exc`` is the server rejecting a request whose prompt plus max_tokens exceeds its context."""
+    return isinstance(exc, BadRequestError) and "maximum context length" in str(exc)
 
 
 @dataclass
@@ -54,14 +81,28 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     message when it contains ``{text}``. ``{language}`` and ``{language_rules}``
     resolve per row from ``language_key`` and the optional rules mapping.
 
-    ``validation_mode='itn'`` rejects added words and novel Latin tokens;
-    ``'tn'`` detects English leakage and conversion from a non-Latin script.
-    Both reject outputs retaining less than ``min_word_retention_ratio`` of
+    ``validation_mode='pnc'`` rejects any change to the letters, marks or digits (punctuation and case only);
+    ``'itn'`` rejects added words and novel Latin tokens;
+    ``'tn'`` detects English leakage and conversion from a non-Latin script;
+    ``'cs'`` (code switching) rejects new digits, a word starting with a combining mark, letters of a script
+    other than Latin or the input's, and a reply adding ``max_added_words`` or more words (an explanation).
+    ``'itn'``, ``'tn'`` and ``'cs'`` reject outputs retaining less than ``min_word_retention_ratio`` of
     the input words when the input has at least ``min_words_for_deletion_check``
     words. ``'none'`` disables these rewrite heuristics, for example for captions.
-    Responses use the reference rewrite guards; unvalidated operations retain
-    their response text, including empty or truncated text.
-    Request failures propagate after the shared client's retries.
+    Responses use these rewrite guards; unvalidated operations retain
+    their response text, including empty text, unless it contains U+FFFD (the row gets the same
+    output as a failed request, note ``fallback (invalid_characters)``). A reply that stops at
+    ``generation_config.max_tokens`` (``finish_reason='length'``) is never
+    used, in any mode: the row keeps the same output as a failed request (see
+    ``generation_error_text``), gets the note ``fallback (output_truncated)``
+    and is flagged ``Output truncated:<name>`` unless it already has a skip reason.
+    A request the server rejects before generating, because its prompt plus ``max_tokens`` exceeds the model's
+    context (HTTP 400 "maximum context length"), never fails the batch: the row keeps the same output, gets the note
+    ``skipped (input_too_long)`` and is flagged ``Input too long:<name>`` unless it already has a skip reason.
+    A request that still fails after the shared client's retries fails the batch, except the serving frontend's
+    detokenizer panic when ``isolate_failed_requests`` is set (see Args); that row then gets the note
+    ``skipped (generation_error)``, and in ``mode='language_id'`` its output is verified like any prediction. The
+    batch deadline and cancellation always propagate.
 
     ``mode='recover_entities'`` renders a system/user prompt from the normalized
     transcript and ``ground_truth_key``, then removes reasoning/fence wrappers.
@@ -86,8 +127,26 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         language_key: Source-language label used in prompts and verification.
         notes_key: Shared audit mapping, augmented with this operation's outcome.
         skip_me_key: Existing skip reason; language verification may set it for
-            an unparseable or mismatched single-language prediction. Rows are
-            retained, so downstream stages must honor this flag to exclude them.
+            an unparseable or mismatched single-language prediction; a reply that
+            stops at ``max_tokens`` and a request rejected as longer than the model's
+            context set it. Rows are retained, so downstream stages must honor this
+            flag to exclude them.
+        other_model_languages: Optional ``{model: [language, ...]}`` of languages other stages
+            check, such as the ``TextLanguageIDStage`` split; rows in those languages pass through
+            untouched, without a request or a note. Every row then needs a non-empty language;
+            an empty one, or a language listed under two models, raises ``ValueError``.
+        ignore_skip_me: Process rows even when ``skip_me_key`` is set. Language
+            verification still never replaces an existing skip reason.
+        isolate_failed_requests: Keep a batch running when a request hits the serving
+            frontend's detokenizer panic (HTTP 500 ``JoinError::Panic ... is not a char
+            boundary``), which recurs for that row on every retry. Any other failure, except a
+            request rejected as longer than the model's context, still raises; ``False`` raises
+            the panic too.
+        generation_error_text: Output written when a row's request fails under
+            ``isolate_failed_requests``, is rejected as longer than the model's context,
+            or its reply stops at ``max_tokens``, for example
+            ``SKIP`` for a question-answer operation whose output must not hold a transcript.
+            ``None`` keeps the input text.
     """
 
     endpoint: str
@@ -109,7 +168,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     max_concurrent_requests: int = 16
     request_timeout_s: float = 120.0
     max_retries: int = 3
-    validation_mode: Literal["none", "itn", "tn"] = "none"
+    validation_mode: Literal["none", "pnc", "itn", "tn", "cs"] = "none"
     min_word_retention_ratio: float = 0.3
     min_words_for_deletion_check: int = 8
     english_leak_threshold: int = 2
@@ -117,10 +176,16 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     skip_me_key: str = "_skipme"
     notes_key: str = "additional_notes"
     skip_if_output_exists: bool = False
+    other_model_languages: dict[str, list[str]] | None = field(default=None, kw_only=True)
+    ignore_skip_me: bool = field(default=False, kw_only=True)
+    isolate_failed_requests: bool = field(default=False, kw_only=True)
+    generation_error_text: str | None = field(default=None, kw_only=True)
+    max_added_words: int = field(default=20, kw_only=True)
     name: str = "AudioTextLLM"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
     _runner: asyncio.Runner | None = field(default=None, init=False, repr=False, compare=False)
     _client: AsyncOpenAIClient | None = field(default=None, init=False, repr=False, compare=False)
+    _skip_languages: frozenset[str] = field(default_factory=frozenset, init=False, repr=False, compare=False)
     _cleanup: weakref.finalize | None = field(default=None, init=False, repr=False, compare=False)
     _runtime_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
@@ -152,26 +217,38 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 key_roles[operation.ground_truth_key] = "reference_text"
             else:
                 reads.append(operation.text_key)
-                if "{language_rules}" in operation.prompt:
+                if "{language_rules}" in operation.prompt or operation._skip_languages:
                     reads.append(operation.language_key)
                 elif "{language}" in operation.prompt or operation.mode == "language_id":
                     optional_reads.append(operation.language_key)
             if operation.skip_if_output_exists or operation.mode != "recover_entities":
                 optional_reads.append(operation.output_text_key)
-            writes.extend([operation.output_text_key, operation.notes_key])
-            key_roles[operation.text_key] = "text"
-            key_roles[operation.output_text_key] = "prediction" if operation.mode == "language_id" else "text"
-            if operation.mode == "language_id":
+            # Rows routed to another model by other_model_languages pass through without these keys.
+            if operation._skip_languages:
                 conditional_writes.append(
                     ConditionalWrite(
-                        writes=IOSpec(data_keys=[operation.skip_me_key]),
-                        condition=(
-                            f"'{operation.skip_me_key}' is unset, '{operation.language_key}' is recognized, "
-                            f"and nonempty '{operation.output_text_key}' is unparseable "
-                            "or identifies one wrong language"
-                        ),
+                        writes=IOSpec(data_keys=[operation.output_text_key, operation.notes_key]),
+                        condition=f"'{operation.language_key}' is not routed to another model by other_model_languages",
                     )
                 )
+            else:
+                writes.extend([operation.output_text_key, operation.notes_key])
+            key_roles[operation.text_key] = "text"
+            key_roles[operation.output_text_key] = "prediction" if operation.mode == "language_id" else "text"
+            condition = (
+                f"'{operation.skip_me_key}' is unset and a reply stops at generation_config.max_tokens or the server "
+                "rejects the request as longer than its context"
+            )
+            if operation.mode == "language_id":
+                condition = (
+                    f"'{operation.skip_me_key}' is unset and either a reply stops at generation_config.max_tokens, "
+                    "the server rejects the request as longer than its context, "
+                    f"or '{operation.language_key}' is recognized and nonempty '{operation.output_text_key}' "
+                    "is unparseable or identifies one wrong language"
+                )
+            conditional_writes.append(
+                ConditionalWrite(writes=IOSpec(data_keys=[operation.skip_me_key]), condition=condition)
+            )
         return StageContract(
             reads=IOSpec(data_keys=list(dict.fromkeys(reads))),
             optional_reads=IOSpec(data_keys=list(dict.fromkeys(optional_reads))),
@@ -293,12 +370,21 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         ):
             msg = "request_timeout_s must be positive and max_retries must be non-negative"
             raise ValueError(msg)
-        if self.validation_mode not in {"none", "itn", "tn"}:
-            msg = "validation_mode must be none, itn, or tn"
+        if self.validation_mode not in {"none", "pnc", "itn", "tn", "cs"}:
+            msg = "validation_mode must be none, pnc, itn, tn, or cs"
             raise ValueError(msg)
         if not 0 <= self.min_word_retention_ratio <= 1:
             msg = "min_word_retention_ratio must be between zero and one"
             raise ValueError(msg)
+        for key in ("isolate_failed_requests", "ignore_skip_me"):
+            if not isinstance(getattr(self, key), bool):
+                msg = f"{key} must be a boolean"
+                raise TypeError(msg)
+        if self.other_model_languages:
+            self._skip_languages = self._languages_of_other_models(self.other_model_languages)
+        if self.generation_error_text is not None and not isinstance(self.generation_error_text, str):
+            msg = "generation_error_text must be a string or None"
+            raise TypeError(msg)
         if self.generation_config is None:
             self.generation_config = GenerationConfig()
         elif isinstance(self.generation_config, Mapping):
@@ -347,6 +433,9 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 "max_concurrent_requests",
                 "request_timeout_s",
                 "max_retries",
+                "other_model_languages",
+                "ignore_skip_me",
+                "isolate_failed_requests",
                 "language_key",
                 "notes_key",
                 "skip_me_key",
@@ -386,7 +475,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     def outputs(self) -> tuple[list[str], list[str]]:
         if self._operations:
             return [], list(dict.fromkeys(key for operation in self._operations for key in operation.outputs()[1]))
-        return [], [self.output_text_key, self.notes_key, *([self.skip_me_key] if self.mode == "language_id" else [])]
+        return [], [self.output_text_key, self.notes_key, self.skip_me_key]
 
     def _build_messages(self, text: str, data: dict) -> list[dict[str, str]]:
         if self.mode == "recover_entities":
@@ -412,7 +501,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     raise ValueError(msg)
                 prompt = prompt.replace("{language_rules}", self.language_rules[code])
             language = str(language).strip() if language is not None and str(language).strip() else "English"
-            prompt = prompt.replace("{language}", language)
+            prompt = prompt.replace("{language}", LANG_CODE_TO_NAME.get(language.lower(), language))
         if "{text}" in self.prompt:
             return [{"role": "user", "content": prompt.replace("{text}", text)}]
         return [{"role": "system", "content": prompt}, {"role": "user", "content": text}]
@@ -427,19 +516,36 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
 
     async def _generate(
         self, messages: list[list[dict[str, str]]], configs: list[GenerationConfig]
-    ) -> list[ChatCompletion]:
+    ) -> list[ChatCompletion | Exception]:
         client = self._client
         assert client is not None  # noqa: S101
+
+        async def request(message: list[dict[str, str]], config: GenerationConfig) -> ChatCompletion | BadRequestError:
+            try:
+                return await client.query_model_response(
+                    model=self.model_name, messages=message, generation_config=config
+                )
+            except BadRequestError as exc:
+                # A request longer than the model's context is rejected every time; only its row is affected.
+                if _is_input_too_long(exc):
+                    return exc
+                raise
+
         requests = [
-            asyncio.create_task(
-                client.query_model_response(model=self.model_name, messages=message, generation_config=config)
-            )
-            for message, config in zip(messages, configs, strict=True)
+            asyncio.create_task(request(message, config)) for message, config in zip(messages, configs, strict=True)
         ]
         try:
-            return list(
-                await asyncio.wait_for(asyncio.gather(*requests), timeout=self._batch_timeout(len(messages), client))
+            results = await asyncio.wait_for(
+                asyncio.gather(*requests, return_exceptions=self.isolate_failed_requests),
+                timeout=self._batch_timeout(len(messages), client),
             )
+            for result in results:
+                # Everything else, cancellation included, still fails the batch.
+                if isinstance(result, BaseException) and not (
+                    _is_detokenizer_panic(result) or _is_input_too_long(result)
+                ):
+                    raise result
+            return results
         finally:
             for request in requests:
                 request.cancel()
@@ -458,6 +564,9 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             if not isinstance(task, AudioTask):
                 msg = "AudioTextLLMStage only accepts AudioTask inputs"
                 raise TypeError(msg)
+            if not self._is_source_language_enabled(task.data):
+                continue
+            flagged = bool(task.data.get(self.skip_me_key)) and not self.ignore_skip_me
             if self.skip_if_output_exists and self.output_text_key in task.data:
                 pending.append((index, task.data[self.output_text_key], "skipped (output exists)"))
                 continue
@@ -465,7 +574,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 normalized = task.data.get(self.text_key, "")
                 normalized = normalized if isinstance(normalized, str) else ""
                 ground_truth = task.data.get(self.ground_truth_key, "")
-                if task.data.get(self.skip_me_key):
+                if flagged:
                     pending.append((index, normalized, "skipped (flagged)"))
                 elif not normalized.strip() or not isinstance(ground_truth, str) or not ground_truth.strip():
                     pending.append((index, normalized, "skipped (empty)"))
@@ -473,14 +582,13 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     messages.append(self._build_messages(normalized, task.data))
                     indices.append(index)
                 continue
-            if task.data.get(self.skip_me_key):
+            if flagged:
                 pending.append((index, task.data.get(self.output_text_key, ""), "skipped (flagged)"))
                 continue
-            if self.text_key not in task.data:
-                msg = f"Missing input field {self.text_key!r}"
-                raise ValueError(msg)
-            text = task.data[self.text_key]
-            if not isinstance(text, str):
+            text = task.data.get(self.text_key)
+            if text is None:
+                text = ""
+            elif not isinstance(text, str):
                 msg = f"{self.text_key} must be a string"
                 raise TypeError(msg)
             if not text.strip():
@@ -490,20 +598,64 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             indices.append(index)
         return pending, indices, messages
 
-    def _read_response(self, original: str, response: ChatCompletion) -> tuple[str, str]:
+    @staticmethod
+    def _languages_of_other_models(other_model_languages: Mapping[str, object]) -> frozenset[str]:
+        if not isinstance(other_model_languages, Mapping):
+            msg = "other_model_languages must map each model to its language codes"
+            raise TypeError(msg)
+        model_of: dict[str, str] = {}
+        for model, languages in other_model_languages.items():
+            if isinstance(languages, str) or not isinstance(languages, Sequence):
+                msg = f"other_model_languages[{model!r}] must be a list of language codes"
+                raise TypeError(msg)
+            for raw_language in languages:
+                if not isinstance(raw_language, str) or not raw_language.strip():
+                    msg = f"other_model_languages[{model!r}] must contain only non-empty language codes"
+                    raise TypeError(msg)
+                language = raw_language.strip().lower()
+                if language in model_of:
+                    msg = f"{language!r} is listed under both {model_of[language]!r} and {model!r}"
+                    raise ValueError(msg)
+                model_of[language] = model
+        return frozenset(model_of)
+
+    def _is_source_language_enabled(self, data: dict) -> bool:
+        """Return whether this row's language is left to this stage by ``other_model_languages``."""
+        if not self._skip_languages:
+            return True
+        raw_language = data.get(self.language_key)
+        if not isinstance(raw_language, str) or not raw_language.strip():
+            msg = f"{self.name}: {self.language_key!r} must be a non-empty string for routed inference"
+            raise ValueError(msg)
+        return raw_language.strip().lower() not in self._skip_languages
+
+    def _read_failure(self, original: str, error: Exception) -> tuple[str, str, str | None]:
+        """Return the row's output, its note and a skip reason for a request that produced no reply."""
+        failed = original if self.generation_error_text is None else self.generation_error_text
+        if _is_input_too_long(error):
+            return failed, "skipped (input_too_long)", f"Input too long:{self.name}"
+        return failed, "skipped (generation_error)", None
+
+    def _read_response(self, original: str, response: ChatCompletion) -> tuple[str, str, str | None]:
+        """Return the row's output, its note and a skip reason, set only for a reply that stopped at max_tokens."""
+        discarded = original if self.generation_error_text is None else self.generation_error_text
         choice = response.choices[0] if response.choices else None
+        if choice is not None and choice.finish_reason == "length":
+            return discarded, "fallback (output_truncated)", f"Output truncated:{self.name}"
         content = choice.message.content if choice is not None else None
-        result = content.strip() if isinstance(content, str) else ""
+        result = unicodedata.normalize("NFC", content.strip()) if isinstance(content, str) else ""
+        if "\ufffd" in result:  # a replacement character means the reply's bytes were broken
+            return discarded, "fallback (invalid_characters)", None
         if self.mode == "recover_entities":
             result = self._clean_entity_response(result)
             if not result:
-                return original, "fallback (empty output)"
-            return result, "unchanged" if result == original else "recovered"
+                return original, "fallback (empty output)", None
+            return result, "unchanged" if result == original else "recovered", None
         if self.validation_mode != "none":
             ok, reason = self._validate(original, result)
             if not ok:
-                return original, f"fallback ({reason})"
-        return result, "applied (unchanged)" if result == original else "applied (modified)"
+                return original, f"fallback ({reason})", None
+        return result, "applied (unchanged)" if result == original else "applied (modified)", None
 
     @staticmethod
     def _clean_entity_response(raw: str) -> str:
@@ -536,19 +688,21 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         finally:
             self._runtime_lock.release()
 
-    def _process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
+    def _process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:  # noqa: C901
         pending = []
         requests = []
         messages = []
         for operation in self.operation_stages():
             skipped, indices, operation_messages = operation._prepare_batch(tasks)
-            pending.extend((operation, *item) for item in skipped)
+            pending.extend((operation, *item, None) for item in skipped)
             requests.extend((operation, index) for index in indices)
             messages.extend(operation_messages)
         metrics = {
             "num_requests": float(len(messages)),
             "num_usage_reports": 0.0,
             "num_fallbacks": 0.0,
+            "num_truncated_outputs": 0.0,
+            "num_inputs_too_long": 0.0,
             "prompt_tokens": 0.0,
             "completion_tokens": 0.0,
         }
@@ -574,17 +728,26 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 raise RuntimeError(msg)
             for (operation, index), response in zip(requests, responses, strict=True):
                 original = tasks[index].data[operation.text_key]
-                result, note = operation._read_response(original, response)
-                metrics["num_fallbacks"] += note.startswith("fallback (")
-                pending.append((operation, index, result, note))
-                if response.usage is not None:
-                    metrics["num_usage_reports"] += 1
-                    metrics["prompt_tokens"] += response.usage.prompt_tokens or 0
-                    metrics["completion_tokens"] += response.usage.completion_tokens or 0
+                if isinstance(response, Exception):
+                    logger.warning("{}: request for row {} failed: {}", operation.name, index, response)
+                    result, note, skip_reason = operation._read_failure(original, response)
+                    metrics["num_fallbacks"] += skip_reason is None
+                    metrics["num_inputs_too_long"] += skip_reason is not None
+                else:
+                    result, note, skip_reason = operation._read_response(original, response)
+                    metrics["num_fallbacks"] += note.startswith("fallback (")
+                    metrics["num_truncated_outputs"] += skip_reason is not None
+                    if response.usage is not None:
+                        metrics["num_usage_reports"] += 1
+                        metrics["prompt_tokens"] += response.usage.prompt_tokens or 0
+                        metrics["completion_tokens"] += response.usage.completion_tokens or 0
+                pending.append((operation, index, result, note, skip_reason))
 
         # Commit outputs only after every request and response has been handled.
-        for operation, index, result, note in pending:
+        for operation, index, result, note, skip_reason in pending:
             data = tasks[index].data
+            if skip_reason and not data.get(operation.skip_me_key):
+                data[operation.skip_me_key] = skip_reason
             data[operation.output_text_key] = result
             if not isinstance(data.get(operation.notes_key), dict):
                 data[operation.notes_key] = {}
@@ -707,7 +870,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             return False
         return self._script_counts(output_text).get("LATIN", 0) >= self.script_drift_min_chars
 
-    def _validate(self, input_text: str, output_text: str) -> tuple[bool, str]:  # noqa: PLR0911
+    def _validate(self, input_text: str, output_text: str) -> tuple[bool, str]:  # noqa: C901, PLR0911, PLR0912
         in_words = input_text.lower().split()
         out_words = output_text.lower().split()
         # Non-empty input -> empty output always fails.
@@ -715,8 +878,22 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             return False, "empty_output"
         if self.validation_mode == "none" or not in_words or not out_words:
             return True, "ok"
+        if self.validation_mode == "pnc":
+            return (True, "ok") if _letters(input_text) == _letters(output_text) else (False, "changed_letters")
 
-        if self.validation_mode == "tn":
+        if self.validation_mode == "cs":
+            # Code switching only rewrites English words in Latin script; any other new digit, script or mark is damage.
+            if sum(map(str.isdecimal, output_text)) > sum(map(str.isdecimal, input_text)):
+                return False, "new_digits"
+            if any(unicodedata.category(word[0]).startswith("M") for word in out_words):
+                return False, "orphan_mark"
+            scripts = self._script_counts(output_text).keys() - self._script_counts(input_text).keys() - {"LATIN"}
+            if scripts:
+                return False, f"foreign_script: {sorted(scripts)}"
+            # A reply this much longer than its input is an explanation or a romanization, not a rewrite.
+            if len(out_words) - len(in_words) >= self.max_added_words:
+                return False, f"added_words ({len(in_words)}->{len(out_words)})"
+        elif self.validation_mode == "tn":
             # TN expands digits to words; word-count increase is expected.
             in_tokens = self._WORD_RE.findall(input_text.lower())
             out_tokens = self._WORD_RE.findall(output_text.lower())

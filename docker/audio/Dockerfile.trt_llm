@@ -3,16 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # This image runs the entire Indic pipeline; it does not extend the Torch 2.11 image.
+# Build-time only (ARG, not ENV): at run time MAX_JOBS=1 would also serialize vLLM workers' JIT kernel builds.
+ARG MAX_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1
+
 FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04 AS trt_llm
+ARG MAX_JOBS CMAKE_BUILD_PARALLEL_LEVEL UV_CONCURRENT_BUILDS UV_CONCURRENT_INSTALLS
 ENV DEBIAN_FRONTEND=noninteractive \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:/usr/local/bin:$PATH \
     CURATOR_ENVIRONMENT=ci \
     NVIDIA_PRODUCT_NAME="NeMo Curator Indic ASR"
 
-ENV MAX_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 \
-    UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 \
-    OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
+ENV OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12 python3.12-dev python3.12-venv build-essential pkg-config \
@@ -107,7 +109,8 @@ RUN chmod +x /opt/venv/env.sh \
 CMD ["bash"]
 
 FROM trt_llm AS granary
-# The eight-speaker checkpoint needs this NeMo encoder and EOS needs CUDA 13 compatibility libraries.
+ARG MAX_JOBS CMAKE_BUILD_PARALLEL_LEVEL UV_CONCURRENT_BUILDS UV_CONCURRENT_INSTALLS
+# The eight-speaker checkpoint needs this NeMo encoder; older host drivers need the CUDA 13 compatibility libraries.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git-lfs cuda-compat-13-3=610.57.04-1ubuntu1 \
     && git lfs install --system \
@@ -122,6 +125,34 @@ RUN apt-get update \
     && rm -rf /tmp/nemo-reference
 ENV LD_LIBRARY_PATH=/usr/local/cuda-13.3/compat:$LD_LIBRARY_PATH \
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+# The Granary v3 Indic stage pipelines (tutorials/audio/granary_v3_indic): Granary plus the Ray Serve LLM driver, which
+# needs vLLM 0.22's CPU build (a CUDA build cannot load against this Torch 2.9.1) and the matching Ray 2.57. The text
+# engine runs vLLM 0.22 in the replicas' isolated environments, so the TensorRT-LLM stack stays unchanged.
+FROM granary AS granary_serve
+ARG MAX_JOBS CMAKE_BUILD_PARALLEL_LEVEL UV_CONCURRENT_BUILDS UV_CONCURRENT_INSTALLS
+
+# Freeze every installed package as an override so the TensorRT-LLM stack stays unchanged; only Ray, vLLM and
+# grpcio-reflection are left free to change. sentencepiece is pinned to 0.2.1: 0.2.3 rejects a tokenizer in the Odia
+# IndicConformer checkpoint ("precompiled_charsmap is invalid").
+RUN uv pip freeze --python /opt/venv/bin/python --exclude-editable \
+        | grep -v -i -E '^(ray|vllm|grpcio-reflection|sentencepiece)==' > /tmp/granary-overrides.txt \
+    && uv pip install --no-config --no-sources --python /opt/venv/bin/python \
+        --overrides /tmp/granary-overrides.txt --only-binary :all: \
+        --extra-index-url https://wheels.vllm.ai/0.22.0/cpu --index-strategy unsafe-best-match \
+        'ray[serve]==2.57.0' 'vllm==0.22.0+cpu' 'uvloop' 'grpcio-reflection==1.85.1' 'sentencepiece==0.2.1' \
+    && rm /tmp/granary-overrides.txt
+
+# vLLM workers JIT-compile FlashInfer with CUDA 12.9 (CUDA_HOME in the YAML runtime_env); audio keeps the 12.8 alias.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        cuda-nvcc-12-9=12.9.86-1 cuda-cudart-dev-12-9=12.9.79-1 \
+        cuda-cccl-12-9=12.9.27-1 libcurand-dev-12-9 \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-alternatives --set cuda /usr/local/cuda-12.8
+
+# vLLM tensor-parallel CUDA graphs need CUDA-IPC-compatible allocations; the Granary stage enables expandable segments.
+ENV PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False
 
 # Preserve the existing default image; Granary is selected explicitly with --target granary.
 FROM trt_llm AS final

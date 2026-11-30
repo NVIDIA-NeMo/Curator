@@ -1,0 +1,157 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Stages and settings of the Indic metadata YAML, which lists the stages it runs as ${shared.<name>}.
+manifest_path: ???
+model_dir: ???
+output_dir: ???
+
+backend: ray_data
+
+ray_client:
+  _target_: nemo_curator.core.client.RayClient
+  include_dashboard: false
+  num_cpus: 128
+  object_store_memory: 536870912000
+
+shared:
+  manifest_reader:
+    _target_: nemo_curator.stages.audio.common.ManifestReader
+    manifest_path: ${manifest_path}
+
+  resample_audio_stage:
+    _target_: nemo_curator.stages.audio.tagging.resample_audio.ResampleAudioStage
+    resampled_audio_dir: ${output_dir}/resampled  # required argument, unused with write_to_disk: false
+    target_codec: pcm_f32le
+    keep_waveform_in_task: true
+    write_to_disk: false
+
+  inference_sortformer_stage:
+    _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceSortformerStage
+    model_id: ${model_dir}/sortformer.nemo
+    model_path: ${model_dir}/sortformer.nemo
+    waveform_key: waveform
+    rttm_out_dir: ${output_dir}/rttm
+    # null keeps the checkpoint's own streaming settings.
+    chunk_len: null
+    chunk_left_context: null
+    chunk_right_context: null
+    fifo_len: null
+    spkcache_update_period: null
+    spkcache_len: null
+    fail_on_audio_error: true
+    adapter_kwargs:
+      precision: fp32
+      compile_encoder: false
+    resources:
+      gpu_memory_gb: 16
+
+  # Silero VAD and PANNs SED on torch; the metadata stage runs their *_tensorrt variants below.
+  v_a_d_segmentation_stage: &vad_segmentation
+    _target_: nemo_curator.stages.audio.segmentation.VADSegmentationStage
+    min_interval_ms: 1000
+    speech_pad_ms: 100
+    min_duration_sec: 0.5
+    max_duration_sec: 40
+    emit_audit_placeholders: true
+    skip_me_key: _skipme
+    fail_on_audio_error: true
+    resources:
+      gpu_memory_gb: 4
+
+  v_a_d_segmentation_stage_tensorrt:
+    <<: *vad_segmentation
+    adapter_target: nemo_curator.models.audio.vad.silero_tensorrt.TensorRTSileroVADAdapter
+    adapter_kwargs:
+      engine_path: ${model_dir}/silero.plan
+
+  s_e_d_inference_stage: &sed_inference
+    _target_: nemo_curator.stages.audio.inference.sed.stage.SEDInferenceStage
+    adapter_target: nemo_curator.models.audio.sed.panns.PANNsSEDAdapter
+    checkpoint_path: ${model_dir}/sed.pth
+    waveform_key: waveform
+    # No sample_rate: the stage upsamples its own copy to the checkpoint's 32 kHz; the waveform stays 16 kHz.
+    resources:
+      gpu_memory_gb: 8
+
+  s_e_d_inference_stage_tensorrt:
+    <<: *sed_inference
+    adapter_target: nemo_curator.models.audio.sed.tensorrt.TensorRTPANNsSEDAdapter
+    batch_size: 1
+    adapter_kwargs:
+      tensorrt_engine_path: ${model_dir}/sed.plan
+      max_duration_sec: 40
+
+  s_e_d_postprocessing_stage:
+    _target_: nemo_curator.stages.audio.postprocessing.sed_postprocessing.SEDPostprocessingStage
+
+  speech_brain_lang_i_d:
+    _target_: nemo_curator.stages.audio.inference.lid.AudioLIDInferenceStage
+    name: SpeechBrainLangID
+    adapter_target: nemo_curator.models.audio.lid.speechbrain.SpeechBrainLIDAdapter
+    model_id: SpeechBrainLangID
+    tag: primary
+    waveform_key: waveform
+    fail_on_audio_error: true
+    adapter_kwargs:
+      source: ${model_dir}/speechbrain
+      savedir: ${output_dir}/speechbrain_cache
+    resources:
+      gpu_memory_gb: 8
+
+  whisper_lang_i_d: &whisper_lid
+    _target_: nemo_curator.stages.audio.inference.lid.AudioLIDInferenceStage
+    name: WhisperLangID
+    adapter_target: nemo_curator.models.audio.lid.whisper.WhisperLIDAdapter
+    model_id: WhisperLangID
+    tag: secondary
+    waveform_key: waveform
+    max_duration_sec: 30
+    fail_on_audio_error: true
+    adapter_kwargs:
+      model_size: medium
+      model_path: ${model_dir}/whisper.pt
+      backend: torch
+      fp16: true
+      model_batch_size: 16
+    resources:
+      gpu_memory_gb: 8
+
+  # The Indic pipeline runs Indic Transcribe second and Whisper third.
+  indic_transcribe_lang_i_d:
+    _target_: nemo_curator.stages.audio.inference.lid.AudioLIDInferenceStage
+    name: IndicTranscribeLangID
+    adapter_target: nemo_curator.models.audio.lid.indic_transcribe.IndicTranscribeLIDAdapter
+    model_id: IndicTranscribeLangID
+    tag: secondary
+    waveform_key: waveform
+    max_duration_sec: 40
+    fail_on_audio_error: true
+    adapter_kwargs:
+      engine_dir: ${model_dir}/indic_transcribe
+      num_beams: 1
+      max_new_tokens: 1
+      model_batch_size: 16
+      min_duration_sec: 1
+      max_duration_sec: 40
+      kv_cache_free_gpu_memory_fraction: 0.1
+      cross_kv_cache_fraction: 0.1
+    resources:
+      gpu_memory_gb: 40  # the encoder's TensorRT context needs about 40 GB whatever the batch
+
+  whisper_lang_i_d_tertiary:
+    <<: *whisper_lid
+    tag: tertiary
+
+  select_audio_language_stage:
+    _target_: nemo_curator.stages.audio.postprocessing.lid_selection.SelectAudioLanguageStage
+
+  audio_segment_writer_stage:
+    _target_: nemo_curator.stages.audio.io.write_audio.AudioSegmentWriterStage
+    output_dir: ${output_dir}
+
+  # mode error: a rerun into an earlier run's output_dir stops before any stage runs instead of emptying its manifests.
+  metadata_manifest_writer:
+    _target_: nemo_curator.stages.audio.common.ManifestWriterStage
+    name: MetadataManifestWriter
+    output_path: ${output_dir}/metadata.jsonl
+    mode: error
