@@ -65,7 +65,7 @@ class AudioTask(Task[dict]):
     def __post_init__(self):
         if not isinstance(self.data, _AttrDict):
             self.data = _AttrDict(self.data)
-        self.validate()
+        super().__post_init__()
 
     @property
     def num_items(self) -> int:

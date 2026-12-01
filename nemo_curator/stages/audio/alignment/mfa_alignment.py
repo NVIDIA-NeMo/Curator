@@ -230,7 +230,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
 
     def describe(self) -> StageContract:
         return StageContract(
-            reads=IOSpec(data_keys=[self.audio_filepath_key, self.text_key], accepts=["file"]),
+            reads=IOSpec(data_keys=self.inputs()[1], accepts=["file"]),
             optional_reads=IOSpec(data_keys=[self.speaker_key, self.duration_key]),
             writes=IOSpec(data_keys=self.outputs()[1], produces=["disk"]),
             cardinality="1:1",

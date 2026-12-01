@@ -306,7 +306,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
 
     def describe(self) -> StageContract:
         return StageContract(
-            reads=IOSpec(data_keys=[self.conversation_id_key, self.speaker_key, self.utterance_key]),
+            reads=IOSpec(data_keys=self.inputs()[1]),
             optional_reads=IOSpec(data_keys=[self.text_key]),
             conditional_writes=[
                 ConditionalWrite(

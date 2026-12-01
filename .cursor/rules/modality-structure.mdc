@@ -50,8 +50,7 @@ Common operations:
 - Duration analysis
 - Quality filtering
 
-Task type: `AudioTask` (one manifest entry per task). New audio stages follow
-`stages/audio/AGENT_READY.md`.
+Task type: `AudioBatch`
 
 ## Video Processing (`stages/video/`)
 
