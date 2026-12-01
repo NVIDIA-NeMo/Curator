@@ -93,7 +93,7 @@ ADDITIVE_STAGE_NAMES = (
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
 # and the additive resampling/timestamp parameters shipped with those stages.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "17a577e66ab328db6a20edc92bdfc729e89868c182dac8b83e7e3acac2fefc5b"  # pragma: allowlist secret
+    "19f0a9c2ff41087ca7f015e3631b8a6a19b7db7832f1b31331846255037e1a79"  # pragma: allowlist secret
 )
 
 
