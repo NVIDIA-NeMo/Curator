@@ -106,7 +106,7 @@ Character error rate (CER) is available as a utility function and typically requ
 AudioTask handles various error conditions:
 
 ```python
-# Missing files
+# Missing files: creating the task logs a warning, and validate() returns False
 audio_task = AudioTask(data={
     "audio_filepath": "/missing/file.wav", "text": "sample"
 }, filepath_key="audio_filepath")
