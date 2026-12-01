@@ -9,7 +9,7 @@ Indic ASR, Qwen Omni ASR, and transcript processing.
 
 ## Platform support
 
-Audio curation requires **x86_64 Linux**. The `audio_cpu` and `audio_cuda12` extras omit several dependencies on arm64/aarch64 (NeMo ASR, diarization, and related tooling) because upstream packages do not ship aarch64 wheels. The arm64 NeMo Curator container therefore does not include the full audio stack — use amd64 for ASR, diarization, and tagging tutorials below.
+Audio curation requires **x86_64 Linux**. The `audio_cpu` and `audio_cuda13` extras omit several dependencies on arm64/aarch64 (NeMo ASR, diarization, and related tooling) because upstream packages do not ship aarch64 wheels. The arm64 NeMo Curator container therefore does not include the full audio stack — use amd64 for ASR, diarization, and tagging tutorials below.
 
 ## Getting started in 5 minutes
 
@@ -38,7 +38,7 @@ PIPELINE COMPLETE
 **With a GPU?** Run FastConformer on the bundled two-file manifest:
 
 ```bash
-uv sync --extra audio_cuda12 && source .venv/bin/activate
+uv sync --extra audio_cuda13 && source .venv/bin/activate
 
 python nemo_curator/config/run.py \
   --config-path ../../tutorials/audio/nemo_fastconformer \
@@ -57,7 +57,7 @@ python nemo_curator/config/run.py \
 | Transcribe a manifest with Qwen3-ASR through the generic ASR adapter | [**qwen_asr/**](qwen_asr/) | Yes (1 per ASR actor) | Bundled sample or your own manifest |
 | Transcribe a manifest with Faster-Whisper Large-v3 through the generic ASR adapter | [**faster_whisper/**](faster_whisper/) | Recommended (1 per ASR actor) or CPU | Bundled sample or your own manifest |
 | Diarize whole recordings with Streaming Sortformer through the shared diarization adapter | [**sortformer/**](sortformer/) | Yes (1 per actor) | Bundled sample or your own manifest |
-| Transcribe Hindi audio with Indic Canary and Parakeet, check the text, and measure WER | [**granary_v2/indic_asr/**](granary_v2/indic_asr/) | Yes (80 GB H100 with compatible engines) | Two public FLEURS clips; model engine bundles supplied separately |
+| Transcribe Hindi audio with Indic Transcribe and Parakeet, check the text, and measure WER | [**granary_v2/indic_asr/**](granary_v2/indic_asr/) | Yes (80 GB H100 with compatible engines) | Two public FLEURS clips; model engine bundles supplied separately |
 | Restore punctuation, normalize ASR transcripts and generate text features | [**granary_v2/text_pipeline/**](granary_v2/text_pipeline/) | 8 GPUs for the included model server; CPU client with an existing endpoint | Two bundled English transcripts; no audio download |
 | Extract Granary speech clips, speaker turns, sound events, and language metadata | [**granary_v2/metadata/**](granary_v2/metadata/) | Yes; hardware-compatible TensorRT engines required | Two public FLEURS clips or your own recordings; local model bundles required |
 | Produce word-level TextGrid/RTTM/CTM alignments with Montreal Forced Aligner | [**alignment/**](alignment/) | No (CPU-only) | Bring your own audio manifest |
@@ -110,28 +110,28 @@ For multi-node Ray or Xenna runs, make FFmpeg available on every executor node a
 
 | Tutorial | System packages | Pip extras |
 |---|---|---|
-| `nemo_fastconformer/` | `ffmpeg` | `audio_cpu` or `audio_cuda12` |
-| `fleurs/` | `ffmpeg` | `audio_cpu` or `audio_cuda12` |
-| `qwen_omni_inprocess/` | `ffmpeg` | `audio_cuda12`, `vllm` |
-| `granary_v2/qwen_omni_asr/` | `ffmpeg` | `audio_cuda12`, `vllm` |
-| `qwen_asr/` | `ffmpeg` | `audio_cuda12`, `vllm` |
-| `faster_whisper/` | `ffmpeg` | `audio_cuda12` (GPU) or `audio_cpu` (CPU) |
-| `sortformer/` | None | `audio_cuda12` |
+| `nemo_fastconformer/` | `ffmpeg` | `audio_cpu` or `audio_cuda13` |
+| `fleurs/` | `ffmpeg` | `audio_cpu` or `audio_cuda13` |
+| `qwen_omni_inprocess/` | `ffmpeg` | `audio_cuda13`, `vllm` |
+| `granary_v2/qwen_omni_asr/` | `ffmpeg` | `audio_cuda13`, `vllm` |
+| `qwen_asr/` | `ffmpeg` | `audio_cuda13`, `vllm` |
+| `faster_whisper/` | `ffmpeg` | `audio_cuda13` (GPU) or `audio_cpu` (CPU) |
+| `sortformer/` | None | `audio_cuda13` |
 | `granary_v2/indic_asr/` | CUDA 13-capable driver or supported forward-compat stack; TensorRT engine bundles | Dedicated `docker/audio/Dockerfile.trt_llm` image (Python 3.12, Linux x86_64) |
 | `granary_v2/text_pipeline/` | `etcd`, `nats-server` for local Dynamo serving | Existing project Docker image (`audio` and `inference_server` dependencies) |
 | `granary_v2/metadata/` | CUDA 13-capable driver or supported forward-compat stack; FFmpeg; libsndfile with Opus; TensorRT engine bundles | Dedicated `docker/audio/Dockerfile.trt_llm` image (Python 3.12, Linux x86_64) |
 | `alm/` | `ffmpeg` | `audio_cpu` |
-| `tagging/` | `ffmpeg` | `audio_cuda12` |
-| `callhome_diar/` | `ffmpeg`, `sox` | `audio_cuda12` |
-| `single_speaker_filter/` | `ffmpeg` | `audio_cuda12` |
-| `readspeech/` | `ffmpeg` | `audio_cuda12` (recommended) or `audio_cpu` |
-| `tts/` | `ffmpeg` | `audio_cuda12` |
+| `tagging/` | `ffmpeg` | `audio_cuda13` |
+| `callhome_diar/` | `ffmpeg`, `sox` | `audio_cuda13` |
+| `single_speaker_filter/` | `ffmpeg` | `audio_cuda13` |
+| `readspeech/` | `ffmpeg` | `audio_cuda13` (recommended) or `audio_cpu` |
+| `tts/` | `ffmpeg` | `audio_cuda13` |
 
 Install pip extras from the repo root:
 
 ```bash
 # GPU (recommended)
-uv sync --extra audio_cuda12
+uv sync --extra audio_cuda13
 
 # CPU only
 uv sync --extra audio_cpu
@@ -144,7 +144,7 @@ docker build -f docker/audio/Dockerfile.trt_llm -t curator-indic-trtllm .
 docker run --rm --gpus all curator-indic-trtllm python docker/audio/check_trt_llm.py
 ```
 
-It runs Curator, Canary TensorRT-LLM, and Parakeet TensorRT in one Python 3.12 /
+It runs Curator, Indic Transcribe TensorRT-LLM, and Parakeet TensorRT in one Python 3.12 /
 Torch 2.9.1 environment, without changing the normal Curator dependency stack.
 Do not run root `uv sync` inside this image. See the
 [Indic ASR tutorial](granary_v2/indic_asr/README.md#1-build-and-check-the-environment) for mounts
