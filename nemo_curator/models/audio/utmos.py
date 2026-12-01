@@ -47,7 +47,7 @@ class UTMOSAdapter:
 
     def download_weights_on_node(self) -> None:
         """Populate the torch.hub cache without keeping the model."""
-        _hub_load(_UTMOS_REPO, force_reload=False)
+        _hub_load(_UTMOS_REPO)
 
     def load_model(self, *, num_gpus: int) -> None:
         """Load the predictor, falling back to the local torch.hub cache when offline."""
@@ -56,7 +56,7 @@ class UTMOSAdapter:
         use_cuda = num_gpus > 0 and torch.cuda.is_available()
         device = torch.device(f"cuda:{torch.cuda.current_device()}" if use_cuda else "cpu")
         try:
-            predictor = _hub_load(_UTMOS_REPO, force_reload=False)
+            predictor = _hub_load(_UTMOS_REPO)
         except Exception:  # noqa: BLE001
             repo, ref = _UTMOS_REPO.rsplit(":", 1)
             cached_repo = Path(torch.hub.get_dir()) / f"{repo.replace('/', '_')}_{ref.replace('/', '_')}"

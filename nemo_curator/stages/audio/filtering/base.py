@@ -23,6 +23,7 @@ Subclasses implement ``_process_single``.
 
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
@@ -38,7 +39,9 @@ from nemo_curator.stages.audio._agent._residency import (
 from nemo_curator.tasks import AudioTask
 
 if TYPE_CHECKING:
+    from nemo_curator.backends.base import WorkerMetadata
     from nemo_curator.stages.audio._agent._residency import FileAudioHydration
+    from nemo_curator.stages.audio.inference.base import InferenceAdapter
 
 _VALID_MODES = {"task", "segments", "auto"}
 _VALID_ACTIONS = {"filter", "annotate"}
@@ -98,6 +101,22 @@ class AudioQualityFilterStage:
                 survivors.append(temp.data)
         task.data[self.segments_key] = survivors
         return task if survivors or self.action == "annotate" else []
+
+    @abstractmethod
+    def _create_adapter(self) -> InferenceAdapter:
+        """Build this filter's unloaded model adapter."""
+
+    def setup(self, _: WorkerMetadata | None = None) -> None:
+        if self._adapter is not None:
+            return
+        adapter = self._create_adapter()
+        adapter.load_model(num_gpus=math.ceil(self.resources.gpus))
+        self._adapter = adapter
+
+    def teardown(self) -> None:
+        if self._adapter is not None:
+            self._adapter.unload_model()
+            self._adapter = None
 
     @abstractmethod
     def _process_single(self, task: AudioTask) -> AudioTask | None:

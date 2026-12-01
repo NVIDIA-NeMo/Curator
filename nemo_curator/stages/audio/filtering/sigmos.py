@@ -261,23 +261,14 @@ class SIGMOSFilterStage(AudioQualityFilterStage, AgentReady, ProcessingStage[Aud
         self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
     ) -> None:
         try:
-            SIGMOSAdapter(model_dir=self.model_dir, model_path=self.model_path).download_weights_on_node()
+            self._create_adapter().download_weights_on_node()
             if self.model_path is None:
                 logger.info("SIGMOS model pre-downloaded on node")
         except Exception:  # noqa: BLE001
             logger.warning("SIGMOS model pre-download in setup_on_node failed; will retry in setup().")
 
-    def setup(self, _: WorkerMetadata | None = None) -> None:
-        if self._adapter is not None:
-            return
-        adapter = SIGMOSAdapter(model_dir=self.model_dir, model_path=self.model_path)
-        adapter.load_model(num_gpus=math.ceil(self.resources.gpus))
-        self._adapter = adapter
-
-    def teardown(self) -> None:
-        if self._adapter is not None:
-            self._adapter.unload_model()
-            self._adapter = None
+    def _create_adapter(self) -> SIGMOSAdapter:
+        return SIGMOSAdapter(model_dir=self.model_dir, model_path=self.model_path)
 
     def _scores_from_prediction(self, score_data: Any) -> dict[str, float]:  # noqa: ANN401
         if isinstance(score_data, dict):

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-from nemo_curator.stages.audio.common.helpers import set_note
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask

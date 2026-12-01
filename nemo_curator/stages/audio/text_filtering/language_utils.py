@@ -14,6 +14,8 @@
 
 """Parse transcript language predictions and preserve multilingual records."""
 
+from nemo_curator.stages.audio.utils import set_note
+
 LANG_CODE_TO_NAME: dict[str, str] = {
     "en": "English",
     "de": "German",
@@ -181,8 +183,4 @@ def verify_language(
                 note = f"wrong language (predicted={_format_lang_label(primary_code)}, expected={expected_label})"
             else:
                 note = f"passed ({_format_lang_label(primary_code)})"
-    notes = data.get(notes_key)
-    if not isinstance(notes, dict):
-        notes = {}
-        data[notes_key] = notes
-    notes[_VERIFICATION_NAME] = note
+    set_note(data, _VERIFICATION_NAME, note, notes_key)

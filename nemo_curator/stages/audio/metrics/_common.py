@@ -17,15 +17,12 @@
 from __future__ import annotations
 
 from collections.abc import MutableMapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
 
-from nemo_curator.stages.audio._agent._residency import resident_sample_rate
-
-if TYPE_CHECKING:
-    from nemo_curator.stages.audio._agent._residency import InputResidency
+from nemo_curator.stages.audio._agent._residency import InputResidency, resident_sample_rate
 
 _SUPPORTED_TORCH_PCM_DTYPES = {
     torch.int16: 32768.0,

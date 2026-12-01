@@ -72,7 +72,8 @@ class NeMoASRAdapter:
             from global to local attention after loading.
         local_attention_context_size: Left and right local-attention context.
         use_cuda_graph_decoder: Override NeMo's RNNT CUDA-graph decoder. Leave
-            as ``None`` to preserve the checkpoint default. Set to ``False``
+            as ``None`` to preserve the checkpoint default, or, when
+            ``decoder_type`` is set, to enable CUDA graphs. Set to ``False``
             on GPU/driver combinations that do not support NeMo's label-loop
             CUDA graph implementation.
         refresh_cache: Forward NeMo's checkpoint cache refresh flag.
@@ -247,7 +248,7 @@ class NeMoASRAdapter:
             confidence = None
             if confidences is not None and index < len(confidences):
                 value = confidences[index]
-                confidence = round(float(value.item() if isinstance(value, torch.Tensor) else value), 4)
+                confidence = round(float(value), 4)
             words.append(
                 {
                     "word": stamp.get("word", stamp.get("char", "")),

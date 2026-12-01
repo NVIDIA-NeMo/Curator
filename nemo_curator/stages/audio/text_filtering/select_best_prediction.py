@@ -15,12 +15,12 @@
 import re
 from dataclasses import dataclass, field
 
-from nemo_curator.stages.audio.common.helpers import set_note
 from nemo_curator.stages.audio.text_filtering.scriptio_continua import is_scriptio_continua
 from nemo_curator.stages.audio.text_filtering.text_metrics import (
     character_error_rate_percent,
     word_error_rate_percent,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask

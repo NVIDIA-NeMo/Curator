@@ -25,8 +25,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from nemo_curator.models.audio.asr.indic_transcribe import IndicTranscribeTRTLLMASR
-from nemo_curator.stages.audio.common.helpers import set_note
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:

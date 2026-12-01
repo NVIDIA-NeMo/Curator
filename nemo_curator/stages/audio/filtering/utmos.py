@@ -179,21 +179,12 @@ class UTMOSFilterStage(AudioQualityFilterStage, AgentReady, ProcessingStage[Audi
         self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
     ) -> None:
         try:
-            UTMOSAdapter(sample_rate=self.sample_rate).download_weights_on_node()
+            self._create_adapter().download_weights_on_node()
         except Exception:  # noqa: BLE001
             logger.opt(exception=True).warning("UTMOS repo pre-download in setup_on_node failed.")
 
-    def setup(self, _: WorkerMetadata | None = None) -> None:
-        if self._adapter is not None:
-            return
-        adapter = UTMOSAdapter(sample_rate=self.sample_rate)
-        adapter.load_model(num_gpus=math.ceil(self.resources.gpus))
-        self._adapter = adapter
-
-    def teardown(self) -> None:
-        if self._adapter is not None:
-            self._adapter.unload_model()
-            self._adapter = None
+    def _create_adapter(self) -> UTMOSAdapter:
+        return UTMOSAdapter(sample_rate=self.sample_rate)
 
     def _process_single(self, task: AudioTask) -> AudioTask | None:
         """Run UTMOS scoring on a single (non-nested) task."""

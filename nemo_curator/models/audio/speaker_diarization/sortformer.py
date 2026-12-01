@@ -682,6 +682,3 @@ class NeMoSortformerAdapter:
                 msg = "NeMo Sortformer could not read one or more file inputs"
                 raise DiarizationInputError(msg) from exc
         return results
-
-
-_parse_sortformer_segments = parse_sortformer_segments

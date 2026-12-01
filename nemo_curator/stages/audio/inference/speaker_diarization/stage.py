@@ -54,7 +54,6 @@ from nemo_curator.stages.audio._agent._residency import (
     validate_audio_key_configuration,
 )
 from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
-from nemo_curator.stages.audio.common.helpers import set_note
 from nemo_curator.stages.audio.inference.base import (
     AdapterInferenceStage,
     _channel_first_waveform,
@@ -68,6 +67,7 @@ from nemo_curator.stages.audio.inference.base import (
     _validate_fanout_key_contract,
     _validate_inference_audio_input,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
@@ -546,11 +546,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     def _export_session_name(self, task: AudioTask) -> str:
         if self.rttm_naming == "task_id":
             return self._session_name(task)
-        path = (
-            None
-            if self.rttm_naming == "source_hash" and self._uses_resident(task)
-            else task.data.get(self.audio_filepath_key)
-        )
+        path = None if self._uses_resident(task) else task.data.get(self.audio_filepath_key)
         if path or task.data.get(self.session_name_key):
             return str(task.data.get(self.session_name_key) or Path(str(path)).stem)
         waveform, rate = self._source_audio(task)

@@ -36,9 +36,7 @@ from nemo_curator.models.audio.tensorrt_encoder import (
     MODEL_FILENAME,
     TensorRTEncoder,
 )
-from nemo_curator.models.audio.tensorrt_encoder import (
-    load_engine_metadata as _load_engine_metadata,
-)
+from nemo_curator.models.audio.tensorrt_encoder import load_engine_metadata as _load_engine_metadata
 
 if TYPE_CHECKING:
     import numpy as np

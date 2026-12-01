@@ -40,16 +40,16 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StageContract,
     StaticHints,
 )
-from nemo_curator.stages.audio.common.helpers import set_note
+from nemo_curator.stages.audio._agent._residency import InputResidency  # noqa: TC001 - agent catalog resolves it
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.audio.model_input_segmentation import (
     plan_audio_segments,
     resolve_max_model_input_duration,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
-    from nemo_curator.stages.audio._agent._residency import InputResidency
     from nemo_curator.tasks import AudioTask
 
 _MONO_DIMENSIONS = 1

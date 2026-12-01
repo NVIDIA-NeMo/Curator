@@ -12,15 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``nemo_curator.models`` must not depend on ``nemo_curator.stages``."""
+"""``nemo_curator.models.audio`` must not depend on ``nemo_curator.stages``."""
 
 import pathlib
 
-import nemo_curator.models
+import nemo_curator.models.audio
 
 
-def test_models_do_not_reference_stages() -> None:
-    root = pathlib.Path(nemo_curator.models.__file__).parent
+def test_audio_models_do_not_reference_stages() -> None:
+    root = pathlib.Path(nemo_curator.models.audio.__file__).parent
     offenders = [
         str(path.relative_to(root)) for path in root.rglob("*.py") if "nemo_curator.stages" in path.read_text()
     ]

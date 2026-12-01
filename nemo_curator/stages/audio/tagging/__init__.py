@@ -14,10 +14,10 @@
 
 """Audio tagging stages -- processors for labeling unlabelled audio data.
 
-Covers diarization, ASR alignment, and merge stages.
+Covers resampling, ASR alignment, merge and segment-preparation stages.
 Applicable across modalities (ASR, TTS, etc.).
 
-Uses lazy imports to avoid loading heavy dependencies (NeMo, PyAnnote, etc.)
+Uses lazy imports to avoid loading heavy dependencies (such as NeMo)
 until they are actually needed.
 """
 

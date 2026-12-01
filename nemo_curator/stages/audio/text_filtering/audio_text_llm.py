@@ -39,6 +39,7 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StaticHints,
 )
 from nemo_curator.stages.audio.text_filtering.language_utils import verify_language
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
@@ -586,9 +587,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         for operation, index, result, note in pending:
             data = tasks[index].data
             data[operation.output_text_key] = result
-            if not isinstance(data.get(operation.notes_key), dict):
-                data[operation.notes_key] = {}
-            data[operation.notes_key][operation.name] = note
+            set_note(data, operation.name, note, operation.notes_key)
             if operation.mode == "language_id":
                 verify_language(
                     data, operation.output_text_key, operation.language_key, operation.skip_me_key, operation.notes_key

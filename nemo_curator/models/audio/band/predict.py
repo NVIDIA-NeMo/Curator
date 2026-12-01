@@ -134,8 +134,7 @@ class BandAdapter:
     def download_weights_on_node(self) -> None:
         """Download the default model; an explicit ``model_path`` needs no download."""
         if self.model_path is None:
-            path = hf_hub_download(repo_id=_HF_REPO_ID, filename=_HF_MODEL_FILENAME, cache_dir=self.cache_dir)
-            logger.info(f"Band filter model downloaded to {path}")
+            logger.info(f"Band filter model downloaded to {self._resolve_model_path()}")
 
     def _resolve_model_path(self) -> str:
         if self.model_path is not None:

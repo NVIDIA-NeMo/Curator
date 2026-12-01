@@ -22,7 +22,7 @@ from typing import Any, ClassVar
 
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, ConditionalWrite, IOSpec, StageContract
 from nemo_curator.stages.audio._agent._residency import validate_audio_key_configuration
-from nemo_curator.stages.audio.common.helpers import set_note
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask

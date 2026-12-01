@@ -874,15 +874,7 @@ def diagnose_failure(  # noqa: C901, PLR0913 - explicit taxonomy and applicabili
     }
     code = str(failure.get("code") or "unknown_failure")
     requirements = _execution_requirements(stages or [])
-    asr_runtime_stages = {
-        req.stage
-        for req in requirements
-        if req.stage
-        in {
-            "ASRStage",
-            "SplitASRAlignJoinStage",
-        }
-    }
+    asr_runtime_stages = {req.stage for req in requirements if req.stage in {"ASRStage", "SplitASRAlignJoinStage"}}
     if code == "asr_decoder_cuda_graph" and not asr_runtime_stages:
         # The signature is a general CUDA PTX/NVRTC failure even though its
         # original taxonomy entry was authored for the common NeMo ASR case.
