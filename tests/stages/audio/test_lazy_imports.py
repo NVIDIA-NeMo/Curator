@@ -81,8 +81,8 @@ _SIGMOS = "nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.
             "from nemo_curator.stages.audio.tagging.inference.nemo_asr_align import NeMoASRAlignerStage; NeMoASRAlignerStage().load_model()",
             "--extra audio_common",
         ),
-        ("onnxruntime", f"from {_SIGMOS} import _onnxruntime_module; _onnxruntime_module()", "--extra audio_cpu"),
-        ("librosa", f"from {_SIGMOS} import _librosa_module; _librosa_module()", "--extra audio_cpu"),
+        ("onnxruntime", f"from {_SIGMOS} import _audio_module; _audio_module('onnxruntime')", "--extra audio_cpu"),
+        ("librosa", f"from {_SIGMOS} import _audio_module; _audio_module('librosa')", "--extra audio_cpu"),
     ],
 )
 def test_missing_model_package_names_its_extra(blocked: str, call: str, extra: str) -> None:
