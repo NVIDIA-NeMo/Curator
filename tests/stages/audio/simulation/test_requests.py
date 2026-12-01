@@ -469,6 +469,59 @@ def roots(job: SimpleNamespace) -> dict:
     }
 
 
+def _guard_fifo_open(monkeypatch: pytest.MonkeyPatch, pipe: Path) -> None:
+    path_open, os_open = Path.open, os.open
+
+    def checked_path_open(path: Path, *args: object, **kwargs: object) -> object:
+        if path == pipe:
+            pytest.fail("Admission tried to open a FIFO instead of rejecting its file type")
+        return path_open(path, *args, **kwargs)
+
+    def checked_os_open(path: object, *args: object, **kwargs: object) -> int:
+        if Path(os.fsdecode(path)) == pipe:
+            pytest.fail("Admission tried to open a FIFO instead of rejecting its file type")
+        return os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked_path_open)
+    monkeypatch.setattr(os, "open", checked_os_open)
+
+
+@pytest.mark.parametrize("location", ["inputs", "engine", "recipes"])
+@pytest.mark.parametrize("phase", ["planning", "worker", "cached_worker"])
+def test_special_dependency_nodes_are_rejected_without_opening(
+    native_job: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, location: str, phase: str
+) -> None:
+    job = native_job
+    if phase == "planning":
+        action = partial(request_recipe, job)
+    else:
+        recipe = request_recipe(job)
+        tasks = source_rows(recipe)
+        generator = build_stages(recipe)[0][1]
+        if phase == "cached_worker":
+            generator._worker_inputs()
+        action = partial(generator.process, tasks[0])
+    pipe = Path(getattr(job, location)) / "unused.pipe"
+    os.mkfifo(pipe)
+    _guard_fifo_open(monkeypatch, pipe)
+    with pytest.raises(ValueError, match="regular dependency"):
+        action()
+    assert not (job.root / "production").exists()
+    if phase == "planning":
+        assert not (job.root / "requests.jsonl").exists()
+
+
+def test_worker_lock_fifo_is_rejected_before_planning(
+    native_job: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = native_job.root / "worker-lock.json"
+    os.mkfifo(pipe)
+    _guard_fifo_open(monkeypatch, pipe)
+    with pytest.raises(ValueError, match="regular dependency"):
+        request_recipe(native_job)
+    assert not (native_job.root / "requests.jsonl").exists()
+
+
 def test_legacy_sibling_checkout_still_generates_complete_meetings(native_job: SimpleNamespace) -> None:
     native_job.recipes = native_job.recipes.rename(native_job.engine.parent / "recipes")
     recipe = request_recipe(native_job)
@@ -672,10 +725,12 @@ def test_lineage_metadata_and_native_annotations_are_preserved(native_job: Simpl
     recipe = request_recipe(native_job)
     tasks = source_rows(recipe)
     for i, task in enumerate(tasks):
+        task.dataset_name = f"dataset-{i}"
         task._metadata = {"origin": str(i)}
         task._source_id = f"source-{i}"
     generator = build_stages(recipe)[0][1]
     rows = BaseStageAdapter(generator).process_batch(tasks)
+    assert [row.dataset_name for row in rows] == [f"dataset-{i}" for i in range(4)]
     assert [row._metadata["origin"] for row in rows] == [str(i) for i in range(4)]
     assert [row._source_id for row in rows] == [f"source-{i}" for i in range(4)]
     assert all(row.data.fastmss_annotations["custom"] == 17 and row.task_id for row in rows)
