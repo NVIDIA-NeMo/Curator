@@ -49,7 +49,7 @@ def audio_requirements() -> list[Requirement]:
     project = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text())
     extras = project["project"]["optional-dependencies"]
     requirements = []
-    for extra in ("audio_common", "audio_cuda12" if torch.version.cuda else "audio_cpu"):
+    for extra in ("audio_common", "audio_cuda13" if torch.version.cuda else "audio_cpu"):
         for text in extras[extra]:
             requirement = Requirement(text)
             if requirement.name.replace("_", "-").lower() == "nemo-curator":
@@ -211,6 +211,12 @@ def install_audio() -> None:
         path.write_text("\n".join(constraints) + "\n")
         override_path = Path(directory) / "overrides.txt"
         override_path.write_text("\n".join(overrides) + "\n")
+        # CPU and GPU ONNX Runtime wheels share files; match the selected audio extra.
+        exclude_args = []
+        if any(Requirement(text).name == "onnxruntime-gpu" for text in requirements):
+            excludes_path = Path(directory) / "excludes.txt"
+            excludes_path.write_text("onnxruntime\n")
+            exclude_args = ["--excludes", str(excludes_path)]
         uv = shutil.which("uv")
         if uv is None:
             msg = "uv is required to preserve Curator's existing dependency overrides during audio installation."
@@ -244,6 +250,7 @@ def install_audio() -> None:
                 str(path),
                 "--override",
                 str(override_path),
+                *exclude_args,
                 *requirements,
             ],
             check=True,
