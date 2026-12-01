@@ -47,6 +47,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.metadata import distribution, version
 from io import BufferedIOBase
@@ -74,6 +75,24 @@ _MAX_BATCH = 32
 _MAX_TIMEOUT = 3600
 # Leave room for the UUID, separator and extension in a 255-byte filename component.
 _MAX_EXPORTED_SPEAKER_BYTES = 200
+
+
+@contextmanager
+def _regular_input(path: Path) -> Iterator[BufferedIOBase]:
+    """Reject special nodes and avoid blocking if a file is replaced during admission."""
+    message = f"Meeting requests require regular dependency files: {path}"
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(message)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(message)
+        yield stream
+
+
+def _read_regular_json(path: Path) -> object:
+    with _regular_input(path) as stream:
+        return json.load(stream)
 
 
 def _bounded_speech_records(stream: BufferedIOBase, byte_budget: int, deadline: float) -> Iterator[bytes]:
@@ -254,7 +273,7 @@ class _NativeInputs:
             raise ValueError(msg)
         expected_worker = _worker_identity()
         if lock.exists():
-            if json.loads(lock.read_text()) != expected_worker:
+            if _read_regular_json(lock) != expected_worker:
                 msg = "Worker lock belongs to a different environment; choose a new planning location"
                 raise ValueError(msg)
         else:
@@ -264,7 +283,7 @@ class _NativeInputs:
 
     def _check_worker(self) -> None:
         lock = Path(self.worker_lock_path).expanduser().resolve()
-        if not lock.is_file() or json.loads(lock.read_text()) != _worker_identity():
+        if not lock.is_file() or _read_regular_json(lock) != _worker_identity():
             msg = "Worker environment changed or is unbound; prepare a new worker lock and request manifest"
             raise ValueError(msg)
         self.worker_lock_path = str(lock)
@@ -302,7 +321,7 @@ class _NativeInputs:
                         msg = "Native inputs exceed the 10,000-file/1-GiB/60-second admission budget"
                         raise ValueError(msg)
                     digest.update(str(path.relative_to(root)).encode() + b"\0")
-                    with path.open("rb") as stream:
+                    with _regular_input(path) as stream:
                         while chunk := stream.read(1024 * 1024):
                             if time.monotonic() > deadline:
                                 msg = "Native input hashing exceeds the 60-second admission budget"
@@ -322,6 +341,9 @@ class _NativeInputs:
             metadata = path.lstat()
             if stat.S_ISLNK(metadata.st_mode):
                 msg = "Symlinked native trees are unsupported by meeting requests"
+                raise ValueError(msg)
+            if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
+                msg = f"Meeting requests require regular dependency files and directories: {path}"
                 raise ValueError(msg)
             if native and stat.S_ISREG(metadata.st_mode):
                 count += 1
@@ -797,6 +819,7 @@ class FastMSSRequestStage(_NativeInputs, AgentReady, ProcessingStage[AudioTask, 
                 row.data.update(
                     {**values, self.request_id_key: req["request_id"], self.native_annotations_key: annotations}
                 )
+                row.dataset_name = parent.dataset_name
                 row._metadata = parent._metadata.copy()
                 row._stage_perf = list(parent._stage_perf)
                 row._source_id = parent._source_id
