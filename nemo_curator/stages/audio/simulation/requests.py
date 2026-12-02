@@ -135,7 +135,7 @@ def _digest(value: object) -> str:
 
 
 def _batch_seed(config: dict, request_ids: list[str]) -> int:
-    """Give disjoint batches of one job distinct uint32 seeds, independent of PID/order."""
+    """Give disjoint batches distinct base seeds; native PID addition can collide."""
     job_id = request_ids[0].rsplit(":", 1)[0]
     offset = int(_digest([config.get("seed"), job_id])[:8], 16)
     # A job has at most 100,000 ordinals: shifting them modulo 2**32 is injective.
@@ -516,7 +516,10 @@ def write_fastmss_requests(  # noqa: PLR0913 - explicit dependency bindings
 
     Explicit YAML lists and inherited local defaults/ordinary Hydra overrides are
     supported. Directory/glob expansion and custom workers remain native-API-only.
-    Put this immutable request manifest outside the declared input trees.
+    Rows store configuration paths, overrides and identities, rather than repeating
+    the resolved native configuration. The complete configuration contributes to
+    each job identity and is recomputed during worker admission. Put this immutable
+    request manifest outside the declared input trees.
     """
     scope = _NativeInputs(
         native_inputs_path=native_inputs_path,
@@ -553,8 +556,9 @@ def write_fastmss_requests(  # noqa: PLR0913 - explicit dependency bindings
         for plan in plans:
             job = {**plan, "dependency_identity": dependency_identity}
             job_id = _digest(job)
+            stored_job = {key: value for key, value in job.items() if key != "native_config"}
             for index in range(plan["native_config"]["n_meetings"]):
-                request = {**job, "job_id": job_id, "meeting_index": index, "request_id": f"{job_id}:{index}"}
+                request = {**stored_job, "job_id": job_id, "meeting_index": index, "request_id": f"{job_id}:{index}"}
                 stream.write(json.dumps({request_key: request}) + "\n")
     return count
 
@@ -565,6 +569,8 @@ class FastMSSRequests(_NativeInputs, AgentReady, ProcessingStage[EmptyTask, Audi
 
     Input waveform statistics are uninspected. The native speech/engine/recipe
     dependencies are declared on source and generator, covering checkpoint reuse.
+    Rows contain compact planning metadata; the resolved configuration is included
+    in the job identity and recomputed by the generator, not stored in every row.
     """
 
     manifest_path: str
@@ -629,10 +635,13 @@ class FastMSSRequestStage(_NativeInputs, AgentReady, ProcessingStage[AudioTask, 
     meeting to one planning request; it is not a source utterance identity.
 
     Each batch combines the resolved native seed and job identity with its lowest
-    selected ordinal. Disjoint batches of a job therefore have different seeds
-    even when worker PIDs repeat. Input contents
-    are hashed once per worker and each native job is admitted once. File versions
-    (including inode and change time) guard that immutable snapshot before/after
+    selected ordinal. Disjoint batches of a job therefore have different base seeds.
+    FastMSS adds the native worker PID, so compensating ordinal/PID differences can
+    still produce the same actual RNG streams across batches. Unique streams and
+    bit-exact replay across worker PIDs are unsupported until native seeding changes.
+    Input contents are hashed once per worker and each native job is recomputed and
+    admitted once; the resolved configuration is absent from stored request rows.
+    File versions (including inode and change time) guard that immutable snapshot before/after
     subsequent batches; changes require a new worker and planning manifest.
 
     Batch size changes native invocation boundaries and stochastic results; no
@@ -739,20 +748,20 @@ class FastMSSRequestStage(_NativeInputs, AgentReady, ProcessingStage[AudioTask, 
         config_path, overrides = request.get("config_path", ""), request.get("overrides", [])
         cache_key = _digest([config_path, overrides])
         if cache_key not in plans:
-            plans[cache_key] = self._plan(config_path, overrides)
-        plan = plans[cache_key]
-        job = {**plan, "dependency_identity": identity}
-        job_id = _digest(job)
+            job = {**self._plan(config_path, overrides), "dependency_identity": identity}
+            plans[cache_key] = {**job, "job_id": _digest(job)}
+        job = plans[cache_key]
+        job_id = job["job_id"]
         index = request.get("meeting_index")
         if (
             isinstance(index, bool)
             or not isinstance(index, int)
-            or not 0 <= index < plan["native_config"]["n_meetings"]
+            or not 0 <= index < job["native_config"]["n_meetings"]
         ):
             msg = "Meeting request index exceeds native capacity"
             raise ValueError(msg)
-        expected = {**job, "job_id": job_id, "meeting_index": index, "request_id": f"{job_id}:{index}"}
-        if request != expected:
+        expected = {**job, "meeting_index": index, "request_id": f"{job_id}:{index}"}
+        if request != {key: value for key, value in expected.items() if key != "native_config"}:
             msg = "Stale meeting request metadata; prepare planning metadata again"
             raise ValueError(msg)
         return expected
