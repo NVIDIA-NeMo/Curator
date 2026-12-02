@@ -12,14 +12,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.config._parse_pdf_cli import TUTORIAL, cli_options, completed_pdf, invoke_cli, load_tutorial
+from tests.config._parse_pdf_cli import TUTORIAL, cli_options, completed_pdf, invoke_cli, load_benchmark, load_tutorial
 
 
 @pytest.fixture
 def runner(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
-    importlib.import_module("nemotron_parse_pdf_benchmark")
-    return load_tutorial(monkeypatch, "run_dynamo_uncapped")
+    load_benchmark(monkeypatch)
+    module = load_tutorial(monkeypatch, "run_dynamo_uncapped")
+    monkeypatch.setattr(module, "GPUSampler", Mock())
+    return module
 
 
 def test_requested_venv_symlink_is_preserved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: ModuleType):
@@ -36,28 +37,20 @@ def test_requested_venv_symlink_is_preserved(monkeypatch: pytest.MonkeyPatch, tm
 
 
 @pytest.mark.parametrize("failure", ["startup", "pipeline"])
-def test_managed_failure_always_cleans_up(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, runner: ModuleType
-):
-    sampler = SimpleNamespace(start=Mock(), stop=Mock())
-    monkeypatch.setattr(runner, "GPUSampler", lambda *_args: sampler)
-    backend = SimpleNamespace(stop=Mock())
-    server = SimpleNamespace(_started=False, _backend_impl=backend, stop=Mock())
+def test_managed_failure_always_cleans_up(tmp_path: Path, failure: str, runner: ModuleType):
+    server = Mock(_started=False, _backend_impl=Mock())
+    if failure == "startup":
+        server.start.side_effect = RuntimeError("startup failed")
+    else:
+        server.start.side_effect = lambda: setattr(server, "_started", True)
 
-    def start() -> None:
-        if failure == "startup":
-            msg = "startup failed"
-            raise RuntimeError(msg)
-        server._started = True
-
-    server.start = start
     pipeline = Mock(side_effect=ValueError("pipeline construction failed"))
     with pytest.raises((RuntimeError, ValueError), match="failed"):
         runner.execute_run(server, pipeline, None, run_dir=tmp_path, topology={})
     server.stop.assert_called_once()
     if failure == "startup":
-        backend.stop.assert_called_once()
-    sampler.stop.assert_called_once()
+        server._backend_impl.stop.assert_called_once()
+    runner.GPUSampler.return_value.stop.assert_called_once()
     assert (tmp_path / "run-summary.json").is_file()
 
 
@@ -65,8 +58,6 @@ def test_managed_failure_always_cleans_up(
 def test_managed_success_requires_valid_pages(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str, runner: ModuleType
 ):
-    sampler = SimpleNamespace(start=Mock(), stop=Mock())
-    monkeypatch.setattr(runner, "GPUSampler", lambda *_args: sampler)
     monkeypatch.setattr(runner.time, "perf_counter", Mock(side_effect=[0.0, 1.0, 2.0, 5.0]))
     server = SimpleNamespace(_started=True, _backend_impl=None, start=Mock(), stop=Mock())
     valid_pages = 2 if outcome == "mixed" else 0
@@ -89,7 +80,7 @@ def test_managed_success_requires_valid_pages(
         assert summary["error"] is None
     else:
         assert "no valid pages" in summary["error"]
-    sampler.stop.assert_called_once()
+    runner.GPUSampler.return_value.stop.assert_called_once()
     server.stop.assert_called_once()
 
 

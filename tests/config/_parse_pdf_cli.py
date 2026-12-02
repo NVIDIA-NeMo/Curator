@@ -1,10 +1,13 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,6 +26,12 @@ def completed_pdf(path: str | Path, *, process_time: float = 0.0, **metrics: int
             StagePerfStats(stage_name="nemotron_parse_inference", process_time=process_time, custom_metrics=metrics)
         ],
     )
+
+
+def load_benchmark(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(TUTORIAL))
+    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
+    return importlib.import_module("nemotron_parse_pdf_benchmark")
 
 
 def load_tutorial(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
@@ -61,3 +70,21 @@ def pdf_args(
 def invoke_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, args: list[str]) -> int | None:
     monkeypatch.setattr(sys, "argv", [module.__file__, *args])
     return module.main()
+
+
+def invoke_pdf(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, output: Path, *options: str, **settings
+) -> int | None:
+    return invoke_cli(module, monkeypatch, pdf_args(output, *options, **settings))
+
+
+def page_task_options(config: Path) -> list[str]:
+    from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
+
+    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
+    return cli_options(pages_per_task=64, page_budget_extraction_config=config)
+
+
+def deny_output_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = Mock(side_effect=PermissionError("output denied"))
+    monkeypatch.setattr("pipeline_utils.make_named_temporary_file", probe)

@@ -3,102 +3,82 @@
 
 """Exercise page-task entry points through the real pipeline/writer builder."""
 
-import importlib
-import json
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
-from types import ModuleType
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from nemo_curator.pipeline import Pipeline
 from tests.backends.utils import capture_logs
-from tests.config._parse_pdf_cli import TUTORIAL, completed_pdf, invoke_cli, load_tutorial, pdf_args
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, write_manifest
+from tests.config._parse_pdf_cli import (
+    completed_pdf,
+    deny_output_write,
+    invoke_pdf,
+    load_benchmark,
+    load_tutorial,
+    page_task_options,
+)
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import write_manifest
 
 
 @pytest.fixture(params=["main", "benchmark"])
-def entry_point(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    if request.param == "main":
-        module = load_tutorial(monkeypatch, "main")
-        monkeypatch.setattr(module, "RayDataExecutor", Mock())
-        return module
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
-    module = importlib.import_module("nemotron_parse_pdf_benchmark")
-    monkeypatch.setattr(module, "setup_executor", Mock())
-    monkeypatch.setattr(module, "write_benchmark_results", Mock())
-    return module
-
-
-def run_page_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, directory: Path, output: Path, *options: str):
-    manifest = write_manifest(directory, [{"file_name": "sample.pdf", "num_pages": 2}])
-    config = directory / "extraction.json"
-    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    args = pdf_args(
-        output,
-        *options,
-        manifest=manifest,
-        pdf_dir=directory,
-        pages_per_task=64,
-        page_budget_extraction_config=config,
-    )
-    if module.__name__ != "main":
-        args.extend(["--benchmark-results-path", str(directory / "results")])
-    return invoke_cli(module, monkeypatch, args)
+def entry_point(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
+    """Run the real CLI and pipeline builders against one shared on-disk two-page input."""
+    tutorial = request.param == "main"
+    module = load_tutorial(monkeypatch, "main") if tutorial else load_benchmark(monkeypatch)
+    monkeypatch.setattr(module, "RayDataExecutor" if tutorial else "setup_executor", Mock())
+    flags = page_task_options(tmp_path / "extraction.json")
+    if not tutorial:
+        monkeypatch.setattr(module, "write_benchmark_results", Mock())
+        flags.extend(["--benchmark-results-path", str(tmp_path / "results")])
+    output = tmp_path / "output"
+    manifest = write_manifest(tmp_path, [{"file_name": "sample.pdf", "num_pages": 2}])
+    invoke = partial(invoke_pdf, module, monkeypatch, output, *flags, manifest=manifest, pdf_dir=tmp_path)
+    run = Mock(return_value=[completed_pdf("sample.parquet", num_valid_pages=2)])
+    probe = Mock(side_effect=AssertionError("unexpected GPU discovery"))
+    server = Mock(side_effect=AssertionError("unexpected managed server"))
+    monkeypatch.setattr(Pipeline, "run", run)
+    monkeypatch.setattr(module, "get_available_cpu_gpu_resources" if tutorial else "_available_gpu_count", probe)
+    monkeypatch.setattr(module, "create_nemotron_parse_inference_server", server)
+    return SimpleNamespace(tutorial=tutorial, output=output, invoke=invoke, run=run, probe=probe, server=server)
 
 
 @pytest.mark.parametrize("existing_output", [False, True])
-def test_page_task_entry_points_require_fresh_output(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry_point: ModuleType, existing_output: bool
-):
-    run = Mock(return_value=[completed_pdf("sample.parquet", num_valid_pages=2)])
-    monkeypatch.setattr(Pipeline, "run", run)
-    output = tmp_path / "output"
+def test_page_task_entry_points_require_fresh_output(entry_point: SimpleNamespace, existing_output: bool):
     if existing_output:
-        output.mkdir()
+        entry_point.output.mkdir()
     options = ["--parse-mode", "single", "--inference-server-endpoint", "http://served/v1"]
-    if entry_point.__name__ != "main":
-        monkeypatch.setattr(entry_point, "_available_gpu_count", Mock(side_effect=AssertionError("no GPU probe")))
+    if not entry_point.tutorial:
         options.extend(["--num-replicas", "1", "--inference-server-num-gpus", "1"])
-    raises = entry_point.__name__ == "main" and existing_output
+    raises = entry_point.tutorial and existing_output
     with pytest.raises(FileExistsError, match="already exists") if raises else nullcontext():
-        run_page_cli(entry_point, monkeypatch, tmp_path, output, *options)
-    assert run.call_count == int(not existing_output)
-    assert output.is_dir()
+        entry_point.invoke(*options)
+    assert entry_point.run.call_count == int(not existing_output)
+    assert entry_point.output.is_dir()
 
 
 @pytest.mark.parametrize("existing", [True, False], ids=["existing-output", "unwritable-parent"])
 def test_invalid_page_output_fails_before_managed_serving(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry_point: ModuleType, existing: bool
+    monkeypatch: pytest.MonkeyPatch, entry_point: SimpleNamespace, existing: bool
 ):
-    import pipeline_utils
-
-    output = tmp_path / "output"
     if existing:
-        output.mkdir()
+        entry_point.output.mkdir()
         error, message = FileExistsError, "already exists"
     else:
         error, message = PermissionError, "output denied"
-        monkeypatch.setattr(pipeline_utils, "make_named_temporary_file", Mock(side_effect=error(message)))
-    probe, factory, run = Mock(), Mock(), Mock()
-    tutorial = entry_point.__name__ == "main"
-    monkeypatch.setattr(entry_point, "get_available_cpu_gpu_resources" if tutorial else "_available_gpu_count", probe)
-    monkeypatch.setattr(entry_point, "create_nemotron_parse_inference_server", factory)
-    monkeypatch.setattr(Pipeline, "run", run)
+        deny_output_write(monkeypatch)
 
-    def invoke() -> int | None:
-        return run_page_cli(entry_point, monkeypatch, tmp_path, output, "--nemotron-parse-path", "model")
-
-    if tutorial:
+    if entry_point.tutorial:
         with pytest.raises(error, match=message):
-            invoke()
+            entry_point.invoke("--nemotron-parse-path", "model")
     else:
         with capture_logs() as logs:
-            assert invoke() == 1
+            assert entry_point.invoke("--nemotron-parse-path", "model") == 1
         assert message in logs.getvalue()
-    assert output.exists() == existing
-    probe.assert_not_called()
-    factory.assert_not_called()
-    run.assert_not_called()
+    assert entry_point.output.exists() == existing
+    entry_point.probe.assert_not_called()
+    entry_point.server.assert_not_called()
+    entry_point.run.assert_not_called()

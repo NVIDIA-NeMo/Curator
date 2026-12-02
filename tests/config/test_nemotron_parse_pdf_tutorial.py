@@ -15,10 +15,10 @@
 """Exercise external endpoint tutorial wiring without starting serving or Ray."""
 
 import argparse
-import json
 import re
 import tomllib
 from collections.abc import Callable
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -26,8 +26,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from tests.config._parse_pdf_cli import cli_options, invoke_cli, load_tutorial, pdf_args
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
+from tests.config._parse_pdf_cli import deny_output_write, invoke_pdf, load_tutorial, page_task_options, pdf_args
 
 
 @pytest.fixture
@@ -52,9 +51,7 @@ def served_pipeline(pipeline_utils: ModuleType) -> Callable:
 
 @pytest.fixture
 def page_mode(tmp_path: Path) -> list[str]:
-    config = tmp_path / "contract.json"
-    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    return cli_options(pages_per_task=64, page_budget_extraction_config=config)
+    return page_task_options(tmp_path / "contract.json")
 
 
 @pytest.fixture
@@ -72,20 +69,18 @@ def test_external_endpoint_does_not_start_managed_serving(
 ):
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
-    invoke_cli(
+    invoke_pdf(
         served_main,
         monkeypatch,
-        pdf_args(
-            tmp_path,
-            manifest=manifest,
-            parse_mode="triple",
-            triple_regions="detector",
-            inference_server_endpoint="http://served/v1",
-            inference_server_model_name="served-name",
-            model_path="nvidia/Nemotron-3.5-Parse",
-            client_num_workers=8,
-            executor="xenna",
-        ),
+        tmp_path,
+        manifest=manifest,
+        parse_mode="triple",
+        triple_regions="detector",
+        inference_server_endpoint="http://served/v1",
+        inference_server_model_name="served-name",
+        model_path="nvidia/Nemotron-3.5-Parse",
+        client_num_workers=8,
+        executor="xenna",
     )
     served_main.get_available_cpu_gpu_resources.assert_not_called()
     served_main.create_nemotron_parse_inference_server.assert_not_called()
@@ -99,8 +94,6 @@ def test_external_endpoint_does_not_start_managed_serving(
 def test_invalid_input_fails_before_managed_startup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_input: str, served_main: ModuleType
 ):
-    import pipeline_utils
-
     manifest = tmp_path / "input.jsonl"
     error, message = OSError, r"input\.jsonl"
     if bad_input == "manifest-directory":
@@ -108,13 +101,16 @@ def test_invalid_input_fails_before_managed_startup(
     elif bad_input == "unwritable-output":
         manifest.touch()
         error, message = PermissionError, "output denied"
-        monkeypatch.setattr(pipeline_utils, "make_named_temporary_file", Mock(side_effect=error(message)))
-
-    args = pdf_args(
-        tmp_path / "output", "--nemotron-parse-path", tmp_path / "model", manifest=manifest, pdf_dir=tmp_path
-    )
+        deny_output_write(monkeypatch)
     with pytest.raises(error, match=message):
-        invoke_cli(served_main, monkeypatch, args)
+        invoke_pdf(
+            served_main,
+            monkeypatch,
+            tmp_path / "output",
+            nemotron_parse_path=tmp_path / "model",
+            manifest=manifest,
+            pdf_dir=tmp_path,
+        )
     for action in (
         served_main.get_available_cpu_gpu_resources,
         served_main.create_nemotron_parse_inference_server,
@@ -130,11 +126,8 @@ def test_zero_valid_page_check_applies_only_to_served_parse35(monkeypatch: pytes
     monkeypatch.setattr(main, "create_nemotron_parse_pdf_pipeline", Mock(return_value=pipeline))
     monkeypatch.setattr(main, "RayDataExecutor", Mock())
     args = SimpleNamespace(executor="ray-data", parse_mode=parse_mode)
-    if parse_mode is None:
+    with nullcontext() if parse_mode is None else pytest.raises(RuntimeError, match="no valid pages"):
         main._run_pipeline(args, "http://served/v1", "model", 4)
-    else:
-        with pytest.raises(RuntimeError, match="no valid pages"):
-            main._run_pipeline(args, "http://served/v1", "model", 4)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -210,7 +203,7 @@ def test_invalid_serving_config_fails_before_gpu_discovery(
 ):
     flags, message = case
     with pytest.raises(SystemExit, match="2"):
-        invoke_cli(served_main, monkeypatch, pdf_args(tmp_path / "out", *flags, manifest="missing.jsonl"))
+        invoke_pdf(served_main, monkeypatch, tmp_path / "out", *flags, manifest="missing.jsonl")
     assert message in capsys.readouterr().err
     served_main.get_available_cpu_gpu_resources.assert_not_called()
     if "--repetition-detection" in flags:
@@ -223,17 +216,15 @@ def test_managed_parse_mode_starts_model_server(
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     model_path = str(tmp_path / "parse35")
-    invoke_cli(
+    invoke_pdf(
         served_main,
         monkeypatch,
-        pdf_args(
-            tmp_path,
-            manifest=manifest,
-            parse_mode="single",
-            model_path=model_path,
-            nemotron_parse_path=model_path,
-            max_num_seqs=128,
-        ),
+        tmp_path,
+        manifest=manifest,
+        parse_mode="single",
+        model_path=model_path,
+        nemotron_parse_path=model_path,
+        max_num_seqs=128,
     )
 
     served_main.create_nemotron_parse_inference_server.assert_called_once_with(
@@ -293,14 +284,12 @@ def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_served_single_mod
 def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     module = load_tutorial(monkeypatch, "inprocess")
     client = Mock()
-    pipeline = Mock()
-    pipeline.run.return_value = []
-    build = Mock(return_value=pipeline)
+    build = Mock(return_value=Mock(**{"run.return_value": []}))
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     monkeypatch.setattr(module, "RayClient", Mock(return_value=client))
     monkeypatch.setattr(module, "XennaExecutor", Mock())
     monkeypatch.setattr(module, "create_nemotron_parse_pdf_pipeline", build)
-    invoke_cli(module, monkeypatch, pdf_args(tmp_path))
+    invoke_pdf(module, monkeypatch, tmp_path)
     args = build.call_args.args[0]
     assert args.parse_mode is None
     assert args.model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
@@ -313,7 +302,7 @@ def test_inprocess_rejects_served_mode_before_ray_start(monkeypatch: pytest.Monk
     client = Mock()
     monkeypatch.setattr(module, "RayClient", client)
     with pytest.raises(SystemExit, match="2"):
-        invoke_cli(module, monkeypatch, pdf_args(tmp_path, "--parse-mode", "single"))
+        invoke_pdf(module, monkeypatch, tmp_path, parse_mode="single")
     client.assert_not_called()
 
 
