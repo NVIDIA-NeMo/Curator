@@ -6,7 +6,7 @@
 import asyncio
 import copy
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -20,26 +20,20 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import FileGroupTask
+from tests.stages.interleaved.pdf.nemotron_parse import _parser_stand_in
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, fullpage_request
-
-
-@dataclass
-class Settings:
-    temperature: float = 0.2
-    max_tokens: int = 8744
 
 
 @pytest.fixture
 def contracted_client(monkeypatch: pytest.MonkeyPatch) -> inference.NemotronParseHTTPClientStage:
-    package = ModuleType("nemotron_parse.inference")
-    package.PROMPT = "actual parser prompt"
-    package.DocumentParser = lambda **_kwargs: SimpleNamespace(settings={"fullpage": Settings()})
+    settings = _parser_stand_in.GenerationSettings(temperature=0.2, max_tokens=8744)
+    monkeypatch.setattr(_parser_stand_in, "GenerationSettings", lambda: settings)
     monkeypatch.setitem(sys.modules, "nemotron_parse", ModuleType("nemotron_parse"))
-    monkeypatch.setitem(sys.modules, "nemotron_parse.inference", package)
+    monkeypatch.setitem(sys.modules, "nemotron_parse.inference", _parser_stand_in)
     monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
     monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
     config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
-    config["request"] = fullpage_request("served-alias", package.PROMPT, asdict(Settings()))
+    config["request"] = fullpage_request("served-alias", _parser_stand_in.PROMPT, asdict(settings))
     return inference.NemotronParseHTTPClientStage(
         endpoint="http://unused/v1",
         model_name="served-alias",
