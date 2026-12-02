@@ -1,6 +1,10 @@
 # Generate meeting audio for speaker diarization
 
-Start with English text and a few seconds of speech from each reference speaker. Chatterbox reads the text in those voices, Montreal Forced Aligner (MFA) marks when each word is spoken, and FastMSS mixes the aligned utterances into meetings. Each meeting comes with a mono 16 kHz WAV and an RTTM file that identifies who spoke when, including during overlap.
+Speaker diarization tracks when each person speaks in a recording. Training a model to do this takes many hours of conversations labeled with the start and end of each speaker’s turns. This pipeline lets you build that training data from text and short voice recordings. The simulator tracks where it places each voice, so you get labels even when two people speak at once.
+
+Chatterbox text-to-speech (TTS) reads each English utterance in the voice of its reference speaker. Montreal Forced Aligner (MFA) marks when each word is spoken. FastMSS then mixes the aligned utterances into one- to four-speaker meetings and can add background noise and room reverberation. Each meeting comes with a mono 16 kHz WAV and an RTTM file containing the speaker ID, start time and duration of each speech interval.
+
+You can pair the same English text with different voices. Use the original narrator to expand an existing corpus, multilingual speakers to introduce accent variation, or speakers from your target meetings to generate more speech in those voices. Mix the generated utterances with real recordings or use them on their own to compare how each choice affects diarization accuracy.
 
 ![Text and speaker references feed Chatterbox, aligned utterances feed FastMSS, and labeled meetings feed Sortformer training.](figures/pipeline_figure4.png)
 
@@ -161,4 +165,13 @@ The following benchmark results average three Sortformer training seeds. Diariza
 
 MLS3 with real LibriSpeech and CB exaggeration 0.5–1.0 achieved 20.8% macro DER, compared with 22.2% for real LibriSpeech alone. For AliMeeting, train-only headset references (IHM) achieved 17.9% on the two AliMeeting conditions. The final columns in Tables III and IV identify which benchmarks each average includes.
 
-The original figure and Tables I–IV are from *Exploring Text-to-Speech as a Data Source for Speaker Diarization*, by Sofia Kostandian, Tatiana Timofeeva, Ivan Medennikov, Taejin Park, Nikolay Karpov, Jagadeesh Balam and Boris Ginsburg. The simulation follows the *Mind the Gap* diarization protocol. [Machine-readable results](results.json) · [FastMSS protocol](https://arxiv.org/abs/2605.15442) · [Pinned FastMSS recipes](https://github.com/popcornell/FastMSS/tree/43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80/fastmss/recipes/paper/diarization)
+The values in Tables I–IV are also available as [machine-readable results](results.json).
+
+## References
+
+- Sofia Kostandian, Tatiana Timofeeva, Ivan Medennikov, Taejin Park, Nikolay Karpov, Jagadeesh Balam and Boris Ginsburg (2026). Source of the pipeline figure and Tables I–IV. [*Exploring Text-to-Speech as a Data Source for Speaker Diarization*](https://arxiv.org/pdf/2612.01804)
+- Alexander Polok et al. (2026). FastMSS and the meeting simulation protocol. [*Mind the Gap: Impact of Synthetic Conversational Data on Multi-Talker ASR and Speaker Diarization*](https://arxiv.org/abs/2605.15442)
+- Speech synthesis and word alignment. [Chatterbox](https://github.com/resemble-ai/chatterbox) · [Montreal Forced Aligner](https://montreal-forced-aligner.readthedocs.io/)
+- Meeting simulation. [FastMSS source](https://github.com/popcornell/FastMSS) · [Pinned diarization recipes](https://github.com/popcornell/FastMSS/tree/43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80/fastmss/recipes/paper/diarization) · [Curator integration #2524](https://github.com/NVIDIA-NeMo/Curator/pull/2524)
+- Speech corpora. [LibriSpeech](https://www.openslr.org/12/) · [Multilingual LibriSpeech](https://www.openslr.org/94/) · [Russian LibriSpeech](https://www.openslr.org/96/)
+- Background noise and music. [MUSAN](https://www.openslr.org/17/)
