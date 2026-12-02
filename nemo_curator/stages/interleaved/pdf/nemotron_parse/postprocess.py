@@ -28,16 +28,14 @@ from PIL import Image
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PROVENANCE_FIELDS,
+    ordered_chunk_pages,
     output_version,
-    validate_chunk_pages,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     DEFAULT_MIN_CROP_PX,
     build_interleaved_rows,
     build_metadata_row,
-    crop_to_bbox,
-    image_to_bytes,
 )
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
@@ -147,11 +145,8 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             shared_metadata.pop(key, None)
         for chunk in chunks.values():
             pages = by_document[chunk["document_id"]]
-            validate_chunk_pages(chunk, pages)
-            by_page = {page["page_number"]: page for page in pages}
             content, outcomes = [], []
-            for index in chunk["page_indices"]:
-                page = by_page[index]
+            for page in ordered_chunk_pages(chunk, pages):
                 document = json.loads(page["parse_document"]) if page.get("parse_document") else {}
                 projected = self._page_rows(page, document)
                 for position, row in enumerate(projected, start=len(content)):
@@ -159,7 +154,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                     content.append(row)
                 outcomes.append(
                     {
-                        "page_number": index,
+                        "page_number": page["page_number"],
                         "status": "failed" if page.get("materialize_error") else "success",
                         "element_count": len(projected),
                         **({"page_recovery": document["page_recovery"]} if "page_recovery" in document else {}),
@@ -233,32 +228,21 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                     "materialize_error": page["materialize_error"],
                 }
             ]
-        rows = []
+        blocks = (document if document is not None else json.loads(page["parse_document"]))["blocks"]
         with Image.open(io.BytesIO(page["binary_content"])) as image:
-            for block in (document if document is not None else json.loads(page["parse_document"]))["blocks"]:
-                kind = block["class"]
-                binary = None
-                if kind == "Picture":
-                    crop = crop_to_bbox(image, block["bbox"], (image.height, image.width), self.min_crop_px)
-                    if crop is None:
-                        continue
-                    binary = image_to_bytes(crop)
-                    crop.close()
-                    modality, content_type = "image", "image/png"
-                elif kind == "Table":
-                    modality, content_type = "table", "text/html"
-                else:
-                    modality, content_type = "text", "text/markdown"
-                rows.append(
-                    {
-                        **common,
-                        "modality": modality,
-                        "content_type": content_type,
-                        "text_content": block["content"],
-                        "binary_content": binary,
-                        "source_ref": json.dumps({"page": page["page_number"], "bbox": block["bbox"]}),
-                        "element_class": kind,
-                        "materialize_error": None,
-                    }
-                )
+            rows = build_interleaved_rows(
+                common["sample_id"],
+                common["url"],
+                common["pdf_name"],
+                [image],
+                [blocks],
+                (image.height, image.width),
+                reorder_floaters=False,
+                min_crop_px=self.min_crop_px,
+                page_numbers=[page["page_number"]],
+                include_metadata=False,
+            )
+        for row in rows:
+            del row["position"]
+            row["materialize_error"] = None
         return rows

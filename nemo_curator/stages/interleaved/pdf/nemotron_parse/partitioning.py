@@ -23,8 +23,8 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
-    admitted_documents,
     identity_digest,
+    iter_manifest_documents,
     selected_pages,
 )
 from nemo_curator.stages.resources import Resources
@@ -117,7 +117,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     def num_workers(self) -> int | None:
         return 1
 
-    def _parse_manifest(self) -> list[str]:  # noqa: C901
+    def _parse_manifest(self) -> list[str]:
         """Read manifest and return list of JSON-serialized entries."""
         entries: list[str] = []
 
@@ -130,34 +130,21 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                 url = record.get(self.url_field, "")
 
                 if self.file_names_field in record:
-                    if self.pages_per_task is not None:
-                        msg = "Page budgeting requires one counted, versioned PDF per manifest record"
-                        raise ValueError(msg)
                     # CC-MAIN style: multiple filenames per line, no per-file extra fields
                     file_names = record[self.file_names_field]
                     extra: dict = {}
                 elif self.file_name_field in record:
                     # Single file per line — preserve extra fields (e.g. jsonl_file, byte_offset)
                     file_names = [record[self.file_name_field]]
-                    extra = {
-                        k: v
-                        for k, v in record.items()
-                        if k not in (self.file_name_field, self.url_field, self.file_names_field, "file_name", "url")
-                    }
+                    extra = record
                 else:
-                    if self.pages_per_task is not None:
-                        msg = f"Page-budget manifest record lacks {self.file_name_field!r}"
-                        raise ValueError(msg)
                     logger.warning(f"Skipping manifest line: no '{self.file_name_field}' or '{self.file_names_field}'")
                     continue
 
                 for fname in dict.fromkeys(file_names):
                     if not fname:
-                        if self.pages_per_task is not None:
-                            msg = "Page-budget manifest record has an empty PDF filename"
-                            raise ValueError(msg)
                         continue
-                    entries.append(json.dumps({"file_name": fname, "url": url, **extra}))
+                    entries.append(json.dumps(self._file_entry(fname, url, extra)))
 
                 if self.max_pdfs and len(entries) >= self.max_pdfs:
                     entries = entries[: self.max_pdfs]
@@ -165,37 +152,46 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
 
         return entries
 
+    def _file_entry(self, filename: str, url: str, record: dict) -> dict:
+        omitted = (self.file_name_field, self.url_field, self.file_names_field, "file_name", "url")
+        return {
+            "file_name": filename,
+            "url": url,
+            **{key: value for key, value in record.items() if key not in omitted},
+        }
+
     def process(self, _: EmptyTask) -> list[FileGroupTask]:
-        entries = self._parse_manifest()
         if self.pages_per_task is not None:
-            return self._chunk_tasks(entries)
-
-        tasks: list[FileGroupTask] = []
-        for i in range(0, len(entries), self.pdfs_per_task):
-            batch = entries[i : i + self.pdfs_per_task]
-            task_idx = i // self.pdfs_per_task
-            tasks.append(self._make_task(batch, task_idx))
-
+            return self._chunk_tasks()
+        entries = self._parse_manifest()
+        batches = (entries[i : i + self.pdfs_per_task] for i in range(0, len(entries), self.pdfs_per_task))
+        tasks = [self._make_task(batch, index) for index, batch in enumerate(batches)]
         logger.info(f"Created {len(tasks)} tasks from {len(entries)} PDFs")
         return tasks
 
-    def _chunk_tasks(self, entries: list[str]) -> list[FileGroupTask]:
+    def _chunk_tasks(self) -> list[FileGroupTask]:
         tasks, batch, chunks = [], [], {}
         batch_pages = 0
-        for identity, sample_id, entry in admitted_documents(map(json.loads, entries), "file_name"):
+        documents = iter_manifest_documents(
+            self.manifest_path, self.max_pdfs, self.file_name_field, file_names_field=self.file_names_field
+        )
+        pdf_count = 0
+        for document in documents:
+            pdf_count += 1
+            raw = document.pop("entry")
+            entry = self._file_entry(raw[self.file_name_field], raw.get(self.url_field, ""), raw)
             indexes = selected_pages(entry)
+            sample = document.pop("sample")
+            chunk_identity = {**document, "pdf_name": entry["file_name"], "sample_id": sample}
             selection_sha256 = identity_digest(indexes)
             offset = 0
             while offset < len(indexes):
                 if batch_pages == self.pages_per_task:
                     tasks.append(self._make_task(batch, len(tasks), chunks))
                     batch, chunks, batch_pages = [], {}, 0
-                count = min(self.pages_per_task - batch_pages, len(indexes) - offset)
-                selected = indexes[offset : offset + count]
+                selected = indexes[offset : offset + self.pages_per_task - batch_pages]
                 chunk = {
-                    **identity,
-                    "pdf_name": entry["file_name"],
-                    "sample_id": sample_id,
+                    **chunk_identity,
                     "offset": offset,
                     "total_pages": len(indexes),
                     "selection_sha256": selection_sha256,
@@ -203,11 +199,11 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                 }
                 chunks[entry["file_name"]] = chunk
                 batch.append(json.dumps({**entry, "selected_page_indices": selected, "_page_chunk": chunk}))
-                batch_pages += count
-                offset += count
+                batch_pages += len(selected)
+                offset += len(selected)
         if batch:
             tasks.append(self._make_task(batch, len(tasks), chunks))
-        logger.info(f"Created {len(tasks)} page-budget tasks from {len(entries)} PDFs")
+        logger.info(f"Created {len(tasks)} page-budget tasks from {pdf_count} PDFs")
         return tasks
 
     def _make_task(self, batch: list[str], index: int, chunks: dict | None = None) -> FileGroupTask:
