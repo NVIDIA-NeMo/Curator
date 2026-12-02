@@ -24,7 +24,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MAX_TOKENS
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version, validate_extraction_config
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
@@ -199,7 +199,8 @@ def create_nemotron_parse_pdf_pipeline(
         if not config_path:
             msg = "--pages-per-task requires --page-budget-extraction-config"
             raise ValueError(msg)
-        extraction_config = validate_extraction_config(json.loads(Path(config_path).read_text()))
+        extraction_config = json.loads(Path(config_path).read_text())
+        expected_version = output_version({"pdf_extraction_config": extraction_config})
     pipeline = Pipeline(
         name="nemotron_parse_pdf",
         description="PDF -> Nemotron-Parse -> Interleaved Parquet",
@@ -259,7 +260,7 @@ def create_nemotron_parse_pdf_pipeline(
         pipeline.add_stage(
             PDFPageBudgetValidationStage(
                 manifest_path=args.manifest,
-                expected_output_version=output_version({"pdf_extraction_config": extraction_config}),
+                expected_output_version=expected_version,
                 stream_page_tasks=stream_page_tasks,
                 max_pdfs=args.max_pdfs,
                 file_name_field=args.file_name_field,

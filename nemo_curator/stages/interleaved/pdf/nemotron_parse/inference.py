@@ -45,6 +45,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
+    validate_boolean_flags,
     validate_extraction_config,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
@@ -542,9 +543,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     _recovery_tokenizer = None
 
     def __post_init__(self) -> None:
-        if type(self.reuse_encoded_images) is not bool:
-            msg = "reuse_encoded_images must be a boolean"
-            raise TypeError(msg)
+        validate_boolean_flags(reuse_encoded_images=self.reuse_encoded_images)
         if self.reuse_encoded_images and self.parse_mode != "single":
             msg = "Encoded image reuse requires served Parse 3.5 single mode"
             raise ValueError(msg)
@@ -776,7 +775,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         self, pages: list[dict[str, Any]], *, reuse_encoded_images: bool = False
     ) -> list[dict[str, Any]]:
         async with self._page_parser() as parse_page:
-            return list(await asyncio.gather(*(parse_page(row, reuse_encoded_images) for row in pages)))
+            return await asyncio.gather(*(parse_page(row, reuse_encoded_images) for row in pages))
 
     @contextlib.asynccontextmanager
     async def _page_parser(

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from benchmark_run import GPUSampler, summarize_gpus
+from benchmark_run import GPUSampler, exit_on_sigterm, summarize_gpus
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -71,7 +71,6 @@ def run_both(args: argparse.Namespace) -> None:
                 child_command(mode),
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                env=os.environ.copy(),
             )
             try:
                 if process.wait() != 0:
@@ -292,9 +291,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-
-    def interrupted(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
-
-    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
     main()

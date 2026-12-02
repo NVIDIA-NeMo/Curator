@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import argparse
 import itertools
+from typing import TYPE_CHECKING
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, web
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 _HOP_HEADERS = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "te", "trailer", "upgrade"}
 
@@ -21,13 +25,12 @@ def create_app(upstreams: list[str], *, request_timeout_s: float = 300) -> web.A
     choices = itertools.cycle(upstreams)
     session_key = web.AppKey("session", ClientSession)
 
-    async def startup(app: web.Application) -> None:
-        app[session_key] = ClientSession(
+    async def upstream_session(app: web.Application) -> AsyncIterator[None]:
+        async with ClientSession(
             connector=TCPConnector(limit=0), timeout=ClientTimeout(total=request_timeout_s), auto_decompress=False
-        )
-
-    async def cleanup(app: web.Application) -> None:
-        await app[session_key].close()
+        ) as session:
+            app[session_key] = session
+            yield
 
     async def proxy(request: web.Request) -> web.Response:
         body = await request.read()
@@ -51,8 +54,7 @@ def create_app(upstreams: list[str], *, request_timeout_s: float = 300) -> web.A
             raise web.HTTPBadGateway(text=f"upstream request failed: {type(exc).__name__}") from exc
 
     app = web.Application(client_max_size=128 * 1024**2, handler_args={"handler_cancellation": True})
-    app.on_startup.append(startup)
-    app.on_cleanup.append(cleanup)
+    app.cleanup_ctx.append(upstream_session)
     app.router.add_route("*", "/{path:.*}", proxy)
     return app
 

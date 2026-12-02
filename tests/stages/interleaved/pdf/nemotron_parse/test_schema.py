@@ -7,24 +7,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import partition, project
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import page_output_writer, partition, project
 
 
 def test_heterogeneous_document_files_can_be_read_together(tmp_path: Path):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "outputs"),
-        schema=PAGE_OUTPUT_SCHEMA,
-        reject_unknown_columns=True,
-        materialize_on_write=False,
-        on_materialize_error="warn",
-        atomic_local_write=True,
-        mode="error",
-    )
+    writer = page_output_writer(tmp_path / "outputs", use_output_file_id=False)
     paths, expected = [], []
     for name, kwargs in [
         ("ordinary", {}),

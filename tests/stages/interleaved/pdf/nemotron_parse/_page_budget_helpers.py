@@ -15,9 +15,11 @@ import pytest
 from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
 
@@ -83,6 +85,27 @@ def blank_pdf(page_sizes: list[tuple[int, int]]) -> bytes:
         finally:
             pdf.close()
         return stream.getvalue()
+
+
+def page_output_writer(path: Path, *, use_output_file_id: bool = True) -> InterleavedParquetWriterStage:
+    return InterleavedParquetWriterStage(
+        path=str(path),
+        materialize_on_write=False,
+        on_materialize_error="warn",
+        schema=PAGE_OUTPUT_SCHEMA,
+        reject_unknown_columns=True,
+        atomic_local_write=True,
+        use_output_file_id=use_output_file_id,
+        mode="error",
+    )
+
+
+def manifest_task(*records: dict, metadata: dict | None = None) -> FileGroupTask:
+    return FileGroupTask(
+        dataset_name="test",
+        data=[json.dumps(record) for record in records],
+        _metadata={} if metadata is None else metadata,
+    )
 
 
 def write_manifest(tmp_path: Path, entries: list[dict]) -> Path:

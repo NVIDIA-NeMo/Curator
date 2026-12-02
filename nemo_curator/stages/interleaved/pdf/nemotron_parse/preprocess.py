@@ -43,6 +43,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
     valid_page_indices,
+    validate_boolean_flags,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     extract_pdf_from_jsonl,
@@ -57,6 +58,9 @@ from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 if TYPE_CHECKING:
     import threading
     from collections.abc import Callable
+
+
+_PAGE_RENDER_ERROR = json.dumps({"stage": "render_pdf", "type": "RenderError", "message": "Page rendering failed"})
 
 
 @dataclass
@@ -135,12 +139,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             raise ExtractionConfigMismatchError(msg)
 
     def __post_init__(self) -> None:
-        if type(self.reuse_encoded_images) is not bool:
-            msg = "reuse_encoded_images must be a boolean"
-            raise TypeError(msg)
-        if type(self.persistent_rendering) is not bool:
-            msg = "persistent_rendering must be a boolean"
-            raise TypeError(msg)
+        validate_boolean_flags(
+            reuse_encoded_images=self.reuse_encoded_images, persistent_rendering=self.persistent_rendering
+        )
         if (
             not isinstance(self.raster_max_size, tuple)
             or len(self.raster_max_size) != len(DEFAULT_RASTER_MAX_SIZE)
@@ -415,8 +416,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         return recover(requested[:midpoint]) + recover(requested[midpoint:])
 
     @staticmethod
-    def _failed_row(sample_id: str, file_name: str, url: str, stage: str, message: str) -> dict[str, Any]:
-        return {
+    def _failed_rows(entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
+        failed = {
             "sample_id": sample_id,
             "position": -1,
             "page_number": None,
@@ -426,9 +427,15 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             "binary_content": None,
             "source_ref": None,
             "url": url,
-            "pdf_name": file_name,
+            "pdf_name": entry["file_name"],
             "materialize_error": json.dumps({"stage": stage, "type": "PDFError", "message": message}),
         }
+        if chunk := entry.get("_page_chunk"):
+            return [
+                {**failed, "position": page, "page_number": page, "document_id": chunk["document_id"]}
+                for page in chunk["page_indices"]
+            ]
+        return [failed]
 
     def _page_row(
         self, sample_id: str, file_name: str, url: str, page_num: int, page_img: Image.Image | None
@@ -446,12 +453,10 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             "url": url,
             "pdf_name": file_name,
         }
-        if not self.retain_failures:
-            return row
-        error = None
-        if page_img is None:
-            error = json.dumps({"stage": "render_pdf", "type": "RenderError", "message": "Page rendering failed"})
-        return {**row, "page_number": page_num, "materialize_error": error}
+        if self.retain_failures:
+            row["page_number"] = page_num
+            row["materialize_error"] = _PAGE_RENDER_ERROR if page_img is None else None
+        return row
 
     def process(self, task: FileGroupTask) -> InterleavedBatch | None:
         return self._process(task)
@@ -483,15 +488,6 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             if task._metadata.get("pdf_page_chunks")
             else None
         )
-
-        def failed_rows(entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
-            failed = self._failed_row(sample_id, entry["file_name"], url, stage, message)
-            if chunk := entry.get("_page_chunk"):
-                return [
-                    {**failed, "position": page, "page_number": page, "document_id": chunk["document_id"]}
-                    for page in chunk["page_indices"]
-                ]
-            return [failed]
 
         def emit_rows(range_rows: list[dict[str, Any]]) -> None:
             check_cancel(cancel_event)
@@ -525,7 +521,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 metrics["pdf_source_bytes"] += len(pdf_bytes) if pdf_bytes is not None else 0
             if pdf_bytes is None:
                 if self.retain_failures:
-                    emit_rows(failed_rows(entry, sample_id, url, "read_pdf", "Could not read PDF"))
+                    emit_rows(self._failed_rows(entry, sample_id, url, "read_pdf", "Could not read PDF"))
                 logger.warning(f"Could not read PDF: {file_name}")
                 continue
 
@@ -533,7 +529,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             if page_indices is not None and not valid_page_indices(page_indices):
                 msg = "selected_page_indices must be a nonempty list of unique nonnegative integers"
                 if self.retain_failures:
-                    emit_rows(failed_rows(entry, sample_id, url, "manifest", msg))
+                    emit_rows(self._failed_rows(entry, sample_id, url, "manifest", msg))
                 logger.warning(f"Invalid selected_page_indices for {file_name}: {page_indices!r}")
                 continue
 
@@ -547,21 +543,21 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 metrics["pdf_render_s"] += time.perf_counter() - started
             if not page_images:
                 if self.retain_failures:
-                    emit_rows(failed_rows(entry, sample_id, url, "render_pdf", "No render result"))
+                    emit_rows(self._failed_rows(entry, sample_id, url, "render_pdf", "No render result"))
                 logger.warning(f"No pages rendered from {file_name}; skipping")
                 continue
 
             logger.debug(f"Rendered {file_name}: {len(page_images)} pages")
             physical_indexes = range(len(page_images)) if page_indices is None else page_indices
-            page_rows = (
+            page_rows = [
                 self._page_row(sample_id, file_name, url, page_num, page_img)
                 for page_num, page_img in zip(physical_indexes, page_images, strict=True)
                 if self.retain_failures or page_img is not None
-            )
+            ]
             if chunk := entry.get("_page_chunk"):
-                emit_rows([{**row, "document_id": chunk["document_id"]} for row in page_rows])
-            else:
-                emit_rows(list(page_rows))
+                for row in page_rows:
+                    row["document_id"] = chunk["document_id"]
+            emit_rows(page_rows)
 
         if not rows:
             return None

@@ -28,7 +28,10 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     RepetitionDetection,
     _validate_repetition_detection,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import validate_extraction_config
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    validate_boolean_flags,
+    validate_extraction_config,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE, PDFPreprocessStage
@@ -170,9 +173,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     def __post_init__(self) -> None:
         super().__init__()
         self._validate_overlap()
-        if type(self.inference_server_reuse_encoded_images) is not bool:
-            msg = "inference_server_reuse_encoded_images must be a boolean"
-            raise TypeError(msg)
+        validate_boolean_flags(inference_server_reuse_encoded_images=self.inference_server_reuse_encoded_images)
         if self.inference_server_reuse_encoded_images and (
             self.parse_mode != "single" or self.inference_server_endpoint is None
         ):
@@ -244,25 +245,17 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         self._postprocessor = NemotronParsePostprocessStage(
             min_crop_px=self.min_crop_px,
         )
-        self._merger = (
-            PDFDocumentMergeStage(
+        self._merger = None
+        if self.pages_per_task is not None:
+            self._merger = PDFDocumentMergeStage(
                 manifest_path=self.manifest_path if self.stream_page_tasks else None,
                 max_pdfs=self.max_pdfs,
                 file_name_field=self.file_name_field,
             )
-            if self.pages_per_task is not None
-            else None
-        )
-        if self._merger is not None:
             self._configure_page_budget()
 
     def _validate_overlap(self) -> None:
-        if type(self.overlap_rendering) is not bool:
-            msg = "overlap_rendering must be a boolean"
-            raise TypeError(msg)
-        if type(self.stream_page_tasks) is not bool:
-            msg = "stream_page_tasks must be a boolean"
-            raise TypeError(msg)
+        validate_boolean_flags(overlap_rendering=self.overlap_rendering, stream_page_tasks=self.stream_page_tasks)
         if self.stream_page_tasks and not self.overlap_rendering:
             msg = "stream_page_tasks requires overlap_rendering"
             raise ValueError(msg)
