@@ -69,11 +69,11 @@ if port is not None:
     ],
 )
 def test_preflight_and_replica_failures_from_outside_checkout_are_bounded(
-    tmp_path: Path, script: str, uncapped_manifest: str, launcher_env: dict[str, str]
+    script: str, uncapped_manifest: str, launcher_env: dict[str, str]
 ) -> None:
     results = Path(launcher_env["ROOT"])
     (results / uncapped_manifest).write_text("{}\n")
-    result = _run_launcher(tmp_path, script, launcher_env)
+    result = _run_launcher(script, launcher_env)
     started = Path(launcher_env["STARTED"])
     assert result.returncode != 0
     if script == "run_extractions.sh" and uncapped_manifest == "manifest-uncapped.jsonl":
@@ -131,12 +131,10 @@ def launcher_env(tmp_path: Path) -> dict[str, str]:
     return environment
 
 
-def _run_launcher(
-    directory: Path, script: str, environment: dict[str, str], *arguments: str
-) -> subprocess.CompletedProcess[str]:
+def _run_launcher(script: str, environment: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         ["bash", str(TUTORIAL / script), *arguments],  # noqa: S607
-        cwd=directory,
+        cwd=environment["MOCK_ROOT"],
         env=environment,
         capture_output=True,
         text=True,
@@ -148,9 +146,9 @@ def _run_launcher(
 @pytest.mark.parametrize("script", ["run_8gpu.sh", "run_8gpu_x100_direct.sh", "run_extractions.sh"])
 @pytest.mark.parametrize("selection", ["", "0,4,5,6", "0,1,2,3,4,5,6,6", "0,1,2,3,4,5,6,9"])
 def test_direct_launchers_refuse_insufficient_or_invalid_assignments(
-    tmp_path: Path, launcher_env: dict[str, str], script: str, selection: str
+    launcher_env: dict[str, str], script: str, selection: str
 ) -> None:
-    result = _run_launcher(tmp_path, script, {**launcher_env, "CUDA_VISIBLE_DEVICES": selection})
+    result = _run_launcher(script, {**launcher_env, "CUDA_VISIBLE_DEVICES": selection})
     assert result.returncode == 1
     assert "assigned GPU" in result.stderr or "distinct, available GPU" in result.stderr
     assert not Path(launcher_env["STARTED"]).exists()
@@ -184,7 +182,6 @@ def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
     indices = [8, 2, 1, 3, 4, 5, 6, 7]
     selectors = [f"GPU-00000000-0000-0000-0000-{gpu:012d}" if use_uuids else str(gpu) for gpu in indices]
     result = _run_launcher(
-        tmp_path,
         script,
         {**launcher_env, "CUDA_VISIBLE_DEVICES": ",".join(selectors), "LAST_GPU_INDEX": "8", "MOCK_READY": "1"},
         *arguments,

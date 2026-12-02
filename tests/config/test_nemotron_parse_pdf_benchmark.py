@@ -3,7 +3,6 @@
 
 """Validate benchmark serving selection without allocating GPUs or starting Ray."""
 
-import importlib
 import shlex
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,16 +10,14 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.config._parse_pdf_cli import completed_pdf, pdf_args
+from tests.config._parse_pdf_cli import completed_pdf, deny_output_write, load_benchmark, pdf_args
 
 ROOT = Path(__file__).parents[2]
 
 
 @pytest.fixture
 def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
-    monkeypatch.syspath_prepend(str(ROOT / "benchmarking/scripts"))
-    monkeypatch.syspath_prepend(str(ROOT / "tutorials/interleaved/nemotron_parse_pdf"))
-    module = importlib.import_module("nemotron_parse_pdf_benchmark")
+    module = load_benchmark(monkeypatch)
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     args = module.create_benchmark_argparser().parse_args(
@@ -32,12 +29,9 @@ def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
             num_replicas=1,
         )
     )
-    pipeline = Mock()
-    pipeline.run.return_value = []
+    pipeline = Mock(**{"run.return_value": []})
     build = Mock(return_value=pipeline)
-    server = Mock()
-    server.models = [Mock(engine_kwargs={})]
-    server.endpoint = "http://managed/v1"
+    server = Mock(endpoint="http://managed/v1", models=[Mock(engine_kwargs={})])
     factory = Mock(return_value=server)
     probe = Mock(return_value=1)
     monkeypatch.setattr(module, "setup_executor", Mock())
@@ -69,9 +63,7 @@ def test_invalid_input_fails_before_managed_startup(
     module, args, pipeline, build, server, factory, probe = benchmark
     args.nemotron_parse_path = str(tmp_path / "parse35")
     if problem == "unwritable-output":
-        monkeypatch.setattr(
-            "pipeline_utils.make_named_temporary_file", Mock(side_effect=PermissionError("output denied"))
-        )
+        deny_output_write(monkeypatch)
         with pytest.raises(PermissionError, match="output denied"):
             module.run_nemotron_parse_pdf_benchmark(args)
     else:
@@ -102,33 +94,30 @@ def test_external_endpoint_does_not_launch_or_stop_a_server(benchmark: tuple, li
     server.stop.assert_not_called()
 
 
+def managed_guard(backend: str | None) -> dict:
+    return {"nemotron_parse_path": "parse-model", "repetition_detection": [128, 200], "inference_server_type": backend}
+
+
+def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
+    return {
+        "inference_server_endpoint": "http://remote/v1",
+        "num_replicas": replicas,
+        "inference_server_num_gpus": gpus,
+    }
+
+
 @pytest.mark.parametrize(
     "settings",
     [
-        {},
-        *[
-            {"nemotron_parse_path": "parse-model", "repetition_detection": [128, 200], "inference_server_type": kind}
-            for kind in (None, "dynamo", "ray-serve")
-        ],
-        *[
-            {
-                "inference_server_endpoint": "http://remote/v1",
-                "num_replicas": replicas,
-                "inference_server_num_gpus": gpus,
-            }
-            for replicas, gpus in ((None, 1), (1, None), (0, 1), (1, 0), (1, -1))
-        ],
-    ],
-    ids=[
-        "missing-model",
-        "automatic-guard",
-        "dynamo-guard",
-        "ray-serve-guard",
-        "missing-replicas",
-        "missing-gpus",
-        "zero-replicas",
-        "zero-gpus",
-        "negative-gpus",
+        pytest.param({}, id="missing-model"),
+        pytest.param(managed_guard(None), id="automatic-guard"),
+        pytest.param(managed_guard("dynamo"), id="dynamo-guard"),
+        pytest.param(managed_guard("ray-serve"), id="ray-serve-guard"),
+        pytest.param(remote_capacity(None, 1), id="missing-replicas"),
+        pytest.param(remote_capacity(1, None), id="missing-gpus"),
+        pytest.param(remote_capacity(0, 1), id="zero-replicas"),
+        pytest.param(remote_capacity(1, 0), id="zero-gpus"),
+        pytest.param(remote_capacity(1, -1), id="negative-gpus"),
     ],
 )
 def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple, settings: dict):
@@ -148,9 +137,7 @@ def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
     benchmark: tuple, client_gpus: int, overlap_rendering: bool
 ):
     module, args, pipeline, build, _, factory, probe = benchmark
-    args.inference_server_endpoint = "http://remote/v1"
-    args.num_replicas = 2
-    args.inference_server_num_gpus = 1
+    vars(args).update(remote_capacity(2, 1))
     args.overlap_rendering = overlap_rendering
     args.stream_page_tasks = overlap_rendering
     probe.return_value = client_gpus
