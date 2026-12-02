@@ -46,13 +46,10 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     write_manifest,
 )
 
-served_reader = partial(
-    NemotronParsePDFReader,
-    manifest_path="input.jsonl",
-    parse_mode="single",
-    inference_server_endpoint="http://unused/v1",
-)
+reader_with_manifest = partial(NemotronParsePDFReader, manifest_path="input.jsonl")
+served_reader = partial(reader_with_manifest, parse_mode="single", inference_server_endpoint="http://unused/v1")
 page_reader = partial(served_reader, pages_per_task=64, page_budget_extraction_config=TEST_EXTRACTION_CONFIG)
+PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
 
 
 def test_served_options_do_not_rebind_existing_positional_endpoint():
@@ -87,9 +84,17 @@ def test_served_options_do_not_rebind_existing_positional_endpoint():
     assert reader.parse_mode is None
 
 
-def test_parse_mode_requires_endpoint():
-    with pytest.raises(ValueError, match="requires inference_server_endpoint"):
-        NemotronParsePDFReader(manifest_path="input.jsonl", parse_mode="single")
+@pytest.mark.parametrize(
+    ("options", "error", "message"),
+    [
+        ({"parse_mode": "single"}, ValueError, "requires inference_server_endpoint"),
+        ({"parse_mode": "single", "inference_server_reuse_encoded_images": True}, ValueError, PNG_REUSE_MODE_ERROR),
+        ({"inference_server_reuse_encoded_images": 1}, TypeError, "must be a boolean"),
+    ],
+)
+def test_reader_rejects_invalid_serving_options_without_an_endpoint(options: dict, error: type, message: str):
+    with pytest.raises(error, match=message):
+        reader_with_manifest(**options)
 
 
 def test_served_modes_keep_default_model_and_client_workers():
@@ -100,7 +105,7 @@ def test_served_modes_keep_default_model_and_client_workers():
     assert reader._inference.triple_regions == "detector"
     assert reader._preprocessor.retain_failures
     assert reader._inference.ray_stage_spec() == {"is_actor_stage": True}
-    legacy = NemotronParsePDFReader(manifest_path="input.jsonl", inference_server_endpoint="http://unused/v1")
+    legacy = reader_with_manifest(inference_server_endpoint="http://unused/v1")
     assert not legacy._preprocessor.retain_failures
     assert legacy._inference.ray_stage_spec() == {"is_actor_stage": False}
 
@@ -117,24 +122,17 @@ def test_encoded_image_reuse_wires_both_stages_without_changing_execution_contro
 
 
 @pytest.mark.parametrize("mode", [None, "double", "triple"])
-def test_encoded_image_reuse_requires_served_single_mode(mode: str | None):
-    with pytest.raises(ValueError, match=r"requires served Parse 3\.5 single mode"):
-        served_reader(parse_mode=mode, inference_server_reuse_encoded_images=True)
-
-
-def test_encoded_image_reuse_requires_endpoint_and_boolean():
-    with pytest.raises(ValueError, match=r"requires served Parse 3\.5 single mode"):
-        NemotronParsePDFReader(
-            manifest_path="input.jsonl", parse_mode="single", inference_server_reuse_encoded_images=True
-        )
-    with pytest.raises(TypeError, match="must be a boolean"):
-        NemotronParsePDFReader(manifest_path="input.jsonl", inference_server_reuse_encoded_images=1)
-
-
-@pytest.mark.parametrize("mode", [None, "double", "triple"])
-def test_page_budget_rejects_untested_parser_modes(mode: str | None):
-    with pytest.raises(ValueError, match="single mode"):
-        served_reader(parse_mode=mode, pages_per_task=64)
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"inference_server_reuse_encoded_images": True}, PNG_REUSE_MODE_ERROR),
+        ({"pages_per_task": 64}, "single mode"),
+    ],
+    ids=["PNG reuse", "page budget"],
+)
+def test_served_options_require_single_mode(mode: str | None, options: dict, message: str):
+    with pytest.raises(ValueError, match=message):
+        served_reader(parse_mode=mode, **options)
 
 
 def test_page_budget_keeps_http_capacity_and_adds_nonresumable_merge():
@@ -148,7 +146,7 @@ def test_page_budget_keeps_http_capacity_and_adds_nonresumable_merge():
 
 
 def test_legacy_postprocess_graph_does_not_gain_a_fanout_boundary():
-    reader = NemotronParsePDFReader(manifest_path="input.jsonl")
+    reader = reader_with_manifest()
     assert reader._postprocessor.ray_stage_spec() == {"is_fanout_stage": False}
     assert "run_on_driver" not in reader.decompose_and_apply_with()[0].ray_stage_spec()
 
@@ -209,8 +207,7 @@ def test_repetition_detection_reaches_the_http_stage_and_requires_page_mode() ->
     assert page_reader()._inference.repetition_detection is None
     reader = page_reader(inference_server_repetition_detection=(128, 200))
     assert reader._inference.repetition_detection == (128, 200)
-    legacy_reader = partial(NemotronParsePDFReader, manifest_path="input.jsonl")
-    for unrecorded in (legacy_reader, served_reader):
+    for unrecorded in (reader_with_manifest, served_reader):
         with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
             unrecorded(inference_server_repetition_detection=(128, 200))
 

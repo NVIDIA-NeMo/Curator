@@ -40,6 +40,11 @@ def _signature(result: _pdf_renderer.RenderResult) -> RasterSignature:
     return [None if page is None else image_to_bytes(page) for page in pages], timed_out, page_count
 
 
+def _assert_reaped(pid: int) -> None:
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 @pytest.fixture
 def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
     """A known-good one-page render and its live worker for exercising process failures."""
@@ -72,26 +77,39 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
         (worker_pid,) = pids
         assert worker_pid is not None
         assert worker_pid != os.getpid()
-    with pytest.raises(ProcessLookupError):
-        os.kill(worker_pid, 0)
+    _assert_reaped(worker_pid)
 
 
-def test_reusable_worker_restarts_after_exit_and_releases_oversized_fallback(
-    active_renderer: ActiveRenderer,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("during_read", [False, True], ids=["idle-worker", "inflight-range"])
+def test_reusable_worker_recovers_after_death_and_releases_oversized_fallback(
+    active_renderer: ActiveRenderer, monkeypatch: pytest.MonkeyPatch, during_read: bool
 ) -> None:
     render, before, renderer = active_renderer
-    first_pid = renderer.worker_pid
-    os.kill(first_pid, signal.SIGKILL)
-    renderer._worker[0].wait(timeout=5)
+    helper = renderer._worker[0]
+    if during_read:
+        helper.send_signal(signal.SIGSTOP)
+        read_count = _pdf_renderer._read_count
+
+        def die_before_responding(*args: object) -> int:
+            helper.kill()
+            return read_count(*args)
+
+        with monkeypatch.context() as inflight:
+            inflight.setattr(_pdf_renderer, "_read_count", die_before_responding)
+            assert render() == before
+        assert renderer.worker_pid is None
+    else:
+        helper.kill()
+        helper.wait(timeout=5)
+
+    assert helper.returncode == -signal.SIGKILL
     assert render() == before
     second_pid = renderer.worker_pid
-    assert second_pid != first_pid
+    assert second_pid not in (None, helper.pid)
     monkeypatch.setattr(_pdf_renderer, "_MAX_FRAME_BYTES", 1)
     assert render() == before
     assert renderer.worker_pid is None
-    with pytest.raises(ProcessLookupError):
-        os.kill(second_pid, 0)
+    _assert_reaped(second_pid)
 
 
 @pytest.mark.usefixtures("_reusable_pdfium")
@@ -182,28 +200,6 @@ def test_worker_reports_its_own_renderer_choice_once(
     assert ("reason=" in message) == (not reused)
 
 
-def test_helper_death_during_a_range_recovers_through_a_fresh_child_and_a_new_helper(
-    active_renderer: ActiveRenderer,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    render, before, renderer = active_renderer
-    helper = renderer._worker[0]
-    helper.send_signal(signal.SIGSTOP)
-    read_count = _pdf_renderer._read_count
-
-    def die_before_responding(*args: object) -> int:
-        helper.kill()
-        return read_count(*args)
-
-    with monkeypatch.context() as inflight:
-        inflight.setattr(_pdf_renderer, "_read_count", die_before_responding)
-        assert render() == before
-    assert helper.returncode == -signal.SIGKILL
-    assert renderer.worker_pid is None
-    assert render() == before
-    assert renderer.worker_pid not in (None, helper.pid)
-
-
 def test_cancelled_range_does_not_create_a_worker() -> None:
     stage = PDFPreprocessStage(persistent_rendering=True)
     event = threading.Event()
@@ -227,8 +223,7 @@ def test_cancellation_reaps_an_inflight_worker(active_renderer: ActiveRenderer) 
         trigger.cancel()
         trigger.join()
     assert renderer.worker_pid is None
-    with pytest.raises(ProcessLookupError):
-        os.kill(worker_pid, 0)
+    _assert_reaped(worker_pid)
 
 
 def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> None:

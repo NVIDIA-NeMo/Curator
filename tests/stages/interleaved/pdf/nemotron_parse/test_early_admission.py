@@ -11,7 +11,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -23,15 +23,16 @@ from PIL import Image
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
-from nemo_curator.tasks import FileGroupTask
+from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     fullpage_request,
-    partition,
     teardown_after,
+    write_manifest,
 )
 
 
@@ -71,34 +72,27 @@ class AdmissionRun:
     ) -> tuple[PDFPreprocessStage, inference.NemotronParseHTTPClientStage, list[FileGroupTask]]:
         package = pytest.importorskip("nemotron_parse.inference")
         pages = pages or {"red": 1, "blue": 1, "missing": 1}
-        _, parents = partition(
-            self.directory,
-            [{"file_name": f"{name}.pdf", "num_pages": count} for name, count in pages.items()],
-            size=size,
+        manifest = write_manifest(
+            self.directory, [{"file_name": f"{name}.pdf", "num_pages": count} for name, count in pages.items()]
         )
-        renderer = PDFPreprocessStage(retain_failures=True, reuse_encoded_images=True)
-        self.patch.setattr(
-            renderer, "_get_pdf_bytes", lambda name, **_: None if name == "missing.pdf" else name.encode()
-        )
-        parser = inference.NemotronParseHTTPClientStage(
-            endpoint=self.http.endpoint,
-            model_name="served",
+        reader = NemotronParsePDFReader(
+            manifest_path=str(manifest),
             parse_mode="single",
+            pages_per_task=size,
+            page_budget_extraction_config={
+                **TEST_EXTRACTION_CONFIG,
+                "parser": parser_package_identity(),
+                "request": fullpage_request("served", package.PROMPT, asdict(package.GenerationSettings())),
+            },
+            inference_server_endpoint=self.http.endpoint,
+            inference_server_model_name="served",
+            inference_server_reuse_encoded_images=True,
             inference_batch_size=2,
-            reuse_encoded_images=True,
         )
-        with closing(package.DocumentParser(model="served", backend=parser._parse_backend)) as defaults:
-            request = fullpage_request("served", package.PROMPT, asdict(defaults.settings["fullpage"]))
-        config = {
-            **TEST_EXTRACTION_CONFIG,
-            "parser": parser_package_identity(),
-            "request": request,
-        }
-        renderer._extraction_config = config
-        parser.extraction_config = config
-        for task in parents:
-            task._metadata["pdf_extraction_config"] = config
-        return renderer, parser, parents
+        self.patch.setattr(
+            reader._preprocessor, "_get_pdf_bytes", lambda name, **_: None if name == "missing.pdf" else name.encode()
+        )
+        return reader._preprocessor, reader._inference, reader._partitioner.process(EmptyTask())
 
     def parents(
         self, pages: dict[str, int] | None = None
@@ -160,6 +154,31 @@ class AdmissionRun:
             calls = [pool.submit(actor, {"item": [parents[0]]})]
             assert self.http.entered.wait(10)
             calls += [pool.submit(actor, {"item": [parent]}) for parent in parents[1:]]
+        return calls
+
+    def call_after_next_render(
+        self,
+        fused: _early_admission.EarlyAdmissionStage,
+        parents: list[FileGroupTask],
+        owner: dict[_Page, int],
+        on_request: Callable[[_Page], None] | None = None,
+        *,
+        refused: _Page | None = None,
+    ) -> list[Future]:
+        """Hold each parent's requests until the following render finishes, including failed renders."""
+        rendered = self.render_events(fused.renderer, parents[1:])
+        late = []
+
+        def respond(page: _Page) -> None:
+            if on_request is not None:
+                on_request(page)
+            parent = owner[page]
+            if parent < len(rendered) and not rendered[parent].wait(10):
+                late.append(page)
+
+        self.serve_pages(respond, refused=refused)
+        calls = self.call_as_ray_data(fused, parents)
+        assert not late
         return calls
 
     def render_events(self, renderer: PDFPreprocessStage, parents: list[FileGroupTask]) -> list[threading.Event]:
@@ -312,15 +331,6 @@ def test_cancelling_active_http_closes_worker_even_if_source_read_is_stuck(run: 
 def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_parent(run: AdmissionRun) -> None:
     fused, parents, owner = run.parents()
     events: list[tuple[str, int]] = []
-    rendered = run.render_events(fused.renderer, parents)
-    late: list[_Page] = []
-    hold = False
-
-    def before_reply(page: _Page) -> None:
-        events.append(("request", owner[page]))
-        # Each parent stays open until the parent after it has been rendered.
-        if hold and owner[page] + 1 < len(parents) and not rendered[owner[page] + 1].wait(10):
-            late.append(page)
 
     serve = fused.process
 
@@ -330,7 +340,8 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
         finally:
             events.append(("closed", next(index for index, parent in enumerate(parents) if parent is task)))
 
-    run.serve_pages(before_reply, refused=_colour("b", 1))
+    refused = _colour("b", 1)
+    run.serve_pages(refused=refused)
     run.patch.setattr(fused, "process", serve_parent)
     serial, ahead_pages = [], []
     fused.setup()
@@ -340,13 +351,10 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
             ahead_pages.append(fused._consume_custom_metrics()["render_ahead_pages"])
     requests = run.request_counts(reset=True)
     events.clear()
-    for event in rendered:
-        event.clear()
-
-    hold = True
-    ahead = [call.result()["item"][0] for call in run.call_as_ray_data(fused, parents)]
-
-    assert not late
+    calls = run.call_after_next_render(
+        fused, parents, owner, lambda p: events.append(("request", owner[p])), refused=refused
+    )
+    ahead = [call.result()["item"][0] for call in calls]
     assert sum(requests.values()) == 8
     assert run.request_counts() == requests
     for before, after in zip(serial, ahead, strict=True):
@@ -545,8 +553,6 @@ def test_shutdown_does_not_wait_for_a_source_read_stuck_while_rendering_ahead(ru
 
 def test_failed_parent_leaves_the_parent_rendered_ahead_whole(run: AdmissionRun) -> None:
     fused, parents, owner = run.parents()
-    served: Counter[_Page] = Counter()
-    late: list[_Page] = []
     duplicate = False
 
     def intercept(task: FileGroupTask, range_sink: Callable, rows: list[dict]) -> None:
@@ -554,48 +560,29 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(run: AdmissionRun)
         if duplicate and task is parents[0]:
             range_sink(rows[:1])
 
-    def before_reply(page: _Page) -> None:
-        served[page] += 1
-        # The failing parent stays open until the parent after it has been rendered.
-        if duplicate and owner[page] == 0 and not rendered.wait(10):
-            late.append(page)
-
-    run.serve_pages(before_reply)
+    run.serve_pages()
     run.intercept_ranges(fused.renderer, intercept)
-    (rendered,) = run.render_events(fused.renderer, parents[1:2])
     fused.setup()
     with teardown_after(fused):
         whole = fused.process(parents[1])
-    served.clear()
-    run.http.entered.clear()
-    rendered.clear()
+    run.request_counts(reset=True)
 
     duplicate = True
-    failed, following = run.call_as_ray_data(fused, parents[:2])
+    failed, following = run.call_after_next_render(fused, parents[:2], owner)
 
-    assert not late
     with pytest.raises(ValueError, match="Unexpected or duplicate physical page"):
         failed.result()
     (after,) = following.result()["item"]
     assert after.to_pyarrow().equals(whole.to_pyarrow())
     assert after._stage_perf[-1].custom_metrics["render_ahead_pages"] == 4
-    assert {page: count for page, count in served.items() if owner[page] == 1} == {_colour("a", 4): 1}
+    assert Counter(page for page in run.requested_pages() if owner[page] == 1) == {_colour("a", 4): 1}
     assert not _render_threads()
     assert fused._credit.input_bytes == 0
 
 
 def test_render_error_ahead_fails_its_own_parent_only(run: AdmissionRun) -> None:
     fused, parents, owner = run.parents({"a": 4, "stale": 4, "b": 4})
-    (failed,) = run.render_events(fused.renderer, parents[1:2])
-    late: list[_Page] = []
-    hold = False
-
-    def before_reply(page: _Page) -> None:
-        # The first parent stays open until the render after it has failed.
-        if hold and owner[page] == 0 and not failed.wait(10):
-            late.append(page)
-
-    run.serve_pages(before_reply)
+    run.serve_pages()
     fused.setup()
     with teardown_after(fused):
         first = fused.process(parents[0])
@@ -603,12 +590,8 @@ def test_render_error_ahead_fails_its_own_parent_only(run: AdmissionRun) -> None
             fused.process(parents[1])
         last = fused.process(parents[2])
     requests = run.request_counts(reset=True)
-    failed.clear()
+    calls = run.call_after_next_render(fused, parents, owner)
 
-    hold = True
-    calls = run.call_as_ray_data(fused, parents)
-
-    assert not late
     assert calls[0].result()["item"][0].to_pyarrow().equals(first.to_pyarrow())
     with pytest.raises(ValueError, match="Stale num_pages for stale"):
         calls[1].result()
