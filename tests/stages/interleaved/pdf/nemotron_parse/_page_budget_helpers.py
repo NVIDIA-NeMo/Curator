@@ -6,7 +6,7 @@
 import io
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -76,14 +76,10 @@ def teardown_after(stage: ProcessingStage) -> Iterator[None]:
 
 def blank_pdf(page_sizes: list[tuple[int, int]]) -> bytes:
     pdfium = pytest.importorskip("pypdfium2")
-    with io.BytesIO() as stream:
-        pdf = pdfium.PdfDocument.new()
-        try:
-            for width, height in page_sizes:
-                pdf.new_page(width, height).close()
-            pdf.save(stream)
-        finally:
-            pdf.close()
+    with io.BytesIO() as stream, closing(pdfium.PdfDocument.new()) as pdf:
+        for width, height in page_sizes:
+            pdf.new_page(width, height).close()
+        pdf.save(stream)
         return stream.getvalue()
 
 
@@ -131,6 +127,20 @@ def partition(tmp_path: Path, entries: list[dict], size: int = 64, pdfs: int = 8
     return manifest, tasks
 
 
+def physical_pages(task: FileGroupTask) -> Iterator[dict]:
+    for serialized in task.data:
+        entry = json.loads(serialized)
+        chunk = entry["_page_chunk"]
+        for page in chunk["page_indices"]:
+            yield {
+                "sample_id": chunk["sample_id"],
+                "document_id": chunk["document_id"],
+                "pdf_name": entry["file_name"],
+                "url": entry["url"],
+                "page_number": page,
+            }
+
+
 def project(
     task: FileGroupTask,
     *,
@@ -140,32 +150,26 @@ def project(
 ) -> list[InterleavedBatch]:
     rows = []
     failed, no_elements = failed or set(), no_elements or set()
-    for serialized in task.data:
-        entry = json.loads(serialized)
-        chunk = entry["_page_chunk"]
-        for page in chunk["page_indices"]:
-            blocks = [
-                {"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"},
-                {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
-                {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
-            ]
-            if text_only is not None and page in text_only:
-                blocks = blocks[:1]
-            if page in no_elements:
-                blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
-            error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
-            rows.append(
-                {
-                    "sample_id": chunk["sample_id"],
-                    "document_id": chunk["document_id"],
-                    "pdf_name": entry["file_name"],
-                    "url": entry["url"],
-                    "page_number": page,
-                    "binary_content": image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0))),
-                    "parse_document": None if page in failed else json.dumps({"blocks": blocks}),
-                    "materialize_error": error if page in failed else None,
-                }
-            )
+    for source in physical_pages(task):
+        page = source["page_number"]
+        blocks = [
+            {"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"},
+            {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
+            {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
+        ]
+        if text_only is not None and page in text_only:
+            blocks = blocks[:1]
+        if page in no_elements:
+            blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
+        error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
+        rows.append(
+            {
+                **source,
+                "binary_content": image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0))),
+                "parse_document": None if page in failed else json.dumps({"blocks": blocks}),
+                "materialize_error": error if page in failed else None,
+            }
+        )
     batch = InterleavedBatch(
         dataset_name="test",
         data=pa.Table.from_pylist(rows),

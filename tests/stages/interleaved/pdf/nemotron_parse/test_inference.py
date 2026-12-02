@@ -37,6 +37,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TABLE,
@@ -48,7 +49,7 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
 PARSED_TABLE = {"raw_out": TABLE, "blocks": [{"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"}]}
 
 
-single_page_client = partial(
+served_client = partial(
     inference.NemotronParseHTTPClientStage, endpoint="http://unused/v1", model_name="served", parse_mode="single"
 )
 
@@ -85,6 +86,15 @@ class StubParser:
         pass
 
 
+def fullpage_stub(stage: inference.NemotronParseHTTPClientStage) -> StubParser:
+    return StubParser(
+        lambda image, **_: {
+            **PARSED_TABLE,
+            **stage._parse_backend(image, prompt="p", stage="fullpage", settings=Settings()),
+        }
+    )
+
+
 def table_completion() -> SimpleNamespace:
     return SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
@@ -101,8 +111,6 @@ def task(colors: tuple[str, ...] = ("red",)):
     rows = []
     for index, color in enumerate(colors):
         image = Image.new("RGB", (220, 170), color)
-        stream = io.BytesIO()
-        image.save(stream, format="PNG")
         rows.append(
             {
                 "sample_id": "pdf",
@@ -111,7 +119,7 @@ def task(colors: tuple[str, ...] = ("red",)):
                 "position": index,
                 "page_number": index,
                 "modality": "page_image",
-                "binary_content": stream.getvalue(),
+                "binary_content": image_to_bytes(image),
                 "content_type": "image/png",
                 "text_content": "",
                 "materialize_error": None,
@@ -133,7 +141,7 @@ def test_served_composition_requires_physical_page_identity(monkeypatch: pytest.
         calls.append(image.size)
         return PARSED_TABLE
 
-    client = single_page_client()
+    client = served_client()
     client._parser = StubParser(parse)
     if not retain_failures:
         with pytest.raises(ValueError, match="retain_failures=True"):
@@ -158,7 +166,7 @@ def test_real_parser_modes(mode: str, expected: list[str]):
         calls.append((stage, prompt, asdict(settings), image.size))
         return {"raw_out": TABLE, "finish_reason": "stop", "usage": {"completion_tokens": 7}}
 
-    stage = inference.NemotronParseHTTPClientStage(endpoint="http://unused/v1", model_name="served", parse_mode=mode)
+    stage = served_client(parse_mode=mode)
     stage.setup()
     stage._parser.close()
     stage._parser = package.DocumentParser(backend=backend)
@@ -182,6 +190,17 @@ def test_real_parser_modes(mode: str, expected: list[str]):
     assert stage._parser is None
 
 
+def failed_sibling(stage: inference.NemotronParseHTTPClientStage) -> dict:
+    """Parse the red and blue pages, checking the surviving table beside the failed page."""
+    with teardown_after(stage):
+        parsed = stage.process(task(("red", "blue")))
+        rows = NemotronParsePostprocessStage().process(parsed).to_pyarrow().to_pylist()
+    [failed] = [row for row in rows if row["materialize_error"]]
+    assert failed["page_number"] == 0
+    assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
+    return json.loads(failed["materialize_error"])
+
+
 def test_generation_failure_preserves_one_error_row_and_successful_sibling():
     package = pytest.importorskip("nemotron_parse.inference")
 
@@ -190,17 +209,11 @@ def test_generation_failure_preserves_one_error_row_and_successful_sibling():
             return {"raw_out": "unfinished", "finish_reason": "length"}
         return {"raw_out": TABLE, "finish_reason": "stop"}
 
-    stage = single_page_client()
+    stage = served_client()
     stage.setup()
+    stage._parser.close()
     stage._parser = package.DocumentParser(backend=backend)
-    with teardown_after(stage):
-        result = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue"))))
-        rows = result.to_pyarrow().to_pylist()
-        failed = [row for row in rows if row["materialize_error"]]
-        assert len(failed) == 1
-        assert failed[0]["page_number"] == 0
-        assert json.loads(failed[0]["materialize_error"])["type"] == "GenerationError"
-        assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
+    assert failed_sibling(stage)["type"] == "GenerationError"
 
 
 def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyPatch):
@@ -228,7 +241,7 @@ def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyP
             closed.append(True)
 
     monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
-    stage = single_page_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
+    stage = served_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
     stage.setup()
     with teardown_after(stage):
         result = stage.process(task(("red", "blue", "green", "yellow")))
@@ -253,13 +266,8 @@ def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.Mon
             pass
 
     monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
-    stage = single_page_client(inference_batch_size=32)
-    stage._parser = StubParser(
-        lambda image, **_: {
-            **PARSED_TABLE,
-            **stage._parse_backend(image, prompt="p", stage="fullpage", settings=Settings()),
-        }
-    )
+    stage = served_client(inference_batch_size=32)
+    stage._parser = fullpage_stub(stage)
     with teardown_after(stage):
         pages = task(("red",) * 32).to_pyarrow().to_pylist()
         rows = asyncio.run(asyncio.wait_for(stage._parse_pages(pages), timeout=30))
@@ -271,7 +279,7 @@ def test_prior_render_failure_is_not_sent_to_model():
     rows = task().to_pyarrow().to_pylist()
     rows[0]["binary_content"] = None
     rows[0]["materialize_error"] = json.dumps({"stage": "render_pdf", "message": "bad page"})
-    stage = single_page_client()
+    stage = served_client()
     stage._parser = StubParser(lambda *_a, **_k: pytest.fail("must not infer a render failure"))
     with teardown_after(stage):
         batch = stage.process(InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows)))
@@ -290,10 +298,9 @@ def test_each_generation_stage_failure_has_one_error_row(failure_stage: str):
         calls.append(stage)
         return {"raw_out": TABLE, "finish_reason": "length" if stage == failure_stage else "stop"}
 
-    stage = inference.NemotronParseHTTPClientStage(
-        endpoint="http://unused/v1", model_name="served", parse_mode="triple"
-    )
+    stage = served_client(parse_mode="triple")
     stage.setup()
+    stage._parser.close()
     stage._parser = package.DocumentParser(backend=backend)
     with teardown_after(stage):
         batch = stage.process(task())
@@ -314,15 +321,9 @@ def test_http_status_error_retains_failed_page_and_sibling():
             raise APIStatusError(message, response=response, body={"error": message})
         return PARSED_TABLE
 
-    stage = single_page_client()
+    stage = served_client()
     stage._parser = StubParser(parse)
-    with teardown_after(stage):
-        rows = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue")))).to_pyarrow().to_pylist()
-        failed = [row for row in rows if row["materialize_error"]]
-        assert len(failed) == 1
-        assert failed[0]["page_number"] == 0
-        assert json.loads(failed[0]["materialize_error"])["type"] == "APIStatusError"
-        assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
+    assert failed_sibling(stage)["type"] == "APIStatusError"
 
 
 def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
@@ -333,7 +334,7 @@ def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
         reason = "refused"
         raise urllib.error.URLError(reason)
 
-    stage = single_page_client(endpoint="http://unused/v1/", max_retries=1, retry_base_delay_s=0)
+    stage = served_client(endpoint="http://unused/v1/", max_retries=1, retry_base_delay_s=0)
     stage._require_served_model()
     monkeypatch.setattr(
         inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(b'{"data": [{"id": "other"}]}')
@@ -347,7 +348,7 @@ def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_malformed_output_keeps_raw_response_and_physical_error_row():
-    stage = single_page_client()
+    stage = served_client()
     stage._parser = StubParser(lambda *_a, **_k: {"raw_out": "<x_0.1>unfinished map labels", "blocks": []})
     with teardown_after(stage):
         batch = stage.process(task())
@@ -362,48 +363,42 @@ def test_malformed_output_keeps_raw_response_and_physical_error_row():
         assert stage._custom_metrics["num_error_pages"] == 1
 
 
+def request_metrics(
+    mode: str, stages: tuple[str, ...], response: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> tuple[InterleavedBatch, dict]:
+    client = served_client(parse_mode=mode)
+    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_: SimpleNamespace(query_model_response=response))
+
+    def parse(image: Image.Image, **_kwargs) -> dict:
+        for name in stages:
+            client._parse_backend(image, prompt="p", stage=name, settings=Settings())
+        return PARSED_TABLE
+
+    client._parser = StubParser(parse)
+    with teardown_after(client):
+        return client.process(task()), client._custom_metrics
+
+
 @pytest.mark.parametrize(("mode", "call_count"), [("single", 1), ("double", 2), ("triple", 3)])
 def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPatch, mode: str, call_count: int):
     response = AsyncMock(return_value=table_completion())
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_: SimpleNamespace(query_model_response=response))
-    stage = inference.NemotronParseHTTPClientStage(endpoint="http://unused/v1", model_name="served", parse_mode=mode)
-
-    def parse(image: Image.Image, **_kwargs) -> dict:
-        for name in ("fullpage", "detection", "crop")[:call_count]:
-            stage._parse_backend(image, prompt="p", stage=name, settings=Settings())
-        return PARSED_TABLE
-
-    stage._parser = StubParser(parse)
-    with teardown_after(stage):
-        result = stage.process(task())
-        assert "_parse_metrics" not in result.to_pyarrow().column_names
-        assert stage._custom_metrics["num_valid_pages"] == 1
-        assert stage._custom_metrics["num_requests"] == call_count
-        assert stage._custom_metrics["total_prompt_tokens"] == 2 * call_count
-        assert stage._custom_metrics["total_output_tokens"] == 3 * call_count
+    result, metrics = request_metrics(mode, ("fullpage", "detection", "crop")[:call_count], response, monkeypatch)
+    assert "_parse_metrics" not in result.to_pyarrow().column_names
+    assert metrics["num_valid_pages"] == 1
+    assert metrics["num_requests"] == call_count
+    assert metrics["total_prompt_tokens"] == 2 * call_count
+    assert metrics["total_output_tokens"] == 3 * call_count
 
 
 def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pytest.MonkeyPatch):
     response = AsyncMock(side_effect=[table_completion(), RuntimeError("crop connection failed")])
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_: SimpleNamespace(query_model_response=response))
-    stage = inference.NemotronParseHTTPClientStage(
-        endpoint="http://unused/v1", model_name="served", parse_mode="double"
-    )
-
-    def parse(image: Image.Image, **_kwargs) -> dict:
-        for name in ("fullpage", "crop"):
-            stage._parse_backend(image, prompt="p", stage=name, settings=Settings())
-        return PARSED_TABLE
-
-    stage._parser = StubParser(parse)
-    with teardown_after(stage):
-        result = stage.process(task())
-        error = json.loads(result.to_pyarrow().to_pylist()[0]["materialize_error"])
-        assert error["requests"][0]["raw_out"] == TABLE
-        assert stage._custom_metrics["num_requests"] == 2
-        assert stage._custom_metrics["num_failed_requests"] == 1
-        assert stage._custom_metrics["total_output_tokens"] == 3
-        assert stage._custom_metrics["num_valid_pages"] == 0
+    result, metrics = request_metrics("double", ("fullpage", "crop"), response, monkeypatch)
+    error = json.loads(result.to_pyarrow().to_pylist()[0]["materialize_error"])
+    assert error["requests"][0]["raw_out"] == TABLE
+    assert metrics["num_requests"] == 2
+    assert metrics["num_failed_requests"] == 1
+    assert metrics["total_output_tokens"] == 3
+    assert metrics["num_valid_pages"] == 0
 
 
 def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling():
@@ -414,28 +409,16 @@ def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling()
         raw = malformed if image.getpixel((0, 0))[0] > 0 else TABLE
         return {"raw_out": raw, "finish_reason": "stop"}
 
-    stage = single_page_client()
+    stage = served_client()
     stage._parser = package.DocumentParser(backend=backend)
-    with teardown_after(stage):
-        result = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue"))))
-        rows = result.to_pyarrow().to_pylist()
-        failed = [row for row in rows if row["materialize_error"]]
-        assert len(failed) == 1
-        assert failed[0]["page_number"] == 0
-        error = json.loads(failed[0]["materialize_error"])
-        assert error["type"] == "NoDecodedBlocks"
-        assert error["raw_response"]["stages"]["fullpage"]["raw_out"] == malformed
-        assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
+    error = failed_sibling(stage)
+    assert error["type"] == "NoDecodedBlocks"
+    assert error["raw_response"]["stages"]["fullpage"]["raw_out"] == malformed
 
 
 def _http_stage(endpoint: str, **kwargs) -> inference.NemotronParseHTTPClientStage:
-    stage = single_page_client(endpoint=endpoint, inference_batch_size=2, request_timeout_s=2, **kwargs)
-    stage._parser = StubParser(
-        lambda image, **_: {
-            **PARSED_TABLE,
-            **stage._parse_backend(image, prompt="p", stage="fullpage", settings=Settings()),
-        }
-    )
+    stage = served_client(endpoint=endpoint, inference_batch_size=2, request_timeout_s=2, **kwargs)
+    stage._parser = fullpage_stub(stage)
     return stage
 
 
@@ -461,9 +444,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
         ):
             image_url = "data:image/png;base64," + base64.b64encode(row["binary_content"]).decode("ascii")
             http_endpoint.outputs[image_url] = response
-        client = single_page_client(
-            endpoint=http_endpoint.endpoint, inference_batch_size=3, reuse_encoded_images=enabled
-        )
+        client = served_client(endpoint=http_endpoint.endpoint, inference_batch_size=3, reuse_encoded_images=enabled)
         client.setup()
         start = len(http_endpoint.requests)
         with teardown_after(client):
@@ -500,9 +481,7 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_end
     rows = batch.to_pyarrow().to_pylist()
     if case == "rgba":
         image = Image.new("RGBA", (220, 170), (255, 0, 0, 127))
-        stream = io.BytesIO()
-        image.save(stream, format="PNG")
-        rows[0]["binary_content"] = stream.getvalue()
+        rows[0]["binary_content"] = image_to_bytes(image)
     elif case == "metadata":
         from PIL.PngImagePlugin import PngInfo
 
@@ -554,7 +533,7 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_end
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 def test_encoded_image_context_resets_and_input_stream_closes_after_parser_failure(failure: type[BaseException]):
-    client = single_page_client(reuse_encoded_images=True)
+    client = served_client(reuse_encoded_images=True)
     seen = []
 
     def parse(image: Image.Image, **_kwargs) -> dict:
@@ -661,7 +640,7 @@ def test_repetition_detection_requires_served_single_mode_with_an_admitted_reque
             inference.NemotronParseHTTPClientStage(
                 endpoint="http://unused/v1", model_name="served", parse_mode=mode, repetition_detection=(128, 200)
             )
-    stage = single_page_client(repetition_detection=[128, 200])
+    stage = served_client(repetition_detection=[128, 200])
     assert stage.repetition_detection == (128, 200)
     with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
         stage.setup()
@@ -777,7 +756,7 @@ def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: Simp
         results = RayDataExecutor().execute(
             [
                 PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True, reuse_encoded_images=enabled),
-                single_page_client(
+                served_client(
                     endpoint=http_endpoint.endpoint, inference_batch_size=2, reuse_encoded_images=enabled
                 ).with_(num_workers=1),
                 NemotronParsePostprocessStage(),

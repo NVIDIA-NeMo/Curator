@@ -40,6 +40,12 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import Ren
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, manifest_task, partition
 
 
+@pytest.fixture
+def pdf_dir(tmp_path: Path) -> Path:
+    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
+    return tmp_path
+
+
 def test_failure_retention_does_not_rebind_existing_positional_stage_name():
     stage = preprocess.PDFPreprocessStage(None, "pdfs", None, 300, 50, "custom_preprocess")
     assert stage.name == "custom_preprocess"
@@ -60,24 +66,22 @@ def test_unreadable_document_failure_is_opt_in(tmp_path: Path, retain: bool):
         assert json.loads(rows[0]["materialize_error"])["stage"] == "read_pdf"
 
 
-def test_unopened_document_keeps_integer_page_numbers(tmp_path: Path):
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
+def test_unopened_document_keeps_integer_page_numbers(pdf_dir: Path):
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
     task = manifest_task({"file_name": "missing.pdf"}, {"file_name": "three.pdf"})
     table = stage.process(task).to_pyarrow()
     assert table.schema.field("page_number").type == pa.int64()
     assert table.column("page_number").to_pylist() == [None, 0, 1, 2]
 
 
-def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPatch, pdf_dir: Path):
     def render(_document: object, index: int, scale: float, max_size: tuple[int, int]) -> Image.Image | None:
         assert scale == 300 / 72.0
         assert max_size == (1664, 2048)
         return None if index == 1 else Image.new("RGB", (220, 170), "red")
 
     monkeypatch.setattr(utils, "_render_page", render)
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
     task = manifest_task({"file_name": "three.pdf"})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [(row["position"], row["page_number"]) for row in rows] == [(0, 0), (1, 1), (2, 2)]
@@ -87,9 +91,8 @@ def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPat
     assert json.loads(rows[1]["materialize_error"])["stage"] == "render_pdf"
 
 
-def test_manifest_selected_pages_only_preserve_physical_indexes(tmp_path: Path):
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
+def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_dir: Path):
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [(row["position"], row["page_number"]) for row in rows] == [(2, 2), (0, 0)]
@@ -97,14 +100,13 @@ def test_manifest_selected_pages_only_preserve_physical_indexes(tmp_path: Path):
 
 @pytest.mark.parametrize("retain", [False, True])
 def test_selected_pages_keep_successful_indexes_after_render_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retain: bool
+    monkeypatch: pytest.MonkeyPatch, pdf_dir: Path, retain: bool
 ):
     def render(_document: object, index: int, _scale: float, _max_size: tuple[int, int]) -> Image.Image | None:
         return None if index == 1 else Image.new("RGB", (10, 10), "red")
 
     monkeypatch.setattr(utils, "_render_page", render)
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=retain)
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=retain)
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 1, 0]})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [row["position"] for row in rows] == ([2, 1, 0] if retain else [2, 0])
@@ -151,9 +153,8 @@ def test_single_page_timeout_does_not_drop_successful_siblings(monkeypatch: pyte
 
 
 @pytest.mark.parametrize("indexes", [[], [-1], [1, 1], [True]])
-def test_invalid_manifest_selected_pages_are_retained_as_failures(tmp_path: Path, indexes: list[int]):
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
+def test_invalid_manifest_selected_pages_are_retained_as_failures(pdf_dir: Path, indexes: list[int]):
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": indexes})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert len(rows) == 1
@@ -436,16 +437,15 @@ def test_page_budget_stale_count_fails_before_inference(monkeypatch: pytest.Monk
         stage._render_with_timeout(b"pdf", "three.pdf", [0, 1], expected_page_count=4)
 
 
-def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path: Path):
+def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(pdf_dir: Path):
     import hashlib
 
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    _, tasks = partition(tmp_path, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True, max_pages=1)
+    _, tasks = partition(pdf_dir, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=1)
     split_rows = [row for task in tasks for row in stage.process(task).to_pyarrow().to_pylist()]
     # Legacy max_pages=1 must not truncate explicit page-mode ranges.
     assert [row["page_number"] for row in split_rows] == [0, 1, 2]
-    whole = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True, max_pages=3)
+    whole = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=3)
     task = manifest_task({"file_name": "three.pdf"})
     whole_rows = whole.process(task).to_pyarrow().to_pylist()
     assert [hashlib.sha256(row["binary_content"]).hexdigest() for row in split_rows] == [
@@ -453,10 +453,9 @@ def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path
     ]
 
 
-def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(tmp_path: Path) -> None:
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
+def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(pdf_dir: Path) -> None:
     stage = preprocess.PDFPreprocessStage(
-        pdf_dir=str(tmp_path), retain_failures=True, reuse_encoded_images=True, raster_max_size=(110, 110)
+        pdf_dir=str(pdf_dir), retain_failures=True, reuse_encoded_images=True, raster_max_size=(110, 110)
     )
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]}, {"file_name": "missing.pdf"})
     delivered = []
@@ -473,9 +472,8 @@ def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_co
     assert PNG_METADATA_KEY not in rendered._metadata
 
 
-def test_cancel_after_first_range_does_not_deliver_sibling_ranges(tmp_path: Path) -> None:
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
+def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_dir: Path) -> None:
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
     task = manifest_task({"file_name": "three.pdf"}, {"file_name": "missing.pdf"})
     cancel_event = threading.Event()
     batches = []

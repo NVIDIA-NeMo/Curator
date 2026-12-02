@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 import weakref
+from contextlib import closing
 from types import SimpleNamespace
 
 import cloudpickle
@@ -108,13 +109,10 @@ def test_reset_requires_supported_hooks_and_closed_pdfium_handles(monkeypatch: p
     assert not calls
 
     monkeypatch.setattr(_library_scope, "init_lib", lambda: calls.append("init"))
-    document = PdfDocument.new()
-    try:
+    with closing(PdfDocument.new()):
         with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="Live PDFium handles"):
             _pdf_renderer._reset_pdfium_library()
         assert not calls
-    finally:
-        document.close()
 
     _pdf_renderer._reset_pdfium_library()
     assert calls == ["destroy", "init"]
