@@ -176,8 +176,7 @@ class RayDataStageAdapter(BaseStageAdapter):
             if max_calls is not None:
                 map_batches_kwargs["max_calls"] = max_calls
 
-        if ray_stage_spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
-            _enable_task_lookahead(self.stage, ray_stage_spec, dataset, map_batches_kwargs)
+        _configure_task_lookahead(self.stage, ray_stage_spec, dataset, map_batches_kwargs)
 
         map_batches_kwargs.update(self._build_resource_kwargs(ray_stage_spec))
 
@@ -228,9 +227,12 @@ def _allows_fan_in_fusion(stage: ProcessingStage) -> bool:
     )
 
 
-def _enable_task_lookahead(stage: ProcessingStage, spec: dict, dataset: Dataset, kwargs: dict) -> None:
+def _configure_task_lookahead(stage: ProcessingStage, spec: dict, dataset: Dataset, kwargs: dict) -> None:
+    if not spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
+        return
     compute = kwargs.get("compute")
-    if not isinstance(compute, ActorPoolStrategy) or not callable(getattr(stage, "lookahead", None)):
+    supports_lookahead = isinstance(compute, ActorPoolStrategy) and callable(getattr(stage, "lookahead", None))
+    if not supports_lookahead:
         msg = f"task_lookahead requires an actor stage with a callable lookahead method: {stage.name}."
         raise ValueError(msg)
     if "max_concurrency" in (spec.get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {}):
