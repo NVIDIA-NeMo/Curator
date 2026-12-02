@@ -37,25 +37,13 @@ top of the clone, keeping it pinned to the driver instead of drifting. A
 model needing more (a newer `transformers`, an extra loader package) adds it
 through the same `runtime_env`, merged via `merge_runtime_envs()`.
 
-**Driver and serving environments can use different CUDA stacks.** The locked
-`vllm` extra uses `0.22.0+cu129`, but a served Parse 3.5 CPU driver can instead
-use `interleaved_cpu`, the parser package without inference dependencies, and a
-compatible `ai-dynamo` installation. The actor's `ai-dynamo[vllm]` requirement
-comes from that installed Dynamo release, not necessarily the locked vLLM extra.
+A Parse 3.5 CPU driver can use `interleaved_cpu`, the parser without its inference dependencies, and a compatible `ai-dynamo`. Its installed Dynamo release supplies the actor's vLLM requirement. [Parse 3.5 setup](../../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo)
 
-`NEMO_CURATOR_DYNAMO_CUDA_TAG` selects `cu129` (default) or `cu130`; set this
-driver-side option before importing Curator serving. It selects the actor's Torch
-backend and the versioned vLLM wheel index. For `cu129`, the override excludes
-`nixl-cu13`; for `cu130`, that exclusion is omitted. If the driver has `+cpu`
-Torch, the actor install explicitly reinstalls Torch and torchvision so cloned
-CPU wheels do not satisfy the serving dependencies. The driver remains unchanged.
+Set `NEMO_CURATOR_DYNAMO_CUDA_TAG` before importing serving to select the actor's Torch backend and vLLM wheel index.
+`cu129` (default) excludes `nixl-cu13` and `cu130` retains it. With a `+cpu` driver build, the actor reinstalls Torch and torchvision.
 
-Verify the selected tag and actual resolved Torch, vLLM, NIXL, and model-package
-versions in the serving environment. Selecting CUDA 13 does not upgrade Dynamo
-or establish compatibility with a particular model. See the Parse tutorial's
-qualified recipe; do not change installed environments to investigate a mismatch.
-If tags agree, the installed CUTLASS/QuACK build can still be too old for the GPU
-architecture independently of CUDA tagging.
+Check the actor's resolved Torch, vLLM, NIXL and model-package versions against the qualified recipe before changing installed environments.
+CUTLASS/QuACK must also support the GPU architecture.
 
 ## Two separate environments, two separate mechanisms
 

@@ -60,21 +60,9 @@ Dynamo prerequisites and the matching chat processor/template.
 
 ### Optional page-based tasking
 
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest counted-versioned.jsonl --pdf-dir /path/to/pdfs \
-    --output-dir /path/to/fresh-output \
-    --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
-    --parse-mode single --executor ray-data \
-    --pages-per-task 64 --page-budget-extraction-config extraction.json
-```
-
-This splits large PDFs into ranges and packs up to 64 selected pages per task.
-Use a counted, versioned manifest and a fresh output path accessible to all
-writers and the validating driver. The extraction config records the actual
-parser, model, request, rendering and output settings. Add `--overlap-rendering` and `--stream-page-tasks` to publish documents as their ranges complete.
+To pack up to 64 selected pages per task, add `--parse-mode single --executor ray-data --pages-per-task 64 --page-budget-extraction-config extraction.json` to the external endpoint command above.
+Use a counted, versioned manifest and a fresh output directory shared by all writers and the validating driver. Record the effective parser, model, request, rendering and output settings in the config.
+Add `--overlap-rendering --stream-page-tasks` to publish documents as their ranges complete.
 [Manifest and extraction config](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking) · [Streaming](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks)
 
 ### Optional PNG reuse
