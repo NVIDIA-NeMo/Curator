@@ -106,6 +106,11 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
     worker checks source/prepared CutSets before running FastMSS and rejects
     mismatches; apply resampling explicitly during source preparation.
 
+    Speaker ranges, transition probabilities, Markov/fitted transitions and
+    overlap settings retain their native FastMSS meaning. ``min_max_spk`` may
+    include one speaker. ``max_concurrent_speakers`` limits simultaneous speech,
+    not the total speaker count; ``null`` preserves the native unlimited mode.
+
     Each invocation writes to a fresh subdirectory of ``output_dir``. The
     returned file group names the recording-level ``nemo_manifest.json``;
     RTTM, waveforms and optional per-speaker references stay in that run's

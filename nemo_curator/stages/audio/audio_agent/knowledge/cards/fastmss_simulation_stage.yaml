@@ -12,6 +12,7 @@ notes:
   - "Use this FileGroupTask leaf in ordinary pipelines. It is not a standalone agent dataset source."
   - "Requires prepared aligned source speech and the audio_simulation worker environment. No ASR or diarization inference is duplicated."
   - "Effective source/prepared CutSet rates must match the resolved samplerate; mismatches fail before FastMSS runs. Resample explicitly during preparation."
+  - "Speaker ranges including one, transition probabilities, Markov/fitted transitions and overlap settings retain their native FastMSS meaning. max_concurrent_speakers limits simultaneous speech; null keeps the native unlimited mode."
   - "Each retry creates fresh artifacts. Parallel config shards are only supported without a global meeting cap."
 verified: {params: mechanical, tags: mechanical, resource: best_guess, domain: best_guess}
 
@@ -19,4 +20,4 @@ category: ingest
 model_id: null
 domain: {language: any, style: any}
 resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: cpu}
-provenance: {model_card_url: null, card_version: 2, last_validated: "2026-11-30"}
+provenance: {model_card_url: null, card_version: 3, last_validated: "2026-12-02"}
