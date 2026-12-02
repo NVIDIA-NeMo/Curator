@@ -38,8 +38,8 @@ bash docker/common/install_audio.sh --check
 ```
 
 The installer prepares shared FFmpeg, installs the audio requirements declared
-by this checkout, and selects a TorchCodec series and PyTorch wheel index matching
-the installed Torch and CUDA build (or CPU build). It requires `uv` and does not reinstall Curator.
+by this checkout, and selects a TorchCodec series compatible with the installed
+Torch version from PyPI. It requires `uv` and does not reinstall Curator.
 Repair of Linux aarch64 environments with CPU-only Torch is not supported for
 the installer's current Torch 2.8–2.11 mappings: matching CPU TorchCodec wheels
 are unavailable. Unsupported repairs fail before native or Python package changes.

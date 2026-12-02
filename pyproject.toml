@@ -130,8 +130,6 @@ audio_common = [
     "opencc-python-reimplemented",
     "pyannote-audio>=4.0.0; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "whisperx>=3.8.4; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
-    "ctranslate2>=4.8.4; platform_system == 'Linux' and platform_machine == 'aarch64'", # Use a verified ARM cp313 wheel; locked 4.7.1 has none.
-    "kaldialign>=0.12.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.13'", # The older locked release has no ARM cp313 wheel.
     # NOTE: chatterbox-tts is intentionally NOT declared here. It hard-pins
     # transformers==5.2.0 and torch==2.6.0 (0.1.4-0.1.6 pin transformers==4.46.3),
     # all incompatible with Curator's transformers>=4.56,<5.0 / torch==2.11.0.
@@ -431,11 +429,9 @@ torchvision = [
     { index = "pypi", marker = "sys_platform == 'darwin' or (platform_machine != 'x86_64' and platform_machine != 'aarch64')" },
 ]
 
-# x86 uses CPU TorchCodec; ARM wheels follow the project's CUDA index.
+# Use PyPI TorchCodec; audio setup checks native decoding compatibility.
 torchcodec = [
-    # Keep x86 on PyPI so CPU installs do not acquire native CUDA requirements.
-    { index = "pytorch", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
-    { index = "pypi", marker = "sys_platform != 'linux' or platform_machine != 'aarch64'" },
+    { index = "pypi", extra = "audio-common" },
 ]
 vllm = [
     { index = "vllm-cu130", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')" },

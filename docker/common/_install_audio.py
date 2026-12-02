@@ -181,22 +181,14 @@ def torchcodec_requirement() -> str:
 
 
 def install_audio() -> None:
-    """Resolve audio extras against the installed Torch/CUDA and NumPy constraints."""
+    """Resolve audio extras against the installed Torch and NumPy constraints."""
     codec = torchcodec_requirement()
-    # Optional runtime imports are needed only when installing into the target environment.
-    import torch
-
-    flavor = "cu" + torch.version.cuda.replace(".", "") if torch.version.cuda else "cpu"
     index_url = "https://pypi.org/simple"
     reinstall = []
-    if platform.machine() == "aarch64":
-        index_url = f"https://download.pytorch.org/whl/{flavor}"
-        reinstall = ["--reinstall-package", "torchcodec"]
-    else:
-        # Match pyproject.toml: CUDA Torch does not require CUDA audio decoding on x86.
-        with contextlib.suppress(PackageNotFoundError):
-            if Version(version("torchcodec")).local not in (None, "cpu"):
-                reinstall = ["--reinstall-package", "torchcodec"]
+    # Replace explicitly CUDA-tagged wheels when returning to the project's PyPI source.
+    with contextlib.suppress(PackageNotFoundError):
+        if Version(version("torchcodec")).local not in (None, "cpu"):
+            reinstall = ["--reinstall-package", "torchcodec"]
     project = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text())
     requirements = [str(requirement) for requirement in audio_requirements() if requirement.name != "torchcodec"]
 
