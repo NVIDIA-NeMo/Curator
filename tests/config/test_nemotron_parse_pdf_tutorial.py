@@ -44,45 +44,48 @@ def parse_args(pipeline_utils: ModuleType, tmp_path: Path):
     return parse
 
 
-def test_external_endpoint_does_not_start_managed_serving(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+@pytest.fixture
+def served_main(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     main = load_tutorial(monkeypatch, "main")
+    server = MagicMock(endpoint="http://managed/v1")
+    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(return_value=(14, 2)))
+    monkeypatch.setattr(main, "create_nemotron_parse_inference_server", Mock(return_value=server))
+    monkeypatch.setattr(main, "_run_pipeline", Mock())
+    return main
+
+
+def test_external_endpoint_does_not_start_managed_serving(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served_main: ModuleType
+):
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
-    run = Mock()
-    monkeypatch.setattr(main, "_run_pipeline", run)
-    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(side_effect=AssertionError("no Ray probe")))
-    monkeypatch.setattr(main, "create_nemotron_parse_inference_server", Mock(side_effect=AssertionError("no server")))
     invoke_cli(
-        main,
+        served_main,
         monkeypatch,
         pdf_args(
             tmp_path,
-            "--parse-mode",
-            "triple",
-            "--triple-regions",
-            "detector",
-            "--inference-server-endpoint",
-            "http://served/v1",
-            "--inference-server-model-name",
-            "served-name",
-            "--model-path",
-            "nvidia/Nemotron-3.5-Parse",
-            "--client-num-workers",
-            "8",
-            "--executor",
-            "xenna",
             manifest=manifest,
+            parse_mode="triple",
+            triple_regions="detector",
+            inference_server_endpoint="http://served/v1",
+            inference_server_model_name="served-name",
+            model_path="nvidia/Nemotron-3.5-Parse",
+            client_num_workers=8,
+            executor="xenna",
         ),
     )
-    args, endpoint, model, workers = run.call_args.args
+    served_main.get_available_cpu_gpu_resources.assert_not_called()
+    served_main.create_nemotron_parse_inference_server.assert_not_called()
+    args, endpoint, model, workers = served_main._run_pipeline.call_args.args
     assert (endpoint, model, workers) == ("http://served/v1", "served-name", 8)
-    assert args.parse_mode == "triple"
+    assert (args.parse_mode, args.triple_regions) == ("triple", "detector")
     assert args.executor == "xenna"
 
 
 @pytest.mark.parametrize("bad_input", ["missing-manifest", "manifest-directory", "unwritable-output"])
-def test_invalid_input_fails_before_managed_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_input: str):
-    main = load_tutorial(monkeypatch, "main")
+def test_invalid_input_fails_before_managed_startup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_input: str, served_main: ModuleType
+):
     import pipeline_utils
 
     manifest = tmp_path / "input.jsonl"
@@ -94,18 +97,17 @@ def test_invalid_input_fails_before_managed_startup(monkeypatch: pytest.MonkeyPa
         error, message = PermissionError, "output denied"
         monkeypatch.setattr(pipeline_utils, "make_named_temporary_file", Mock(side_effect=error(message)))
 
-    probe, factory, run = Mock(), Mock(), Mock()
-    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", probe)
-    monkeypatch.setattr(main, "create_nemotron_parse_inference_server", factory)
-    monkeypatch.setattr(main, "_run_pipeline", run)
     args = pdf_args(
         tmp_path / "output", "--nemotron-parse-path", tmp_path / "model", manifest=manifest, pdf_dir=tmp_path
     )
     with pytest.raises(error, match=message):
-        invoke_cli(main, monkeypatch, args)
-    probe.assert_not_called()
-    factory.assert_not_called()
-    run.assert_not_called()
+        invoke_cli(served_main, monkeypatch, args)
+    for action in (
+        served_main.get_available_cpu_gpu_resources,
+        served_main.create_nemotron_parse_inference_server,
+        served_main._run_pipeline,
+    ):
+        action.assert_not_called()
 
 
 @pytest.mark.parametrize("parse_mode", [None, "single", "double", "triple"])
@@ -122,13 +124,15 @@ def test_zero_valid_page_check_applies_only_to_served_parse35(monkeypatch: pytes
             main._run_pipeline(args, "http://served/v1", "model", 4)
 
 
-def test_tutorial_defaults_to_served_parse35_and_warn_writer(pipeline_utils: ModuleType, parse_args: Callable):
-    args = parse_args()
-    assert args.parse_mode == "single"
-    assert args.model_path == "nvidia/Nemotron-3.5-Parse"
+@pytest.mark.parametrize("legacy", [False, True])
+def test_tutorial_model_and_serve_mode(pipeline_utils: ModuleType, parse_args: Callable, legacy: bool):
+    model = "nvidia/NVIDIA-Nemotron-Parse-v1.2" if legacy else "nvidia/Nemotron-3.5-Parse"
+    mode = None if legacy else "single"
+    args = parse_args("--legacy-parse", "--model-path", model) if legacy else parse_args()
     pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
     assert pipeline.stages[-1].on_materialize_error == "warn"
-    assert pipeline.stages[0]._inference.parse_mode == "single"
+    assert args.parse_mode == pipeline.stages[0]._inference.parse_mode == mode
+    assert args.model_path == pipeline.stages[0].model_path == model
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -189,81 +193,57 @@ def test_repetition_detection_flag_reaches_the_http_stage(
         client("unrecorded", "--repetition-detection", "128", "200")
 
 
-def test_tutorial_explicit_legacy_path_remains_available(pipeline_utils: ModuleType, parse_args: Callable):
-    args = parse_args("--legacy-parse", "--model-path", "nvidia/NVIDIA-Nemotron-Parse-v1.2")
-    pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
-    assert args.parse_mode is None
-    assert pipeline.stages[0]._inference.parse_mode is None
-    assert pipeline.stages[0].model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
-
-
 def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
     with pytest.raises(SystemExit, match="2"):
         parse_args("--legacy-parse", "--parse-mode", "single")
 
 
-def test_tutorial_requires_endpoint_or_path_for_selected_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    main = load_tutorial(monkeypatch, "main")
-    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(side_effect=AssertionError("no Ray probe")))
-    with pytest.raises(SystemExit, match="2"):
-        invoke_cli(main, monkeypatch, pdf_args(tmp_path, "--parse-mode", "single"))
-
-
-def test_managed_repetition_detection_is_refused_before_gpu_discovery(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "case",
+    [
+        (["--parse-mode", "single"], "requires --inference-server-endpoint or --nemotron-parse-path"),
+        (
+            ["--nemotron-parse-path", "parse-model", "--repetition-detection", "128", "200"],
+            "external vLLM --inference-server-endpoint",
+        ),
+    ],
+)
+def test_invalid_serving_config_fails_before_gpu_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    served_main: ModuleType,
+    case: tuple[list[str], str],
 ):
-    main = load_tutorial(monkeypatch, "main")
-    probe = Mock()
-    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", probe)
-    with pytest.raises(SystemExit):
-        invoke_cli(
-            main,
-            monkeypatch,
-            pdf_args(
-                tmp_path / "out",
-                "--nemotron-parse-path",
-                "parse-model",
-                "--repetition-detection",
-                "128",
-                "200",
-                manifest="missing.jsonl",
-            ),
-        )
-    assert "external vLLM --inference-server-endpoint" in capsys.readouterr().err
-    probe.assert_not_called()
-    assert not (tmp_path / "out").exists()
+    flags, message = case
+    with pytest.raises(SystemExit, match="2"):
+        invoke_cli(served_main, monkeypatch, pdf_args(tmp_path / "out", *flags, manifest="missing.jsonl"))
+    assert message in capsys.readouterr().err
+    served_main.get_available_cpu_gpu_resources.assert_not_called()
+    if "--repetition-detection" in flags:
+        assert not (tmp_path / "out").exists()
 
 
-def test_managed_parse_mode_starts_model_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    main = load_tutorial(monkeypatch, "main")
+def test_managed_parse_mode_starts_model_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served_main: ModuleType
+):
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     model_path = str(tmp_path / "parse35")
-    server = MagicMock()
-    server.endpoint = "http://managed/v1"
-    factory = Mock(return_value=server)
-    run = Mock()
-    monkeypatch.setattr(main, "create_nemotron_parse_inference_server", factory)
-    monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(return_value=(14, 2)))
-    monkeypatch.setattr(main, "_run_pipeline", run)
     invoke_cli(
-        main,
+        served_main,
         monkeypatch,
         pdf_args(
             tmp_path,
-            "--parse-mode",
-            "single",
-            "--model-path",
-            model_path,
-            "--nemotron-parse-path",
-            model_path,
-            "--max-num-seqs",
-            "128",
             manifest=manifest,
+            parse_mode="single",
+            model_path=model_path,
+            nemotron_parse_path=model_path,
+            max_num_seqs=128,
         ),
     )
 
-    factory.assert_called_once_with(
+    served_main.create_nemotron_parse_inference_server.assert_called_once_with(
         model_path=model_path,
         model_name=model_path,
         backend="dynamo",
@@ -271,7 +251,7 @@ def test_managed_parse_mode_starts_model_server(monkeypatch: pytest.MonkeyPatch,
         engine_kwargs={"max_num_seqs": 128},
         nemotron_parse_path=model_path,
     )
-    _, endpoint, model, workers = run.call_args.args
+    _, endpoint, model, workers = served_main._run_pipeline.call_args.args
     assert (endpoint, model, workers) == ("http://managed/v1", model_path, 8)
 
 
@@ -306,22 +286,17 @@ def test_tutorial_encoded_image_reuse(pipeline_utils: ModuleType, tmp_path: Path
     assert reader._inference.reuse_encoded_images is enabled
 
 
-@pytest.mark.parametrize("parse_mode", [None, "double", "triple"])
-def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_single_mode(
-    pipeline_utils: ModuleType, parse_args: Callable, parse_mode: str | None
+@pytest.mark.parametrize(
+    ("parse_mode", "endpoint"),
+    [(None, "http://served/v1"), ("double", "http://served/v1"), ("triple", "http://served/v1"), ("single", None)],
+)
+def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_served_single_mode(
+    pipeline_utils: ModuleType, parse_args: Callable, parse_mode: str | None, endpoint: str | None
 ):
     options = ["--parse-mode", parse_mode] if parse_mode is not None else ["--legacy-parse"]
     args = parse_args("--reuse-encoded-images", *options)
     with pytest.raises(ValueError, match=r"Encoded image reuse requires served Parse 3\.5 single mode"):
-        pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
-
-
-def test_tutorial_pipeline_rejects_encoded_image_reuse_without_endpoint(
-    pipeline_utils: ModuleType, parse_args: Callable
-):
-    args = parse_args("--parse-mode", "single", "--reuse-encoded-images")
-    with pytest.raises(ValueError, match=r"Encoded image reuse requires served Parse 3\.5 single mode"):
-        pipeline_utils.create_nemotron_parse_pdf_pipeline(args)
+        pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint=endpoint)
 
 
 def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.config._parse_pdf_cli import TUTORIAL, pdf_args
+from tests.config._parse_pdf_cli import TUTORIAL, cli_options, pdf_args
 
 TUTORIAL_RELATIVE = "tutorials/interleaved/nemotron_parse_pdf"
 DIRECT_RUN = "direct-r16-m45-s96-t8192-p16-w36-c64-nemotron-parse-pdf"
@@ -200,26 +200,19 @@ def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
         assert replica["args"] == [
             "-m",
             "vllm.entrypoints.openai.api_server",
-            "--model",
-            launcher_env["MODEL"],
-            "--served-model-name",
-            "nemotron-parse",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--trust-remote-code",
-            "--gpu-memory-utilization",
-            "0.45",
-            "--max-model-len",
-            "16384",
-            "--max-num-seqs",
-            "96",
-            "--max-num-batched-tokens",
-            "8192",
-            "--attention-config",
-            '{"flash_attn_version":3}',
-            "--no-enable-log-requests",
+            *cli_options(
+                model=launcher_env["MODEL"],
+                served_model_name="nemotron-parse",
+                host="127.0.0.1",
+                port=port,
+                trust_remote_code=None,
+                gpu_memory_utilization="0.45",
+                max_model_len=16384,
+                max_num_seqs=96,
+                max_num_batched_tokens=8192,
+                attention_config='{"flash_attn_version":3}',
+                no_enable_log_requests=None,
+            ),
         ]
     (proxy,) = [item for item in records if item["role"] == "proxy"]
     assert proxy["args"] == [
@@ -242,30 +235,19 @@ def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
             f"{TUTORIAL_RELATIVE}/main.py",
             *pdf_args(
                 results / run / "output",
-                "--dataset-name",
-                dataset,
-                "--model-path",
-                launcher_env["MODEL"],
-                "--inference-server-endpoint",
-                "http://127.0.0.1:8000/v1",
-                "--inference-server-model-name",
-                "nemotron-parse",
-                "--parse-mode",
-                "single",
-                "--inference-batch-size",
-                "64",
-                "--client-num-workers",
-                "36",
-                "--pdfs-per-task",
-                "16",
-                "--dpi",
-                "300",
-                "--max-pages",
-                max_pages,
-                "--executor",
-                "ray-data",
                 manifest=results / manifest,
                 pdf_dir=launcher_env["PDF_DIR"],
+                dataset_name=dataset,
+                model_path=launcher_env["MODEL"],
+                inference_server_endpoint="http://127.0.0.1:8000/v1",
+                inference_server_model_name="nemotron-parse",
+                parse_mode="single",
+                inference_batch_size=64,
+                client_num_workers=36,
+                pdfs_per_task=16,
+                dpi=300,
+                max_pages=max_pages,
+                executor="ray-data",
             ),
         ]
     for item in [*replicas, proxy]:

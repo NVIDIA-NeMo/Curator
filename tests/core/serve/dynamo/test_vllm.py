@@ -73,22 +73,7 @@ def test_aggregated_model_uses_exact_kv_events(router_mode: str, router_kv_event
 class TestLaunchReplicas:
     def test_fractional_bundle_and_actor_reservations_match(self, captured_spawn: list[dict[str, Any]]) -> None:
         mc = DynamoVLLMModelConfig(model_identifier="generic-model", num_replicas=8, gpu_fraction=0.5)
-        with (
-            mock.patch.object(dynamo_vllm, "build_replica_pg", return_value=object()) as build,
-            mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=24567),
-        ):
-            _, _, entries = dynamo_vllm.launch_replicas(
-                mc,
-                base_env={},
-                namespace="test",
-                request_plane="tcp",
-                event_plane="nats",
-                runtime_dir="/tmp/rt",  # noqa: S108
-                actor_name_prefix="fractional_test",
-                router_mode="round_robin",
-                router_kv_events=False,
-                topology=[{"node_id": "n1", "num_gpus": 4, "is_head": False}],
-            )
+        build, entries = self._launch(mc, topology=[{"node_id": "n1", "num_gpus": 4, "is_head": False}])
         assert len(captured_spawn) == build.call_count == len(entries) == 8
         assert all(call.args[0].bundles == [{"CPU": 1, "GPU": 0.5}] for call in build.call_args_list)
         assert all(spawn["num_gpus"] == 0.5 for spawn in captured_spawn)
@@ -101,15 +86,15 @@ class TestLaunchReplicas:
         topology: list[dict[str, Any]],
         router_mode: str | None = None,
         router_kv_events: bool = False,
-    ) -> None:
+    ) -> tuple[mock.Mock, list[dict[str, Any]]]:
         """Run ``launch_replicas`` with real ``plan_replica_bundle_shape`` over
         the given *topology*; mock only the Ray PG + bundle-port plumbing."""
         with (
-            mock.patch.object(dynamo_vllm, "build_replica_pg", return_value=object()),
+            mock.patch.object(dynamo_vllm, "build_replica_pg", return_value=object()) as build,
             mock.patch.object(dynamo_vllm, "get_bundle_node_ip", return_value="10.0.0.5"),
             mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=24567),
         ):
-            dynamo_vllm.launch_replicas(
+            _, _, entries = dynamo_vllm.launch_replicas(
                 model_config,
                 base_env={"ETCD_ENDPOINTS": "http://10.0.0.5:2379", "NATS_SERVER": "nats://10.0.0.5:4222"},
                 namespace="curator",
@@ -121,6 +106,7 @@ class TestLaunchReplicas:
                 router_kv_events=router_kv_events,
                 topology=topology,
             )
+        return build, entries
 
     def test_single_node_disables_kv_events_by_default(self, captured_spawn: list[dict[str, Any]]) -> None:
         mc = DynamoVLLMModelConfig(model_identifier="Qwen/Qwen3-0.6B", num_replicas=1)

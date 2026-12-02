@@ -5,39 +5,44 @@ import importlib
 import json
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from nemo_curator.tasks.file_group import FileGroupTask
 from nemo_curator.utils.performance_utils import StagePerfStats
+from tests.config._parse_pdf_cli import TUTORIAL, cli_options, invoke_cli, load_tutorial
 
-TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
+
+@pytest.fixture
+def runner(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
+    importlib.import_module("nemotron_parse_pdf_benchmark")
+    return load_tutorial(monkeypatch, "run_dynamo_uncapped")
 
 
-def test_requested_venv_symlink_is_preserved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    module = importlib.import_module("run_dynamo_uncapped")
+def test_requested_venv_symlink_is_preserved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: ModuleType):
     interpreter = tmp_path / "venv/bin/python"
     interpreter.parent.mkdir(parents=True)
     interpreter.symlink_to(sys.executable)
     execute = Mock()
-    monkeypatch.setattr(module.os, "execve", execute)
+    monkeypatch.setattr(runner.os, "execve", execute)
     monkeypatch.setenv("PATH", os.environ["PATH"])
     monkeypatch.setenv("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu129")
-    module.ensure_cuda13_python(SimpleNamespace(python=interpreter, curator_root=tmp_path, cuda_tag="cu130"))
+    runner.ensure_cuda13_python(SimpleNamespace(python=interpreter, curator_root=tmp_path, cuda_tag="cu130"))
     assert execute.call_args.args[0] == str(interpreter)
     assert os.environ["PATH"].split(os.pathsep)[0] == str(interpreter.parent)
 
 
 @pytest.mark.parametrize("failure", ["startup", "pipeline"])
-def test_managed_failure_always_cleans_up(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str):
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    module = importlib.import_module("run_dynamo_uncapped")
+def test_managed_failure_always_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, runner: ModuleType
+):
     sampler = SimpleNamespace(start=Mock(), stop=Mock())
-    monkeypatch.setattr(module, "GPUSampler", lambda *_args: sampler)
+    monkeypatch.setattr(runner, "GPUSampler", lambda *_args: sampler)
     backend = SimpleNamespace(stop=Mock())
     server = SimpleNamespace(_started=False, _backend_impl=backend, stop=Mock())
 
@@ -50,9 +55,7 @@ def test_managed_failure_always_cleans_up(monkeypatch: pytest.MonkeyPatch, tmp_p
     server.start = start
     pipeline = Mock(side_effect=ValueError("pipeline construction failed"))
     with pytest.raises((RuntimeError, ValueError), match="failed"):
-        module.execute_run(
-            server, pipeline, None, run_dir=tmp_path, topology={}, compute_metrics=Mock(), count_pdfs=Mock()
-        )
+        runner.execute_run(server, pipeline, None, run_dir=tmp_path, topology={})
     server.stop.assert_called_once()
     if failure == "startup":
         backend.stop.assert_called_once()
@@ -61,14 +64,12 @@ def test_managed_failure_always_cleans_up(monkeypatch: pytest.MonkeyPatch, tmp_p
 
 
 @pytest.mark.parametrize("outcome", ["empty", "all_error", "mixed"])
-def test_managed_success_requires_valid_pages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str):
-    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    module = importlib.import_module("run_dynamo_uncapped")
-    benchmark = importlib.import_module("nemotron_parse_pdf_benchmark")
+def test_managed_success_requires_valid_pages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str, runner: ModuleType
+):
     sampler = SimpleNamespace(start=Mock(), stop=Mock())
-    monkeypatch.setattr(module, "GPUSampler", lambda *_args: sampler)
-    monkeypatch.setattr(module.time, "perf_counter", Mock(side_effect=[0.0, 1.0, 2.0, 5.0]))
+    monkeypatch.setattr(runner, "GPUSampler", lambda *_args: sampler)
+    monkeypatch.setattr(runner.time, "perf_counter", Mock(side_effect=[0.0, 1.0, 2.0, 5.0]))
     server = SimpleNamespace(_started=True, _backend_impl=None, start=Mock(), stop=Mock())
     valid_pages = 2 if outcome == "mixed" else 0
     outputs = []
@@ -88,22 +89,8 @@ def test_managed_success_requires_valid_pages(monkeypatch: pytest.MonkeyPatch, t
         )
     pipeline = SimpleNamespace(run=Mock(return_value=outputs))
 
-    def execute() -> None:
-        module.execute_run(
-            server,
-            lambda: pipeline,
-            None,
-            run_dir=tmp_path,
-            topology={},
-            compute_metrics=benchmark._compute_pdf_parse_metrics,
-            count_pdfs=benchmark._count_unique_pdfs,
-        )
-
-    if valid_pages:
-        execute()
-    else:
-        with pytest.raises(RuntimeError, match="no valid pages"):
-            execute()
+    with nullcontext() if valid_pages else pytest.raises(RuntimeError, match="no valid pages"):
+        runner.execute_run(server, lambda: pipeline, None, run_dir=tmp_path, topology={})
     summary = json.loads((tmp_path / "run-summary.json").read_text())
     assert summary["exit_code"] == (0 if valid_pages else 1)
     assert summary["num_pages_processed"] == valid_pages
@@ -119,39 +106,29 @@ def test_managed_success_requires_valid_pages(monkeypatch: pytest.MonkeyPatch, t
 
 
 def test_managed_runner_builds_parse35_with_validated_fractional_capacity(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: ModuleType
 ):
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    module = importlib.import_module("run_dynamo_uncapped")
     ray_data = importlib.import_module("nemo_curator.backends.ray_data")
     monkeypatch.setattr(ray_data.RayDataExecutor, "__init__", lambda _self: None)
     execute = Mock()
-    monkeypatch.setattr(module, "execute_run", execute)
-    monkeypatch.setattr(module, "ensure_cuda13_python", Mock())
+    monkeypatch.setattr(runner, "execute_run", execute)
+    monkeypatch.setattr(runner, "ensure_cuda13_python", Mock())
     manifest = tmp_path / "manifest.jsonl"
     manifest.write_text("{}\n")
     model = tmp_path / "model"
     model.mkdir()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "run_dynamo_uncapped.py",
-            "--eager-mode",
-            "off",
-            "--curator-root",
-            str(TUTORIAL.parents[2]),
-            "--manifest",
-            str(manifest),
-            "--pdf-dir",
-            str(tmp_path),
-            "--model-path",
-            str(model),
-            "--output-root",
-            str(tmp_path / "results"),
-        ],
+    invoke_cli(
+        runner,
+        monkeypatch,
+        cli_options(
+            eager_mode="off",
+            curator_root=TUTORIAL.parents[2],
+            manifest=manifest,
+            pdf_dir=tmp_path,
+            model_path=model,
+            output_root=tmp_path / "results",
+        ),
     )
-    module.main()
     server = execute.call_args.args[0]
     assert server.models[0].gpu_fraction == 0.5
     assert server.models[0].num_replicas == 16
