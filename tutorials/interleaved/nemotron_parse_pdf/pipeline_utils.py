@@ -37,10 +37,14 @@ def validate_manifest_path(manifest_path: str) -> None:
         pass
 
 
-def validate_output_directory(output_dir: str | Path) -> None:
+def validate_output_directory(output_dir: str | Path, *, require_fresh: bool = False) -> None:
     """Check local creation/write access without changing existing output files."""
     output_dir = Path(output_dir)
-    probe_dir = output_dir if output_dir.exists() else output_dir.parent
+    output_exists = output_dir.exists()
+    if require_fresh and output_exists:
+        msg = f"Output directory {output_dir} already exists"
+        raise FileExistsError(msg)
+    probe_dir = output_dir if output_exists else output_dir.parent
     probe_dir.mkdir(parents=True, exist_ok=True)
     with make_named_temporary_file(target_dir=probe_dir, prefix=".curator-write-check-") as probe:
         probe.write_bytes(b"\0")
