@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,13 +24,11 @@ from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
-    TEST_EXTRACTION_CONFIG,
-    fullpage_request,
+    served_extraction_config,
     teardown_after,
     write_manifest,
 )
@@ -79,11 +77,7 @@ class AdmissionRun:
             manifest_path=str(manifest),
             parse_mode="single",
             pages_per_task=size,
-            page_budget_extraction_config={
-                **TEST_EXTRACTION_CONFIG,
-                "parser": parser_package_identity(),
-                "request": fullpage_request("served", package.PROMPT, asdict(package.GenerationSettings())),
-            },
+            page_budget_extraction_config=served_extraction_config(package),
             inference_server_endpoint=self.http.endpoint,
             inference_server_model_name="served",
             inference_server_reuse_encoded_images=True,

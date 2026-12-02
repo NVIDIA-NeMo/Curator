@@ -20,7 +20,6 @@ import json
 import os
 import time
 from collections import Counter
-from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -33,7 +32,6 @@ from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
@@ -41,8 +39,8 @@ from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks.utils import TaskPerfUtils
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
-    fullpage_request,
     page_output_writer,
+    served_extraction_config,
     write_manifest,
 )
 
@@ -255,11 +253,7 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
             ]
             images[0].save(tmp_path / name, save_all=True, append_images=images[1:])
     manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
-    config = {
-        **TEST_EXTRACTION_CONFIG,
-        "parser": parser_package_identity(),
-        "request": fullpage_request("served", parse_package.PROMPT, asdict(parse_package.GenerationSettings())),
-    }
+    config = served_extraction_config(parse_package)
     published, requests, rendered_ahead = {}, {}, {}
     streaming = {"overlap_rendering": True, "stream_page_tasks": True}
     for arm, options in {
