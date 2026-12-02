@@ -30,6 +30,158 @@ from nemo_curator.stages.audio.simulation._runner import enrich_manifest, valida
 
 
 @pytest.mark.parametrize(
+    ("initial", "markov"),
+    [
+        ([1, 0, 0, 0], None),
+        ([1 - 1e-8, 0, 0, 0], None),
+        ([0, 1, 0, 0], [[1, 0, 0, 0], [1, 0, 0, 0], [float("nan")] * 4, [float("nan")] * 4]),
+        ([0.25] * 4, [[1, 0, 0, 0]] * 4),
+        ([1, 0, 0, 0], [[1, 0, 0, 0], *([[float("nan")] * 4] * 3)]),
+    ],
+)
+def test_fitted_model_accepts_only_reachable_native_rows_without_mutation(
+    initial: list[float], markov: list[list[float]] | None
+) -> None:
+    import numpy as np
+
+    initial_array = np.asarray(initial, dtype=float)
+    matrix = np.asarray(markov, dtype=float) if markov is not None else None
+    before = initial_array.copy(), None if matrix is None else matrix.copy()
+    _runner._validate_single_speaker_model(initial_array, matrix, 0, 4)
+    np.testing.assert_array_equal(initial_array, before[0])
+    if matrix is not None:
+        np.testing.assert_array_equal(matrix, before[1])
+
+
+@pytest.mark.parametrize(
+    ("initial", "markov", "message"),
+    [
+        ([0, 1, 0, 0], None, "can switch speakers"),
+        ([1 - 1e-12, 0, 1e-12, 0], None, "can switch speakers"),
+        ([0, 1, 0, 0], [[1, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]], "can switch speakers"),
+        ([0, 1, 0, 0], [[0, 1, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]], "can switch speakers"),
+        ([float("nan"), 0, 0, 0], None, "invalid reachable probabilities"),
+        ([0, 0, 0, 0], None, "invalid reachable probabilities"),
+        ([2, 0, 0, 0], None, "invalid reachable probabilities"),
+        ([1.1, -0.1, 0, 0], None, "invalid reachable probabilities"),
+        ([1, 0, 0], None, "invalid reachable probabilities"),
+        ([1, 0, 0, 0], [[1, 0, 0, 0]], "invalid reachable probabilities"),
+        ([1, 0, 0, 0], [[float("nan")] * 4] * 4, "invalid reachable probabilities"),
+    ],
+)
+def test_fitted_model_rejects_switches_and_invalid_reachable_distributions(
+    initial: list[float], markov: list[list[float]] | None, message: str
+) -> None:
+    import numpy as np
+
+    with pytest.raises(ValueError, match=message):
+        _runner._validate_single_speaker_model(
+            np.asarray(initial, dtype=float), np.asarray(markov, dtype=float) if markov is not None else None, 0, 4
+        )
+
+
+def _fitted_config(tmp_path: Path, *, switch: bool) -> tuple[dict, Path]:
+    pytest.importorskip("fastmss")
+    from lhotse import SupervisionSet
+    from lhotse.supervision import SupervisionSegment
+    from omegaconf import OmegaConf
+
+    recipes = Path(metadata.distribution("fastmss").locate_file("fastmss/recipes"))
+    training = tmp_path / "fit.jsonl.gz"
+    SupervisionSet.from_segments(
+        SupervisionSegment(
+            id=f"fit-{index}",
+            recording_id="fit",
+            start=2 * index,
+            duration=1,
+            channel=0,
+            speaker=str(index % 2) if switch else "same",
+        )
+        for index in range(4)
+    ).to_file(training)
+    config = OmegaConf.to_container(OmegaConf.load(recipes / "default.yaml"), resolve=True)
+    config.update(min_max_spk=[1, 1], hmm_fit_transitions_to=str(training), output_dir=str(tmp_path / "output"))
+    return config, recipes / "sim.py"
+
+
+@pytest.mark.parametrize("boost", [None, 2.0])
+def test_original_hold_only_fitting_is_accepted_without_config_or_rng_changes(
+    tmp_path: Path, boost: float | None
+) -> None:
+    pytest.importorskip("fastmss")
+    import copy
+    import random
+
+    import numpy as np
+    from fastmss import simulator
+    from omegaconf import OmegaConf
+
+    config, script = _fitted_config(tmp_path, switch=False)
+    config["boost_overlap_factor"] = boost
+    before = copy.deepcopy(config)
+    native = simulator.ConversationalMeetingSimulator(OmegaConf.create(config), config["output_dir"], {})
+    probabilities = np.asarray(native.hmm_params.p_ind).copy()
+    matrix = np.asarray(native.hmm_params.p_markov).copy()
+    # Upstream samples NumPy's global RNG; inspect that same state, not a new Generator.
+    numpy_state, python_state = np.random.get_state(), random.getstate()  # noqa: NPY002
+    _runner.validate_fitted_transitions(config, script)
+    numpy_after, python_after = np.random.get_state(), random.getstate()  # noqa: NPY002
+    np.testing.assert_equal(numpy_after, numpy_state)
+    assert python_after == python_state
+    assert config == before
+    after = simulator.ConversationalMeetingSimulator(OmegaConf.create(config), config["output_dir"], {})
+    np.testing.assert_array_equal(after.hmm_params.p_ind, probabilities)
+    np.testing.assert_array_equal(after.hmm_params.p_markov, matrix)
+    assert not Path(config["output_dir"]).exists()
+
+
+def test_fitted_validation_preserves_literal_interpolation_in_resolved_paths(tmp_path: Path) -> None:
+    directory = tmp_path / "${dataset}"
+    directory.mkdir()
+    config, script = _fitted_config(directory, switch=False)
+    fitting_path = config["hmm_fit_transitions_to"]
+    _runner.validate_fitted_transitions(config, script)
+    assert config["hmm_fit_transitions_to"] == fitting_path
+    assert not Path(config["output_dir"]).exists()
+
+
+@pytest.mark.parametrize("markov", [False, True])
+def test_original_incompatible_fitting_fails_before_generating(tmp_path: Path, markov: bool) -> None:
+    config, script = _fitted_config(tmp_path, switch=True)
+    config["use_markov"] = markov
+    with pytest.raises(ValueError, match="fitted transition model"):
+        _runner.validate_fitted_transitions(config, script)
+    assert not Path(config["output_dir"]).exists()
+
+
+@pytest.mark.parametrize("scope", ["no-fit", "multiple", "mixed", "later-stage", "completed"])
+def test_fitted_validation_only_reads_active_exact_one_speaker_native_inputs(tmp_path: Path, scope: str) -> None:
+    pytest.importorskip("fastmss")
+    script = Path(metadata.distribution("fastmss").locate_file("fastmss/recipes/sim.py"))
+    config = {"min_max_spk": [1, 1], "hmm_fit_transitions_to": "/must/not/be/read", "output_dir": str(tmp_path)}
+    if scope == "no-fit":
+        config["hmm_fit_transitions_to"] = None
+    elif scope in {"multiple", "mixed"}:
+        config["min_max_spk"] = [2, 4] if scope == "multiple" else [1, 4]
+    elif scope == "later-stage":
+        config["stage"] = 5
+    else:
+        marker = tmp_path / "manifests" / ".done_stage4"
+        marker.parent.mkdir()
+        marker.touch()
+    _runner.validate_fitted_transitions(config, script)
+
+
+@pytest.mark.parametrize("native_name", [False, True])
+def test_custom_entry_points_keep_their_fitting_semantics(tmp_path: Path, native_name: bool) -> None:
+    script = tmp_path / "recipes" / "sim.py" if native_name else tmp_path / "custom.py"
+    script.parent.mkdir(exist_ok=True)
+    script.touch()
+    config = {"min_max_spk": [1, 1], "hmm_fit_transitions_to": "/must/not/be/read", "output_dir": str(tmp_path)}
+    _runner.validate_fitted_transitions(config, script)
+
+
+@pytest.mark.parametrize(
     "config",
     [
         {"min_max_spk": [0, 1]},

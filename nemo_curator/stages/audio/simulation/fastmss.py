@@ -110,6 +110,10 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
     overlap settings retain their native FastMSS meaning. ``min_max_spk`` may
     include one speaker. ``max_concurrent_speakers`` limits simultaneous speech,
     not the total speaker count; ``null`` preserves the native unlimited mode.
+    Before generating exactly-one-speaker meetings with transition fitting,
+    the worker checks the original fitted model's reachable distributions.
+    Incompatible models fail before generation; fitting and probabilities are
+    not replaced or modified. Custom entry points retain their own semantics.
 
     Each invocation writes to a fresh subdirectory of ``output_dir``. The
     returned file group names the recording-level ``nemo_manifest.json``;
