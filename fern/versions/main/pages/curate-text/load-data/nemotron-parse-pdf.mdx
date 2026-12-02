@@ -331,8 +331,8 @@ Each output row represents a single item (text, image, or metadata) from a parse
 | --- | --- | --- |
 | `sample_id` | string | PDF identifier; rows sharing a `sample_id` belong to the same document. |
 | `position` | int | Zero-based item position within the sample, used to reconstruct ordering. |
-| `modality` | string | One of `text`, `image`, or `metadata`. |
-| `text_content` | string \| null | Text payload for `text` and `metadata` rows. |
+| `modality` | string | One of `text`, `image`, `table`, or `metadata`. |
+| `text_content` | string \| null | Text or metadata payload, picture text when present, or table markup (`text/html` for served Parse 3.5, `text/markdown` for v1.2). |
 | `binary_content` | bytes \| null | Image payload for `image` rows. |
 | `source_files` | list[string] | Source PDF files that produced this row (for lineage tracking). |
 
