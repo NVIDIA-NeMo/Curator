@@ -5,7 +5,7 @@
 
 import io
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -145,6 +145,21 @@ def physical_pages(task: FileGroupTask) -> Iterator[dict]:
             }
 
 
+def parsed_pages(task: FileGroupTask, content: Callable[[int], dict], **metadata) -> InterleavedBatch:
+    """Build the page inputs to postprocessing from a real partitioner's physical page identities."""
+    rows = [{**source, **content(source["page_number"])} for source in physical_pages(task)]
+    return InterleavedBatch(
+        dataset_name="test",
+        data=pa.Table.from_pylist(rows),
+        _metadata={
+            **task._metadata,
+            "parse_mode": "single",
+            "pdf_extraction_config": TEST_EXTRACTION_CONFIG,
+            **metadata,
+        },
+    )
+
+
 def project(
     task: FileGroupTask,
     *,
@@ -152,10 +167,9 @@ def project(
     no_elements: set[int] | None = None,
     text_only: set[int] | None = None,
 ) -> list[InterleavedBatch]:
-    rows = []
     failed, no_elements = failed or set(), no_elements or set()
-    for source in physical_pages(task):
-        page = source["page_number"]
+
+    def content(page: int) -> dict:
         blocks = [
             {"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"},
             {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
@@ -166,22 +180,10 @@ def project(
         if page in no_elements:
             blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
         error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
-        rows.append(
-            {
-                **source,
-                "binary_content": image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0))),
-                "parse_document": None if page in failed else json.dumps({"blocks": blocks}),
-                "materialize_error": error if page in failed else None,
-            }
-        )
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(rows),
-        _metadata={
-            **task._metadata,
-            "parse_mode": "single",
-            "model_path": "model@immutable",
-            "pdf_extraction_config": TEST_EXTRACTION_CONFIG,
-        },
-    )
-    return NemotronParsePostprocessStage().process(batch)
+        return {
+            "binary_content": image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0))),
+            "parse_document": None if page in failed else json.dumps({"blocks": blocks}),
+            "materialize_error": error if page in failed else None,
+        }
+
+    return NemotronParsePostprocessStage().process(parsed_pages(task, content, model_path="model@immutable"))

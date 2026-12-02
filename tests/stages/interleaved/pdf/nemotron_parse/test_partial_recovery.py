@@ -1,7 +1,6 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import io
 import json
 from unittest.mock import Mock
 
@@ -15,9 +14,10 @@ def test_partial_requires_clean_body_and_known_stop():
     from tokenizers import Tokenizer, models, pre_tokenizers
 
     from nemo_curator.stages.interleaved.pdf.nemotron_parse._partial_recovery import recover
+    from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 
     unknown = "[UNK]"
-    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "loop": 1}, unk_token=unknown))
+    tokenizer = Tokenizer(models.WordLevel({unknown: 0, "loop": 1}, unk_token=unknown))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     body = "<x_0.1><y_0.1>A source page contains these eight different body words.<x_0.9><y_0.9><class_Text>"
     loop = " loop" * 220
@@ -41,9 +41,7 @@ def test_partial_requires_clean_body_and_known_stop():
     stage._parser.parse.side_effect = parser.GenerationError(
         "fullpage", {"finish_reason": "repetition", "raw_out": body + loop}
     )
-    stream = io.BytesIO()
-    Image.new("RGB", (100, 100), "white").save(stream, "PNG")
-    row = {"binary_content": stream.getvalue()}
+    row = {"binary_content": image_to_bytes(Image.new("RGB", (100, 100), "white"))}
     assert stage._parse_page(row, False)["materialize_error"]
     stage.repetition_detection = (1, 200, 1)
     stage._recovery_tokenizer = tokenizer
