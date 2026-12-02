@@ -12,8 +12,8 @@ resource:
   bound: cpu
 provenance:
   model_card_url: null
-  card_version: 6
-  last_validated: '2026-11-30'
+  card_version: 7
+  last_validated: '2026-12-02'
 tags: []
 params_of_note:
   native_inputs_path: Read-only local tree covering YAML/defaults, embedded MonoCut manifests and all prepared
@@ -21,8 +21,8 @@ params_of_note:
   engine_path: Explicit local FastMSS package directory; tracked through the existing dependency protocol.
   recipe_path: Explicit fastmss/recipes directory with sim.py and packaged defaults; legacy sibling recipes
     directories are also supported. Tracked as a dependency; nested recipes are admitted once with the engine.
-  request_key: Planning object identifying one requested meeting, its effective native job, ordinal and complete
-    dependency fingerprint.
+  request_key: Compact planning object identifying one requested meeting, its config path, overrides, native job,
+    ordinal and complete dependency fingerprint; no repeated resolved configuration.
   worker_lock_path: Planning-time JSON lock of the real worker Python, engine origin and dependency versions; validated
     by constructors and tracked through existing dependency hashing.
 io:
@@ -44,6 +44,9 @@ notes:
   Validation covers Lhotse metadata without reading waveform samples. Resample and prepare speech first.
 - Each row requests exactly one whole meeting; first-N sampling generates at most N meetings. YAML counts are expanded
   during metadata planning without generating audio.
+- Stored rows contain configuration paths, Hydra overrides, dependency/job identities and meeting ordinals. The complete
+  resolved native configuration contributes to the job identity and is recomputed and admitted once per worker. Obsolete
+  rows containing native_config, extra fields or changed planning metadata fail admission; prepare a new request manifest.
 - Use FastMSSRequests -> FastMSSRequestStage -> existing consumers -> ManifestWriterStage. Requests contain no input
   waveform; source audio properties remain uninspected.
 - Compatible selected requests share a native bulk invocation. Effective native acoustic settings and defaults are
@@ -61,6 +64,9 @@ notes:
 - Complete speech/config/default, engine and recipe trees are tracked by existing dependency bindings on source
   and generator; stale requests fail before writes. Native PID seeds make byte-exact equivalence across invocation
   boundaries unsupported.
+- Disjoint batches of one admitted job have distinct base seeds, but FastMSS adds each worker PID. Compensating
+  ordinal/PID differences can therefore reproduce the same actual RNG streams and meetings across batches; stream
+  uniqueness and byte-exact replay across PIDs are unsupported until upstream seeding changes.
 - Inputs must remain immutable throughout planning and execution. All generated audio, RTTM, logs, preprocessing
   and Hydra outputs are run-local under output_dir. Delta is unsupported because batches and randomness change results.
 - A changed worker requires a new environment lock and request manifest. Source/generator construction rejects mismatched
@@ -74,7 +80,7 @@ verified:
   semantic_facts: mechanical
 semantic_facts:
   fastmss_request:
-    meaning: One pending whole-meeting request bound to an effective native job and its dependency bytes.
+    meaning: One pending whole-meeting request with compact metadata bound to the complete effective native job and its dependency bytes.
     unit: one requested meeting; the planned duration target is in seconds
     provenance: Original YAML composed with native defaults; no meetings have been generated yet.
     scope: one requested meeting

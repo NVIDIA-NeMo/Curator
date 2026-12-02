@@ -214,7 +214,7 @@ def test_admission_checks_deadline_after_validating_the_final_cut(
         assert not (job.root / "worker-lock.json").exists()
 
 
-def test_disjoint_batches_cover_the_complete_admitted_seed_range_without_collisions() -> None:
+def test_disjoint_batches_cover_the_complete_admitted_base_seed_range_without_collisions() -> None:
     from nemo_curator.stages.audio.simulation.requests import _batch_seed
 
     # Truncating a separate hash per selection collided within this admitted job.
@@ -302,7 +302,7 @@ def test_cached_worker_rejects_changed_inputs_before_the_next_batch(native_job: 
     assert len(list((native_job.root / "production").glob("*/effective_config.json"))) == 1
 
 
-def test_native_batches_get_request_bound_seeds_without_changing_the_plan(native_job: SimpleNamespace) -> None:
+def test_native_batches_get_request_bound_base_seeds_without_changing_the_plan(native_job: SimpleNamespace) -> None:
     recipe = request_recipe(native_job)
     tasks = source_rows(recipe)
     original = json.dumps([task.data.fastmss_request for task in tasks], sort_keys=True)
@@ -326,45 +326,76 @@ def test_native_batches_get_request_bound_seeds_without_changing_the_plan(native
     assert json.dumps([task.data.fastmss_request for task in tasks], sort_keys=True) == original
 
 
-def test_real_engine_batches_use_different_random_streams_at_the_same_native_pid(
+def test_real_engine_batch_pid_offsets_can_repeat_audio_and_rng_streams(
     real_native_job: SimpleNamespace,
 ) -> None:
     import subprocess
+
+    from nemo_curator.stages.audio.simulation.requests import _batch_seed
 
     job = real_native_job
     recipe = request_recipe(job)
     tasks = source_rows(recipe)
     generator = build_stages(recipe)[0][1]
-    for task in tasks:
-        generator.process(task)
-    configs = [json.loads(path.read_text()) for path in (job.root / "production").glob("*/effective_config.json")]
-    assert len(configs) == 2
+    plan = generator._plan(str(job.config), [])
+    configs = [
+        {
+            **plan["native_config"],
+            "seed": _batch_seed(plan["native_config"], [task.data.fastmss_request["request_id"]]),
+        }
+        for task in tasks
+    ]
+    assert configs[0]["seed"] != configs[1]["seed"]
+    # FastMSS currently adds PID to the base seed. Preserve that known limitation:
+    # ordinal 0 @ PID 5001 and ordinal 1 @ PID 5000 normally use the same stream.
+    # Derive the compensating PID to cover the uint32 base-seed wrap as well.
+    compensating_pid = 5001 + configs[0]["seed"] - configs[1]["seed"]
+    cases = [(configs[0], 5001), (configs[1], 5001), (configs[1], compensating_pid), (configs[0], 5001)]
     # Match the native worker's import isolation; tutorial folders may share its package name.
     program = """
-import json, os, runpy, sys
+import hashlib, json, os, random, runpy, sys
+from pathlib import Path
 import numpy as np
 from lhotse import CutSet
 from omegaconf import OmegaConf
-configs = json.loads(sys.argv[1])
-worker_init = runpy.run_path(sys.argv[2])["_worker_init"]
+cases = json.loads(sys.argv[1])
+native = runpy.run_path(sys.argv[2])
+worker_init = native["_worker_init"]
 cuts = list(CutSet.from_file(sys.argv[3]))
-worker_init.__globals__["_global_spk2cuts"] = {cut.supervisions[0].speaker: [cut] for cut in cuts}
-os.getpid = lambda: 1234
-streams = []
-for config in configs:
-    worker_init(OmegaConf.create(config), sys.argv[4], None, None, config["seed"])
-    streams.append(np.random.random(16).tolist())
-print(json.dumps(streams))
+results = []
+for index, (config, pid) in enumerate(cases):
+    cfg = OmegaConf.create(config)
+    worker_init.__globals__["_global_spk2cuts"] = native["_build_spk2cuts"](cfg, cuts)
+    output = Path(sys.argv[4]) / str(index)
+    output.mkdir(parents=True)
+    os.getpid = lambda: pid
+    worker_init(cfg, str(output), None, None, config["seed"])
+    recording, supervisions = native["_worker_gen_audio"](str(index))
+    results.append({
+        "numpy_stream": np.random.random(16).tolist(),
+        "python_stream": [random.random() for _ in range(16)],
+        "audio": hashlib.sha256(recording.load_audio().tobytes()).hexdigest(),
+        "recording": [recording.sampling_rate, recording.num_samples, recording.duration],
+        "supervisions": [{
+            "speaker": supervision.speaker,
+            "text": supervision.text,
+            "start": supervision.start,
+            "duration": supervision.duration,
+            "words": [[word.symbol, word.start, word.duration]
+                      for word in supervision.alignment["word"]],
+        } for supervision in supervisions],
+    })
+print(json.dumps(results))
 """
     result = subprocess.run(  # noqa: S603 - fixture-owned Python code and local paths
         [
             sys.executable,
             "-c",
             program,
-            json.dumps(configs),
+            json.dumps(cases),
             str(job.recipes / "sim.py"),
             str(job.inputs / "source_train.jsonl.gz"),
-            str(job.root / "fixed-pid"),
+            str(job.root / "controlled-native-pids"),
         ],
         env={**os.environ, "PYTHONPATH": str(job.engine.parent)},
         capture_output=True,
@@ -373,8 +404,13 @@ print(json.dumps(streams))
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    first, second = json.loads(result.stdout)
-    assert first != second
+    first, same_pid, compensated_pid, replayed = json.loads(result.stdout)
+    assert first == replayed
+    assert first == compensated_pid
+    assert first["numpy_stream"] != same_pid["numpy_stream"]
+    assert first["python_stream"] != same_pid["python_stream"]
+    assert first["audio"] != same_pid["audio"]
+    assert first["supervisions"] != same_pid["supervisions"]
 
 
 class LocalExecutor(BaseExecutor):
@@ -619,16 +655,61 @@ def test_public_smoke_bounds_meetings_then_standard_filter_and_writer(
     assert {p: p.read_bytes() for p in native_job.inputs.iterdir()} == before
 
 
-def test_hundred_meeting_yaml_is_one_hundred_requests_without_generation(native_job: SimpleNamespace) -> None:
-    native_job.config.write_text(native_job.config.read_text().replace("n_meetings: 4", "n_meetings: 100"))
+def test_hundred_meeting_yaml_has_compact_requests_with_full_configuration_identities(
+    native_job: SimpleNamespace,
+) -> None:
+    from nemo_curator.stages.audio.simulation.requests import _digest
+
+    native_job.config.write_text(
+        native_job.config.read_text().replace("n_meetings: 4", "n_meetings: 100")
+        + "\nother_setting: "
+        + json.dumps("x" * 8192)
+        + "\n"
+    )
     recipe = request_recipe(native_job)
     tasks = source_rows(recipe)
     assert len(tasks) == 100
     assert len({t.data.fastmss_request["request_id"] for t in tasks}) == 100
+    assert all(
+        set(task.data.fastmss_request)
+        == {"config_path", "overrides", "dependency_identity", "job_id", "meeting_index", "request_id"}
+        for task in tasks
+    )
+    request = tasks[0].data.fastmss_request
+    generator = build_stages(recipe)[0][1]
+    plan = generator._plan(request["config_path"], request["overrides"])
+    full_job = {**plan, "dependency_identity": request["dependency_identity"]}
+    assert request["job_id"] == _digest(full_job)
+    assert request["job_id"] != _digest({key: value for key, value in full_job.items() if key != "native_config"})
+    assert (native_job.root / "requests.jsonl").stat().st_size < len(tasks) * len(json.dumps(plan["native_config"]))
     assert not (native_job.root / "production").exists()
     report = smoke(recipe, sample=1, executor=LocalExecutor())
     assert report["status"] == "completed", report
     assert (report["input_count"], report["retained"], report["rejected"]) == (1, 1, 0)
+
+
+def test_changed_native_configuration_requires_new_compact_requests(native_job: SimpleNamespace) -> None:
+    recipe = request_recipe(native_job)
+    old_task = source_rows(recipe)[0]
+    old_request = old_task.data.fastmss_request
+    generator = build_stages(recipe)[0][1]
+    native_job.config.write_text(native_job.config.read_text().replace("duration: 2", "duration: 3"))
+    with pytest.raises(ValueError, match="Stale"):
+        generator.process(old_task)
+    assert not (native_job.root / "production").exists()
+    destination = native_job.root / "updated-requests.jsonl"
+    write_fastmss_requests([str(native_job.config)], str(destination), **roots(native_job))
+    request = json.loads(destination.read_text().splitlines()[0])["fastmss_request"]
+    assert "native_config" not in request
+    assert request["job_id"] != old_request["job_id"]
+    assert request["dependency_identity"] != old_request["dependency_identity"]
+    assert request["config_path"] == old_request["config_path"]
+    assert request["overrides"] == old_request["overrides"]
+    generator = FastMSSRequestStage(output_dir=str(native_job.root / "production"), **roots(native_job))
+    row = generator.process(AudioTask(data={"fastmss_request": request}))
+    actual = json.loads(next((native_job.root / "production").glob("*/effective_config.json")).read_text())
+    assert row.data.fastmss_request_id == request["request_id"]
+    assert actual["duration"] == 3
 
 
 @pytest.mark.parametrize("target", ["audio", "config", "default", "engine", "cutset"])
@@ -655,7 +736,9 @@ def test_dependency_mutation_invalidates_reuse_and_stale_requests(
     assert not (native_job.root / "production").exists()
 
 
-@pytest.mark.parametrize("corrupt", ["missing", "duplicate", "index", "config", "count"])
+@pytest.mark.parametrize(
+    "corrupt", ["missing", "duplicate", "index", "config", "count", "job", "request", "dependency", "extra", "legacy"]
+)
 def test_invalid_requests_fail_before_any_generation_writes(native_job: SimpleNamespace, corrupt: str) -> None:
     recipe = request_recipe(native_job)
     tasks = source_rows(recipe)
@@ -667,9 +750,16 @@ def test_invalid_requests_fail_before_any_generation_writes(native_job: SimpleNa
     elif corrupt == "index":
         tasks[1].data.fastmss_request["meeting_index"] = 999
     elif corrupt == "config":
-        tasks[1].data.fastmss_request["native_config"]["duration"] = 1
+        tasks[1].data.fastmss_request["overrides"] = ["duration=1"]
+    elif corrupt == "count":
+        tasks[1].data.fastmss_request["overrides"] = ["n_meetings=2"]
+    elif corrupt in {"job", "request", "dependency"}:
+        field = {"job": "job_id", "request": "request_id", "dependency": "dependency_identity"}[corrupt]
+        tasks[1].data.fastmss_request[field] = "0" * 64
+    elif corrupt == "extra":
+        tasks[1].data.fastmss_request["unrecognized"] = True
     else:
-        tasks[1].data.fastmss_request["native_config"]["n_meetings"] = 2
+        tasks[1].data.fastmss_request["native_config"] = generator._plan(str(native_job.config), [])["native_config"]
     with pytest.raises((TypeError, ValueError), match=r"Missing|Duplicate|Stale|capacity"):
         generator.process_batch(tasks)
     assert not (native_job.root / "production").exists()
@@ -853,9 +943,10 @@ def test_native_defaults_overrides_and_explicit_lists_are_preserved(native_job: 
     )
     requests = [json.loads(line)["fastmss_request"] for line in destination.read_text().splitlines()]
     assert count == len(requests) == 4
-    assert {r["native_config"]["seed"] for r in requests} == {42, 43}
-    assert all(r["native_config"]["min_max_spk"] == [2, 2] and r["native_config"]["duration"] == 3 for r in requests)
     stage = FastMSSRequestStage(output_dir=str(native_job.root / "production"), **roots(native_job))
+    plans = [stage._plan(request["config_path"], request["overrides"])["native_config"] for request in requests]
+    assert {plan["seed"] for plan in plans} == {42, 43}
+    assert all(plan["min_max_spk"] == [2, 2] and plan["duration"] == 3 for plan in plans)
     rows = stage.process_batch([AudioTask(data={"fastmss_request": request}) for request in requests])
     assert len(rows) == 4
     configs = [json.loads(p.read_text()) for p in (native_job.root / "production").glob("*/effective_config.json")]
@@ -984,10 +1075,10 @@ def test_bounded_requests_preserve_all_resolved_nonmanaged_settings(
     )
     recipe = request_recipe(job)
     tasks = source_rows(recipe)
-    planned = tasks[0].data.fastmss_request["native_config"]
+    generator = build_stages(recipe)[0][1]
+    planned = generator._plan(str(job.config), [])["native_config"]
     assert planned["seed"] == 4
     assert planned["literal"] == "${n_meetings}"
-    generator = build_stages(recipe)[0][1]
     generator.jobs_per_config = 2
     rows = generator.process_batch(tasks[:selected])
     assert len(rows) == selected
@@ -1017,10 +1108,12 @@ def test_real_engine_derives_batch_seed_without_re_resolving_the_planned_base_se
     job.config.write_text(job.config.read_text().replace("seed: 42", "seed: ${n_meetings}"))
     recipe = request_recipe(job)
     task = source_rows(recipe)[0]
-    rows = build_stages(recipe)[0][1].process_batch([task])
+    generator = build_stages(recipe)[0][1]
+    planned = generator._plan(str(job.config), [])["native_config"]
+    rows = generator.process_batch([task])
     actual = json.loads(next((job.root / "production").glob("*/effective_config.json")).read_text())
     assert len(rows) == actual["n_meetings"] == 1
-    assert task.data.fastmss_request["native_config"]["seed"] == 2
+    assert planned["seed"] == 2
     assert actual["seed"] not in {1, 2}
 
 
