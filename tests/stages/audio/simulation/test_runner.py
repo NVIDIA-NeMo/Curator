@@ -32,8 +32,7 @@ from nemo_curator.stages.audio.simulation._runner import enrich_manifest, valida
 @pytest.mark.parametrize(
     "config",
     [
-        {"min_max_spk": [1, 1]},
-        {"min_max_spk": [1, 4]},
+        {"min_max_spk": [0, 1]},
         {"min_max_spk": [3, 2]},
         {"save_anechoic": True, "save_spk": True, "reverberate": True},
         {"save_anechoic": True, "save_spk": True, "reverberate": True, "reverb_prob": 0},
@@ -48,6 +47,12 @@ def test_unsafe_engine_settings_are_rejected(config: dict) -> None:
 @pytest.mark.parametrize(
     "config",
     [
+        {"min_max_spk": [1, 1]},
+        {"min_max_spk": [1, 4]},
+        {"min_max_spk": [1, 1], "use_markov": True},
+        {"min_max_spk": [1, 1], "hmm_fit_transitions_to": "native-transitions.jsonl.gz"},
+        {"min_max_spk": [2, 4], "max_concurrent_speakers": None},
+        {"min_max_spk": [2, 4], "hmm_params": {"p_ind": [0, 0, 1, 0]}, "boost_overlap_factor": 2.0},
         {"min_max_spk": [2, 2]},
         {"save_anechoic": False, "reverberate": False},
         {"save_anechoic": True, "save_spk": True, "reverberate": True, "reverb_prob": 1},

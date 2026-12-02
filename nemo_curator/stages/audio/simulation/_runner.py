@@ -30,7 +30,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-_MIN_SPEAKERS = 2
+_MIN_SPEAKERS = 1
 _MEETING_STAGE = 4
 
 
@@ -38,7 +38,7 @@ def validate_config(config: dict) -> None:
     """Reject settings the unmodified upstream engine cannot safely generate."""
     minimum, maximum = config.get("min_max_spk", [2, 4])
     if minimum < _MIN_SPEAKERS or maximum < minimum:
-        msg = "FastMSS requires min_max_spk with 2 <= minimum <= maximum; single-speaker recipes are unsupported."
+        msg = "FastMSS requires min_max_spk with 1 <= minimum <= maximum."
         raise ValueError(msg)
     if config.get("save_anechoic", False) and (
         not config.get("reverberate", False) or config.get("reverb_prob", 0.5) != 1
