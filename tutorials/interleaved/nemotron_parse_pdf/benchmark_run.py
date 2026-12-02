@@ -48,22 +48,21 @@ def _sample(stop: threading.Event, destination: Path, gpu_indexes: set[int]) -> 
                 return
 
 
-class GPUSampler:
+class GPUSampler(threading.Thread):
     """Own the sampler thread and propagate its failures to the caller."""
 
     def __init__(self, destination: Path, gpu_indexes: set[int]) -> None:
+        super().__init__(daemon=True)
+        self.destination = destination
+        self.gpu_indexes = gpu_indexes
         self.stop_event = threading.Event()
         self.error: BaseException | None = None
-        self.thread = threading.Thread(target=self._run, args=(destination, gpu_indexes), daemon=True)
 
-    def _run(self, destination: Path, gpu_indexes: set[int]) -> None:
+    def run(self) -> None:
         try:
-            _sample(self.stop_event, destination, gpu_indexes)
+            _sample(self.stop_event, self.destination, self.gpu_indexes)
         except BaseException as exc:  # noqa: BLE001
             self.error = exc
-
-    def start(self) -> None:
-        self.thread.start()
 
     def check(self) -> None:
         if self.error is not None:
@@ -72,9 +71,9 @@ class GPUSampler:
 
     def stop(self) -> None:
         self.stop_event.set()
-        if self.thread.ident is not None:
-            self.thread.join(timeout=10)
-            if self.thread.is_alive():
+        if self.ident is not None:
+            self.join(timeout=10)
+            if self.is_alive():
                 msg = "GPU sampler did not stop"
                 raise RuntimeError(msg)
         self.check()

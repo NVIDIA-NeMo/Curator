@@ -71,22 +71,21 @@ for port in (8000, *range(8101, 8117)):
 CHECK_PORTS
 }
 
-pids=()
-declare -A replica_pids=()
+declare -A server_pids=()
 cleanup() {
-  for pid in "${pids[@]:-}"; do
+  for pid in "${server_pids[@]}"; do
     kill -- "-${pid}" 2>/dev/null || true
   done
   local deadline=$((SECONDS + 10))
   while (( SECONDS < deadline )); do
     local running=0
-    for pid in "${pids[@]}"; do
+    for pid in "${server_pids[@]}"; do
       if kill -0 -- "-${pid}" 2>/dev/null; then running=1; fi
     done
     if (( running == 0 )); then break; fi
     sleep 0.1
   done
-  for pid in "${pids[@]}"; do kill -KILL -- "-${pid}" 2>/dev/null || true; done
+  for pid in "${server_pids[@]}"; do kill -KILL -- "-${pid}" 2>/dev/null || true; done
   wait 2>/dev/null || true
 }
 launch_replica() {
@@ -106,26 +105,24 @@ launch_replica() {
       --attention-config '{"flash_attn_version":3}' \
       --no-enable-log-requests \
       >"${SERVER_LOG_DIR}/gpu${gpu}-port${port}.log" 2>&1 &
-  pids+=("$!")
-  replica_pids["${port}"]=$!
+  server_pids["${port}"]=$!
 }
 
-wait_for_replica() {
-  local port=$1
-  local deadline=$((SECONDS + 300))
+wait_for_health() {
+  local port=$1 label=$2 deadline=$((SECONDS + $3)) interval=$4
+  local pid=${server_pids[${port}]}
   until curl --fail --silent --max-time 2 "http://127.0.0.1:${port}/health" >/dev/null; do
-    if ! kill -0 "${replica_pids[${port}]}" 2>/dev/null; then
-      echo "Replica on port ${port} exited before readiness" >&2
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      echo "${label} exited before readiness" >&2
       return 1
     fi
     if (( SECONDS >= deadline )); then
-      echo "Replica on port ${port} did not become healthy" >&2
+      echo "${label} did not become healthy" >&2
       return 1
     fi
-    sleep 2
+    sleep "${interval}"
   done
-  kill -0 "${replica_pids[${port}]}" 2>/dev/null
-  echo "Replica ${port} healthy"
+  kill -0 "${pid}" 2>/dev/null
 }
 
 start_direct_servers() {
@@ -140,7 +137,9 @@ start_direct_servers() {
       launch_replica "${gpu}" "$((base_port + gpu * 2))"
     done
     for gpu in "${!direct_gpu_selectors[@]}"; do
-      wait_for_replica "$((base_port + gpu * 2))"
+      port=$((base_port + gpu * 2))
+      wait_for_health "${port}" "Replica on port ${port}" 300 2
+      echo "Replica ${port} healthy"
     done
   done
 
@@ -150,16 +149,8 @@ start_direct_servers() {
   done
   setsid "${PYTHON}" "${PROXY}" --listen-port 8000 "${proxy_args[@]}" \
     >"${SERVER_LOG_DIR}/proxy.log" 2>&1 &
-  pids+=("$!")
-  proxy_pid=$!
-  local proxy_deadline=$((SECONDS + 30))
-  until curl --fail --silent --max-time 2 "http://127.0.0.1:8000/health" >/dev/null; do
-    if ! kill -0 "${proxy_pid}" 2>/dev/null || (( SECONDS >= proxy_deadline )); then
-      echo "Proxy failed to become healthy; see ${SERVER_LOG_DIR}/proxy.log" >&2
-      exit 1
-    fi
-    sleep 1
-  done
+  server_pids[8000]=$!
+  wait_for_health 8000 "Proxy (see ${SERVER_LOG_DIR}/proxy.log)" 30 1
 }
 
 record_direct_benchmark() {
@@ -202,6 +193,6 @@ run_direct_profile() {
   [[ -f "${MANIFEST}" && ! -e "${run_dir}" ]]
 
   start_direct_servers
-  kill -0 "${proxy_pid}" 2>/dev/null
+  kill -0 "${server_pids[8000]}" 2>/dev/null
   record_direct_benchmark "${run_dir}" "${MANIFEST}" "${dataset_name}" 50
 }
