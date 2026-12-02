@@ -28,6 +28,7 @@ from nemo_curator.stages.base import ProcessingStage, Resources
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.tasks import EmptyTask, FileGroupTask, Task
+from tests.backends.utils import PassThroughStage
 
 
 class RecordingDataset:
@@ -90,13 +91,6 @@ class ConfigurableTaskStage(ConfigurableActorStage):
 
     def ray_stage_spec(self) -> dict[str, object]:
         return self._ray_stage_spec
-
-
-class PlainTaskStage(ProcessingStage[Task, Task]):
-    name = "plain_task"
-
-    def process(self, task: Task) -> Task:
-        return task
 
 
 class TestRayDataStageAdapter:
@@ -315,7 +309,7 @@ class TestRayDataStageAdapter:
 
         assert RayDataStageAdapter(merge).fuse_next_stage(writer)
         assert not RayDataStageAdapter(PDFDocumentMergeStage()).fuse_next_stage(writer)
-        assert not RayDataStageAdapter(merge).fuse_next_stage(PlainTaskStage())
+        assert not RayDataStageAdapter(merge).fuse_next_stage(PassThroughStage())
         assert not RayDataStageAdapter(merge).fuse_next_stage(CustomWriter(path=str(tmp_path / "custom")))
         assert not RayDataStageAdapter(CustomMerge(manifest_path="manifest.jsonl")).fuse_next_stage(writer)
 
@@ -344,15 +338,15 @@ class TestRayDataStageAdapter:
         assert not RayDataStageAdapter(merge).fuse_next_stage(writer)
 
     def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self, monkeypatch: pytest.MonkeyPatch):
-        class SingleTaskFollower(PlainTaskStage):
-            name = "single"
-
+        class SingleTaskFollower(PassThroughStage):
             def process_batch(self, tasks: list[Task]) -> list[Task]:
                 assert len(tasks) == 1
                 return tasks
 
         monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
-        actor = adapter.create_actor_from_stage(PlainTaskStage().with_(batch_size=2), SingleTaskFollower())()
+        actor = adapter.create_actor_from_stage(
+            PassThroughStage().with_(batch_size=2), SingleTaskFollower(name="single")
+        )()
         tasks = [FileGroupTask(dataset_name="d", data=[label]) for label in ("first", "second")]
 
         assert [task.data[0] for task in actor({"item": tasks})["item"]] == ["first", "second"]

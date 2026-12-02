@@ -49,30 +49,23 @@ class _SimpleTask(Task[list[int]]):
         return True
 
 
-def test_pipeline_uses_xenna_executor_by_default():
-    mock_xenna_instance = Mock()
-
-    with patch("nemo_curator.backends.xenna.XennaExecutor") as mock_xenna_class:
-        mock_xenna_class.return_value = mock_xenna_instance
-
+@pytest.mark.parametrize("use_constructor", [False, True], ids=["add-stage", "constructor"])
+def test_pipeline_uses_xenna_executor_by_default(*, use_constructor: bool):
+    if use_constructor:
+        stage = _NoopStage()
+        pipeline = Pipeline(name="test", stages=[stage])
+    else:
+        stage = Mock(spec=ProcessingStage)
         pipeline = Pipeline(name="test")
-        pipeline.add_stage(Mock(spec=ProcessingStage))
-
-        pipeline.run()
-
-        mock_xenna_class.assert_called_once_with()
-        mock_xenna_instance.execute.assert_called_once()
-
-
-def test_pipeline_checks_one_ray_spec_for_xenna():
-    stage = _NoopStage()
+        pipeline.add_stage(stage)
     with (
         patch("nemo_curator.backends.xenna.XennaExecutor") as xenna,
         patch.object(stage, "ray_stage_spec", wraps=stage.ray_stage_spec) as ray_spec,
     ):
-        Pipeline(name="test", stages=[stage]).run()
+        pipeline.run()
 
     ray_spec.assert_called_once_with()
+    xenna.assert_called_once_with()
     xenna.return_value.execute.assert_called_once()
 
 
