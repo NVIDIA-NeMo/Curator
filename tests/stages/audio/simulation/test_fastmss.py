@@ -465,9 +465,12 @@ def test_native_turn_taking_options_pass_through_unchanged(checkout: Path, tmp_p
     assert config.read_bytes() == original
 
 
-@pytest.mark.parametrize(("speaker_count", "fitted"), [(1, False), (2, False), (3, False), (4, False), (1, True)])
+@pytest.mark.parametrize(
+    ("speaker_count", "fitted", "compatible"),
+    [(1, False, True), (2, False, True), (3, False, True), (4, False, True), (1, True, False), (1, True, True)],
+)
 def test_original_paper_recipes_match_direct_fastmss(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speaker_count: int, fitted: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speaker_count: int, fitted: bool, compatible: bool
 ) -> None:
     pytest.importorskip("fastmss")
     pytest.importorskip("lhotse")
@@ -494,7 +497,12 @@ def test_original_paper_recipes_match_direct_fastmss(
         training.parent.mkdir()
         SupervisionSet.from_segments(
             SupervisionSegment(
-                id=f"fit-{index}", recording_id="fit", start=2 * index, duration=1, channel=0, speaker=str(index % 2)
+                id=f"fit-{index}",
+                recording_id="fit",
+                start=2 * index,
+                duration=1,
+                channel=0,
+                speaker="same" if compatible else str(index % 2),
             )
             for index in range(4)
         ).to_file(training)
@@ -544,8 +552,10 @@ def test_original_paper_recipes_match_direct_fastmss(
         # This pinned upstream model fits a switch-only distribution for one speaker.
         assert fitted, native.stdout + native.stderr
         assert "cannot be empty" in native.stderr, native.stdout + native.stderr
-        with pytest.raises(RuntimeError, match="cannot be empty"):
+        with pytest.raises(RuntimeError, match="fitted transition model can switch speakers"):
             stage.process(task)
+        assert not list((tmp_path / "curator").rglob("*.wav"))
+        assert not list((tmp_path / "curator").rglob(".done_stage1"))
         assert recipe.read_bytes() == original
         return
     assert native.returncode == 0, native.stdout + native.stderr

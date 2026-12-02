@@ -29,9 +29,19 @@ import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _MIN_SPEAKERS = 1
 _MEETING_STAGE = 4
+_INVALID_FITTED_MODEL = "FastMSS fitted transition model has invalid reachable probabilities."
+_FITTED_SPEAKER_SWITCH = (
+    "FastMSS fitted transition model can switch speakers, but min_max_spk=[1,1]. "
+    "Use compatible fitting data or speaker counts."
+)
 
 
 def validate_config(config: dict) -> None:
@@ -78,6 +88,78 @@ def validate_source_sample_rates(config: dict) -> None:
                     f"Resample the input audio or Lhotse cuts to {expected} Hz during preparation."
                 )
                 raise ValueError(msg)
+
+
+def _native_simulator(script: Path) -> ModuleType | None:
+    """Recognize native installed/namespaced/legacy recipes without imposing rules on custom scripts."""
+    script = script.resolve()
+    if script.name != "sim.py" or script.parent.name != "recipes":
+        return None
+    roots = (script.parent.parent, script.parent.parent / "fastmss")
+    if not any((root / "simulator.py").is_file() and (root / "hmm_turn_taking.py").is_file() for root in roots):
+        return None
+    from fastmss import simulator
+
+    engine = Path(simulator.__file__).resolve().parent
+    if script not in ((engine / "recipes" / "sim.py").resolve(), (engine.parent / "recipes" / "sim.py").resolve()):
+        return None
+    return simulator
+
+
+def _require_distribution(probabilities: "np.ndarray", size: int) -> None:
+    """Check sampling validity at NumPy's float64 choice tolerance without normalizing."""
+    import numpy as np
+
+    if (
+        probabilities.shape != (size,)
+        or not np.isfinite(probabilities).all()
+        or (probabilities < 0).any()
+        or not np.isclose(probabilities.sum(), 1, rtol=0, atol=np.sqrt(np.finfo(float).eps))
+    ):
+        raise ValueError(_INVALID_FITTED_MODEL)
+
+
+def _validate_single_speaker_model(initial: "np.ndarray", markov: "np.ndarray | None", hold: int, size: int) -> None:
+    """Inspect only distributions that native sampling can reach after the first utterance."""
+    import numpy as np
+
+    _require_distribution(initial, size)
+    rows = [initial]
+    if markov is not None:
+        if markov.shape != (size, size):
+            raise ValueError(_INVALID_FITTED_MODEL)
+        # The first draw may be any transition: there is no previous speaker yet.
+        # Valid subsequent rows lead to hold, whose row is then reachable as well.
+        reachable = {hold, *np.flatnonzero(initial > 0)}
+        rows = [markov[index] for index in reachable]
+    for row in rows:
+        _require_distribution(row, size)
+        if (row[np.arange(size) != hold] > 0).any():
+            raise ValueError(_FITTED_SPEAKER_SWITCH)
+
+
+def validate_fitted_transitions(config: dict, script: Path) -> None:
+    """Fit with the original constructor and reject incompatible one-speaker models before generation."""
+    if config.get("min_max_spk", [2, 4]) != [1, 1] or not config.get("hmm_fit_transitions_to"):
+        return
+    if config.get("stage", 0) > _MEETING_STAGE or (Path(config["output_dir"]) / "manifests" / ".done_stage4").exists():
+        return
+    simulator = _native_simulator(script)
+    if simulator is None:
+        return
+    import numpy as np
+    from fastmss.hmm_turn_taking import TransitionType
+    from omegaconf import OmegaConf
+
+    # Construction only fits/boosts/normalizes metadata; it does not generate audio
+    # or sample RNG state. The normal recipe still constructs its own worker model.
+    model = simulator.ConversationalMeetingSimulator(
+        OmegaConf.create(_literal_values(config)), config["output_dir"], {}
+    )
+    states = list(TransitionType)
+    initial = np.asarray(model.hmm_params.p_ind, dtype=float)
+    markov = np.asarray(model.hmm_params.p_markov, dtype=float) if config["use_markov"] else None
+    _validate_single_speaker_model(initial, markov, states.index(TransitionType.TURN_HOLD), len(states))
 
 
 def enrich_manifest(output_dir: Path) -> None:
@@ -229,6 +311,7 @@ def main() -> None:
     # Match direct script execution; the sibling Curator fastmss.py would shadow
     # the upstream fastmss package if this runner's directory stayed first.
     sys.path[0] = str(Path(args.script).parent)
+    validate_fitted_transitions(resolved, Path(args.script))
     freeze = bool(args.planned_config or args.isolate_work_dirs or args.max_meetings != -1)
     if freeze:
         output_dir.mkdir(parents=True, exist_ok=True)
