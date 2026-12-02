@@ -39,6 +39,7 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     page_output_writer,
     partition,
     physical_pages,
+    warn_writer,
 )
 
 LEGACY_TEXT = "<x_0.1><y_0.1>Hello<x_0.9><y_0.9><class_Text>"
@@ -53,6 +54,15 @@ def text_document(*contents: str) -> str:
 def page_batch(sample_id: str, pages: list[dict], *, url: str = "source", **metadata) -> InterleavedBatch:
     rows = [{"sample_id": sample_id, "url": url, "pdf_name": f"{sample_id}.pdf", **page} for page in pages]
     return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata=metadata)
+
+
+def failed_page_row(page: int | None) -> dict:
+    return {
+        "page_number": page,
+        "binary_content": None,
+        "parse_document": None,
+        "materialize_error": TOKEN_LIMIT_ERROR,
+    }
 
 
 def test_landscape_picture_crops_original_content_not_center_padding():
@@ -134,8 +144,7 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
     )
     original = batch.to_pyarrow()
     projected = NemotronParsePostprocessStage().process(batch)
-    writer = InterleavedParquetWriterStage(path=str(tmp_path), materialize_on_write=False, on_materialize_error="warn")
-    files = writer.process(projected).data
+    files = warn_writer(tmp_path).process(projected).data
     metadata, *rows = pq.read_table(files).to_pylist()
     expected_pages = [page for page in (0, 2) for _ in range(1 if page == failed_page else 2)]
     assert [row["page_number"] for row in rows] == expected_pages
@@ -152,29 +161,14 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
 
 
 def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
-    batch = page_batch(
-        "failed",
-        [
-            {
-                "position": 5,
-                "page_number": 5,
-                "modality": "page_image",
-                "binary_content": None,
-                "parse_document": None,
-                "materialize_error": TOKEN_LIMIT_ERROR,
-            }
-        ],
-        parse_mode="single",
-    )
+    page = {**failed_page_row(5), "position": 5, "modality": "page_image"}
+    batch = page_batch("failed", [page], parse_mode="single")
     projected = NemotronParsePostprocessStage().process(batch)
     assert BaseInterleavedFilterStage._basic_row_validity_mask(projected.to_pandas()).all()
     strict = InterleavedParquetWriterStage(path=str(tmp_path / "strict"), materialize_on_write=False)
     with pytest.raises(RuntimeError, match="Materialization failed"):
         strict.process(projected)
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "warn"), materialize_on_write=False, on_materialize_error="warn"
-    )
-    writer.process(projected)
+    warn_writer(tmp_path / "warn").process(projected)
     files = list((tmp_path / "warn").glob("*.parquet"))
     assert len(files) == 1
     metadata, failed = pq.read_table(files[0]).to_pylist()
@@ -192,14 +186,8 @@ def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
         "parse_document": text_document("Hello"),
         "materialize_error": None,
     }
-    failure = {
-        "page_number": 0,
-        "binary_content": None,
-        "parse_document": None,
-        "materialize_error": TOKEN_LIMIT_ERROR,
-    }
-    pages = {"parsed": success, "failed": failure, "unopened": {**failure, "page_number": None}}
-    writer = InterleavedParquetWriterStage(path=str(tmp_path), materialize_on_write=False, on_materialize_error="warn")
+    pages = {"parsed": success, "failed": failed_page_row(0), "unopened": failed_page_row(None)}
+    writer = warn_writer(tmp_path)
     files = []
     for sample_id, page in pages.items():
         batch = page_batch(sample_id, [page], parse_mode="single")

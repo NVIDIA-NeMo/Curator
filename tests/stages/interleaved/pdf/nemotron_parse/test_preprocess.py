@@ -17,6 +17,7 @@
 import io
 import json
 import multiprocessing
+import os
 import queue
 import signal
 import threading
@@ -140,9 +141,7 @@ def test_single_page_timeout_does_not_drop_successful_siblings(monkeypatch: pyte
         _pdf_bytes: bytes, indexes: list[int] | None, **_kwargs
     ) -> tuple[list[Image.Image | None], bool, int | None]:
         assert indexes is not None
-        if len(indexes) > 1:
-            return [], True, None
-        if indexes == [1]:
+        if len(indexes) > 1 or indexes == [1]:
             return [], True, None
         return [Image.new("RGB", (1, 1), "red")], False, None
 
@@ -203,34 +202,27 @@ def test_recovery_attempt_budget_is_shared_across_siblings(monkeypatch: pytest.M
     assert all(0 < kwargs["timeout_s"] <= 60 for _, kwargs in calls[1:])
 
 
-def test_recovery_deadline_does_not_launch_more_children(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    times = iter([0, 121, 122])
-    monkeypatch.setattr(preprocess.time, "monotonic", lambda: next(times))
-    calls = []
-    monkeypatch.setattr(stage, "_render_once", lambda *_a, **_k: (calls.append(True) or [], True, 4))
-    assert stage._render_with_timeout(b"pdf", "slow.pdf") == [None] * 4
-    assert calls == [True]
-
-
-def test_default_parser_does_not_enter_render_recovery(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage()
-    calls = []
-    monkeypatch.setattr(stage, "_render_once", lambda *_a, **_k: (calls.append(True) or [], True, 4))
-    assert stage._render_with_timeout(b"pdf", "slow.pdf") == []
-    assert calls == [True]
-
-
-def test_unknown_page_count_remains_document_error(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    monkeypatch.setattr(stage, "_render_once", lambda *_a, **_k: ([], True, None))
-    assert stage._render_with_timeout(b"pdf", "unopened.pdf") == []
+@pytest.mark.parametrize(
+    ("retain", "count", "expected"),
+    [(True, 4, [None] * 4), (False, 4, []), (True, None, [])],
+    ids=["deadline-exhausted", "recovery-disabled", "unknown-page-count"],
+)
+def test_unrecoverable_timeout_makes_only_one_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    retain: bool,
+    count: int | None,
+    expected: list,
+):
+    stage = preprocess.PDFPreprocessStage(retain_failures=retain)
+    render_once = Mock(return_value=([], True, count))
+    monkeypatch.setattr(stage, "_render_once", render_once)
+    if retain and count is not None:
+        monkeypatch.setattr(preprocess.time, "monotonic", iter([0, 121, 122]).__next__)
+    assert stage._render_with_timeout(b"pdf", "slow.pdf") == expected
+    render_once.assert_called_once()
 
 
 def test_render_child_crash_returns_without_waiting_full_timeout(monkeypatch: pytest.MonkeyPatch):
-    import os
-    import time
-
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
     monkeypatch.setattr(preprocess, "render_pdf_pages", lambda *_a, **_k: os._exit(2))
     started = time.monotonic()
@@ -438,8 +430,6 @@ def test_page_budget_stale_count_fails_before_inference(monkeypatch: pytest.Monk
 
 
 def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(pdf_dir: Path):
-    import hashlib
-
     _, tasks = partition(pdf_dir, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=1)
     split_rows = [row for task in tasks for row in stage.process(task).to_pyarrow().to_pylist()]
@@ -448,9 +438,7 @@ def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(pdf_dir:
     whole = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=3)
     task = manifest_task({"file_name": "three.pdf"})
     whole_rows = whole.process(task).to_pyarrow().to_pylist()
-    assert [hashlib.sha256(row["binary_content"]).hexdigest() for row in split_rows] == [
-        hashlib.sha256(row["binary_content"]).hexdigest() for row in whole_rows
-    ]
+    assert [row["binary_content"] for row in split_rows] == [row["binary_content"] for row in whole_rows]
 
 
 def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(pdf_dir: Path) -> None:

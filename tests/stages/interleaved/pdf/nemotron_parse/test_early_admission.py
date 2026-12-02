@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,6 +71,14 @@ def _stages(
     return renderer, parser, parents
 
 
+@pytest.fixture
+def colour_pdfs(tmp_path: Path) -> Callable:
+    for name in ("red", "blue"):
+        with Image.new("RGB", (40, 25), name) as image:
+            image.save(tmp_path / f"{name}.pdf")
+    return lambda name, **_: None if name == "missing.pdf" else (tmp_path / name).read_bytes()
+
+
 def test_actor_lookahead_requires_stream_page_tasks() -> None:
     renderer = PDFPreprocessStage()
     parser = inference.NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served")
@@ -83,6 +92,7 @@ def test_actor_lookahead_requires_stream_page_tasks() -> None:
 
 @pytest.mark.parametrize("disable_pdfium_reuse", [False, True])
 def test_completed_range_starts_http_before_sibling_and_retains_parent(
+    colour_pdfs: Callable,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     http_endpoint: SimpleNamespace,
@@ -93,15 +103,7 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
         monkeypatch.setattr(_pdf_renderer, "_supports_pdfium_reset", lambda: False)
     renderer, parser, parents = _stages(http_endpoint.endpoint, tmp_path, monkeypatch)
     (parent,) = parents
-    for name in ("red", "blue"):
-        with Image.new("RGB", (40, 25), name) as image:
-            image.save(tmp_path / f"{name}.pdf")
-
-    monkeypatch.setattr(
-        renderer,
-        "_get_pdf_bytes",
-        lambda name, **_: None if name == "missing.pdf" else (tmp_path / name).read_bytes(),
-    )
+    monkeypatch.setattr(renderer, "_get_pdf_bytes", colour_pdfs)
     standard_render = renderer._render_with_timeout
     overlap = False
 
@@ -258,6 +260,16 @@ def render_events(
     return list(signals.values())
 
 
+def intercept_ranges(renderer: PDFPreprocessStage, monkeypatch: pytest.MonkeyPatch, intercept: Callable) -> None:
+    """Let a test observe or inject ranges before handing them to the production sink."""
+    render = renderer._process
+
+    def render_parent(task: FileGroupTask, *, range_sink: Callable, **kwargs: object) -> object:
+        return render(task, range_sink=partial(intercept, task, range_sink), **kwargs)
+
+    monkeypatch.setattr(renderer, "_process", render_parent)
+
+
 def _render_threads() -> list[threading.Thread]:
     return [thread for thread in threading.enumerate() if thread.name == "curator-pdf-render"]
 
@@ -345,17 +357,13 @@ def test_two_parents_share_one_input_credit(
     # Three pages fit and a fourth never does.
     monkeypatch.setattr(_early_admission, "_INPUT_BYTES", 3 * max(sizes.values()))
     assert 4 * min(sizes.values()) > _early_admission._INPUT_BYTES
-    render = fused.renderer._process
     ahead = threading.Event()
     held: list[int] = []
 
-    def render_parent(task: FileGroupTask, *, range_sink: Callable[[list[dict]], None], **kwargs: object) -> object:
-        def sink(rows: list[dict]) -> None:
-            range_sink(rows)
-            if task is parents[1]:
-                ahead.set()
-
-        return render(task, range_sink=sink, **kwargs)
+    def intercept(task: FileGroupTask, range_sink: Callable, rows: list[dict]) -> None:
+        range_sink(rows)
+        if task is parents[1]:
+            ahead.set()
 
     def respond(image_url: str) -> tuple[int, str]:
         page = _served_page(image_url)
@@ -365,7 +373,7 @@ def test_two_parents_share_one_input_credit(
         return 200, _ANSWER.format(*page)
 
     http_endpoint.respond = respond
-    monkeypatch.setattr(fused.renderer, "_process", render_parent)
+    intercept_ranges(fused.renderer, monkeypatch, intercept)
     results = [call.result()["item"][0] for call in _call_as_ray_data(fused, parents, monkeypatch, http_endpoint)]
 
     assert held[0] == sum(sizes[_colour(name, 0)] for name in "cde")
@@ -427,7 +435,6 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(
     settled, following_admitted = threading.Event(), threading.Event()
     released_after_settlement = []
     release = _early_admission._RangeBuffer.release
-    render = fused.renderer._process
     parse = fused.inference._parse_page
 
     def observe_release(buffer: _early_admission._RangeBuffer, size: int) -> None:
@@ -435,19 +442,16 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(
             released_after_settlement.append(settled.is_set())
         release(buffer, size)
 
-    def render_parent(task: FileGroupTask, *, range_sink: Callable[[list[dict]], None], **kwargs: object) -> object:
-        def sink(rows: list[dict]) -> None:
-            if task is parents[0]:
-                if rows[0]["pdf_name"] == "a.pdf":
-                    range_sink(rows)
-                    assert http_endpoint.entered.wait(5)
-                    # Fail the other consumer with a duplicate carrying no charged bytes.
-                    range_sink([{**rows[0], "binary_content": b""}])
-            else:
+    def intercept(task: FileGroupTask, range_sink: Callable, rows: list[dict]) -> None:
+        if task is parents[0]:
+            if rows[0]["pdf_name"] == "a.pdf":
                 range_sink(rows)
-                following_admitted.set()
-
-        return render(task, range_sink=sink, **kwargs)
+                assert http_endpoint.entered.wait(5)
+                # Fail the other consumer with a duplicate carrying no charged bytes.
+                range_sink([{**rows[0], "binary_content": b""}])
+        else:
+            range_sink(rows)
+            following_admitted.set()
 
     def delayed_parse(row: dict, reuse: bool) -> dict:
         try:
@@ -458,7 +462,7 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(
                 settled.set()
 
     monkeypatch.setattr(_early_admission._RangeBuffer, "release", observe_release)
-    monkeypatch.setattr(fused.renderer, "_process", render_parent)
+    intercept_ranges(fused.renderer, monkeypatch, intercept)
     monkeypatch.setattr(fused.inference, "_parse_page", delayed_parse)
     fused.setup()
     try:
@@ -505,6 +509,7 @@ def actor_shutdown(
 
 
 def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_process(
+    colour_pdfs: Callable,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     http_endpoint: SimpleNamespace,
@@ -513,10 +518,7 @@ def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_pro
     renderer, parser, parents = _stages(
         http_endpoint.endpoint, tmp_path, monkeypatch, pages={"red": 1, "blue": 1}, size=1
     )
-    for name in ("red", "blue"):
-        with Image.new("RGB", (40, 25), name) as image:
-            image.save(tmp_path / f"{name}.pdf")
-    monkeypatch.setattr(renderer, "_get_pdf_bytes", lambda name, **_: (tmp_path / name).read_bytes())
+    monkeypatch.setattr(renderer, "_get_pdf_bytes", colour_pdfs)
     renderer.persistent_rendering = os.name == "posix"
     (rendered,) = render_events(renderer, parents[1:2], monkeypatch)
     fused = _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True)
@@ -573,18 +575,14 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(
     http_endpoint: SimpleNamespace,
 ) -> None:
     fused, parents, owner = _parents(http_endpoint.endpoint, tmp_path, monkeypatch)
-    render = fused.renderer._process
     served: Counter[_Page] = Counter()
     late: list[_Page] = []
     duplicate = False
 
-    def render_parent(task: FileGroupTask, *, range_sink: Callable[[list[dict]], None], **kwargs: object) -> object:
-        def sink(rows: list[dict]) -> None:
-            range_sink(rows)
-            if duplicate and task is parents[0]:
-                range_sink(rows[:1])
-
-        return render(task, range_sink=sink, **kwargs)
+    def intercept(task: FileGroupTask, range_sink: Callable, rows: list[dict]) -> None:
+        range_sink(rows)
+        if duplicate and task is parents[0]:
+            range_sink(rows[:1])
 
     def respond(image_url: str) -> tuple[int, str]:
         page = _served_page(image_url)
@@ -595,7 +593,7 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(
         return 200, _ANSWER.format(*page)
 
     http_endpoint.respond = respond
-    monkeypatch.setattr(fused.renderer, "_process", render_parent)
+    intercept_ranges(fused.renderer, monkeypatch, intercept)
     (rendered,) = render_events(fused.renderer, parents[1:2], monkeypatch)
     fused.setup()
     with teardown_after(fused):

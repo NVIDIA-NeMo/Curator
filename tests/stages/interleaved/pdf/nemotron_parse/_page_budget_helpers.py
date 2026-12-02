@@ -83,11 +83,15 @@ def blank_pdf(page_sizes: list[tuple[int, int]]) -> bytes:
         return stream.getvalue()
 
 
-def page_output_writer(path: Path, *, use_output_file_id: bool = True) -> InterleavedParquetWriterStage:
+def warn_writer(path: Path, **kwargs) -> InterleavedParquetWriterStage:
     return InterleavedParquetWriterStage(
-        path=str(path),
-        materialize_on_write=False,
-        on_materialize_error="warn",
+        path=str(path), materialize_on_write=False, on_materialize_error="warn", **kwargs
+    )
+
+
+def page_output_writer(path: Path, *, use_output_file_id: bool = True) -> InterleavedParquetWriterStage:
+    return warn_writer(
+        path,
         schema=PAGE_OUTPUT_SCHEMA,
         reject_unknown_columns=True,
         atomic_local_write=True,
