@@ -20,10 +20,28 @@ def load_tutorial(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
     return module
 
 
+def cli_options(**named_options: str | Path | int | None) -> list[str]:
+    """Build ordered CLI arguments. A value of None represents a flag without a value."""
+    args = []
+    for name, value in named_options.items():
+        args.append("--" + name.replace("_", "-"))
+        if value is not None:
+            args.append(str(value))
+    return args
+
+
 def pdf_args(
-    output: Path, *options: str | Path, manifest: str | Path = "input.jsonl", pdf_dir: str | Path = "."
+    output: Path,
+    *options: str | Path,
+    manifest: str | Path = "input.jsonl",
+    pdf_dir: str | Path = ".",
+    **named_options: str | Path | int,
 ) -> list[str]:
-    return ["--manifest", str(manifest), "--pdf-dir", str(pdf_dir), "--output-dir", str(output), *map(str, options)]
+    return [
+        *cli_options(manifest=manifest, pdf_dir=pdf_dir, output_dir=output),
+        *map(str, options),
+        *cli_options(**named_options),
+    ]
 
 
 def invoke_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, args: list[str]) -> int | None:
