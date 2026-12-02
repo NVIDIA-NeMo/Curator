@@ -14,6 +14,10 @@ from typing import TYPE_CHECKING
 import soundfile as sf
 from omegaconf import OmegaConf
 
+from nemo_curator.stages.audio.tagging import ResampleAudioStage
+from nemo_curator.tasks import AudioTask
+
+MIX_SAMPLE_RATE = 16000
 MIN_REFERENCE_SECONDS = 5
 MIN_CTM_FIELDS = 5
 
@@ -21,18 +25,34 @@ if TYPE_CHECKING:
     from lhotse import MonoCut
 
 
+def _alignment_path_base(row: dict, directory: Path) -> Path:
+    """Locate the launch directory recorded by older MFA manifests with relative output paths."""
+    ctm = Path(row.get("ctm_filepath") or "")
+    if "mfa_skipped" in row and not ctm.is_absolute() and "ctms" in ctm.parts:
+        for parent in directory.parents:
+            candidate = parent / ctm
+            if candidate.is_relative_to(directory / "ctms") and candidate.is_file():
+                return parent
+    return directory
+
+
 def read_rows(path: Path) -> list[dict]:
     """Read JSONL and resolve audio/annotation paths relative to its directory."""
     rows = []
+    directory = path.resolve().parent
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             if not line.strip():
                 continue
             row = json.loads(line)
-            for key in ("audio_filepath", "reference_audio", "ctm_filepath", "rttm_filepath"):
+            legacy_base = _alignment_path_base(row, directory)
+            for key in ("audio_filepath", "reference_audio", "ctm_filepath", "rttm_filepath", "textgrid_filepath"):
                 if row.get(key):
                     p = Path(row[key]).expanduser()
-                    row[key] = str((path.parent / p).resolve())
+                    candidate = directory / p
+                    if legacy_base != directory and not candidate.is_file():
+                        candidate = legacy_base / p
+                    row[key] = str(candidate.resolve())
             rows.append(row)
     return rows
 
@@ -150,7 +170,7 @@ def prepare_jobs(  # noqa: PLR0913
     return len(jobs)
 
 
-def source_cut(row: dict, kind: str) -> "MonoCut":
+def source_cut(row: dict, kind: str, resampler: ResampleAudioStage) -> "MonoCut":
     """Convert one successful alignment into a checked, mono Lhotse cut."""
     from lhotse import MonoCut, Recording, SupervisionSegment
     from lhotse.supervision import AlignmentItem
@@ -167,6 +187,9 @@ def source_cut(row: dict, kind: str) -> "MonoCut":
     if recording.num_channels != 1:
         msg = "FastMSS source waveforms must be mono"
         raise ValueError(msg)
+    if recording.sampling_rate != resampler.target_sample_rate:
+        audio = resampler.process(AudioTask(data={"audio_filepath": row["audio_filepath"]}))
+        recording = Recording.from_file(audio.data["resampled_audio_filepath"], recording_id=key)
     words = []
     for line in Path(row["ctm_filepath"]).read_text().splitlines():
         fields = line.split()
@@ -213,13 +236,17 @@ def export_cutset(synthetic: Path, output_dir: Path, real: Path | None = None) -
     if destination.exists():
         msg = f"CutSet already exists: {destination}"
         raise FileExistsError(msg)
+    resampler = ResampleAudioStage(
+        resampled_audio_dir=str(output_dir.resolve() / "audio_16k"), target_sample_rate=MIX_SAMPLE_RATE
+    )
+    resampler.setup_on_node()
     cuts, counts = [], Counter()
     ids = set()
     for kind, manifest in (("tts", synthetic), ("real", real)):
         if manifest is None:
             continue
         for row in read_rows(manifest):
-            cut = source_cut(row, kind)
+            cut = source_cut(row, kind, resampler)
             if cut.id in ids:
                 msg = "Duplicate source utterance"
                 raise ValueError(msg)
@@ -271,6 +298,7 @@ def prepare_recipes(  # noqa: PLR0913
             "dset_splits": ["train"],
             "seed": seed + n,
             "duration": duration,
+            "samplerate": MIX_SAMPLE_RATE,
             "n_meetings": count_unit * ratio,
             "min_max_spk": [n, n],
             "max_concurrent_speakers": n,

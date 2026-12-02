@@ -16,10 +16,11 @@ from tutorials.audio.tts_diarization.stages import PaperChatterboxTTSStage
 
 
 @pytest.fixture
-def stage(tmp_path: Path) -> PaperChatterboxTTSStage:
+def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PaperChatterboxTTSStage:
     output = tmp_path / "tts"
     output.mkdir()
-    tts = PaperChatterboxTTSStage(output_audio_dir=str(output), exaggeration=[0.5, 1.0], device="cpu")
+    monkeypatch.chdir(tmp_path)
+    tts = PaperChatterboxTTSStage(output_audio_dir="tts", exaggeration=[0.5, 1.0], device="cpu")
     tts.model = Mock(sr=24000)
     tts.model.generate.return_value = torch.sin(torch.arange(24000).reshape(1, -1) * 0.1) * 0.2
     return tts
@@ -45,6 +46,7 @@ def job(tmp_path: Path, utterance: str = "first") -> AudioTask:
 
 def test_preassigned_reference_and_verified_cache_preserve_provenance(stage: PaperChatterboxTTSStage, tmp_path: Path):
     result = stage.process_batch([job(tmp_path)])[0]
+    assert Path(result.data["audio_filepath"]).is_absolute()
     assert result.data["duration"] == 1
     assert result.data["source_duration"] == 12
     assert result.data["chapter_id"] == "chapter"

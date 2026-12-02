@@ -66,7 +66,7 @@ python nemo_curator/config/run.py \
 | Filter a manifest to keep only single-speaker audio | [**single_speaker_filter/**](single_speaker_filter/) | Yes (~8 GB VRAM) | Requires a pre-existing JSONL manifest |
 | Quality-filter raw audio (MOS, VAD, bandwidth, noise) | [**readspeech/**](readspeech/) | Recommended (~4 GB VRAM) | Auto-downloads DNS Challenge (4.88 GB) |
 | Synthesise multi-speaker conversation audio from text (Chatterbox TTS) | [**tts/**](tts/) | Yes (~4 GB VRAM) | Bring your own turn manifest + reference voices |
-| Generate diarization training mixtures from text (Chatterbox → MFA → FastMSS) | [**tts_diarization/**](tts_diarization/) | Yes for TTS | Paper recipe, reference selection, alignments, simulation and reported results |
+| Generate diarization training mixtures from text (Chatterbox → MFA → FastMSS) | [**tts_diarization/**](tts_diarization/) | Yes for TTS | Voice selection, alignment, 16 kHz resampling and meeting simulation |
 
 ## Data availability
 
@@ -127,6 +127,7 @@ For multi-node Ray or Xenna runs, make FFmpeg available on every executor node a
 | `single_speaker_filter/` | `ffmpeg` | `audio_cuda13` |
 | `readspeech/` | `ffmpeg` | `audio_cuda13` (recommended) or `audio_cpu` |
 | `tts/` | `ffmpeg` | `audio_cuda13` |
+| `tts_diarization/` | `ffmpeg`, MFA CLI and English models | `audio_cuda13`, `audio_simulation` |
 
 Install pip extras from the repo root:
 

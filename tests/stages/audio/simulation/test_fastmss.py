@@ -141,9 +141,53 @@ def test_custom_entry_point(checkout: Path, tmp_path: Path) -> None:
     assert Path(groups[0].data[0]).is_file()
 
 
+@pytest.mark.parametrize(
+    ("package_root", "script_path"),
+    [
+        (False, "recipes/sim.py"),
+        (True, "recipes/sim.py"),
+        (False, "./recipes/sim.py"),
+        (False, "fastmss/recipes/sim.py"),
+    ],
+)
+def test_namespaced_checkout_uses_its_own_engine_and_defaults(
+    checkout: Path, tmp_path: Path, package_root: bool, script_path: str
+) -> None:
+    package = checkout / "fastmss"
+    package.mkdir()
+    (package / "__init__.py").write_text("checkout_identity = 'selected checkout'\n")
+    recipes = (checkout / "recipes").rename(package / "recipes")
+    (recipes / "default.yaml").write_text("native_default: inherited from selected checkout\n")
+    script = recipes / "sim.py"
+    script.write_text(
+        _ENTRY_POINT
+        + "\nimport fastmss\n"
+        + "assert fastmss.checkout_identity == 'selected checkout'\n"
+        + "assert Path(fastmss.__file__).resolve().parent == Path(__file__).resolve().parent.parent\n"
+        + "assert cfg.native_default == 'inherited from selected checkout'\n"
+    )
+    config = _config(tmp_path)
+    config.write_text(
+        "defaults: [default, _self_]\n"
+        "hydra:\n  searchpath: ['file://${oc.env:FASTMSS_ROOT}/recipes']\n" + config.read_text()
+    )
+    original = {path: path.read_bytes() for path in package.rglob("*") if path.is_file()}
+    stage = FastMSSSimulationStage(
+        fastmss_root=str(package if package_root else checkout),
+        script_path=script_path,
+        output_dir=str(tmp_path / "output"),
+        isolate_work_dirs=True,
+    )
+    groups = stage.process(FileGroupTask(dataset_name="namespaced checkout", data=[str(config)]))
+    row = FastMSSManifestReaderStage().process(groups[0])[0]
+    assert row.data.text == "hello"
+    assert Path(row.data.rttm_filepath).is_file()
+    assert {path: path.read_bytes() for path in package.rglob("*") if path.is_file()} == original
+
+
 def test_child_failure_keeps_diagnostic_log_and_emits_no_manifest(checkout: Path, tmp_path: Path) -> None:
     stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
-    with pytest.raises(RuntimeError, match="exit code 9"):
+    with pytest.raises(RuntimeError, match=r"exit code 9.*intentional child error"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(_config(tmp_path, "failure"))]))
     logs = list((tmp_path / "output").glob("*/fastmss.log"))
     assert len(logs) == 1
@@ -222,8 +266,7 @@ def test_pipeline_executes_composite_on_actor_pool(checkout: Path, tmp_path: Pat
     assert Path(results[0].data["audio_filepath"]).is_file()
 
 
-@pytest.mark.parametrize("speakers", [1, 2])
-def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path, speakers: int) -> None:
+def _aligned_sources(tmp_path: Path, sample_rate: int, speaker_count: int, utterances: int = 1) -> Path:
     pytest.importorskip("fastmss")
     pytest.importorskip("lhotse")
     pytest.importorskip("pyroomacoustics")
@@ -235,36 +278,48 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path,
     sources = tmp_path / "sources"
     sources.mkdir()
     cuts = []
-    sample_rate = 16000
     duration = 0.6
-    for index, frequency in enumerate((220, 330)):
+    for index in range(speaker_count):
+        frequency = 220 + 110 * index
         audio = sources / f"speaker-{index}.wav"
         samples = 0.05 * np.sin(2 * np.pi * frequency * np.arange(int(sample_rate * duration)) / sample_rate)
         sf.write(audio, samples, sample_rate)
         recording = Recording.from_file(audio)
-        supervision = SupervisionSegment(
-            id=f"utterance-{index}",
-            recording_id=recording.id,
-            start=0,
-            duration=duration,
-            channel=0,
-            text="hello world",
-            speaker=f"speaker-{index}",
-            alignment={"word": [AlignmentItem("hello", 0, 0.3), AlignmentItem("world", 0.3, 0.3)]},
-        )
-        cuts.append(
-            MonoCut(
-                id=f"cut-{index}",
+        for utterance in range(utterances):
+            supervision = SupervisionSegment(
+                id=f"utterance-{index}-{utterance}",
+                recording_id=recording.id,
                 start=0,
                 duration=duration,
                 channel=0,
-                recording=recording,
-                supervisions=[supervision],
+                text="hello world",
+                speaker=f"speaker-{index}",
+                alignment={"word": [AlignmentItem("hello", 0, 0.3), AlignmentItem("world", 0.3, 0.3)]},
             )
-        )
-    CutSet.from_cuts(cuts).to_file(sources / "source_train.jsonl.gz")
+            cuts.append(
+                MonoCut(
+                    id=f"cut-{index}-{utterance}",
+                    start=0,
+                    duration=duration,
+                    channel=0,
+                    recording=recording,
+                    supervisions=[supervision],
+                )
+            )
+    CutSet.from_cuts(cuts).resample(16000).to_file(sources / "source_train.jsonl.gz")
+    return sources
+
+
+@pytest.mark.parametrize("sample_rate", [8000, 16000, 24000])
+@pytest.mark.parametrize("speaker_count", [1, 2])
+def test_real_upstream_generates_audio_and_diarization_reference(
+    tmp_path: Path, sample_rate: int, speaker_count: int
+) -> None:
+    import numpy as np
+    import soundfile as sf
     from omegaconf import OmegaConf
 
+    sources = _aligned_sources(tmp_path, sample_rate, speaker_count)
     config = _config(tmp_path)
     OmegaConf.save(
         OmegaConf.create(
@@ -279,16 +334,19 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path,
                 "seed": 42,
                 "n_meetings": 5,
                 "duration": 2,
-                "min_max_spk": [speakers, speakers],
-                "max_concurrent_speakers": speakers,
-                "use_markov": False,
+                "min_max_spk": [speaker_count, speaker_count],
+                "max_concurrent_speakers": speaker_count,
             }
         ),
         config,
     )
     stage = FastMSSSimulationStage(
         output_dir=str(tmp_path / "generated"),
-        overrides=["duration=2", f"hmm_params.p_ind={'[1,0,0,0]' if speakers == 1 else '[0,1,0,0]'}"],
+        overrides=[
+            "duration=2",
+            "hmm_params.p_ind=[1,0,0,0]" if speaker_count == 1 else "hmm_params.p_ind=[0,0,1,0]",
+            "save_spk=true",
+        ],
         isolate_work_dirs=True,
         max_meetings=1,
         timeout_seconds=60,
@@ -304,15 +362,30 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path,
     assert len(rows) == 1
     row = rows[0].data
     waveform, actual_rate = sf.read(row["audio_filepath"])
-    assert actual_rate == sample_rate
+    assert actual_rate == 16000
     assert np.isfinite(waveform).all()
     assert np.max(np.abs(waveform)) > 0
-    assert row["duration"] == pytest.approx(len(waveform) / sample_rate, abs=1e-5)
+    assert row["duration"] == pytest.approx(len(waveform) / actual_rate, abs=1e-5)
+    audio_path = Path(row["audio_filepath"])
+    for index in range(speaker_count):
+        frequency = 220 + 110 * index
+        speaker_audio, speaker_rate = sf.read(audio_path.with_stem(f"{audio_path.stem}-spk-speaker-{index}"))
+        frequencies = np.fft.rfftfreq(len(speaker_audio), 1 / speaker_rate)
+        peak = frequencies[np.argmax(np.abs(np.fft.rfft(speaker_audio))[1:]) + 1]
+        assert speaker_rate == actual_rate
+        assert peak == pytest.approx(frequency, abs=2)
     annotations = Path(row["rttm_filepath"]).read_text().splitlines()
-    labels = {line.split()[7] for line in annotations}
-    assert len(labels) == speakers
-    assert labels <= {"speaker-0", "speaker-1"}
-    assert row["num_speakers"] == speakers
+    assert {line.split()[7] for line in annotations} == {f"speaker-{index}" for index in range(speaker_count)}
+    assert row["num_speakers"] == speaker_count
+    if speaker_count > 1:
+        turns = [
+            (float(parts[3]), float(parts[3]) + float(parts[4]), parts[7]) for parts in map(str.split, annotations)
+        ]
+        assert any(
+            a_speaker != b_speaker and min(a_end, b_end) > max(a_start, b_start)
+            for a_start, a_end, a_speaker in turns
+            for b_start, b_end, b_speaker in turns
+        )
     with gzip.open(
         next((Path(output[0].data[0]).parent / "manifests").glob("*-supervisions.jsonl.gz")), "rt"
     ) as source:
@@ -326,7 +399,7 @@ def test_real_upstream_generates_audio_and_diarization_reference(tmp_path: Path,
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
-        ("min_max_spk: [1, 1]\n", "single-speaker recipes require"),
+        ("min_max_spk: [0, 1]\n", "1 <= minimum"),
         ("save_spk: true\nsave_anechoic: true\nreverberate: true\nreverb_prob: 0.5\n", "reverb_prob=1"),
     ],
 )
@@ -355,6 +428,174 @@ def test_preflight_uses_cli_overrides_over_yaml_settings(checkout: Path, tmp_pat
     )
     groups = stage.process(FileGroupTask(dataset_name="simulation", data=[str(config)]))
     assert ManifestReaderStage().process(groups[0])[0].data["text"] == "hello"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"min_max_spk": [1, 1], "hmm_params": {"p_ind": [0.25, 0.25, 0.25, 0.25]}},
+        {"min_max_spk": [1, 1], "use_markov": True},
+        {"min_max_spk": [1, 1], "hmm_fit_transitions_to": "/native/supervisions.jsonl.gz"},
+        {"min_max_spk": [1, 4], "max_concurrent_speakers": None, "boost_overlap_factor": 2.0},
+    ],
+)
+def test_native_turn_taking_options_pass_through_unchanged(checkout: Path, tmp_path: Path, settings: dict) -> None:
+    from omegaconf import OmegaConf
+
+    config = _config(tmp_path)
+    OmegaConf.save(OmegaConf.merge(OmegaConf.load(config), settings), config)
+    original = config.read_bytes()
+    stage = FastMSSSimulationStage(
+        fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), isolate_work_dirs=True, max_meetings=1
+    )
+    groups = stage.process(FileGroupTask(dataset_name="native-options", data=[str(config)]))
+    observed = json.loads((Path(groups[0].data[0]).parent / "effective_config.json").read_text())
+    assert {key: observed[key] for key in settings} == settings
+    assert config.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("speaker_count", "fitted", "compatible"),
+    [(1, False, True), (2, False, True), (3, False, True), (4, False, True), (1, True, False), (1, True, True)],
+)
+def test_original_paper_recipes_match_direct_fastmss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, speaker_count: int, fitted: bool, compatible: bool
+) -> None:
+    pytest.importorskip("fastmss")
+    pytest.importorskip("lhotse")
+    pytest.importorskip("pyroomacoustics")
+    from importlib.metadata import distribution
+
+    import soundfile as sf
+    from hydra import compose, initialize_config_dir
+    from lhotse import SupervisionSet
+    from lhotse.supervision import SupervisionSegment
+    from omegaconf import OmegaConf
+
+    sources = _aligned_sources(tmp_path, 16000, 4, utterances=5)
+    package = distribution("fastmss")
+    recipes = Path(package.locate_file("fastmss/recipes"))
+    variant = "nsf_estimate_clean" if fitted else "clean"
+    recipe = recipes / "paper" / "diarization" / variant / f"librispeech_{speaker_count}spk.yaml"
+    original = recipe.read_bytes()
+    monkeypatch.setenv("SIM_OUT_ROOT", str(tmp_path / "unused-output"))
+    monkeypatch.setenv("MANIFEST_DIR", str(tmp_path))
+    monkeypatch.setenv("MUSAN_ROOT", str(tmp_path / "unused-noise"))
+    if fitted:
+        training = tmp_path / "notsofar1" / "notsofar1_sdm_train_set_240825.1_train_supervisions.jsonl.gz"
+        training.parent.mkdir()
+        SupervisionSet.from_segments(
+            SupervisionSegment(
+                id=f"fit-{index}",
+                recording_id="fit",
+                start=2 * index,
+                duration=1,
+                channel=0,
+                speaker="same" if compatible else str(index % 2),
+            )
+            for index in range(4)
+        ).to_file(training)
+    common = [
+        "n_meetings=1",
+        f"duration={2 if fitted else 0.1}",
+        f"manifest_dir={json.dumps(str(sources))}",
+        "manifest_prefix=source",
+        "dset_splits=[train]",
+    ]
+    direct = tmp_path / "direct"
+    managed = [
+        f"output_dir={json.dumps(str(direct))}",
+        f"data_dir={json.dumps(str(direct / 'data'))}",
+        f"rir_dir={json.dumps(str(direct / 'rirs'))}",
+        "n_jobs=1",
+        "save_rttm=true",
+        "save_nemo_manifest=true",
+    ]
+    with initialize_config_dir(config_dir=str(recipe.parent), version_base=None):
+        expected = OmegaConf.to_container(
+            compose(config_name=recipe.stem, overrides=[*common, *managed]), resolve=True
+        )
+    native = subprocess.run(  # noqa: S603 - pinned installed entry point and test-owned paths
+        [
+            sys.executable,
+            str(recipes / "sim.py"),
+            f"--config-path={recipe.parent}",
+            f"--config-name={recipe.stem}",
+            *common,
+            *managed,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    stage = FastMSSSimulationStage(
+        output_dir=str(tmp_path / "curator"),
+        overrides=common,
+        isolate_work_dirs=True,
+        max_meetings=1,
+        timeout_seconds=120,
+    )
+    task = FileGroupTask(dataset_name="original-recipe", data=[str(recipe)])
+    if native.returncode:
+        # This pinned upstream model fits a switch-only distribution for one speaker.
+        assert fitted, native.stdout + native.stderr
+        assert "cannot be empty" in native.stderr, native.stdout + native.stderr
+        with pytest.raises(RuntimeError, match="fitted transition model can switch speakers"):
+            stage.process(task)
+        assert not list((tmp_path / "curator").rglob("*.wav"))
+        assert not list((tmp_path / "curator").rglob(".done_stage1"))
+        assert recipe.read_bytes() == original
+        return
+    assert native.returncode == 0, native.stdout + native.stderr
+    group = stage.process(task)[0]
+    observed = json.loads((Path(group.data[0]).parent / "effective_config.json").read_text())
+    for config in (expected, observed):
+        for key in ("output_dir", "data_dir", "rir_dir"):
+            config.pop(key)
+    assert observed == expected
+    for manifest in [direct / "nemo_manifest.json", Path(group.data[0])]:
+        (row,) = [json.loads(line) for line in manifest.read_text().splitlines()]
+        labels = {line.split()[7] for line in Path(row["rttm_filepath"]).read_text().splitlines()}
+        assert len(labels) == speaker_count
+        assert sf.info(row["audio_filepath"]).samplerate == 16000
+    assert recipe.read_bytes() == original
+
+
+@pytest.mark.parametrize("sample_rate", [8000, 24000])
+def test_sample_rate_mismatch_fails_pipeline_before_engine_runs(
+    checkout: Path, tmp_path: Path, sample_rate: int
+) -> None:
+    import wave
+
+    lhotse = pytest.importorskip("lhotse")
+    from omegaconf import OmegaConf
+
+    audio_path = tmp_path / "speech.wav"
+    with wave.open(str(audio_path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(sample_rate)
+        audio.writeframes(b"\x00\x00" * sample_rate)
+    cut = lhotse.Recording.from_file(audio_path).to_cut()
+    lhotse.CutSet.from_cuts([cut]).to_file(tmp_path / "speech_train.jsonl.gz")
+    config = _config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            OmegaConf.to_yaml(
+                {
+                    "manifest_dir": str(tmp_path),
+                    "manifest_prefix": "speech",
+                    "dset_splits": ["train"],
+                    "samplerate": 16000,
+                }
+            )
+        )
+    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    with pytest.raises(RuntimeError, match=rf"{sample_rate} Hz.*16000 Hz.*Resample"):
+        stage.process(FileGroupTask(dataset_name="sample-rate", data=[str(config)]))
+    assert not list((tmp_path / "output").glob("*/arguments.json"))
+    assert not list((tmp_path / "output").rglob("*.wav"))
 
 
 def test_real_runner_isolates_yaml_and_override_caches_and_preserves_yaml_identity(checkout: Path, tmp_path: Path):

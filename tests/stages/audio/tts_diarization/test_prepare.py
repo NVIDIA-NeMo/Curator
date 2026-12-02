@@ -102,32 +102,37 @@ def test_jobs_reject_short_references_and_duplicate_text_ids(catalogs: tuple[Pat
 
 
 @pytest.fixture
-def aligned_manifest(tmp_path: Path) -> Path:
+def aligned_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     pytest.importorskip("lhotse")
     from praatio import textgrid
 
-    alignment = MFAAlignmentStage(output_dir=str(tmp_path / "mfa"), copy_models_to_local=False)
+    monkeypatch.chdir(tmp_path)
+    alignment = MFAAlignmentStage(output_dir="run/aligned", copy_models_to_local=False)
     alignment.setup()
     rows = []
     for i in range(4):
         waveform = tmp_path / f"speaker{i}.wav"
-        sf.write(waveform, 0.05 * np.sin(2 * np.pi * (220 + 100 * i) * np.arange(24000) / 24000), 24000)
-        tg_path = tmp_path / f"speaker{i}.TextGrid"
+        times = np.arange(24000) / 24000
+        tone = 0.05 * np.sin(2 * np.pi * (440 + 100 * i) * times)
+        sf.write(waveform, np.where((times >= 0.2) & (times < 0.9), tone, 0), 24000)
+        tg_path = tmp_path / "run/aligned/textgrids/batch" / f"speaker{i}.TextGrid"
+        tg_path.parent.mkdir(parents=True, exist_ok=True)
         tg = textgrid.Textgrid()
-        tg.addTier(textgrid.IntervalTier("words", [(0.1, 0.4, "hello"), (0.5, 0.9, "world")], 0, 1))
+        tg.addTier(textgrid.IntervalTier("words", [(0.2, 0.4, "hello"), (0.5, 0.9, "world")], 0, 1))
         tg.save(str(tg_path), format="long_textgrid", includeBlankSpaces=True)
         task = AudioTask(
             data={
                 "utterance_id": f"utterance{i}",
-                "audio_filepath": str(waveform),
+                "audio_filepath": waveform.name,
                 "text": "hello world",
                 "speaker": f"speaker{i}",
                 "duration": 1,
             }
         )
-        alignment._handle_successful_textgrid(f"speaker{i}", task, tg_path, "batch")
+        stem = alignment._preflight_task(task, {})
+        alignment._handle_successful_textgrid(stem, task, tg_path, "batch")
         rows.append(dict(task.data))
-    manifest = tmp_path / "aligned.jsonl"
+    manifest = tmp_path / "run/aligned/aligned.jsonl"
     write_rows(manifest, rows)
     return manifest
 
@@ -140,10 +145,26 @@ def test_export_preserves_words_and_real_tts_speaker_identity(aligned_manifest: 
     assert summary["utterances"] == {"tts": 4, "real": 4}
     assert summary["speakers"] == 4
     assert len({cut.id for cut in cuts}) == 8
+    assert all(sf.info(cut.recording.sources[0].source).samplerate == cut.sampling_rate == 16000 for cut in cuts)
+    assert all(cut.duration == pytest.approx(1.0) for cut in cuts)
     assert {cut.custom["source_kind"] for cut in cuts} == {"tts", "real"}
     assert all([word.symbol for word in cut.supervisions[0].alignment["word"]] == ["hello", "world"] for cut in cuts)
     with pytest.raises(FileExistsError):
         export_cutset(aligned_manifest, tmp_path / "corpus")
+
+
+def test_relative_handoffs_survive_a_change_of_working_directory(
+    aligned_manifest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rows = [json.loads(line) for line in aligned_manifest.read_text().splitlines()]
+    keys = ("audio_filepath", "textgrid_filepath", "rttm_filepath", "ctm_filepath")
+    assert all(Path(row[key]).is_absolute() for row in rows for key in keys)
+    # Earlier MFA manifests included the launch-relative output directory on each path.
+    legacy = aligned_manifest.with_name("previous.jsonl")
+    write_rows(legacy, [{**row, **{key: str(Path(row[key]).relative_to(tmp_path)) for key in keys}} for row in rows])
+    monkeypatch.chdir(tmp_path.parent)
+    assert read_rows(legacy) == read_rows(aligned_manifest)
+    assert export_cutset(legacy, tmp_path / "legacy-corpus")["utterances"] == {"tts": 4}
 
 
 @pytest.mark.parametrize("invalid", ["skipped", "outside", "unordered", "stereo"])
@@ -186,7 +207,17 @@ def test_generated_recipes_execute_with_exported_word_alignments(aligned_manifes
         for row in rows:
             assert sf.info(row.data["audio_filepath"]).samplerate == 16000
             assert row.data["text"].strip()
-            assert Path(row.data["rttm_filepath"]).stat().st_size > 0
+            entries = Path(row.data["rttm_filepath"]).read_text().splitlines()
+            assert entries
+            if count == 1:
+                # Measure the actual first turn of the dry mix against its RTTM.
+                fields = entries[0].split()
+                samples, rate = sf.read(row.data["audio_filepath"])
+                start = np.flatnonzero(np.abs(samples) > np.max(np.abs(samples[:rate])) * 0.1)[0] / rate
+                assert start == pytest.approx(float(fields[3]), abs=0.002)
+                window = samples[round((start + 0.02) * rate) : round((start + 0.12) * rate)]
+                peak = np.fft.rfftfreq(len(window), 1 / rate)[np.argmax(np.abs(np.fft.rfft(window)))]
+                assert peak == pytest.approx(440 + 100 * int(fields[7].removeprefix("speaker")), abs=5)
 
 
 @pytest.mark.parametrize("speakers", [1, 4])

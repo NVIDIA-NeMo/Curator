@@ -24,9 +24,10 @@ class PaperChatterboxTTSStage(ChatterboxTTSStage):
     """
 
     def __init__(self, output_audio_dir: str, min_reference_duration: float = 5.0, **kwargs: object):
+        output_audio_dir = str(Path(output_audio_dir).expanduser().resolve())
         super().__init__(
             output_audio_dir=output_audio_dir,
-            reference_voices_dataset=str(Path(output_audio_dir).resolve()),
+            reference_voices_dataset=output_audio_dir,
             **kwargs,
         )
         if not np.isfinite(min_reference_duration) or min_reference_duration <= 0:

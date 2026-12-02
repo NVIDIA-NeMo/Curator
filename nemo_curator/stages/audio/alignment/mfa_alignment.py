@@ -193,9 +193,10 @@ class MFAAlignmentStage(ProcessingStage[AudioTask, AudioTask]):
             Path(self.mfa_root_dir or os.environ.get("MFA_ROOT_DIR", "~/Documents/MFA")).expanduser()
         )
         self._effective_local_base = self.local_mfa_base_dir or tempfile.gettempdir()
-        self._textgrid_dir = Path(self.output_dir) / "textgrids"
-        self._rttm_dir = Path(self.output_dir) / "rttms"
-        self._ctm_dir = Path(self.output_dir) / "ctms"
+        output = Path(self.output_dir).expanduser().resolve()
+        self._textgrid_dir = output / "textgrids"
+        self._rttm_dir = output / "rttms"
+        self._ctm_dir = output / "ctms"
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], [self.audio_filepath_key, self.text_key]
@@ -354,6 +355,7 @@ class MFAAlignmentStage(ProcessingStage[AudioTask, AudioTask]):
         if task.data[self.duration_key] < 0:
             msg = f"Cannot determine audio duration for {audio_path}"
             raise ValueError(msg)
+        task.data[self.audio_filepath_key] = str(audio_path.absolute())
         return file_stem
 
     def _ensure_task_duration(self, task: AudioTask) -> None:

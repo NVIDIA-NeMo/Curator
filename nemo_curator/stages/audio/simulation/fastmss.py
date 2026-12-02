@@ -69,6 +69,29 @@ def _validate_rttm(path: Path, meeting_duration: float) -> None:
         raise ValueError(msg)
 
 
+def _checkout_entrypoint(root: Path, script_path: str) -> tuple[Path, str]:
+    """Resolve the standard packaged recipe without changing custom entry points."""
+    script = (root / script_path).resolve()
+    packaged_script = (root / "fastmss" / "recipes" / "sim.py").resolve()
+    if packaged_script.is_file() and (
+        script == packaged_script or (Path(script_path) == Path("recipes/sim.py") and not script.is_file())
+    ):
+        if not packaged_script.is_relative_to(root):
+            msg = "script_path must resolve inside fastmss_root"
+            raise ValueError(msg)
+        return packaged_script.parent.parent, "recipes/sim.py"
+    return root, script_path
+
+
+def _worker_failure(returncode: int, log_path: Path) -> str:
+    """Expose the final worker diagnostic without reading an unbounded log."""
+    with log_path.open("rb") as stream:
+        stream.seek(max(0, log_path.stat().st_size - 4096))
+        lines = stream.read().decode("utf-8", errors="replace").strip().splitlines()
+    detail = f"; {lines[-1]}" if lines else ""
+    return f"FastMSS failed with exit code {returncode}; see {log_path}{detail}"
+
+
 @dataclass
 class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     """Run one FastMSS simulation per input YAML and emit its manifest path.
@@ -76,6 +99,18 @@ class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     Input ``FileGroupTask.data`` contains local YAML paths, not speech records.
     Every YAML defines an independent shard of simulated meetings. Its FastMSS
     source manifests must contain prepared, aligned single-speaker speech.
+    Effective Lhotse cut rates must match the resolved ``samplerate``. The
+    worker checks source/prepared CutSets before running FastMSS and rejects
+    mismatches; apply resampling explicitly during source preparation.
+
+    Speaker ranges, transition probabilities, Markov/fitted transitions and
+    overlap settings retain their native FastMSS meaning. ``min_max_spk`` may
+    include one speaker. ``max_concurrent_speakers`` limits simultaneous speech,
+    not the total speaker count; ``null`` preserves the native unlimited mode.
+    Before generating exactly-one-speaker meetings with transition fitting,
+    the worker checks the original fitted model's reachable distributions.
+    Incompatible models fail before generation; fitting and probabilities are
+    not replaced or modified. Custom entry points retain their own semantics.
 
     Each invocation writes to a fresh subdirectory of ``output_dir``. The
     returned file group names the recording-level ``nemo_manifest.json``;
@@ -86,7 +121,9 @@ class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     Source speech and noise datasets are provided by users.
 
     Args:
-        fastmss_root: Optional checkout override; defaults to the installed FastMSS distribution.
+        fastmss_root: Optional package/legacy checkout directory containing recipes.
+            Current checkout roots with fastmss/recipes are detected automatically.
+            Defaults to the installed FastMSS distribution.
         output_dir: Shared local filesystem directory for generated artifacts.
         script_path: Python entry point relative to the selected FastMSS source root.
         python_executable: Worker Python with FastMSS and its dependencies installed.
@@ -154,6 +191,7 @@ class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
             msg = "script_path must resolve inside fastmss_root"
             raise ValueError(msg)
         if self.fastmss_root is not None:
+            root, self.script_path = _checkout_entrypoint(root, self.script_path)
             self.fastmss_root = str(root)
         self.resources = Resources(cpus=float(self.jobs_per_config))
 
@@ -191,7 +229,9 @@ class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         env = os.environ.copy()
         if self.fastmss_root is not None:
             env["FASTMSS_ROOT"] = self.fastmss_root
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, (self.fastmss_root, env.get("PYTHONPATH"))))
+            root = Path(self.fastmss_root)
+            import_root = str(root.parent) if (root / "__init__.py").is_file() else None
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (self.fastmss_root, import_root, env.get("PYTHONPATH"))))
         if self.isolate_work_dirs:
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env.update(TMPDIR=str(run_dir), TEMP=str(run_dir), TMP=str(run_dir))
@@ -222,7 +262,7 @@ class FastMSSSimulationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
                 process.wait()
                 raise
         if returncode:
-            msg = f"FastMSS failed with exit code {returncode}; see {log_path}"
+            msg = _worker_failure(returncode, log_path)
             raise RuntimeError(msg)
 
     def process(self, task: FileGroupTask) -> list[FileGroupTask]:
@@ -338,7 +378,9 @@ class FastMSS(CompositeStage[EmptyTask, AudioTask]):
 
     Args:
         config_paths: Local YAML files, directories or globs for independent shards.
-        fastmss_root: Optional checkout override; defaults to the installed FastMSS distribution.
+        fastmss_root: Optional package/legacy checkout directory containing recipes.
+            Current checkout roots with fastmss/recipes are detected automatically.
+            Defaults to the installed FastMSS distribution.
         output_dir: Shared output directory for mixtures, RTTM and manifests.
         script_path: Hydra Python entry point relative to the checkout.
         python_executable: Python with FastMSS dependencies installed on workers.

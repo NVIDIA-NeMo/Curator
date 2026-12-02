@@ -1,221 +1,164 @@
-# TTS data generation for speaker diarization
+# Generate meeting audio for speaker diarization
 
-An utterance-to-mixture recipe for **Exploring Text-to-Speech as a Data Source for Speaker Diarization**, by Sofia Kostandian, Tatiana Timofeeva, Ivan Medennikov, Taejin Park, Nikolay Karpov, Jagadeesh Balam, and Boris Ginsburg.
+Start with English text and a few seconds of speech from each reference speaker. Chatterbox reads the text in those voices, Montreal Forced Aligner (MFA) marks when each word is spoken, and FastMSS mixes the aligned utterances into meetings. Each meeting comes with a mono 16 kHz WAV and an RTTM file that identifies who spoke when, including during overlap.
 
-The three main stages are **Chatterbox TTS → Montreal Forced Aligner (MFA) → FastMSS**. Text and reference-speaker pools are selected independently. Chatterbox generates single-speaker utterances; MFA supplies speech and word boundaries; FastMSS introduces multi-speaker structure and acoustic augmentation. Conversation generation with an LLM is not part of this recipe. Sortformer training and benchmark scoring consume the generated data downstream.
+![Text and speaker references feed Chatterbox, aligned utterances feed FastMSS, and labeled meetings feed Sortformer training.](figures/pipeline_figure4.png)
 
-```mermaid
-flowchart LR
-    T[Text utterances] --> J[Utterance job manifest]
-    V[Speaker-reference pool] --> J
-    J --> C[Chatterbox TTS]
-    C --> A[MFA: TextGrid, RTTM, CTM]
-    R[Real utterances + alignments] --> L[Aligned Lhotse source pool]
-    A --> L
-    L --> F[FastMSS: 1–4 speaker mixtures]
-    N[MUSAN noise + simulated RIRs] --> F
-    F --> O[Waveforms, RTTM, training manifests]
-    O -. downstream .-> S[Offline Sortformer training]
-```
+## The three generation strategies
 
-## Code and dependency provenance
+Choose a strategy by deciding whose voices you want to hear. All three generate English speech.
 
-Chatterbox and MFA use their implementations on Curator `main`. The small [utterance adapter](stages.py) reuses Chatterbox's model loading, isolated runtime, verified cache, normalization, and resampling, while accepting the paper's preassigned reference waveform for each job.
+| Strategy | Text | Voice reference | Jobs generated |
+|---|---|---|---|
+| `direct` | Each LibriSpeech utterance | A clip from the same LibriSpeech speaker | One per text row |
+| `cross-lingual` | Random English LibriSpeech utterances | Multilingual LibriSpeech or RuLS speakers | 125 per reference speaker |
+| `target-domain` | Random English LibriSpeech utterances | Non-overlapping, single-speaker regions from AMI or AliMeeting | 500 per reference speaker |
 
-The native FastMSS stage, subprocess runner, dependency declaration, and tests are carried from [PR #2524](https://github.com/NVIDIA-NeMo/Curator/pull/2524), pinned at `3a922019095730a68a85f47162ace4766e004230`, while that PR is unmerged. The toolkit itself remains the external `fastmss==0.1.0` dependency at Git revision `3f0a17393f0fc1642527aea1a057a8a5a1e9420d`; it is not vendored. Once #2524 merges, the tutorial can be rebased onto its merged runtime.
+For cross-lingual generation, **MLS3** uses 404 French, German and Spanish speakers. **CL8** uses 567 speakers across Dutch, Italian, French, German, Polish, Portuguese, Spanish and Russian. The Russian clips come from RuLS. For target-domain experiments, retain the reference split and microphone channel. Test speakers are excluded by default. Use `--include-test-references` only when you intend to evaluate a test-inclusive condition.
 
-The native worker is extended to admit a safe single-speaker case: exactly one speaker, independent transitions, and `p_ind=[1,0,0,0]`. A single speaker cannot switch to or interrupt a different speaker. Mixed `[1,4]` configurations and unsafe one-speaker transition settings remain rejected. Separate count-specific shards implement the paper's ratio.
+## Set up
 
-## What the paper specifies
-
-The manuscript's Section III describes preparation; Section IV gives the experimental setup. Section IV explicitly follows the [Mind the Gap protocol](https://arxiv.org/html/2605.15442v1), implemented by the [FastMSS paper recipes](https://github.com/popcornell/FastMSS/tree/master/recipes/paper/diarization). Simulator settings stay fixed across TTS conditions so comparisons isolate the speech source.
-
-| Component | Paper setting and implementation |
-|---|---|
-| Text | English LibriSpeech utterances; retain source utterance, speaker, split, chapter, and original-audio provenance |
-| Voice prompt | Preassigned reference waveform; missing references and references shorter than 5 s are rejected |
-| Chatterbox | Zero-shot voice cloning; English generation even when reference speech is non-English |
-| Sampling | Temperature **0.8**, classifier-free guidance **0.5** |
-| Exaggeration | Sampled per utterance; general range **[0.5, 1.0]**; direct-cloning experiment uses **[0.5, 0.7]** |
-| Output speech | **24 kHz WAV**, normalized to **−20 dB** |
-| MFA | `english_us_arpa`; TextGrid → RTTM + CTM; merge neighboring speech gaps shorter than **0.2 s** |
-| Mixtures | **90 s**; **1–4 speakers**, with count ratio **1:3:6:10** |
-| Turn taking | CALLHOME independent probabilities **[0.15, 0.21, 0.44, 0.20]** for hold/switch/interruption/backchannel; no overlap boosting, following the referenced paper's selected diarization setting |
-| Noise | MUSAN **noise** and **music**, excluding its speech subset; applied to **50%** of mixtures |
-| Reverberation | Artificial RIRs, independently applied to **50%** of mixtures |
-| FastMSS sample rate | **16 kHz**, inherited from the released diarization recipes; source TTS remains 24 kHz and the simulator resamples its inputs |
-| Downstream model | Offline 4-speaker Sortformer; 109M-parameter NEST initialization; no extra transformer layers; random **60 s** training crops |
-| Reporting | Three training seeds; DER with **0 s collar**; AMI/AliMeeting evaluated in **180 s** chunks |
-
-The published recipe files contain some 120 s / overlap-boosted variants. This recipe uses the attached manuscript's 90 s length and the referenced paper's stated best diarization transition model rather than copying an ASR or boosted setting. Gains, room dimensions, RIR counts, and other unspecified engine settings inherit the immutable dependency's `recipes/default.yaml`.
-
-`count_unit=4000` yields **4,000 / 12,000 / 24,000 / 40,000** meetings, or 2,000 nominal hours at 90 s, matching the reference protocol's simulation budget. The supplied TTS manuscript does not separately state a total mixture count; override this budget explicitly for smaller runs. `LS+TTS` combines the eligible real and synthetic CutSets. The pinned engine samples eligible speaker IDs uniformly, then samples uniformly from the selected speaker's cuts. The resulting real/TTS proportion depends on the source pool and speaker identities; the manuscript does not specify an additional fixed real/TTS weighting.
-
-## Requirements
-
-- A Curator source checkout containing this PR; Python 3.11–3.13 on Linux.
-- A CUDA GPU and sufficient memory for Chatterbox. Its model/runtime are downloaded on first use; model generation is not a CPU smoke test.
-- MFA installed separately with its English acoustic model and dictionary.
-- Shared local paths visible to every worker, including this checkout, speech, reference audio, models, and outputs.
-- User-provided corpora and MUSAN acquired under their upstream licenses. Audio and trained checkpoints are not redistributed here.
+Run the commands from the Curator repository root on Linux. Chatterbox requires a CUDA GPU. Install FFmpeg and make your checkout, models, input audio and output directory visible at the same paths on all workers.
 
 ```bash
-uv sync --extra audio_cuda12 --extra audio_simulation
+uv sync --extra audio_cuda13 --extra audio_simulation
 source .venv/bin/activate
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-
 export MFA_ROOT_DIR=/data/mfa
-/path/to/mfa/env/bin/mfa model download acoustic english_us_arpa
-/path/to/mfa/env/bin/mfa model download dictionary english_us_arpa
+MFA=/path/to/mfa/env/bin/mfa
+"$MFA" model download acoustic english_us_arpa
+"$MFA" model download dictionary english_us_arpa
 ```
 
-Install from source with `uv`: the Git source pin in `pyproject.toml` must apply. Plain installation from package-index metadata alone does not select the pinned FastMSS source. Chatterbox keeps its separate Ray runtime to avoid Torch/Transformers conflicts. No additional environment is needed for the tutorial itself; the existing MFA environment supplies its CLI.
+Use the MFA executable from its own environment. Curator loads Chatterbox in a separate Ray runtime. The `audio_simulation` extra uses the upstream FastMSS revision recorded in the checkout's lockfile.
 
-## Input manifests
+## 1. Pair text with voices and synthesize speech
 
-One source-text row in `texts.jsonl`:
+Create two JSONL files with one record per line. In `texts.jsonl`, provide a unique utterance ID and its text. Direct cloning also requires the speaker ID. Original audio, duration, split and chapter can travel with the utterance as provenance.
 
 ```json
 {"utterance_id":"ls_123_456_0001","speaker":"ls_123","text":"The afternoon was quiet.","audio_filepath":"/data/LibriSpeech/123/456/0001.flac","duration":6.3,"split":"train","chapter_id":"456"}
 ```
 
-One reference-catalog row in `references.jsonl`:
+In `references.jsonl`, give each speaker a clean, single-speaker clip of at least five seconds. Paths in these two catalogs can be absolute or relative to the catalog file. Use distinct speaker IDs across corpora, and reuse the original speaker ID for a direct clone.
 
 ```json
 {"speaker":"mls_fr_142","reference_audio":"/data/references/mls_fr_142.wav","language":"fr","split":"train","channel":"close-talk"}
 ```
 
-Paths may be absolute or relative to the manifest. Use globally distinct speaker labels for different corpora. For direct cloning, source and reference speaker labels must match; real and cloned utterances intentionally retain the same speaker identity. Each reference clip must contain at least five seconds of suitable single-speaker speech. For meeting corpora, prepare references from non-overlapping speaker regions before providing the catalog.
-
-### The three generation strategies
-
-| Strategy | Text | References | Jobs |
-|---|---|---|---|
-| `direct` | Each LibriSpeech utterance | Same LibriSpeech speaker | One clone per source row |
-| `cross-lingual` | Random English LibriSpeech text | MLS3 or CL8 | **125 per reference speaker** |
-| `target-domain` | Random English LibriSpeech text | AMI or AliMeeting | **500 per reference speaker** |
-
-**MLS3:** French, German, Spanish; **404 speakers**. **CL8:** Dutch 40, Italian 65, French 142, German 176, Polish 11, Portuguese 42, Spanish 86, Russian 5; **567 speakers**. Russian references come from RuLS; the other seven languages come from MLS. Select the appropriate reference catalog/languages, while leaving TTS `language: null` for English output.
-
-Target-domain catalogs retain their split and channel. Test references are excluded by default; `--include-test-references` explicitly enables the paper's test-inclusive analyses. For test-only, train-only, IHM, or SDM experiments, supply a catalog containing that subset. These conditions are reported separately, not pooled as a standard held-out benchmark.
-
-## Run the pipeline
-
-Run all commands from the repository root. The three stage YAMLs use Curator's shared runner; intermediate manifests are explicit checkpoints between stages. Use fresh output directories for each experiment.
-
-### 1. Prepare jobs and run Chatterbox
+This example draws 125 distinct texts per eligible reference speaker. For a smaller experiment, pass `--utterances-per-speaker` with a value no larger than your text pool. Use a fresh run directory.
 
 ```bash
+RUN=run/mls3
+CONFIG=../../tutorials/audio/tts_diarization/configs
+
 python -m tutorials.audio.tts_diarization.prepare jobs \
-  --texts /data/texts.jsonl --references /data/mls_references.jsonl \
+  --texts /data/texts.jsonl --references /data/references.jsonl \
   --strategy cross-lingual --languages fr de es --seed 42 \
-  --output /data/run1/jobs.jsonl
+  --output "$RUN/jobs.jsonl"
 
-python nemo_curator/config/run.py \
-  --config-path ../../tutorials/audio/tts_diarization/configs --config-name tts \
-  input_manifest=/data/run1/jobs.jsonl output_dir=/data/run1/tts
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name tts \
+  input_manifest="$RUN/jobs.jsonl" output_dir="$RUN/tts"
 ```
 
-For direct cloning, select `--strategy direct` and pass `'exaggeration=[0.5,0.7]'` to the TTS command. For the other Table II ablations, use `[0.5,0.7]` or `[0.8,1.0]`. The adapter uses each utterance ID as an internal cache key, giving a stable per-utterance exaggeration sample without maintaining conversation-level state. Failed synthesis raises instead of allowing a silence placeholder into the source pool.
+Chatterbox writes a 24 kHz WAV per utterance, normalized to −20 dB. Sampling temperature is 0.8 and classifier-free guidance is 0.5. Exaggeration is sampled per utterance from 0.5–1.0. For direct cloning, use a matching speaker catalog, select `--strategy direct`, omit the language filter, and pass `'exaggeration=[0.5,0.7]'` to the TTS command.
 
-### 2. Align generated speech with MFA
+## 2. Align each utterance with its text
 
 ```bash
-python nemo_curator/config/run.py \
-  --config-path ../../tutorials/audio/tts_diarization/configs --config-name align \
-  input_manifest=/data/run1/tts/utterances.jsonl output_dir=/data/run1/aligned \
-  mfa_command=/path/to/mfa/env/bin/mfa mfa_root_dir=/data/mfa num_jobs=4
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name align \
+  input_manifest="$RUN/tts/utterances.jsonl" output_dir="$RUN/aligned" \
+  mfa_command="$MFA" mfa_root_dir="$MFA_ROOT_DIR" num_jobs=4
 ```
 
-Outputs include TextGrid, RTTM, CTM and `/data/run1/aligned/aligned.jsonl`. Silence labels are ignored; RTTM regions follow non-silence word boundaries and the paper's 0.2 s gap threshold. MFA uses its bounded subprocess and isolated model-cache implementation. Rejected or unaligned utterances cannot enter the exported simulation pool.
+MFA aligns the transcript to the generated WAV. Its TextGrid contains word boundaries. CTM stores those timings in seconds. RTTM groups neighboring speech intervals across gaps shorter than 0.2 seconds and omits silence labels. Check `aligned.jsonl` for `mfa_skipped` if an utterance fails alignment. Export requires successful word alignments for every input.
 
-### 3. Export aligned sources and simulate with FastMSS
+## 3. Export 16 kHz sources and mix meetings
 
 ```bash
 python -m tutorials.audio.tts_diarization.prepare export \
-  --synthetic /data/run1/aligned/aligned.jsonl \
-  --real /data/real_aligned.jsonl --output-dir /data/run1/corpus
+  --synthetic "$RUN/aligned/aligned.jsonl" --output-dir "$RUN/corpus"
 
 python -m tutorials.audio.tts_diarization.prepare recipes \
-  --corpus-dir /data/run1/corpus --output-dir /data/run1/recipes \
+  --corpus-dir "$RUN/corpus" --output-dir "$RUN/recipes" \
   --musan-root /data/musan --count-unit 4000 --seed 42
 
-python nemo_curator/config/run.py \
-  --config-path ../../tutorials/audio/tts_diarization/configs --config-name simulate \
-  recipes_dir=/data/run1/recipes output_dir=/data/run1/simulated \
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name simulate \
+  recipes_dir="$RUN/recipes" output_dir="$RUN/simulated" \
   python_executable="$VIRTUAL_ENV/bin/python" jobs_per_config=8
 ```
 
-Omit `--real` for TTS-only experiments. Real utterances must also carry successful MFA/CTM alignment; the alignment YAML can be run on an original-audio manifest using the same `text`, `speaker`, and `audio_filepath` fields. MFA requires WAV input: convert original FLAC/OPUS sources to mono WAV with Curator's `ResampleAudioStage` before aligning them. The exporter requires mono sources and writes `paper_train.jsonl.gz` with word-aligned Lhotse cuts and a `sources.json` inventory. It preserves speaker IDs across real and synthetic cuts while making cut IDs distinct.
+The export command uses Curator's `ResampleAudioStage` on each mono source whose rate differs from 16 kHz. The Lhotse cuts point to the converted samples, and CTM boundaries keep their original times in seconds. Already-aligned mono 16 kHz sources can be used directly.
 
-The recipe generator writes four `.yaml` shards. They select exact speaker counts rather than drawing uniformly from `[1,4]`, ensuring the configured **1:3:6:10** ratio. One shard is one scheduling unit; `jobs_per_config` reserves the CPUs used by its child workers. Caches and temporary files are run-local. Each invocation records its effective config and logs in its generated run directory.
+For real speech plus TTS, add `--real /data/real_aligned.jsonl` to the export command. Real speech needs the same speaker, transcript and CTM fields. To prepare it, convert original recordings to mono WAV and run step 2 on their transcripts. The simulator selects eligible speakers uniformly and samples their cuts. The proportion of real and synthetic turns depends on your speaker and utterance pools.
 
-For a small simulation check, use `--count-unit 1 --duration 2 --no-augmentation --min-utterances 1`. This produces 20 short meetings from a prepared pool with at least four speakers and is **not** a paper-scale experiment. A real reference clip must still be at least five seconds. Use the normal paper settings for results intended for comparison.
+**Meeting duration is a target.** FastMSS aims for 90 seconds, finishes the current utterance, and continues until every selected speaker has appeared. A meeting can exceed 90 seconds. Use the measured `duration` in the output manifest for cropping or budgeting.
+
+The four recipes generate one-, two-, three- and four-speaker meetings in a **1:3:6:10** ratio. Multi-speaker recipes use the CALLHOME hold, switch, interruption and backchannel probabilities of 0.15, 0.21, 0.44 and 0.20. Single-speaker turns always stay with the same voice. FastMSS samples utterances to build each meeting, so the final turns can repeat and differ from input order. MUSAN noise or music and simulated room reverberation each have an independent 50% chance of being applied.
+
+With `--count-unit 4000`, the four shards request 4,000, 12,000, 24,000 and 40,000 meetings, or 2,000 nominal hours at the target duration. For a first run, replace the recipe options `--musan-root /data/musan --count-unit 4000` with `--count-unit 1 --duration 2 --no-augmentation --min-utterances 1`. This makes 20 short meetings and requires at least four eligible speakers. For a two-speaker-only run, set `'stages.0.config_paths=run/mls3/recipes/2spk.yaml'` on the simulation command. Save the effective configurations with your output because FastMSS also uses process IDs when seeding workers.
 
 ## Outputs and handoff to training
 
-| Artifact | Meaning |
+| Path under `$RUN` | What you can use it for |
 |---|---|
-| `jobs.jsonl` | Text/reference pairing, seed-derived utterance ID, strategy and source/split/channel provenance |
-| `tts/utterances.jsonl` | Generated WAV, measured duration, actual reference, original source fields |
-| `aligned/aligned.jsonl` | Successful TextGrid/RTTM/CTM paths and alignment status |
-| `corpus/paper_train.jsonl.gz` | Lhotse source cuts with word alignments |
-| `corpus/sources.json` | Real/TTS utterance and speaker inventory |
-| `simulated/runs/fastmss-*/` | Waveforms, meeting RTTMs, Lhotse recording/supervision manifests, effective config and worker log |
-| `simulated/mixtures.jsonl` | One checked whole-meeting row per mixture: audio, duration, text, RTTM, speaker count and additional native annotations |
+| `jobs.jsonl` | Trace each generated utterance back to its text, speaker and voice reference. |
+| `tts/utterances.jsonl` | Listen to the original 24 kHz synthesis and check its duration. |
+| `aligned/aligned.jsonl` | Inspect alignment status and locate each TextGrid, word CTM and speaker RTTM. |
+| `corpus/audio_16k/` | Inspect the resampled mono source WAVs used for mixing. |
+| `corpus/paper_train.jsonl.gz` and `corpus/sources.json` | Load word-aligned Lhotse cuts and inspect the real/TTS source counts. |
+| `simulated/mixtures.jsonl` | Load each meeting's WAV, actual duration, transcript, speaker count and RTTM. |
+| `simulated/runs/fastmss-*/` | Find meeting audio, labels, Lhotse manifests, the effective configuration and worker log. |
 
-Train the offline Sortformer described above using 60-second crops from the mixtures. This PR prepares data; it does not rerun the three-seed training/evaluation campaigns or ship their checkpoints.
+Use the meeting WAV and RTTM together when preparing speaker activity targets. The offline four-speaker Sortformer experiments used random 60-second training crops, a 109M-parameter NEST encoder initialization and no additional transformer layers.
 
-## Results reported in the manuscript
+## Diarization results
 
-The following figures are redrawn from **Tables I–IV, pages 5–6 of the supplied manuscript**. Values are reported experimental measurements, not outputs of this tutorial's smoke tests. [results.json](results.json) includes all eight benchmark DERs and the aggregates for every table row. Error bars reproduce the manuscript's `±` values; the manuscript does not identify them as confidence intervals, so they are labelled only as reported spread.
+The following benchmark results average three Sortformer training seeds. Diarization error rate (DER) is a percentage measured with a zero-second collar. Lower is better. AMI and AliMeeting evaluations use 180-second chunks. **LS** means real LibriSpeech and **CB** means Chatterbox.
 
-### Direct cloning: comparable performance, no overall augmentation gain
+### Table I. Direct LibriSpeech voice cloning
 
-![Reported direct voice-cloning results](figures/direct_cloning.svg)
+| Source | NSF1 MHM | NSF1 SC | AMI MHM | AMI SDM | AliMeeting Near | AliMeeting Far | DIHARD-III | MSDWild | Macro avg. |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LS | 20.7 | 25.9 | 22.0 | 23.9 | 21.5 | 22.9 | 16.3 | 24.3 | 22.2 ± 0.2 |
+| CB TTS | 19.3 | 27.4 | 21.5 | 24.7 | 18.6 | 22.5 | 17.2 | 28.6 | 22.5 ± 0.3 |
+| Qwen TTS | 18.8 | 27.3 | 22.1 | 26.2 | 18.3 | 22.1 | 18.2 | 28.8 | 22.7 ± 0.2 |
+| LS+CB TTS | 19.3 | 26.2 | 22.6 | 24.8 | 20.5 | 21.9 | 17.0 | 25.4 | 22.2 ± 0.1 |
+| LS+Qwen TTS | 20.0 | 26.4 | 22.4 | 24.6 | 22.0 | 21.9 | 17.5 | 25.5 | 22.6 ± 0.2 |
+| LS+Qwen & CB TTS | 19.4 | 25.3 | 21.9 | 25.0 | 20.3 | 22.7 | 17.0 | 26.1 | 22.2 ± 0.2 |
 
-LibriSpeech gives **22.2 ± 0.2%** macro DER. Chatterbox-only and Qwen-only give **22.5 ± 0.3%** and **22.7 ± 0.2%**. LS+Chatterbox remains **22.2 ± 0.1%**: direct cloning does not establish a macro-average improvement. Qwen is included as the paper's ablation; this implementation uses Chatterbox. The paper reports Qwen generation was 2–3 times slower, without a detailed timing benchmark.
+### Table II. Cross-lingual voice cloning
 
-### Cross-lingual references: selecting diversity matters
+| Source (exaggeration) | Reference pool | NSF1 MHM | NSF1 SC | AMI MHM | AMI SDM | AliMeeting Near | AliMeeting Far | DIHARD-III | MSDWild | Macro avg. |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LS | – | 20.7 | 25.9 | 22.0 | 23.9 | 21.5 | 22.9 | 16.3 | 24.3 | 22.2 ± 0.2 |
+| CB TTS (0.5–0.7) | MLS3 (404 spk) | 17.3 | 24.6 | 21.5 | 26.0 | 18.1 | 21.1 | 17.5 | 29.3 | 21.9 ± 0.2 |
+| CB TTS (0.8–1.0) | MLS3 (404 spk) | 18.0 | 25.5 | 20.9 | 25.7 | 17.3 | 20.2 | 17.1 | 26.8 | 21.4 ± 0.2 |
+| LS+CB TTS (0.5–0.7) | MLS3 (404 spk) | 19.1 | 25.7 | 21.7 | 24.3 | 18.8 | 21.8 | 16.6 | 24.7 | 21.6 ± 0.1 |
+| LS+CB TTS (0.8–1.0) | MLS3 (404 spk) | 17.8 | 25.4 | 20.9 | 24.2 | 18.1 | 20.5 | 16.2 | 25.0 | 21.0 ± 0.2 |
+| LS+CB TTS (0.5–1.0) | MLS3 (404 spk) | 16.5 | 25.8 | 21.4 | 24.1 | 17.8 | 20.1 | 15.9 | 24.7 | **20.8** ± 0.2 |
+| LS+CB TTS (0.5–1.0) | CL8 (567 spk) | 18.4 | 25.5 | 22.0 | 24.8 | 17.5 | 20.4 | 16.0 | 26.1 | 21.4 ± 0.2 |
 
-![Reported cross-lingual results](figures/cross_lingual.svg)
+### Table III. AMI reference speakers
 
-The best MLS3 condition, LS+Chatterbox with exaggeration **0.5–1.0**, reaches **20.8 ± 0.2%**, versus **22.2 ± 0.2%** for LS: **1.4 percentage points**, or approximately **6.3% relative DER reduction**. Expanding to CL8 reaches **21.4 ± 0.2%**, so a larger reference pool does not automatically improve performance.
+| Source | NSF1 MHM | NSF1 SC | AMI MHM | AMI SDM | AliMeeting Near | AliMeeting Far | DIHARD-III | MSDWild | Avg. excl. AMI |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LS | 20.7 | 25.9 | 22.0 | 23.9 | 21.5 | 22.9 | 16.3 | 24.3 | 21.9 ± 0.3 |
+| +TTS w/o test | 18.3 | 26.0 | 20.1 | 23.1 | 18.3 | 22.0 | 16.5 | 24.3 | **20.9** ± 0.4 |
+| +TTS all | 17.8 | 26.3 | 19.9 | 23.4 | 18.6 | 22.1 | 15.4 | 24.0 | **20.7** ± 0.2 |
 
-### Target-domain references: retain split and channel distinctions
+### Table IV. AliMeeting reference speakers
 
-![Reported target-domain results](figures/target_domain.svg)
+| Source | Reference split | Channel | NSF1 MHM | NSF1 SC | AMI MHM | AMI SDM | AliMeeting Near | AliMeeting Far | DIHARD-III | MSDWild | Avg. excl. AliMeeting | AliMeeting avg. |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LS | – | – | 20.7 | 25.9 | 22.0 | 23.9 | 21.5 | 22.9 | 16.3 | 24.3 | 22.2 ± 0.3 | 22.2 ± 0.5 |
+| +TTS | test | IHM | 17.3 | 26.3 | 21.4 | 24.1 | 15.8 | 20.4 | 16.6 | 24.3 | 21.7 ± 0.2 | 18.1 ± 0.2 |
+| +TTS | test | SDM | 18.6 | 26.7 | 21.1 | 24.7 | 17.7 | 20.6 | 16.5 | 24.2 | 22.0 ± 0.3 | 19.1 ± 0.2 |
+| +TTS | train | IHM | 17.1 | 26.3 | 20.9 | 24.4 | 15.7 | 20.1 | 16.7 | 24.9 | 21.7 ± 0.3 | 17.9 ± 0.2 |
+| +TTS | train | SDM | 18.8 | 26.5 | 21.4 | 23.9 | 18.1 | 20.9 | 16.1 | 23.7 | 21.7 ± 0.3 | 19.5 ± 0.3 |
+| +TTS | all | IHM | 16.7 | 27.0 | 21.5 | 24.4 | 16.1 | 20.7 | 16.5 | 24.1 | 21.7 ± 0.3 | 18.4 ± 0.2 |
+| +TTS | all | IHM,SDM | 17.3 | 26.1 | 20.1 | 23.6 | 16.2 | 20.1 | 16.5 | 24.1 | **21.3** ± 0.3 | **18.2** ± 0.1 |
 
-- **AMI, Table III:** excluding test speakers improves AMI MHM **22.0 → 20.1%** and SDM **23.9 → 23.1%**. The average excluding AMI improves **21.9 ± 0.3 → 20.9 ± 0.4%**; all AMI references give **20.7 ± 0.2%** on that out-of-domain average.
-- **AliMeeting, Table IV:** train-only IHM references give the best in-domain average, **17.9 ± 0.2%**, versus **22.2 ± 0.5%** baseline. Combining all IHM/SDM profiles gives **18.2 ± 0.1%** in-domain and the strongest out-of-domain average, **21.3 ± 0.3%**. Train and test reference results must remain separately identified.
+MLS3 with real LibriSpeech and CB exaggeration 0.5–1.0 achieved 20.8% macro DER, compared with 22.2% for real LibriSpeech alone. For AliMeeting, train-only headset references (IHM) achieved 17.9% on the two AliMeeting conditions. The final columns in Tables III and IV identify which benchmarks each average includes.
 
-The aggregate definitions differ: Tables I–II cover eight conditions; Table III excludes the two AMI conditions; Table IV reports averages excluding AliMeeting and on AliMeeting separately. Do not compare these averages as if they covered the same benchmark set. Evaluation includes NSF1 3–4 speakers, AMI/AliMeeting 180-second chunks, DIHARD-III 1–4 speakers, and MSDWild few-talker recordings.
-
-Regenerate the charts without any models or datasets:
-
-```bash
-python -m tutorials.audio.tts_diarization.plot_results
-```
-
-Both SVG and PNG outputs are generated from the checked-in data; the chart script requires Matplotlib.
-
-## Validation and limits
-
-Tests exercise manifest pairing, reference validation, the existing Chatterbox adapter/cache boundary with a lightweight model substitute, MFA metadata conversion, Lhotse export, recipe composition, and real FastMSS execution. Chart inputs are transcribed from the manuscript; regenerate and inspect the figures separately. GPU TTS and full Sortformer training require the external models, corpora, and hardware described above. CPU checks cannot establish that the paper's DERs have been reproduced.
-
-```bash
-pytest tests/stages/audio/tts_diarization tests/stages/audio/simulation \
-  tests/stages/audio/tts/test_chatterbox_tts.py \
-  tests/stages/audio/alignment/test_mfa_alignment.py -m 'not gpu' -q
-```
-
-The installed-engine tests skip when the optional FastMSS dependencies are absent. Install `audio_simulation` to exercise them. The small tutorial simulation test runs all four speaker-count shards and validates 20 generated meetings. Two additional one- and four-speaker cases use generated `noise/` and `music/` fixtures, force noise and reverberation probabilities to 1, and generate a small artificial RIR pool. Saved per-speaker reverberant and anechoic waveforms verify the reverb effect; the mixture's residual over the reverberant speaker sum verifies added noise. These test overrides leave the paper recipe's independent 50% probabilities intact. Charts can be checked separately with the regeneration command above.
-
-The pinned FastMSS recipe seeds are recorded, but its worker initialization also incorporates process IDs. A fixed configured seed is not a promise of byte-identical output across different worker counts or executions. Preserve the effective configs, source inventories, generated artifacts, model versions, and training seeds with each experiment.
-
-## References
-
-- Kostandian et al., *Exploring Text-to-Speech as a Data Source for Speaker Diarization*, supplied manuscript (2026), Sections III–V and Tables I–IV.
-- Polok et al., [*Mind the Gap: Impact of Synthetic Conversational Data on Multi-Talker ASR and Speaker Diarization*](https://arxiv.org/abs/2605.15442), 2026.
-- [FastMSS source and paper recipes](https://github.com/popcornell/FastMSS), [pending Curator integration #2524](https://github.com/NVIDIA-NeMo/Curator/pull/2524).
-- [Chatterbox](https://github.com/resemble-ai/chatterbox), [MFA](https://montreal-forced-aligner.readthedocs.io/), [LibriSpeech](https://www.openslr.org/12/), [MLS](https://www.openslr.org/94/), [RuLS](https://www.openslr.org/96/), [MUSAN](https://www.openslr.org/17/).
+The original figure and Tables I–IV are from *Exploring Text-to-Speech as a Data Source for Speaker Diarization*, by Sofia Kostandian, Tatiana Timofeeva, Ivan Medennikov, Taejin Park, Nikolay Karpov, Jagadeesh Balam and Boris Ginsburg. The simulation follows the *Mind the Gap* diarization protocol. [Machine-readable results](results.json) · [FastMSS protocol](https://arxiv.org/abs/2605.15442) · [Pinned FastMSS recipes](https://github.com/popcornell/FastMSS/tree/43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80/fastmss/recipes/paper/diarization)
