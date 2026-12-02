@@ -27,7 +27,7 @@ from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import ProcessingStage, Resources
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.tasks import EmptyTask, FileGroupTask
+from nemo_curator.tasks import EmptyTask, FileGroupTask, Task
 
 
 class RecordingDataset:
@@ -92,10 +92,10 @@ class ConfigurableTaskStage(ConfigurableActorStage):
         return self._ray_stage_spec
 
 
-class PlainTaskStage(ProcessingStage[EmptyTask, EmptyTask]):
+class PlainTaskStage(ProcessingStage[Task, Task]):
     name = "plain_task"
 
-    def process(self, task: EmptyTask) -> EmptyTask:
+    def process(self, task: Task) -> Task:
         return task
 
 
@@ -344,21 +344,15 @@ class TestRayDataStageAdapter:
         assert not RayDataStageAdapter(merge).fuse_next_stage(writer)
 
     def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self, monkeypatch: pytest.MonkeyPatch):
-        class EmitStage(ProcessingStage[FileGroupTask, FileGroupTask]):
-            name = "emit"
-
-            def process(self, task: FileGroupTask) -> FileGroupTask:
-                return task
-
-        class SingleTaskFollower(EmitStage):
+        class SingleTaskFollower(PlainTaskStage):
             name = "single"
 
-            def process_batch(self, tasks: list[FileGroupTask]) -> list[FileGroupTask]:
+            def process_batch(self, tasks: list[Task]) -> list[Task]:
                 assert len(tasks) == 1
                 return tasks
 
         monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
-        actor = adapter.create_actor_from_stage(EmitStage().with_(batch_size=2), SingleTaskFollower())()
+        actor = adapter.create_actor_from_stage(PlainTaskStage().with_(batch_size=2), SingleTaskFollower())()
         tasks = [FileGroupTask(dataset_name="d", data=[label]) for label in ("first", "second")]
 
         assert [task.data[0] for task in actor({"item": tasks})["item"]] == ["first", "second"]

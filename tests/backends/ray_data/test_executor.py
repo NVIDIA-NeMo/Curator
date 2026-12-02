@@ -37,6 +37,12 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
 )
 
 
+def _validation(manifest: Path, **options) -> PDFPageBudgetValidationStage:
+    return PDFPageBudgetValidationStage(
+        manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION, **options
+    )
+
+
 def _stub_ray_driver(runner: RayDataExecutor, monkeypatch: pytest.MonkeyPatch, output: list[Task]) -> None:
     monkeypatch.setattr(executor_module, "install_ray_data_diagnostics", lambda: None)
     monkeypatch.setattr(executor_module, "register_loguru_serializer", lambda: None)
@@ -48,23 +54,17 @@ def _stub_ray_driver(runner: RayDataExecutor, monkeypatch: pytest.MonkeyPatch, o
 
 
 def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, _ = partition(tmp_path, [{"file_name": "missing.pdf", "num_pages": 1}])
-    stage = PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION)
+    manifest = write_manifest(tmp_path, [{"file_name": "missing.pdf", "num_pages": 1}])
     runner = RayDataExecutor()
     _stub_ray_driver(runner, monkeypatch, [])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        runner.execute([stage])
+        runner.execute([_validation(manifest)])
 
 
 def test_driver_validation_must_follow_distributed_stages(tmp_path: Path):
-    manifest, _ = partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}])
+    manifest = write_manifest(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}])
     with pytest.raises(ValueError, match="must follow"):
-        RayDataExecutor().execute(
-            [
-                PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION),
-                PDFDocumentMergeStage(),
-            ]
-        )
+        RayDataExecutor().execute([_validation(manifest), PDFDocumentMergeStage()])
 
 
 def test_page_merge_cannot_execute_without_final_validation():
@@ -73,12 +73,7 @@ def test_page_merge_cannot_execute_without_final_validation():
 
 
 def test_page_budget_stages_require_ray_data(tmp_path: Path):
-    stages = [
-        PDFDocumentMergeStage(),
-        PDFPageBudgetValidationStage(
-            manifest_path=str(tmp_path / "manifest.jsonl"), expected_output_version=TEST_OUTPUT_VERSION
-        ),
-    ]
+    stages = [PDFDocumentMergeStage(), _validation(tmp_path / "manifest.jsonl")]
     for stage in stages:
         with pytest.raises(ValueError, match=rf"{stage.name}.*require RayDataExecutor"):
             Pipeline(name="test", stages=[stage]).run(XennaExecutor())
@@ -316,7 +311,7 @@ def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]
     return [
         PDFDocumentMergeStage(manifest_path=str(manifest)),
         page_output_writer(tmp_path / "out"),
-        PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION),
+        _validation(manifest),
     ]
 
 
@@ -361,11 +356,9 @@ def test_real_ray_incomplete_unlisted_document_fails_even_when_expected_outputs_
 
 
 def test_streaming_merge_requires_final_validation_of_the_same_manifest_selection(tmp_path: Path):
-    manifest, _ = partition(tmp_path, [{"file_name": "expected.pdf", "num_pages": 2}])
+    manifest = write_manifest(tmp_path, [{"file_name": "expected.pdf", "num_pages": 2}])
     merge, writer, _ = _page_output_stages(tmp_path, manifest)
-    shorter = PDFPageBudgetValidationStage(
-        manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION, max_pdfs=1
-    )
+    shorter = _validation(manifest, max_pdfs=1)
     with pytest.raises(ValueError, match="Required final driver validation is missing"):
         RayDataExecutor().execute([merge, writer, shorter])
 
@@ -397,6 +390,7 @@ class _PairStage(ProcessingStage[Task, Task]):
     """Emit the second task of each pair, which requires one process to see both."""
 
     name: str = "pair"
+    exit_after_first: bool = False
     _supports_fan_in_fusion: ClassVar[bool] = True
     _first: dict[int, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -407,6 +401,8 @@ class _PairStage(ProcessingStage[Task, Task]):
         raise NotImplementedError
 
     def process_batch(self, tasks: list[Task]) -> list[Task]:
+        if self.exit_after_first and len(self._first) == 1:
+            os._exit(1)
         paired = []
         for task in tasks:
             pair = task._metadata["pair"]
@@ -434,19 +430,11 @@ def test_real_ray_streaming_fan_in_fuses_only_one_occurrence_of_the_following_st
         assert task._metadata["before"][0] != actor
 
 
-@dataclass
-class _ExitingPairStage(_PairStage):
-    def process_batch(self, tasks: list[Task]) -> list[Task]:
-        if len(self._first) == 1:
-            os._exit(1)
-        return super().process_batch(tasks)
-
-
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_losing_the_streaming_fan_in_actor_fails_the_run():
     tasks = [FileGroupTask(dataset_name="d", data=[str(i)], _metadata={"pair": i}) for i in range(4)]
     with pytest.raises(ray.exceptions.RayActorError):
-        RayDataExecutor().execute([_ExitingPairStage()], initial_tasks=tasks)
+        RayDataExecutor().execute([_PairStage(exit_after_first=True)], initial_tasks=tasks)
 
 
 @dataclass
@@ -467,10 +455,4 @@ class _LostOutputStage(ProcessingStage[InterleavedBatch, InterleavedBatch]):
 def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path):
     manifest, tasks = partition(tmp_path, [{"file_name": "lost.pdf", "num_pages": 2}])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        RayDataExecutor().execute(
-            [
-                _LostOutputStage(),
-                PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION),
-            ],
-            initial_tasks=project(tasks[0]),
-        )
+        RayDataExecutor().execute([_LostOutputStage(), _validation(manifest)], initial_tasks=project(tasks[0]))
