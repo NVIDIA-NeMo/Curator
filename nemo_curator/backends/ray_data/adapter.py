@@ -153,12 +153,9 @@ class RayDataStageAdapter(BaseStageAdapter):
         )
         total_pool_size = self._total_pool_size()
 
-        _validate_task_lookahead(self.stage, ray_stage_spec, stage_is_actor)
-
         if stage_is_actor:
             map_batches_fn = create_actor_from_stage(self.stage, self._fused_stage)
             map_batches_kwargs = self._actor_pool_kwargs(ray_stage_spec, total_pool_size)
-            map_batches_kwargs.update(_task_lookahead_kwargs(ray_stage_spec, map_batches_kwargs["compute"], dataset))
         else:
             map_batches_fn = create_task_from_stage(self.stage)
             map_batches_kwargs = {}
@@ -178,6 +175,9 @@ class RayDataStageAdapter(BaseStageAdapter):
             max_calls = ray_stage_spec.get(RayStageSpecKeys.MAX_CALLS_PER_WORKER)
             if max_calls is not None:
                 map_batches_kwargs["max_calls"] = max_calls
+
+        if ray_stage_spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
+            _enable_task_lookahead(self.stage, ray_stage_spec, dataset, map_batches_kwargs)
 
         map_batches_kwargs.update(self._build_resource_kwargs(ray_stage_spec))
 
@@ -228,21 +228,14 @@ def _allows_fan_in_fusion(stage: ProcessingStage) -> bool:
     )
 
 
-def _validate_task_lookahead(stage: ProcessingStage, spec: dict, is_actor: bool) -> None:
-    if not spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
-        return
-    if not is_actor or not callable(getattr(stage, "lookahead", None)):
+def _enable_task_lookahead(stage: ProcessingStage, spec: dict, dataset: Dataset, kwargs: dict) -> None:
+    compute = kwargs.get("compute")
+    if not isinstance(compute, ActorPoolStrategy) or not callable(getattr(stage, "lookahead", None)):
         msg = f"task_lookahead requires an actor stage with a callable lookahead method: {stage.name}."
         raise ValueError(msg)
     if "max_concurrency" in (spec.get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {}):
         msg = f"ray_remote_args cannot override max_concurrency for task_lookahead stage {stage.name}."
         raise ValueError(msg)
-
-
-def _task_lookahead_kwargs(ray_stage_spec: dict, compute: ActorPoolStrategy, dataset: Dataset) -> dict[str, int]:
-    """Let an actor's next task reach a stage that asks for it while the current task runs."""
-    if not ray_stage_spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
-        return {}
     # Ray Data serializes an actor's calls by keeping the second task from the stage. The actor
     # adapter serializes them itself, after showing the stage that task.
     compute.enable_true_multi_threading = True
@@ -250,7 +243,7 @@ def _task_lookahead_kwargs(ray_stage_spec: dict, compute: ActorPoolStrategy, dat
         # A fixed pool keeps the default two tasks on each actor: the running one and the next.
         # An autoscaling pool needs Ray Data's larger default to reach its scale-up threshold.
         compute.max_tasks_in_flight_per_actor = dataset.context.max_tasks_in_flight_per_actor or 2
-    return {"max_concurrency": 2}
+    kwargs["max_concurrency"] = 2
 
 
 def _process_metadata_groups(dataset: Dataset, key: str, fn: Callable, kwargs: dict) -> Dataset:
@@ -296,10 +289,9 @@ def create_actor_from_stage(
         def _process_and_fuse(self, batch: dict[str, Any]) -> dict[str, Any]:
             results = self._process_batch_internal(batch)
             if self._fused_adapter is not None:
-                fused_results = []
-                for task in results["item"]:
-                    fused_results.extend(self._fused_adapter.process_batch([task]))
-                results["item"] = fused_results
+                results["item"] = [
+                    out for task in results["item"] for out in self._fused_adapter.process_batch([task])
+                ]
             return results
 
         def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
