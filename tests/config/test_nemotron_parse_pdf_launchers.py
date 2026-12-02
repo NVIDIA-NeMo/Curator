@@ -9,9 +9,13 @@ from pathlib import Path
 
 import pytest
 
-TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
+from tests.config._parse_pdf_cli import TUTORIAL, pdf_args
+
 TUTORIAL_RELATIVE = "tutorials/interleaved/nemotron_parse_pdf"
 DIRECT_RUN = "direct-r16-m45-s96-t8192-p16-w36-c64-nemotron-parse-pdf"
+
+CAPPED = ("extraction/capped50", "manifest-capped50.jsonl", "dc10k-capped50", "50")
+UNCAPPED = ("extraction/uncapped", "manifest-uncapped-window50.jsonl", "dc10k-uncapped", "1000000")
 
 MOCK_PYTHON = """\
 import json
@@ -162,27 +166,9 @@ def test_direct_launchers_refuse_insufficient_or_invalid_assignments(
             True,
             [(f"{DIRECT_RUN}-x100", "manifest.jsonl", "nemotron-parse-pdf-x100-direct-r16-w36", "50")],
         ),
-        (
-            "run_extractions.sh",
-            (),
-            True,
-            [
-                ("extraction/capped50", "manifest-capped50.jsonl", "dc10k-capped50", "50"),
-                ("extraction/uncapped", "manifest-uncapped-window50.jsonl", "dc10k-uncapped", "1000000"),
-            ],
-        ),
-        (
-            "run_extractions.sh",
-            ("capped50",),
-            False,
-            [("extraction/capped50", "manifest-capped50.jsonl", "dc10k-capped50", "50")],
-        ),
-        (
-            "run_extractions.sh",
-            ("uncapped",),
-            True,
-            [("extraction/uncapped", "manifest-uncapped-window50.jsonl", "dc10k-uncapped", "1000000")],
-        ),
+        ("run_extractions.sh", (), True, [CAPPED, UNCAPPED]),
+        ("run_extractions.sh", ("capped50",), False, [CAPPED]),
+        ("run_extractions.sh", ("uncapped",), True, [UNCAPPED]),
     ],
 )
 def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
@@ -254,34 +240,33 @@ def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
             "--",
             launcher_env["PYTHON"],
             f"{TUTORIAL_RELATIVE}/main.py",
-            "--manifest",
-            str(results / manifest),
-            "--pdf-dir",
-            launcher_env["PDF_DIR"],
-            "--output-dir",
-            str(results / run / "output"),
-            "--dataset-name",
-            dataset,
-            "--model-path",
-            launcher_env["MODEL"],
-            "--inference-server-endpoint",
-            "http://127.0.0.1:8000/v1",
-            "--inference-server-model-name",
-            "nemotron-parse",
-            "--parse-mode",
-            "single",
-            "--inference-batch-size",
-            "64",
-            "--client-num-workers",
-            "36",
-            "--pdfs-per-task",
-            "16",
-            "--dpi",
-            "300",
-            "--max-pages",
-            max_pages,
-            "--executor",
-            "ray-data",
+            *pdf_args(
+                results / run / "output",
+                "--dataset-name",
+                dataset,
+                "--model-path",
+                launcher_env["MODEL"],
+                "--inference-server-endpoint",
+                "http://127.0.0.1:8000/v1",
+                "--inference-server-model-name",
+                "nemotron-parse",
+                "--parse-mode",
+                "single",
+                "--inference-batch-size",
+                "64",
+                "--client-num-workers",
+                "36",
+                "--pdfs-per-task",
+                "16",
+                "--dpi",
+                "300",
+                "--max-pages",
+                max_pages,
+                "--executor",
+                "ray-data",
+                manifest=results / manifest,
+                pdf_dir=launcher_env["PDF_DIR"],
+            ),
         ]
     for item in [*replicas, proxy]:
         with pytest.raises(ProcessLookupError):
