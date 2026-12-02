@@ -133,20 +133,17 @@ def test_persisted_page_omission_is_rejected_independently(tmp_path: Path):
         validate_outputs(str(manifest), [task.data[0] for task in files])
 
 
-def test_driver_validation_checks_even_an_empty_result_list(tmp_path: Path):
-    manifest, _, _, _ = outputs(tmp_path)
-    with pytest.raises(ValueError, match="Missing whole PDFs"):
-        PDFPageBudgetValidationStage(
-            manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION
-        ).process_batch([])
-
-
-def test_driver_validation_requires_writer_file_references(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("use_documents", "error", "message"),
+    [(False, ValueError, "Missing whole PDFs"), (True, TypeError, "FileGroupTask outputs from a writer")],
+)
+def test_driver_finalizer_requires_complete_writer_results(
+    tmp_path: Path, use_documents: bool, error: type, message: str
+):
     manifest, _, documents, _ = outputs(tmp_path)
-    with pytest.raises(TypeError, match="FileGroupTask outputs from a writer"):
-        PDFPageBudgetValidationStage(
-            manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION
-        ).process_batch(documents)
+    validator = PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION)
+    with pytest.raises(error, match=message):
+        validator.process_batch(documents if use_documents else [])
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -250,43 +247,50 @@ def ready_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(validation, "_ready_share", completed_share)
 
 
-@pytest.mark.usefixtures("ready_workers")
-def test_ray_tasks_reread_ready_shares(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reread: str):
-    manifest, (first, second) = output_paths(tmp_path)
+@pytest.fixture
+def driver_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     read = validation._file_receipt
-    driver = Mock(side_effect=read)
-    monkeypatch.setattr(validation, "_file_receipt", driver)
+    paths = []
+
+    def read_and_record(path: str, *, direct_read: bool = True) -> dict:
+        paths.append(path)
+        return read(path, direct_read=direct_read)
+
+    monkeypatch.setattr(validation, "_file_receipt", read_and_record)
+    return paths
+
+
+@pytest.mark.usefixtures("ready_workers")
+def test_ray_tasks_reread_ready_shares(tmp_path: Path, driver_reads: list[str], reread: str):
+    manifest, (first, second) = output_paths(tmp_path)
     result = validate_outputs(str(manifest), [first, second], stream_page_tasks=True)
     assert result == ACCEPTED
-    assert [call.args[0] for call in driver.call_args_list] == ([first] if reread == "ray_tasks" else [first, second])
+    assert driver_reads == ([first] if reread == "ray_tasks" else [first, second])
 
 
-def test_cluster_without_cpus_rereads_in_the_calling_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("relative_paths", [False, True], ids=["no-cpus", "relative-paths"])
+def test_files_ineligible_for_ray_are_read_by_the_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative_paths: bool
+):
     manifest, paths = output_paths(tmp_path)
     monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
-    monkeypatch.setattr(validation.ray, "available_resources", dict)
-    monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
-    result = validate_outputs(str(manifest), paths, stream_page_tasks=True)
-    assert result == ACCEPTED
-
-
-def test_relative_output_paths_use_the_calling_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, paths = output_paths(tmp_path)
-    monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
-    monkeypatch.chdir(tmp_path)
-    paths = [str(Path(path).relative_to(tmp_path)) for path in paths]
+    if relative_paths:
+        monkeypatch.chdir(tmp_path)
+        paths = [str(Path(path).relative_to(tmp_path)) for path in paths]
+    else:
+        monkeypatch.setattr(validation.ray, "available_resources", dict)
     monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
     assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
 
 
-def test_driver_takes_over_a_pending_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reread: str):
+def test_driver_takes_over_a_pending_share(
+    tmp_path: Path, driver_reads: list[str], monkeypatch: pytest.MonkeyPatch, reread: str
+):
     manifest, paths = output_paths(tmp_path)
-    driver = Mock(side_effect=validation._file_receipt)
-    monkeypatch.setattr(validation, "_file_receipt", driver)
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
     monkeypatch.setattr(validation.ray, "wait", Mock(return_value=([], [])))
     assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
-    assert [call.args[0] for call in driver.call_args_list] == paths
+    assert driver_reads == paths
     if reread == "ray_tasks":
         validation.ray.wait.assert_called_once()
         assert validation.ray.wait.call_args.kwargs["timeout"] == 0
@@ -308,7 +312,7 @@ def worker_share(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 @pytest.mark.parametrize("failed_step", ["resources", "submission", "worker_read"])
 def test_unavailable_ray_read_uses_driver_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_step: str, worker_share: Mock
+    tmp_path: Path, driver_reads: list[str], failed_step: str, worker_share: Mock
 ):
     manifest, paths = output_paths(tmp_path)
     if failed_step == "resources":
@@ -316,10 +320,8 @@ def test_unavailable_ray_read_uses_driver_files(
     elif failed_step == "submission":
         worker_share.remote.side_effect = validation.RayError("unavailable")
 
-    driver = Mock(side_effect=validation._file_receipt)
-    monkeypatch.setattr(validation, "_file_receipt", driver)
     assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
-    assert [call.args[0] for call in driver.call_args_list] == paths
+    assert driver_reads == paths
     assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
 
 
@@ -345,9 +347,7 @@ def test_ready_worker_result_does_not_hide_a_changed_driver_file(tmp_path: Path,
 
 
 @pytest.mark.usefixtures("worker_share")
-def test_ready_worker_result_needs_the_same_file_version_on_the_driver(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_ready_worker_result_needs_the_same_file_version_on_the_driver(tmp_path: Path, driver_reads: list[str]):
     manifest, paths = output_paths(tmp_path)
     second = Path(paths[1])
     receipt = validation._local_receipt(str(second))
@@ -355,12 +355,10 @@ def test_ready_worker_result_needs_the_same_file_version_on_the_driver(
     validation.ray.get.return_value = [receipt]
     old = second.stat()
     os.utime(second, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
-    driver = Mock(wraps=validation._file_receipt)
-    monkeypatch.setattr(validation, "_file_receipt", driver)
 
     result = validate_outputs(str(manifest), paths, stream_page_tasks=True)
     assert result == ACCEPTED
-    assert [call.args[0] for call in driver.call_args_list] == paths
+    assert driver_reads == paths
 
 
 @pytest.mark.usefixtures("shared_ray_client", "ready_workers")

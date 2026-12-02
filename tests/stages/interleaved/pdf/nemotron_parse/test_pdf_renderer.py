@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -24,20 +25,37 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_by
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, teardown_after
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
+RasterSignature = tuple[list[bytes | None], bool, int | None]
+ActiveRenderer = tuple[Callable[..., RasterSignature], RasterSignature, _pdf_renderer.PersistentPdfRenderer]
 
 
 @pytest.fixture
-def reusable_pdfium() -> None:
+def _reusable_pdfium() -> None:
     if not _pdf_renderer._supports_pdfium_reset():
         pytest.skip("Same-process PDFium reset is unavailable")
 
 
-def _signature(result: _pdf_renderer.RenderResult) -> tuple[list[bytes | None], bool, int | None]:
+def _signature(result: _pdf_renderer.RenderResult) -> RasterSignature:
     pages, timed_out, page_count = result
     return [None if page is None else image_to_bytes(page) for page in pages], timed_out, page_count
 
 
-@pytest.mark.usefixtures("reusable_pdfium")
+@pytest.fixture
+def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
+    """A known-good one-page render and its live worker for exercising process failures."""
+    stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
+    pdf = blank_pdf([(240, 330)])
+
+    def render(**kwargs) -> RasterSignature:
+        return _signature(stage._render_once(pdf, [0], **kwargs))
+
+    with teardown_after(stage):
+        before = render()
+        assert before[0][0] is not None
+        yield render, before, stage._persistent_renderer
+
+
+@pytest.mark.usefixtures("_reusable_pdfium")
 def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() -> None:
     sizes = (160, 192)
     options = {"retain_failures": True, "raster_max_size": sizes}
@@ -58,46 +76,25 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
         os.kill(worker_pid, 0)
 
 
-@pytest.mark.usefixtures("reusable_pdfium")
 def test_reusable_worker_restarts_after_exit_and_releases_oversized_fallback(
+    active_renderer: ActiveRenderer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
-    pdf = blank_pdf([(240, 330)])
-    with teardown_after(stage):
-        before = _signature(stage._render_once(pdf, [0]))
-        assert before[0][0] is not None
-        renderer = stage._persistent_renderer
-        first_pid = renderer.worker_pid
-        os.kill(first_pid, signal.SIGKILL)
-        renderer._worker[0].wait(timeout=5)
-        assert _signature(stage._render_once(pdf, [0])) == before
-        second_pid = renderer.worker_pid
-        assert second_pid != first_pid
-        monkeypatch.setattr(_pdf_renderer, "_MAX_FRAME_BYTES", 1)
-        assert _signature(stage._render_once(pdf, [0])) == before
-        assert renderer.worker_pid is None
-        with pytest.raises(ProcessLookupError):
-            os.kill(second_pid, 0)
+    render, before, renderer = active_renderer
+    first_pid = renderer.worker_pid
+    os.kill(first_pid, signal.SIGKILL)
+    renderer._worker[0].wait(timeout=5)
+    assert render() == before
+    second_pid = renderer.worker_pid
+    assert second_pid != first_pid
+    monkeypatch.setattr(_pdf_renderer, "_MAX_FRAME_BYTES", 1)
+    assert render() == before
+    assert renderer.worker_pid is None
+    with pytest.raises(ProcessLookupError):
+        os.kill(second_pid, 0)
 
 
-def test_unqualified_pdfium_uses_fresh_renderer_without_starting_a_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    pdf = blank_pdf([(240, 330)])
-    options = {"retain_failures": True, "raster_max_size": (64, 64)}
-    fresh = PDFPreprocessStage(**options)
-    stage = PDFPreprocessStage(**options, persistent_rendering=True)
-    monkeypatch.setattr(_pdf_renderer, "version", lambda _distribution: "unqualified")
-
-    def unexpected_start(_renderer: _pdf_renderer.PersistentPdfRenderer) -> None:
-        pytest.fail("An unqualified runtime started a persistent helper")
-
-    monkeypatch.setattr(_pdf_renderer.PersistentPdfRenderer, "_start", unexpected_start)
-    with teardown_after(stage):
-        assert _signature(stage._render_once(pdf, [0])) == _signature(fresh._render_once(pdf, [0]))
-        assert stage._persistent_renderer.worker_pid is None
-
-
-@pytest.mark.usefixtures("reusable_pdfium")
+@pytest.mark.usefixtures("_reusable_pdfium")
 def test_reset_requires_supported_hooks_and_closed_pdfium_handles(monkeypatch: pytest.MonkeyPatch) -> None:
     from pypdfium2 import PdfDocument, _library_scope
 
@@ -152,7 +149,7 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
         _DefaultSysfontInfo.close()
 
 
-@pytest.mark.parametrize("worker_release", [None, "5.8.0"])
+@pytest.mark.parametrize("worker_release", [None, "5.8.0", "unqualified"])
 def test_worker_reports_its_own_renderer_choice_once(
     monkeypatch: pytest.MonkeyPatch, worker_release: str | None
 ) -> None:
@@ -163,7 +160,10 @@ def test_worker_reports_its_own_renderer_choice_once(
     built_on_driver = cloudpickle.dumps(PDFPreprocessStage(**options, persistent_rendering=True))
     if worker_release is not None:
         monkeypatch.setattr(_pdf_renderer, "version", lambda _distribution: worker_release)
-    reused = _pdf_renderer._supports_pdfium_reset()
+        monkeypatch.setattr(
+            _pdf_renderer.PersistentPdfRenderer, "_start", lambda _self: pytest.fail("Unqualified helper started")
+        )
+    reused = worker_release is None and _pdf_renderer._supports_pdfium_reset()
     stage = cloudpickle.loads(built_on_driver)
     reports = []
     sink = logger.add(reports.append, filter=lambda record: record["message"].startswith("PDF rendering:"))
@@ -182,30 +182,26 @@ def test_worker_reports_its_own_renderer_choice_once(
     assert ("reason=" in message) == (not reused)
 
 
-@pytest.mark.usefixtures("reusable_pdfium")
 def test_helper_death_during_a_range_recovers_through_a_fresh_child_and_a_new_helper(
+    active_renderer: ActiveRenderer,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
-    pdf = blank_pdf([(240, 330)])
-    with teardown_after(stage):
-        before = _signature(stage._render_once(pdf, [0]))
-        assert before[0][0] is not None
-        helper = stage._persistent_renderer._worker[0]
-        helper.send_signal(signal.SIGSTOP)
-        read_count = _pdf_renderer._read_count
+    render, before, renderer = active_renderer
+    helper = renderer._worker[0]
+    helper.send_signal(signal.SIGSTOP)
+    read_count = _pdf_renderer._read_count
 
-        def die_before_responding(*args: object) -> int:
-            helper.kill()
-            return read_count(*args)
+    def die_before_responding(*args: object) -> int:
+        helper.kill()
+        return read_count(*args)
 
-        with monkeypatch.context() as inflight:
-            inflight.setattr(_pdf_renderer, "_read_count", die_before_responding)
-            assert _signature(stage._render_once(pdf, [0])) == before
-        assert helper.returncode == -signal.SIGKILL
-        assert stage._persistent_renderer.worker_pid is None
-        assert _signature(stage._render_once(pdf, [0])) == before
-        assert stage._persistent_renderer.worker_pid not in (None, helper.pid)
+    with monkeypatch.context() as inflight:
+        inflight.setattr(_pdf_renderer, "_read_count", die_before_responding)
+        assert render() == before
+    assert helper.returncode == -signal.SIGKILL
+    assert renderer.worker_pid is None
+    assert render() == before
+    assert renderer.worker_pid not in (None, helper.pid)
 
 
 def test_cancelled_range_does_not_create_a_worker() -> None:
@@ -217,26 +213,22 @@ def test_cancelled_range_does_not_create_a_worker() -> None:
     assert stage._persistent_renderer is None
 
 
-@pytest.mark.usefixtures("reusable_pdfium")
-def test_cancellation_reaps_an_inflight_worker() -> None:
-    stage = PDFPreprocessStage(persistent_rendering=True, raster_max_size=(64, 64))
-    pdf = blank_pdf([(240, 330)])
+def test_cancellation_reaps_an_inflight_worker(active_renderer: ActiveRenderer) -> None:
+    render, _, renderer = active_renderer
     event = threading.Event()
-    with teardown_after(stage):
-        stage._render_once(pdf, [0])
-        worker_pid = stage._persistent_renderer.worker_pid
-        os.kill(worker_pid, signal.SIGSTOP)
-        trigger = threading.Timer(0.2, event.set)
-        trigger.start()
-        try:
-            with pytest.raises(_pdf_renderer.RenderCancelledError, match="cancelled"):
-                stage._render_once(pdf, [0], timeout_s=5, cancel_event=event)
-        finally:
-            trigger.cancel()
-            trigger.join()
-        assert stage._persistent_renderer.worker_pid is None
-        with pytest.raises(ProcessLookupError):
-            os.kill(worker_pid, 0)
+    worker_pid = renderer.worker_pid
+    os.kill(worker_pid, signal.SIGSTOP)
+    trigger = threading.Timer(0.2, event.set)
+    trigger.start()
+    try:
+        with pytest.raises(_pdf_renderer.RenderCancelledError, match="cancelled"):
+            render(timeout_s=5, cancel_event=event)
+    finally:
+        trigger.cancel()
+        trigger.join()
+    assert renderer.worker_pid is None
+    with pytest.raises(ProcessLookupError):
+        os.kill(worker_pid, 0)
 
 
 def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> None:

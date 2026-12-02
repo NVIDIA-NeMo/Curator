@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -32,21 +32,27 @@ import pytest
 from PIL import Image
 
 from nemo_curator.backends.ray_data import RayDataExecutor
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TABLE,
     chat_request_spec,
     manifest_task,
     teardown_after,
+    warn_writer,
 )
 
 PARSED_TABLE = {"raw_out": TABLE, "blocks": [{"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"}]}
+MODE_STAGES = [
+    ("single", ("fullpage",)),
+    ("double", ("fullpage", "crop")),
+    ("triple", ("fullpage", "detection", "crop")),
+]
 
 
 served_client = partial(
@@ -54,12 +60,21 @@ served_client = partial(
 )
 
 
-def test_parse_mode_does_not_rebind_existing_positional_client_options():
-    stage = inference.NemotronParseHTTPClientStage("http://unused/v1", "served", None, True, "custom prompt", 120.0)
+@pytest.mark.parametrize(
+    "tail", [(), (3, 1.0, 4, 8192, (2048, 1664), "legacy", Resources(cpus=2))], ids=["short", "full"]
+)
+def test_added_options_do_not_rebind_positional_client_arguments(tail: tuple):
+    stage = inference.NemotronParseHTTPClientStage(
+        "http://unused/v1", "served", None, True, "custom prompt", 120.0, *tail
+    )
     assert stage.text_in_pic
     assert stage.task_prompt == "custom prompt"
     assert stage.request_timeout_s == 120.0
     assert stage.parse_mode is None
+    assert stage.extraction_config is None
+    if tail:
+        assert stage.name == "legacy"
+        assert stage.resources.cpus == 2
 
 
 @pytest.fixture(autouse=True)
@@ -76,11 +91,11 @@ class Settings:
     max_tokens: int = 8744
 
 
+@dataclass
 class StubParser:
     """Replaces the optional package where a test checks only Curator's transport and rows."""
 
-    def __init__(self, parse: Callable[..., dict]) -> None:
-        self.parse = parse
+    parse: Callable[..., dict]
 
     def close(self) -> None:
         pass
@@ -102,12 +117,19 @@ def table_completion() -> SimpleNamespace:
     )
 
 
+def mock_transport(monkeypatch: pytest.MonkeyPatch, query: Callable) -> Mock:
+    sdk = SimpleNamespace(query_model_response=query, client=SimpleNamespace(close=AsyncMock()))
+    constructor = Mock(return_value=sdk)
+    monkeypatch.setattr(inference, "AsyncOpenAIClient", constructor)
+    return constructor
+
+
 def count_image_saves():
     """Record calls while still running Pillow's real encoder."""
     return patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save)
 
 
-def task(colors: tuple[str, ...] = ("red",)):
+def task(colors: tuple[str, ...] = ("red",), *, marked: bool = False):
     rows = []
     for index, color in enumerate(colors):
         image = Image.new("RGB", (220, 170), color)
@@ -125,7 +147,8 @@ def task(colors: tuple[str, ...] = ("red",)):
                 "materialize_error": None,
             }
         )
-    return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows))
+    metadata = {PNG_METADATA_KEY: png_batch_provenance(row["binary_content"] for row in rows)} if marked else {}
+    return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata=metadata)
 
 
 @pytest.mark.parametrize("retain_failures", [False, True])
@@ -154,11 +177,8 @@ def test_served_composition_requires_physical_page_identity(monkeypatch: pytest.
     assert [row["page_number"] for row in result if row["modality"] == "table"] == [0, 1]
 
 
-@pytest.mark.parametrize(
-    ("mode", "expected"),
-    [("single", ["fullpage"]), ("double", ["fullpage", "crop"]), ("triple", ["fullpage", "detection", "crop"])],
-)
-def test_real_parser_modes(mode: str, expected: list[str]):
+@pytest.mark.parametrize(("mode", "expected"), MODE_STAGES)
+def test_real_parser_modes(mode: str, expected: tuple[str, ...]):
     package = pytest.importorskip("nemotron_parse.inference")
     calls = []
 
@@ -166,14 +186,11 @@ def test_real_parser_modes(mode: str, expected: list[str]):
         calls.append((stage, prompt, asdict(settings), image.size))
         return {"raw_out": TABLE, "finish_reason": "stop", "usage": {"completion_tokens": 7}}
 
-    stage = served_client(parse_mode=mode)
-    stage.setup()
-    stage._parser.close()
-    stage._parser = package.DocumentParser(backend=backend)
+    stage = real_parser(backend, mode)
     with teardown_after(stage):
         result = stage.process(task())
         document = json.loads(result.to_pyarrow().to_pylist()[0]["parse_document"])
-        assert [entry[0] for entry in calls] == expected
+        assert tuple(entry[0] for entry in calls) == expected
         assert calls[0][1] == package.PROMPT
         assert calls[0][2] == asdict(package.GenerationSettings())
         if mode == "triple":
@@ -190,6 +207,14 @@ def test_real_parser_modes(mode: str, expected: list[str]):
     assert stage._parser is None
 
 
+def real_parser(backend: Callable, mode: str = "single") -> inference.NemotronParseHTTPClientStage:
+    pytest.importorskip("nemotron_parse.inference")
+    stage = served_client(parse_mode=mode)
+    stage._parse_backend = backend
+    stage.setup()
+    return stage
+
+
 def failed_sibling(stage: inference.NemotronParseHTTPClientStage) -> dict:
     """Parse the red and blue pages, checking the surviving table beside the failed page."""
     with teardown_after(stage):
@@ -201,71 +226,56 @@ def failed_sibling(stage: inference.NemotronParseHTTPClientStage) -> dict:
     return json.loads(failed["materialize_error"])
 
 
-def test_generation_failure_preserves_one_error_row_and_successful_sibling():
-    package = pytest.importorskip("nemotron_parse.inference")
-
+@pytest.mark.parametrize(
+    ("raw", "reason", "error_type"),
+    [("unfinished", "length", "GenerationError"), ("<x_0.1><y_0.2>Unclosed map labels", "stop", "NoDecodedBlocks")],
+)
+def test_real_parser_retains_failed_page_and_successful_sibling(raw: str, reason: str, error_type: str):
     def backend(image: Image.Image, **_kwargs) -> dict:
         if image.getpixel((0, 0))[0] > 0:
-            return {"raw_out": "unfinished", "finish_reason": "length"}
+            return {"raw_out": raw, "finish_reason": reason}
         return {"raw_out": TABLE, "finish_reason": "stop"}
 
-    stage = served_client()
-    stage.setup()
-    stage._parser.close()
-    stage._parser = package.DocumentParser(backend=backend)
-    assert failed_sibling(stage)["type"] == "GenerationError"
+    error = failed_sibling(real_parser(backend))
+    assert error["type"] == error_type
+    if error_type == "NoDecodedBlocks":
+        assert error["raw_response"]["stages"]["fullpage"]["raw_out"] == raw
 
 
 def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyPatch):
     pytest.importorskip("nemotron_parse.inference")
     active = peak = 0
-    configs = []
-    closed = []
 
-    class Client:
-        def __init__(self, **kwargs):
-            configs.append(kwargs)
-            self.client = self
+    async def query(**kwargs) -> SimpleNamespace:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        assert kwargs["messages"][0]["content"][0]["text"].endswith("<predict_text_in_pic>")
+        assert kwargs["generation_config"].temperature == 0.2
+        return table_completion()
 
-        async def query_model_response(self, **kwargs) -> SimpleNamespace:
-            nonlocal active, peak
-            active += 1
-            peak = max(peak, active)
-            await asyncio.sleep(0.01)
-            active -= 1
-            assert kwargs["messages"][0]["content"][0]["text"].endswith("<predict_text_in_pic>")
-            assert kwargs["generation_config"].temperature == 0.2
-            return table_completion()
-
-        async def close(self) -> None:
-            closed.append(True)
-
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
+    transport = mock_transport(monkeypatch, query)
     stage = served_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
     stage.setup()
     with teardown_after(stage):
         result = stage.process(task(("red", "blue", "green", "yellow")))
         assert result.to_pyarrow().num_rows == 4
         assert peak == 2
-        assert configs[0]["max_retries"] == 7
-        assert configs[0]["timeout"] == 91
-        assert closed == [True]
+        transport.assert_called_once()
+        assert transport.call_args.kwargs["max_retries"] == 7
+        assert transport.call_args.kwargs["timeout"] == 91
+        transport.return_value.client.close.assert_awaited_once()
 
 
 def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.MonkeyPatch):
-    class Client:
-        def __init__(self, **_kwargs):
-            self.client = self
+    async def query(**_kwargs) -> SimpleNamespace:
+        # The OpenAI SDK runs part of each request on the loop's default executor.
+        await asyncio.to_thread(lambda: None)
+        return table_completion()
 
-        async def query_model_response(self, **_kwargs) -> SimpleNamespace:
-            # The OpenAI SDK runs part of each request on the loop's default executor.
-            await asyncio.to_thread(lambda: None)
-            return table_completion()
-
-        async def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
+    mock_transport(monkeypatch, query)
     stage = served_client(inference_batch_size=32)
     stage._parser = fullpage_stub(stage)
     with teardown_after(stage):
@@ -291,17 +301,13 @@ def test_prior_render_failure_is_not_sent_to_model():
 
 @pytest.mark.parametrize("failure_stage", ["fullpage", "detection", "crop"])
 def test_each_generation_stage_failure_has_one_error_row(failure_stage: str):
-    package = pytest.importorskip("nemotron_parse.inference")
     calls = []
 
     def backend(_image: Image.Image, *, stage: str, **_kwargs) -> dict:
         calls.append(stage)
         return {"raw_out": TABLE, "finish_reason": "length" if stage == failure_stage else "stop"}
 
-    stage = served_client(parse_mode="triple")
-    stage.setup()
-    stage._parser.close()
-    stage._parser = package.DocumentParser(backend=backend)
+    stage = real_parser(backend, "triple")
     with teardown_after(stage):
         batch = stage.process(task())
         _, failed = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
@@ -379,15 +385,17 @@ def request_metrics(
         return client.process(task()), client._custom_metrics
 
 
-@pytest.mark.parametrize(("mode", "call_count"), [("single", 1), ("double", 2), ("triple", 3)])
-def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPatch, mode: str, call_count: int):
+@pytest.mark.parametrize(("mode", "stages"), MODE_STAGES)
+def test_served_metrics_count_every_stage_response(
+    monkeypatch: pytest.MonkeyPatch, mode: str, stages: tuple[str, ...]
+):
     response = AsyncMock(return_value=table_completion())
-    result, metrics = request_metrics(mode, ("fullpage", "detection", "crop")[:call_count], response, monkeypatch)
+    result, metrics = request_metrics(mode, stages, response, monkeypatch)
     assert "_parse_metrics" not in result.to_pyarrow().column_names
     assert metrics["num_valid_pages"] == 1
-    assert metrics["num_requests"] == call_count
-    assert metrics["total_prompt_tokens"] == 2 * call_count
-    assert metrics["total_output_tokens"] == 3 * call_count
+    assert metrics["num_requests"] == len(stages)
+    assert metrics["total_prompt_tokens"] == 2 * len(stages)
+    assert metrics["total_output_tokens"] == 3 * len(stages)
 
 
 def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pytest.MonkeyPatch):
@@ -401,22 +409,7 @@ def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pyt
     assert metrics["num_valid_pages"] == 0
 
 
-def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling():
-    package = pytest.importorskip("nemotron_parse.inference")
-    malformed = "<x_0.1><y_0.2>Unclosed map labels"
-
-    def backend(image: Image.Image, **_kwargs) -> dict:
-        raw = malformed if image.getpixel((0, 0))[0] > 0 else TABLE
-        return {"raw_out": raw, "finish_reason": "stop"}
-
-    stage = served_client()
-    stage._parser = package.DocumentParser(backend=backend)
-    error = failed_sibling(stage)
-    assert error["type"] == "NoDecodedBlocks"
-    assert error["raw_response"]["stages"]["fullpage"]["raw_out"] == malformed
-
-
-def _http_stage(endpoint: str, **kwargs) -> inference.NemotronParseHTTPClientStage:
+def _http_stage(endpoint: str = "http://unused/v1", **kwargs) -> inference.NemotronParseHTTPClientStage:
     stage = served_client(endpoint=endpoint, inference_batch_size=2, request_timeout_s=2, **kwargs)
     stage._parser = fullpage_stub(stage)
     return stage
@@ -453,12 +446,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
             encode_counts.append(encoded.call_count)
             projected = NemotronParsePostprocessStage().process(inferred)
             table = projected.to_pyarrow()
-            writer = InterleavedParquetWriterStage(
-                path=str(tmp_path / str(enabled)),
-                materialize_on_write=False,
-                on_materialize_error="warn",
-                schema=table.schema,
-            )
+            writer = warn_writer(tmp_path / str(enabled), schema=table.schema)
             written = writer.process(projected)
             outputs.append(pq.read_table(written.data[0]))
             requests.append(
@@ -552,24 +540,18 @@ def test_encoded_image_context_resets_and_input_stream_closes_after_parser_failu
 
 
 def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: SimpleNamespace):
-    marked = task(("red", "blue"))
-    marked._metadata[PNG_METADATA_KEY] = png_batch_provenance(marked.to_pyarrow().column("binary_content").to_pylist())
+    marked = task(("red", "blue"), marked=True)
     client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
     unmarked = task(("red", "blue"))
     with count_image_saves() as encoded, teardown_after(client):
-        assert client.process(marked).to_pyarrow().num_rows == 2
-        assert encoded.call_count == 0
-        assert client.process(unmarked).to_pyarrow().num_rows == 2
-        assert encoded.call_count == 2
-        assert client.process(marked).to_pyarrow().num_rows == 2
-        assert encoded.call_count == 2
+        for batch, count in [(marked, 0), (unmarked, 2), (marked, 2)]:
+            assert client.process(batch).to_pyarrow().num_rows == 2
+            assert encoded.call_count == count
 
 
 @pytest.mark.parametrize("status", [429, 400])
 def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoint: SimpleNamespace, status: int):
-    batch = task()
-    payload = batch.to_pyarrow().column("binary_content").to_pylist()
-    batch._metadata[PNG_METADATA_KEY] = png_batch_provenance(payload)
+    batch = task(marked=True)
     http_endpoint.statuses = [status, 200]
     client = _http_stage(
         http_endpoint.endpoint,
@@ -610,14 +592,14 @@ def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoin
 )
 def test_repetition_detection_rejects_settings_a_server_would_ignore_or_refuse(value: object):
     with pytest.raises(ValueError, match="repetition_detection must be"):
-        _http_stage("http://unused/v1", repetition_detection=value)
+        _http_stage(repetition_detection=value)
 
 
 @pytest.mark.parametrize(
     "limits", [(1, 8744), (8744, 2), (128, 8744, 0), (10**30, 10**30), (128, 200, 44), (4371, 3, 2915)]
 )
 def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, ...]):
-    client = _http_stage("http://unused/v1", repetition_detection=limits)
+    client = _http_stage(repetition_detection=limits)
     with pytest.raises(ValueError, match="parser limit of 8744 tokens"):
         client._parse_generation_config(Settings())
 
@@ -626,7 +608,7 @@ def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, .
     "limits", [(1, 8743), (8743, 2), (128, 200), (128, 200, 0), (128, 200, 43), (43, 200, 43), (4371, 3, 2914)]
 )
 def test_repetition_detection_accepts_reachable_limits(limits: tuple[int, ...]):
-    client = _http_stage("http://unused/v1", repetition_detection=limits)
+    client = _http_stage(repetition_detection=limits)
     generation = client._parse_generation_config(Settings())
     expected = {"max_pattern_size": limits[0], "min_count": limits[1]}
     if len(limits) == 3:
@@ -637,9 +619,7 @@ def test_repetition_detection_accepts_reachable_limits(limits: tuple[int, ...]):
 def test_repetition_detection_requires_served_single_mode_with_an_admitted_request():
     for mode in (None, "double", "triple"):
         with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
-            inference.NemotronParseHTTPClientStage(
-                endpoint="http://unused/v1", model_name="served", parse_mode=mode, repetition_detection=(128, 200)
-            )
+            served_client(parse_mode=mode, repetition_detection=(128, 200))
     stage = served_client(repetition_detection=[128, 200])
     assert stage.repetition_detection == (128, 200)
     with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
@@ -730,14 +710,13 @@ def test_minimum_pattern_requires_the_nested_request_field(monkeypatch: pytest.M
         Params=old_params,
     )
     monkeypatch.setattr(inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(json.dumps(spec).encode()))
-    _http_stage("http://unused/v1", repetition_detection=(128, 200))._require_repetition_detection()
-    stage = _http_stage("http://unused/v1", repetition_detection=(128, 200, 8))
+    _http_stage(repetition_detection=(128, 200))._require_repetition_detection()
+    stage = _http_stage(repetition_detection=(128, 200, 8))
     with pytest.raises(RuntimeError, match=r"does not declare repetition_detection with .*min_pattern_size"):
         stage._require_repetition_detection()
     old_params["properties"]["min_pattern_size"] = {"type": "integer"}
     stage._require_repetition_detection()
     declared = spec["components"]["schemas"]["ChatRequest"]["properties"]
-    reference = {"$ref": "#/components/schemas/Params"}
     for shape in (reference, old_params, {"anyOf": [{"type": "null"}, reference]}):
         declared["repetition_detection"] = shape
         stage._require_repetition_detection()
@@ -760,11 +739,7 @@ def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: Simp
                     endpoint=http_endpoint.endpoint, inference_batch_size=2, reuse_encoded_images=enabled
                 ).with_(num_workers=1),
                 NemotronParsePostprocessStage(),
-                InterleavedParquetWriterStage(
-                    path=str(tmp_path / str(enabled)),
-                    materialize_on_write=False,
-                    on_materialize_error="warn",
-                ),
+                warn_writer(tmp_path / str(enabled)),
             ],
             initial_tasks=[
                 manifest_task(
@@ -787,26 +762,3 @@ def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: Simp
     assert len(requests[0]) == len(requests[1]) == 2
     assert requests[0] == requests[1]
     assert outputs[0].equals(outputs[1])
-
-
-def test_extraction_config_does_not_rebind_legacy_positional_client_arguments():
-    from nemo_curator.stages.resources import Resources
-
-    stage = inference.NemotronParseHTTPClientStage(
-        "http://unused/v1",
-        "served",
-        None,
-        False,
-        None,
-        300.0,
-        3,
-        1.0,
-        4,
-        8192,
-        (2048, 1664),
-        "legacy",
-        Resources(cpus=2),
-    )
-    assert stage.name == "legacy"
-    assert stage.resources.cpus == 2
-    assert stage.extraction_config is None
