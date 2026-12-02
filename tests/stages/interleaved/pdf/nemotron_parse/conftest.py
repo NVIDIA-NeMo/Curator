@@ -44,7 +44,7 @@ def http_endpoint():
     from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec
 
     state = SimpleNamespace(
-        requests=[], raw=[], peers=[], statuses=[], outputs={}, respond=None, entered=threading.Event(), release=None
+        requests=[], raw=[], statuses=[], outputs={}, respond=None, entered=threading.Event(), release=None
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -74,7 +74,6 @@ def http_endpoint():
             body = json.loads(data)
             state.requests.append(body)
             state.raw.append(data)
-            state.peers.append(self.client_address)
             state.entered.set()
             if state.release is not None:
                 state.release.wait(timeout=5)
@@ -83,8 +82,8 @@ def http_endpoint():
             output, finish_reason = state.outputs.get(image_url, (TABLE, "stop"))
             if state.respond is not None:
                 status, output = state.respond(image_url)
-            response = (
-                {
+            if status == 200:
+                response = {
                     "id": "test-completion",
                     "object": "chat.completion",
                     "created": 0,
@@ -98,15 +97,9 @@ def http_endpoint():
                     ],
                     "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
                 }
-                if status == 200
-                else {
-                    "error": {
-                        "message": "rate limited" if status == 429 else "bad request",
-                        "type": "rate_limit" if status == 429 else "invalid_request",
-                        "code": "rate_limit" if status == 429 else "invalid_request",
-                    }
-                }
-            )
+            else:
+                message, code = ("rate limited", "rate_limit") if status == 429 else ("bad request", "invalid_request")
+                response = {"error": {"message": message, "type": code, "code": code}}
             payload = json.dumps(response).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

@@ -9,8 +9,9 @@ import json
 import os
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,11 +56,8 @@ def _stages(
         inference_batch_size=2,
         reuse_encoded_images=True,
     )
-    defaults = package.DocumentParser(model="served", backend=parser._parse_backend)
-    try:
+    with closing(package.DocumentParser(model="served", backend=parser._parse_backend)) as defaults:
         request = fullpage_request("served", package.PROMPT, asdict(defaults.settings["fullpage"]))
-    finally:
-        defaults.close()
     config = {
         **TEST_EXTRACTION_CONFIG,
         "parser": parser_package_identity(),
@@ -219,6 +217,11 @@ def _parents(
     return _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True), parents, owner
 
 
+def local_actor(fused: _early_admission.EarlyAdmissionStage, monkeypatch: pytest.MonkeyPatch) -> Callable:
+    monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
+    return adapter.create_actor_from_stage(fused)()
+
+
 def _call_as_ray_data(
     fused: _early_admission.EarlyAdmissionStage,
     parents: list[FileGroupTask],
@@ -226,13 +229,33 @@ def _call_as_ray_data(
     endpoint: SimpleNamespace,
 ) -> list[Future]:
     """Run the actor with two calls in flight, each arriving while the call before it is being served."""
-    monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
-    actor = adapter.create_actor_from_stage(fused)()
+    actor = local_actor(fused, monkeypatch)
     with teardown_after(fused), ThreadPoolExecutor(max_workers=2) as pool:
         calls = [pool.submit(actor, {"item": [parents[0]]})]
         assert endpoint.entered.wait(10)
         calls += [pool.submit(actor, {"item": [parent]}) for parent in parents[1:]]
     return calls
+
+
+def request_counts(endpoint: SimpleNamespace) -> Counter:
+    return Counter(json.dumps(body, sort_keys=True) for body in endpoint.requests)
+
+
+def render_events(
+    renderer: PDFPreprocessStage, parents: list[FileGroupTask], monkeypatch: pytest.MonkeyPatch
+) -> list[threading.Event]:
+    signals = {id(parent): threading.Event() for parent in parents}
+    render = renderer._process
+
+    def observe(task: FileGroupTask, **kwargs: object) -> object:
+        try:
+            return render(task, **kwargs)
+        finally:
+            if event := signals.get(id(task)):
+                event.set()
+
+    monkeypatch.setattr(renderer, "_process", observe)
+    return list(signals.values())
 
 
 def _render_threads() -> list[threading.Thread]:
@@ -246,7 +269,7 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
 ) -> None:
     fused, parents, owner = _parents(http_endpoint.endpoint, tmp_path, monkeypatch)
     events: list[tuple[str, int]] = []
-    rendered = [threading.Event() for _ in parents]
+    rendered = render_events(fused.renderer, parents, monkeypatch)
     late: list[_Page] = []
     hold = False
 
@@ -258,13 +281,7 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
             late.append(page)
         return (400 if page == _colour("b", 1) else 200), _ANSWER.format(*page)
 
-    render, serve = fused.renderer._process, fused.process
-
-    def render_parent(task: FileGroupTask, **kwargs: object) -> object:
-        try:
-            return render(task, **kwargs)
-        finally:
-            rendered[next(index for index, parent in enumerate(parents) if parent is task)].set()
+    serve = fused.process
 
     def serve_parent(task: FileGroupTask) -> object:
         try:
@@ -273,7 +290,6 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
             events.append(("closed", next(index for index, parent in enumerate(parents) if parent is task)))
 
     http_endpoint.respond = respond
-    monkeypatch.setattr(fused.renderer, "_process", render_parent)
     monkeypatch.setattr(fused, "process", serve_parent)
     serial, ahead_pages = [], []
     fused.setup()
@@ -281,7 +297,7 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
         for parent in parents:
             serial.append(fused.process(parent))
             ahead_pages.append(fused._consume_custom_metrics()["render_ahead_pages"])
-    requests = Counter(json.dumps(body, sort_keys=True) for body in http_endpoint.requests)
+    requests = request_counts(http_endpoint)
     http_endpoint.requests.clear()
     http_endpoint.entered.clear()
     events.clear()
@@ -293,7 +309,7 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
 
     assert not late
     assert sum(requests.values()) == 8
-    assert Counter(json.dumps(body, sort_keys=True) for body in http_endpoint.requests) == requests
+    assert request_counts(http_endpoint) == requests
     for before, after in zip(serial, ahead, strict=True):
         assert after.to_pyarrow().equals(before.to_pyarrow())
         assert after._metadata == before._metadata
@@ -459,6 +475,35 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(
     assert not _render_threads()
 
 
+@contextmanager
+def actor_shutdown(
+    fused: _early_admission.EarlyAdmissionStage,
+    parents: list[FileGroupTask],
+    endpoint: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[], None]]:
+    """Hold the first request open while the actor receives its next parent."""
+    actor = local_actor(fused, monkeypatch)
+    endpoint.release = threading.Event()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        current = pool.submit(actor, {"item": [parents[0]]})
+        try:
+            assert endpoint.entered.wait(10)
+            following = pool.submit(actor, {"item": [parents[1]]})
+
+            def shutdown() -> None:
+                stopping = pool.submit(fused.teardown)
+                with pytest.raises(RuntimeError, match="worker cancelled"):
+                    current.result(timeout=10)
+                with pytest.raises(RuntimeError, match="worker is closed"):
+                    following.result(timeout=10)
+                stopping.result(timeout=10)
+
+            yield shutdown
+        finally:
+            endpoint.release.set()
+
+
 def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_process(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -473,36 +518,12 @@ def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_pro
             image.save(tmp_path / f"{name}.pdf")
     monkeypatch.setattr(renderer, "_get_pdf_bytes", lambda name, **_: (tmp_path / name).read_bytes())
     renderer.persistent_rendering = os.name == "posix"
-    render = renderer._process
-    rendered = threading.Event()
-
-    def render_parent(task: FileGroupTask, **kwargs: object) -> object:
-        try:
-            return render(task, **kwargs)
-        finally:
-            if task is parents[1]:
-                rendered.set()
-
-    monkeypatch.setattr(renderer, "_process", render_parent)
-    monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
+    (rendered,) = render_events(renderer, parents[1:2], monkeypatch)
     fused = _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True)
-    actor = adapter.create_actor_from_stage(fused)()
-    http_endpoint.release = threading.Event()
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        current = pool.submit(actor, {"item": [parents[0]]})
-        try:
-            assert http_endpoint.entered.wait(10)
-            following = pool.submit(actor, {"item": [parents[1]]})
-            assert rendered.wait(10)
-            helper = renderer._persistent_renderer.worker_pid if renderer.persistent_rendering else None
-            stopping = pool.submit(fused.teardown)
-            with pytest.raises(RuntimeError, match="worker cancelled"):
-                current.result(timeout=10)
-            with pytest.raises(RuntimeError, match="worker is closed"):
-                following.result(timeout=10)
-            stopping.result(timeout=10)
-        finally:
-            http_endpoint.release.set()
+    with actor_shutdown(fused, parents, http_endpoint, monkeypatch) as shutdown:
+        assert rendered.wait(10)
+        helper = renderer._persistent_renderer.worker_pid if renderer.persistent_rendering else None
+        shutdown()
 
     assert len(http_endpoint.requests) == 1
     assert not _render_threads()
@@ -530,25 +551,13 @@ def test_shutdown_does_not_wait_for_a_source_read_stuck_while_rendering_ahead(
 
     monkeypatch.setattr(fused.renderer, "_get_pdf_bytes", stuck_read)
     monkeypatch.setattr(_early_admission, "_RENDER_JOIN_SECONDS", 0.01)
-    monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
-    actor = adapter.create_actor_from_stage(fused)()
-    http_endpoint.release = threading.Event()
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        current = pool.submit(actor, {"item": [parents[0]]})
+    with actor_shutdown(fused, parents, http_endpoint, monkeypatch) as shutdown:
         try:
-            assert http_endpoint.entered.wait(10)
-            following = pool.submit(actor, {"item": [parents[1]]})
             assert reading.wait(4)
-            stopping = pool.submit(fused.teardown)
-            with pytest.raises(RuntimeError, match="worker cancelled"):
-                current.result(timeout=10)
-            with pytest.raises(RuntimeError, match="worker is closed"):
-                following.result(timeout=10)
-            stopping.result(timeout=10)
+            shutdown()
             (stuck,) = _render_threads()
         finally:
             allow_read.set()
-            http_endpoint.release.set()
 
     stuck.join(10)
     assert not _render_threads()
@@ -565,7 +574,6 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(
 ) -> None:
     fused, parents, owner = _parents(http_endpoint.endpoint, tmp_path, monkeypatch)
     render = fused.renderer._process
-    rendered = threading.Event()
     served: Counter[_Page] = Counter()
     late: list[_Page] = []
     duplicate = False
@@ -576,11 +584,7 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(
             if duplicate and task is parents[0]:
                 range_sink(rows[:1])
 
-        try:
-            return render(task, range_sink=sink, **kwargs)
-        finally:
-            if task is parents[1]:
-                rendered.set()
+        return render(task, range_sink=sink, **kwargs)
 
     def respond(image_url: str) -> tuple[int, str]:
         page = _served_page(image_url)
@@ -592,6 +596,7 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(
 
     http_endpoint.respond = respond
     monkeypatch.setattr(fused.renderer, "_process", render_parent)
+    (rendered,) = render_events(fused.renderer, parents[1:2], monkeypatch)
     fused.setup()
     with teardown_after(fused):
         whole = fused.process(parents[1])
@@ -619,17 +624,9 @@ def test_render_error_ahead_fails_its_own_parent_only(
     http_endpoint: SimpleNamespace,
 ) -> None:
     fused, parents, owner = _parents(http_endpoint.endpoint, tmp_path, monkeypatch, {"a": 4, "stale": 4, "b": 4})
-    render = fused.renderer._process
-    failed = threading.Event()
+    (failed,) = render_events(fused.renderer, parents[1:2], monkeypatch)
     late: list[_Page] = []
     hold = False
-
-    def render_parent(task: FileGroupTask, **kwargs: object) -> object:
-        try:
-            return render(task, **kwargs)
-        finally:
-            if task is parents[1]:
-                failed.set()
 
     def respond(image_url: str) -> tuple[int, str]:
         page = _served_page(image_url)
@@ -639,14 +636,13 @@ def test_render_error_ahead_fails_its_own_parent_only(
         return 200, _ANSWER.format(*page)
 
     http_endpoint.respond = respond
-    monkeypatch.setattr(fused.renderer, "_process", render_parent)
     fused.setup()
     with teardown_after(fused):
         first = fused.process(parents[0])
         with pytest.raises(ValueError, match="Stale num_pages for stale"):
             fused.process(parents[1])
         last = fused.process(parents[2])
-    requests = Counter(json.dumps(body, sort_keys=True) for body in http_endpoint.requests)
+    requests = request_counts(http_endpoint)
     http_endpoint.requests.clear()
     http_endpoint.entered.clear()
     failed.clear()
@@ -659,7 +655,7 @@ def test_render_error_ahead_fails_its_own_parent_only(
     with pytest.raises(ValueError, match="Stale num_pages for stale"):
         calls[1].result()
     assert calls[2].result()["item"][0].to_pyarrow().equals(last.to_pyarrow())
-    assert Counter(json.dumps(body, sort_keys=True) for body in http_endpoint.requests) == requests
+    assert request_counts(http_endpoint) == requests
     assert sum(requests.values()) == 8
 
 

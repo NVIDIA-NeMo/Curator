@@ -11,6 +11,8 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from tests.config._parse_pdf_cli import pdf_args
+
 ROOT = Path(__file__).parents[2]
 
 
@@ -22,20 +24,16 @@ def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     args = module.create_benchmark_argparser().parse_args(
-        [
-            "--manifest",
-            str(manifest),
-            "--pdf-dir",
-            ".",
-            "--output-dir",
-            str(tmp_path),
+        pdf_args(
+            tmp_path,
             "--benchmark-results-path",
-            str(tmp_path / "results"),
+            tmp_path / "results",
             "--executor",
             "ray_data",
             "--num-replicas",
             "1",
-        ]
+            manifest=manifest,
+        )
     )
     pipeline = Mock()
     pipeline.run.return_value = []

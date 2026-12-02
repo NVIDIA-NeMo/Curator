@@ -15,10 +15,8 @@
 """Exercise external endpoint tutorial wiring without starting serving or Ray."""
 
 import argparse
-import importlib.util
 import json
 import re
-import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -27,40 +25,13 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from tests.config._parse_pdf_cli import invoke_cli, load_tutorial, pdf_args
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
-
-TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
-
-
-def load_module(monkeypatch: pytest.MonkeyPatch, name: str):
-    monkeypatch.syspath_prepend(str(TUTORIAL))
-    spec = importlib.util.spec_from_file_location(name, TUTORIAL / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, module)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _pdf_args(manifest: str | Path, output: Path, *options: str, pdf_dir: str | Path = ".") -> list[str]:
-    return ["--manifest", str(manifest), "--pdf-dir", str(pdf_dir), "--output-dir", str(output), *options]
-
-
-def _run_cli(
-    monkeypatch: pytest.MonkeyPatch,
-    module: ModuleType,
-    manifest: str | Path,
-    output: Path,
-    *options: str,
-    pdf_dir: str | Path = ".",
-) -> None:
-    argv = [f"{module.__name__}.py", *_pdf_args(manifest, output, *options, pdf_dir=pdf_dir)]
-    monkeypatch.setattr(sys, "argv", argv)
-    module.main()
 
 
 @pytest.fixture
 def pipeline_utils(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    return load_module(monkeypatch, "pipeline_utils")
+    return load_tutorial(monkeypatch, "pipeline_utils")
 
 
 @pytest.fixture
@@ -68,38 +39,40 @@ def parse_args(pipeline_utils: ModuleType, tmp_path: Path):
     parser = pipeline_utils.create_nemotron_parse_pdf_argparser()
 
     def parse(*options: str, output: Path = tmp_path) -> argparse.Namespace:
-        return parser.parse_args(_pdf_args("input.jsonl", output, *options))
+        return parser.parse_args(pdf_args(output, *options))
 
     return parse
 
 
 def test_external_endpoint_does_not_start_managed_serving(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    main = load_module(monkeypatch, "main")
+    main = load_tutorial(monkeypatch, "main")
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     run = Mock()
     monkeypatch.setattr(main, "_run_pipeline", run)
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(side_effect=AssertionError("no Ray probe")))
     monkeypatch.setattr(main, "create_nemotron_parse_inference_server", Mock(side_effect=AssertionError("no server")))
-    _run_cli(
-        monkeypatch,
+    invoke_cli(
         main,
-        manifest,
-        tmp_path,
-        "--parse-mode",
-        "triple",
-        "--triple-regions",
-        "detector",
-        "--inference-server-endpoint",
-        "http://served/v1",
-        "--inference-server-model-name",
-        "served-name",
-        "--model-path",
-        "nvidia/Nemotron-3.5-Parse",
-        "--client-num-workers",
-        "8",
-        "--executor",
-        "xenna",
+        monkeypatch,
+        pdf_args(
+            tmp_path,
+            "--parse-mode",
+            "triple",
+            "--triple-regions",
+            "detector",
+            "--inference-server-endpoint",
+            "http://served/v1",
+            "--inference-server-model-name",
+            "served-name",
+            "--model-path",
+            "nvidia/Nemotron-3.5-Parse",
+            "--client-num-workers",
+            "8",
+            "--executor",
+            "xenna",
+            manifest=manifest,
+        ),
     )
     args, endpoint, model, workers = run.call_args.args
     assert (endpoint, model, workers) == ("http://served/v1", "served-name", 8)
@@ -107,44 +80,37 @@ def test_external_endpoint_does_not_start_managed_serving(monkeypatch: pytest.Mo
     assert args.executor == "xenna"
 
 
-@pytest.fixture
-def check_managed_preflight(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable:
-    main = load_module(monkeypatch, "main")
-    probe, factory, run = Mock(return_value=(4, 1)), MagicMock(), Mock()
+@pytest.mark.parametrize("bad_input", ["missing-manifest", "manifest-directory", "unwritable-output"])
+def test_invalid_input_fails_before_managed_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_input: str):
+    main = load_tutorial(monkeypatch, "main")
+    import pipeline_utils
+
+    manifest = tmp_path / "input.jsonl"
+    error, message = OSError, r"input\.jsonl"
+    if bad_input == "manifest-directory":
+        manifest.mkdir()
+    elif bad_input == "unwritable-output":
+        manifest.touch()
+        error, message = PermissionError, "output denied"
+        monkeypatch.setattr(pipeline_utils, "make_named_temporary_file", Mock(side_effect=error(message)))
+
+    probe, factory, run = Mock(), Mock(), Mock()
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", probe)
     monkeypatch.setattr(main, "create_nemotron_parse_inference_server", factory)
     monkeypatch.setattr(main, "_run_pipeline", run)
-
-    def check(error: type[Exception], match: str) -> None:
-        with pytest.raises(error, match=match):
-            _run_cli(
-                monkeypatch,
-                main,
-                tmp_path / "input.jsonl",
-                tmp_path / "output",
-                "--nemotron-parse-path",
-                str(tmp_path / "model"),
-                pdf_dir=tmp_path,
-            )
-        probe.assert_not_called()
-        factory.assert_not_called()
-        run.assert_not_called()
-
-    return check
-
-
-@pytest.mark.parametrize("manifest_is_directory", [False, True])
-def test_invalid_manifest_fails_before_managed_startup(
-    tmp_path: Path, manifest_is_directory: bool, check_managed_preflight: Callable
-):
-    if manifest_is_directory:
-        (tmp_path / "input.jsonl").mkdir()
-    check_managed_preflight(OSError, r"input\.jsonl")
+    args = pdf_args(
+        tmp_path / "output", "--nemotron-parse-path", tmp_path / "model", manifest=manifest, pdf_dir=tmp_path
+    )
+    with pytest.raises(error, match=message):
+        invoke_cli(main, monkeypatch, args)
+    probe.assert_not_called()
+    factory.assert_not_called()
+    run.assert_not_called()
 
 
 @pytest.mark.parametrize("parse_mode", [None, "single", "double", "triple"])
 def test_zero_valid_page_check_applies_only_to_served_parse35(monkeypatch: pytest.MonkeyPatch, parse_mode: str | None):
-    main = load_module(monkeypatch, "main")
+    main = load_tutorial(monkeypatch, "main")
     pipeline = SimpleNamespace(run=Mock(return_value=[]))
     monkeypatch.setattr(main, "create_nemotron_parse_pdf_pipeline", Mock(return_value=pipeline))
     monkeypatch.setattr(main, "RayDataExecutor", Mock())
@@ -237,29 +203,31 @@ def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
 
 
 def test_tutorial_requires_endpoint_or_path_for_selected_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    main = load_module(monkeypatch, "main")
+    main = load_tutorial(monkeypatch, "main")
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(side_effect=AssertionError("no Ray probe")))
     with pytest.raises(SystemExit, match="2"):
-        _run_cli(monkeypatch, main, "input.jsonl", tmp_path, "--parse-mode", "single")
+        invoke_cli(main, monkeypatch, pdf_args(tmp_path, "--parse-mode", "single"))
 
 
 def test_managed_repetition_detection_is_refused_before_gpu_discovery(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    main = load_module(monkeypatch, "main")
+    main = load_tutorial(monkeypatch, "main")
     probe = Mock()
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", probe)
     with pytest.raises(SystemExit):
-        _run_cli(
-            monkeypatch,
+        invoke_cli(
             main,
-            "missing.jsonl",
-            tmp_path / "out",
-            "--nemotron-parse-path",
-            "parse-model",
-            "--repetition-detection",
-            "128",
-            "200",
+            monkeypatch,
+            pdf_args(
+                tmp_path / "out",
+                "--nemotron-parse-path",
+                "parse-model",
+                "--repetition-detection",
+                "128",
+                "200",
+                manifest="missing.jsonl",
+            ),
         )
     assert "external vLLM --inference-server-endpoint" in capsys.readouterr().err
     probe.assert_not_called()
@@ -267,7 +235,7 @@ def test_managed_repetition_detection_is_refused_before_gpu_discovery(
 
 
 def test_managed_parse_mode_starts_model_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    main = load_module(monkeypatch, "main")
+    main = load_tutorial(monkeypatch, "main")
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
     model_path = str(tmp_path / "parse35")
@@ -278,19 +246,21 @@ def test_managed_parse_mode_starts_model_server(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(main, "create_nemotron_parse_inference_server", factory)
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(return_value=(14, 2)))
     monkeypatch.setattr(main, "_run_pipeline", run)
-    _run_cli(
-        monkeypatch,
+    invoke_cli(
         main,
-        manifest,
-        tmp_path,
-        "--parse-mode",
-        "single",
-        "--model-path",
-        model_path,
-        "--nemotron-parse-path",
-        model_path,
-        "--max-num-seqs",
-        "128",
+        monkeypatch,
+        pdf_args(
+            tmp_path,
+            "--parse-mode",
+            "single",
+            "--model-path",
+            model_path,
+            "--nemotron-parse-path",
+            model_path,
+            "--max-num-seqs",
+            "128",
+            manifest=manifest,
+        ),
     )
 
     factory.assert_called_once_with(
@@ -323,23 +293,17 @@ def test_served_install_declares_pdf_renderer(path: str, section_marker: str):
     assert any(re.match(r"^pypdfium2(?:$|[<>=!~;])", requirement) for requirement in dependencies)
 
 
-def test_tutorial_encoded_image_reuse_is_independent_of_transport_reuse(
-    pipeline_utils: ModuleType, parse_args: Callable
-):
-    args = parse_args("--parse-mode", "single", "--reuse-encoded-images")
-    pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
-    reader = pipeline.stages[0]
-    assert reader._preprocessor.reuse_encoded_images
-    assert reader._inference.reuse_encoded_images
-
-
-def test_tutorial_accepts_namespace_without_encoded_image_option(pipeline_utils: ModuleType, parse_args: Callable):
-    args = parse_args()
-    del args.reuse_encoded_images
-    pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
-    reader = pipeline.stages[0]
-    assert not reader._preprocessor.reuse_encoded_images
-    assert not reader._inference.reuse_encoded_images
+@pytest.mark.parametrize("enabled", [True, False], ids=["requested", "older-namespace-without-option"])
+def test_tutorial_encoded_image_reuse(pipeline_utils: ModuleType, tmp_path: Path, enabled: bool):
+    flags = ["--parse-mode", "single", "--reuse-encoded-images"] if enabled else []
+    args = pipeline_utils.create_nemotron_parse_pdf_argparser().parse_args(pdf_args(tmp_path, *flags))
+    if not enabled:
+        del args.reuse_encoded_images
+    reader = pipeline_utils.create_nemotron_parse_pdf_pipeline(
+        args, inference_server_endpoint="http://served/v1"
+    ).stages[0]
+    assert reader._preprocessor.reuse_encoded_images is enabled
+    assert reader._inference.reuse_encoded_images is enabled
 
 
 @pytest.mark.parametrize("parse_mode", [None, "double", "triple"])
@@ -361,7 +325,7 @@ def test_tutorial_pipeline_rejects_encoded_image_reuse_without_endpoint(
 
 
 def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    module = load_module(monkeypatch, "inprocess")
+    module = load_tutorial(monkeypatch, "inprocess")
     client = Mock()
     pipeline = Mock()
     pipeline.run.return_value = []
@@ -370,7 +334,7 @@ def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pyte
     monkeypatch.setattr(module, "RayClient", Mock(return_value=client))
     monkeypatch.setattr(module, "XennaExecutor", Mock())
     monkeypatch.setattr(module, "create_nemotron_parse_pdf_pipeline", build)
-    _run_cli(monkeypatch, module, "input.jsonl", tmp_path)
+    invoke_cli(module, monkeypatch, pdf_args(tmp_path))
     args = build.call_args.args[0]
     assert args.parse_mode is None
     assert args.model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
@@ -379,24 +343,12 @@ def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pyte
 
 
 def test_inprocess_rejects_served_mode_before_ray_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    module = load_module(monkeypatch, "inprocess")
+    module = load_tutorial(monkeypatch, "inprocess")
     client = Mock()
     monkeypatch.setattr(module, "RayClient", client)
     with pytest.raises(SystemExit, match="2"):
-        _run_cli(monkeypatch, module, "input.jsonl", tmp_path, "--parse-mode", "single")
+        invoke_cli(module, monkeypatch, pdf_args(tmp_path, "--parse-mode", "single"))
     client.assert_not_called()
-
-
-def test_unwritable_output_fails_before_managed_startup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, check_managed_preflight: Callable
-):
-    import pipeline_utils
-
-    (tmp_path / "input.jsonl").touch()
-    monkeypatch.setattr(
-        pipeline_utils, "make_named_temporary_file", Mock(side_effect=PermissionError("output denied"))
-    )
-    check_managed_preflight(PermissionError, "output denied")
 
 
 def test_output_write_probe_preserves_existing_files(pipeline_utils: ModuleType, tmp_path: Path):
