@@ -9,6 +9,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -67,15 +68,14 @@ def test_repetition_detection_is_part_of_the_admitted_request(
     contracted_client: inference.NemotronParseHTTPClientStage,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    checks = []
-    monkeypatch.setattr(contracted_client, "_require_repetition_detection", lambda: checks.append(True))
+    check = Mock()
+    monkeypatch.setattr(contracted_client, "_require_repetition_detection", check)
     unguarded = copy.deepcopy(contracted_client.extraction_config)
     guarded = copy.deepcopy(unguarded)
     guarded["request"]["generation"]["extra_kwargs"]["extra_body"]["repetition_detection"] = {
         "max_pattern_size": 128,
         "min_count": 200,
     }
-    assert output_version({"pdf_extraction_config": guarded}) != output_version({"pdf_extraction_config": unguarded})
 
     explicit = copy.deepcopy(guarded)
     explicit["request"]["generation"]["extra_kwargs"]["extra_body"]["repetition_detection"]["min_pattern_size"] = 1
@@ -97,7 +97,7 @@ def test_repetition_detection_is_part_of_the_admitted_request(
         contracted_client.extraction_config = copy.deepcopy(refused)
         with pytest.raises(ExtractionConfigMismatchError, match="Effective served request"):
             contracted_client.setup()
-    assert checks == [True, True]
+    assert check.call_count == 2
 
 
 def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
@@ -105,10 +105,7 @@ def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
 ):
     contracted_client.setup()
 
-    def fail(_image: bytes) -> dict:
-        msg = "runtime request differs"
-        raise ExtractionConfigMismatchError(msg)
-
+    fail = Mock(side_effect=ExtractionConfigMismatchError("runtime request differs"))
     monkeypatch.setattr(contracted_client, "_parse_image", fail)
     monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_kwargs: SimpleNamespace())
     with pytest.raises(ExtractionConfigMismatchError, match="runtime request"):

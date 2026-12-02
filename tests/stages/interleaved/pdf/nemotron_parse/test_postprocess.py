@@ -34,11 +34,10 @@ from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils
 from nemo_curator.utils.performance_utils import StagePerfStats
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
-    TEST_EXTRACTION_CONFIG,
     TEST_OUTPUT_VERSION,
     page_output_writer,
+    parsed_pages,
     partition,
-    physical_pages,
     warn_writer,
 )
 
@@ -56,13 +55,8 @@ def page_batch(sample_id: str, pages: list[dict], *, url: str = "source", **meta
     return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata=metadata)
 
 
-def failed_page_row(page: int | None) -> dict:
-    return {
-        "page_number": page,
-        "binary_content": None,
-        "parse_document": None,
-        "materialize_error": TOKEN_LIMIT_ERROR,
-    }
+def parsed_page(page: int | None, image: bytes | None, document: str | None, error: str | None = None) -> dict:
+    return {"page_number": page, "binary_content": image, "parse_document": document, "materialize_error": error}
 
 
 def test_landscape_picture_crops_original_content_not_center_padding():
@@ -73,18 +67,7 @@ def test_landscape_picture_crops_original_content_not_center_padding():
     parser = package.DocumentParser(backend=lambda *_a, **_k: {"raw_out": raw, "finish_reason": "stop"})
     document = parser.parse(image)
     assert document["blocks"][0]["bbox_pixels"] == [220, 170, 1980, 1530]
-    batch = page_batch(
-        "wide",
-        [
-            {
-                "page_number": 4,
-                "binary_content": image_to_bytes(image),
-                "parse_document": json.dumps(document),
-                "materialize_error": None,
-            }
-        ],
-        parse_mode="single",
-    )
+    batch = page_batch("wide", [parsed_page(4, image_to_bytes(image), json.dumps(document))], parse_mode="single")
     metadata, row = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
     assert (metadata["position"], json.loads(metadata["text_content"])["num_pages"]) == (-1, 1)
     with Image.open(io.BytesIO(row["binary_content"])) as crop:
@@ -132,12 +115,12 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
     batch = page_batch(
         "selected",
         [
-            {
-                "page_number": page,
-                "binary_content": image,
-                "parse_document": text_document(f"page {page}, block 0", f"page {page}, block 1"),
-                "materialize_error": TOKEN_LIMIT_ERROR if page == failed_page else None,
-            }
+            parsed_page(
+                page,
+                image,
+                text_document(f"page {page}, block 0", f"page {page}, block 1"),
+                TOKEN_LIMIT_ERROR if page == failed_page else None,
+            )
             for page in (2, 0)
         ],
         parse_mode=parse_mode,
@@ -161,7 +144,7 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
 
 
 def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
-    page = {**failed_page_row(5), "position": 5, "modality": "page_image"}
+    page = {**parsed_page(5, None, None, TOKEN_LIMIT_ERROR), "position": 5, "modality": "page_image"}
     batch = page_batch("failed", [page], parse_mode="single")
     projected = NemotronParsePostprocessStage().process(batch)
     assert BaseInterleavedFilterStage._basic_row_validity_mask(projected.to_pandas()).all()
@@ -180,13 +163,11 @@ def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
 def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
     from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 
-    success = {
-        "page_number": 0,
-        "binary_content": image_to_bytes(Image.new("RGB", (220, 170))),
-        "parse_document": text_document("Hello"),
-        "materialize_error": None,
+    pages = {
+        "parsed": parsed_page(0, image_to_bytes(Image.new("RGB", (220, 170))), text_document("Hello")),
+        "failed": parsed_page(0, None, None, TOKEN_LIMIT_ERROR),
+        "unopened": parsed_page(None, None, None, TOKEN_LIMIT_ERROR),
     }
-    pages = {"parsed": success, "failed": failed_page_row(0), "unopened": failed_page_row(None)}
     writer = warn_writer(tmp_path)
     files = []
     for sample_id, page in pages.items():
@@ -207,41 +188,35 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
     initial = []
     image = image_to_bytes(Image.new("RGB", (20, 20)))
     document = text_document("text")
+
+    def content(page: int) -> dict:
+        failed = page == 0
+        return {
+            "binary_content": image,
+            "parse_document": None if failed else document,
+            "materialize_error": json.dumps({"message": "retained failure"}) if failed else None,
+        }
+
     for task in tasks:
-        rows = []
-        for source in physical_pages(task):
-            failed = source["page_number"] == 0
-            rows.append(
-                {
-                    **source,
-                    "binary_content": image,
-                    "parse_document": None if failed else document,
-                    "materialize_error": json.dumps({"message": "retained failure"}) if failed else None,
-                }
-            )
-        valid = sum(row["materialize_error"] is None for row in rows)
-        initial.append(
-            InterleavedBatch(
-                dataset_name="test",
-                data=pa.Table.from_pylist(rows),
-                _metadata={**task._metadata, "parse_mode": "single", "pdf_extraction_config": TEST_EXTRACTION_CONFIG},
-                _stage_perf=[
-                    source_stats,
-                    StagePerfStats(
-                        "nemotron_parse_inference",
-                        process_time=1.0,
-                        num_items_processed=len(rows),
-                        custom_metrics={
-                            "num_input_pages": float(len(rows)),
-                            "num_valid_pages": float(valid),
-                            "num_error_pages": float(len(rows) - valid),
-                            "total_prompt_tokens": float(len(rows) * 10),
-                            "total_output_tokens": float(valid * 4),
-                        },
-                    ),
-                ],
-            )
-        )
+        batch = parsed_pages(task, content)
+        pages = batch.data.num_rows
+        valid = batch.data["materialize_error"].null_count
+        batch._stage_perf = [
+            source_stats,
+            StagePerfStats(
+                "nemotron_parse_inference",
+                process_time=1.0,
+                num_items_processed=pages,
+                custom_metrics={
+                    "num_input_pages": float(pages),
+                    "num_valid_pages": float(valid),
+                    "num_error_pages": float(pages - valid),
+                    "total_prompt_tokens": float(pages * 10),
+                    "total_output_tokens": float(valid * 4),
+                },
+            ),
+        ]
+        initial.append(batch)
     results = RayDataExecutor().execute(
         [
             NemotronParsePostprocessStage(),
