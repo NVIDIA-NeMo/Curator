@@ -15,13 +15,17 @@
 import json
 import logging
 import tarfile
+from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
+import fsspec
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from fsspec.parquet import open_parquet_file
 from PIL import Image
 
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
@@ -996,6 +1000,106 @@ def test_parquet_reader_extra_column_excluded_when_fields_set(tmp_path: Path) ->
     assert "text_metadata" in df.columns
     assert "image_metadata" not in df.columns
     assert "sample_metadata" not in df.columns
+
+
+def test_parquet_reader_reserved_columns_subset(tmp_path: Path) -> None:
+    """reserved_columns=(...) reads the identity columns plus the named ones; other reserved columns are null."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
+    pq_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
+
+    reader = InterleavedParquetReaderStage(reserved_columns=("text_content",))
+    with patch("nemo_curator.utils.file_utils.pq.read_table", wraps=pq.read_table) as mock_read_table:
+        result = reader.process(FileGroupTask(dataset_name="d", data=[pq_path]))
+    assert isinstance(result, InterleavedBatch)
+    df = result.to_pandas()
+
+    assert df[df["modality"] == "text"]["text_content"].tolist() == ["hello world"]
+    assert df["binary_content"].isna().all()  # on disk, but not asked for
+    assert df["sample_id"].tolist() == ["s1"] * 4
+    # The unnamed reserved columns are never decoded
+    columns_read = mock_read_table.call_args.kwargs["columns"]
+    assert "text_content" in columns_read
+    assert "binary_content" not in columns_read
+    assert "source_ref" not in columns_read
+
+
+def test_parquet_reader_reserved_columns_keeps_all_extra_columns_by_default(tmp_path: Path) -> None:
+    """reserved_columns= alone does not drop user columns: fields=None still reads every extra column."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
+    pq_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
+
+    result = InterleavedParquetReaderStage(reserved_columns=("text_content",)).process(
+        FileGroupTask(dataset_name="d", data=[pq_path])
+    )
+    assert isinstance(result, InterleavedBatch)
+    _assert_field_alignment(
+        result.to_pandas(),
+        image_vals=['{"page": 0}', '{"page": 1}'],
+        text_vals=["conf:0.9"],
+        sample_val="doc A",
+    )
+
+
+def test_parquet_reader_reserved_columns_with_fields(tmp_path: Path) -> None:
+    """reserved_columns= and fields= together read only the named reserved and extra columns."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
+    pq_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
+
+    result = InterleavedParquetReaderStage(fields=("image_metadata",), reserved_columns=("text_content",)).process(
+        FileGroupTask(dataset_name="d", data=[pq_path])
+    )
+    assert isinstance(result, InterleavedBatch)
+    df = result.to_pandas()
+    assert df["image_metadata"].notna().sum() == 2
+    assert df["text_content"].notna().sum() == 1
+    assert df["binary_content"].isna().all()
+    assert "sample_metadata" not in df.columns
+    assert "text_metadata" not in df.columns
+
+
+def test_parquet_reader_reserved_columns_unknown_name_raises() -> None:
+    """A misspelt reserved column raises instead of reading as an all-null column."""
+    with pytest.raises(ValueError, match="reserved_columns must name reserved columns"):
+        InterleavedParquetReaderStage(reserved_columns=("text_contents",))
+
+
+@pytest.fixture
+def local_and_remote_parquet(tmp_path: Path) -> Iterator[tuple[str, str]]:
+    """The same interleaved Parquet file on local disk and on fsspec's in-memory filesystem.
+
+    Returns ``(local_path, remote_path)``. The in-memory path is a remote URL to the reader.
+    """
+    local_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(b"\xff\xd8\xff\xe0fake")), local_path)
+    remote_dir = "memory://interleaved_parquet_reader"
+    remote_path = f"{remote_dir}/extra.parquet"
+    memory_fs = fsspec.filesystem("memory")
+    memory_fs.put(local_path, remote_path)
+    yield local_path, remote_path
+    memory_fs.rm(remote_dir, recursive=True)
+
+
+def test_parquet_reader_projected_remote_read_requests_byte_ranges(
+    local_and_remote_parquet: tuple[str, str],
+) -> None:
+    """A read of selected columns from a remote file asks for their byte ranges and returns the same rows."""
+    local_path, remote_path = local_and_remote_parquet
+    reader = InterleavedParquetReaderStage(fields=("image_metadata",))
+    expected = reader.process(FileGroupTask(dataset_name="d", data=[local_path]))
+
+    with patch("nemo_curator.utils.file_utils.open_parquet_file", wraps=open_parquet_file) as mock_open_parquet_file:
+        result = reader.process(FileGroupTask(dataset_name="d", data=[remote_path]))
+
+    assert isinstance(result, InterleavedBatch)
+    assert result.to_pyarrow().equals(expected.to_pyarrow())
+    assert mock_open_parquet_file.call_count == 1
+    assert mock_open_parquet_file.call_args.args[0] == remote_path
+    columns_requested = mock_open_parquet_file.call_args.kwargs["columns"]
+    assert "image_metadata" in columns_requested
+    assert "sample_metadata" not in columns_requested
 
 
 def test_parquet_reader_wds_to_pq_to_wds_roundtrip(tmp_path: Path) -> None:

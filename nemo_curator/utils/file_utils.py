@@ -21,10 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import fsspec
+import pyarrow.parquet as pq
 from fsspec.core import get_filesystem_class, split_protocol
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.parquet import open_parquet_file
 from fsspec.utils import infer_storage_options
 from loguru import logger
+from pyarrow.fs import FSSpecHandler, PyFileSystem
 
 from nemo_curator.utils.atomic_io import write_json_atomically
 from nemo_curator.utils.client_utils import is_remote_url
@@ -34,12 +37,17 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     import pandas as pd
+    import pyarrow as pa
 
 FILETYPE_TO_DEFAULT_EXTENSIONS = {
     "parquet": [".parquet"],
     "jsonl": [".jsonl", ".json"],
     "megatron": [".bin", ".idx"],
 }
+# Byte ranges of a Parquet file closer than this are fetched as one request. Object stores are latency-bound:
+# a few large requests per file cost about the same time as dozens of small ones, and far fewer are in flight.
+# The price is bytes: a file whose row groups are smaller than this is fetched whole and held until it is decoded.
+PARQUET_RANGE_MERGE_GAP = 16 * 1024 * 1024
 
 
 def get_default_file_extensions(input_filetype: str) -> list[str]:
@@ -73,6 +81,29 @@ def write_json_file(path: str, payload: dict[str, Any], fs: fsspec.AbstractFileS
     if parent:
         fs.makedirs(parent, exist_ok=True)
     fs.write_text(path, f"{json.dumps(payload, sort_keys=True)}\n", encoding="utf-8")
+
+
+def read_parquet_file(path: str, fs: fsspec.AbstractFileSystem, columns: list[str] | None = None) -> pa.Table:
+    """Read one Parquet file from an fsspec filesystem, or only *columns* of it.
+
+    A plain remote file object reads ahead in large blocks around every column chunk, which makes a
+    read of a few columns many times slower. Such a read therefore requests the byte ranges of the
+    selected columns. The fetched bytes are held until they are decoded, so a read of every column
+    (every byte, twice in memory) and a read of a local file (no round trips to save) use the plain
+    file object.
+
+    A byte range that failed to download is kept as its exception and raises when it is read. The file
+    is then read through the plain file object, which is slower but retries each request.
+    """
+    if columns is not None and not isinstance(fs, LocalFileSystem):
+        try:
+            with open_parquet_file(
+                path, fs=fs, columns=columns, engine="pyarrow", max_gap=PARQUET_RANGE_MERGE_GAP
+            ) as source:
+                return pq.read_table(source, columns=columns)
+        except (OSError, TypeError) as error:
+            logger.warning(f"Range read of {path} failed ({error!r}); reading it through a plain file object")
+    return pq.read_table(path, columns=columns, filesystem=PyFileSystem(FSSpecHandler(fs)))
 
 
 def is_not_empty(

@@ -59,6 +59,8 @@ Key behaviors:
 
 - **`fields=` passthrough**: keep additional columns alongside the reserved interleaved schema. Missing columns null-fill in a single pass.
 - **Push-down column projection**: the reader uses `pq.read_schema()` per file and asks Parquet for only the columns it needs.
+- **`reserved_columns=` projection**: by default every reserved column is read. Name the reserved columns a pipeline needs (for example `reserved_columns=("source_ref",)`) and the rest are left undecoded and null-filled. `sample_id`, `position`, and `modality` are always read. A name that is not a reserved column raises `ValueError`.
+- **Byte-range reads for remote files**: when columns are selected with `fields=` or `reserved_columns=` and the file is remote, the reader requests only the byte ranges of those columns. If a range request fails, it logs a warning and reads the file through a plain file object.
 - **`max_batch_bytes` splitting**: large file groups are split into multiple batches by accumulated size; per-split lineage is preserved on the output `source_files` field.
 - **Schema control**: pass `schema=` for strict alignment to a target Arrow schema, or `schema_overrides=` for partial type overrides on top of `INTERLEAVED_SCHEMA`. Specifying both warns and prefers `schema=`.
 
@@ -109,9 +111,42 @@ The Parquet and WebDataset readers use these parameters:
 | `blocksize` | int \| str \| None | `None` | Optional bytes-per-partition target (e.g., `"512MiB"`). |
 | `max_batch_bytes` | int \| None | `None` | Split large partitions into multiple `InterleavedBatch` outputs; `None` means no splitting. |
 | `fields` | tuple[str, ...] \| None | `None` | Passthrough columns to keep alongside the reserved `INTERLEAVED_SCHEMA`. |
+| `reserved_columns` | tuple[str, ...] \| None | `None` | Parquet reader only. Reserved columns to read besides `sample_id`, `position`, and `modality`; the others are null-filled. `None` reads every reserved column. |
 | `read_kwargs` | dict | `{}` | Forwarded to the underlying read (`pyarrow.parquet.read_table`, etc.). |
 | `schema` | pa.Schema \| None | `None` | Strict alignment target. Reserved columns get canonical types; passthrough columns surface overflow. |
 | `schema_overrides` | dict[str, pa.DataType] \| None | `None` | Partial type overrides on top of `INTERLEAVED_SCHEMA`. Warns when both `schema=` and `schema_overrides=` are set. |
+
+## Listing Remote Images
+
+`InterleavedRemoteImageUrlStage` lists the images that samples link but do not hold yet, so they can be fetched. It turns an `InterleavedBatch` into a `DocumentBatch` with one row per (sample, remote image URL).
+
+An image row is remote when its `source_ref` path is still an `http(s)` URL, or when its `source_ref` has no path and `url_field` holds the URL it was linked by. An image repeated within a sample is listed once.
+
+```python
+from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.interleaved import InterleavedRemoteImageUrlStage
+from nemo_curator.stages.interleaved.io.reader import InterleavedParquetReader
+from nemo_curator.stages.text.io.writer import ParquetWriter
+
+pipeline = Pipeline(name="remote_image_urls")
+pipeline.add_stage(
+    InterleavedParquetReader(
+        file_paths="s3://bucket/interleaved/*.parquet",
+        fields=("url", "score"),            # user columns on the metadata row
+        reserved_columns=("source_ref",),   # the only reserved column the stage needs
+    )
+)
+pipeline.add_stage(InterleavedRemoteImageUrlStage(sample_fields=("url", "score")))
+pipeline.add_stage(ParquetWriter(path="./remote_image_urls"))
+```
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `sample_fields` | tuple[str, ...] | `()` | User columns to copy from each sample's metadata row, such as the page URL. |
+| `url_field` | str \| None | `None` | User column that holds an image's URL when its `source_ref` has no path. |
+| `dedup_batch_rows` | int | `4_000_000` | Number of links deduplicated in one pass; a sample is never split. |
+
+The output columns are `sample_id`, `image_url`, and each of `sample_fields`.
 
 ## Writers
 
