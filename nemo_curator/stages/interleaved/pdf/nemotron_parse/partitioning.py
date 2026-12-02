@@ -23,7 +23,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
-    document_identity,
+    admitted_documents,
     identity_digest,
     selected_pages,
 )
@@ -182,15 +182,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     def _chunk_tasks(self, entries: list[str]) -> list[FileGroupTask]:
         tasks, batch, chunks = [], [], {}
         batch_pages = 0
-        seen_ids, seen_samples = set(), set()
-        for entry in map(json.loads, entries):
-            identity = document_identity(entry)
-            sample_id = entry["file_name"].rsplit(".", 1)[0]
-            if identity["document_id"] in seen_ids or sample_id in seen_samples:
-                msg = f"Duplicate document identity or ambiguous sample_id: {entry['file_name']!r}"
-                raise ValueError(msg)
-            seen_ids.add(identity["document_id"])
-            seen_samples.add(sample_id)
+        for identity, sample_id, entry in admitted_documents(map(json.loads, entries), "file_name"):
             indexes = selected_pages(entry)
             selection_sha256 = identity_digest(indexes)
             offset = 0

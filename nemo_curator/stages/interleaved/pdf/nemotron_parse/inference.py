@@ -711,30 +711,17 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         else:
             image_bytes = image_to_bytes(image)
             reused = False
-        requests, metrics = _PARSE_TRACE.get()
+        _, metrics = _PARSE_TRACE.get()
         metrics["image_reuse_count" if reused else "image_encode_count"] += 1
         if self.reuse_encoded_images and not reused:
             metrics["image_reuse_fallback_count"] += 1
         generation = self._parse_generation_config(settings)
         self._check_extraction_request(prompt, stage, generation)
-        response = asyncio.run_coroutine_threadsafe(
-            self._query_parse_page(
-                client,
-                image_bytes,
-                prompt=prompt,
-                generation=generation,
-                stage=stage,
-                requests=requests,
-            ),
-            loop,
+        return asyncio.run_coroutine_threadsafe(
+            self._query_parse_page(client, image_bytes, prompt=prompt, generation=generation, stage=stage), loop
         ).result()
-        return {
-            "raw_out": response.text,
-            "finish_reason": response.finish_reason,
-            "usage": {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.output_tokens},
-        }
 
-    async def _query_parse_page(  # noqa: PLR0913
+    async def _query_parse_page(
         self,
         client: AsyncOpenAIClient,
         image_bytes: bytes,
@@ -742,9 +729,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         prompt: str,
         generation: GenerationConfig,
         stage: str,
-        requests: list[dict[str, Any]],
-    ) -> _HTTPPageResult:
+    ) -> dict[str, Any]:
         record: dict[str, Any] = {"stage": stage}
+        requests, _ = _PARSE_TRACE.get()
         requests.append(record)
         active = _PARSE_ACTIVE_REQUESTS.get()
         task = asyncio.current_task()
@@ -763,13 +750,10 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         finally:
             if active is not None and task is not None:
                 active.tasks.discard(task)
-        record.update(
-            raw_out=response.text,
-            finish_reason=response.finish_reason,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.output_tokens,
-        )
-        return response
+        output = {"raw_out": response.text, "finish_reason": response.finish_reason}
+        usage = {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.output_tokens}
+        record.update(output, **usage)
+        return {**output, "usage": usage}
 
     async def _parse_pages(
         self, pages: list[dict[str, Any]], *, reuse_encoded_images: bool = False
