@@ -108,6 +108,10 @@ def manifest_task(*records: dict, metadata: dict | None = None) -> FileGroupTask
     )
 
 
+def pdf(name: str, pages: int = 1) -> dict:
+    return {"file_name": name, "num_pages": pages}
+
+
 def write_manifest(tmp_path: Path, entries: list[dict]) -> Path:
     manifest = tmp_path / "manifest.jsonl"
     records = [
@@ -187,3 +191,21 @@ def project(
         }
 
     return NemotronParsePostprocessStage().process(parsed_pages(task, content, model_path="model@immutable"))
+
+
+def projected_ranges(
+    tmp_path: Path, entries: list[dict], size: int = 64, **outcomes
+) -> tuple[Path, list[InterleavedBatch]]:
+    """Partition the manifest and run real postprocessing on every range."""
+    manifest, tasks = partition(tmp_path, entries, size)
+    return manifest, [chunk for task in tasks for chunk in project(task, **outcomes)]
+
+
+@contextmanager
+def edit_page_rows(batch: InterleavedBatch) -> Iterator[tuple[dict, list[dict]]]:
+    """Edit one projected header and its content while retaining the original Arrow schema."""
+    rows = batch.data.to_pylist()
+    info = json.loads(rows[0]["text_content"])
+    yield info, rows
+    rows[0]["text_content"] = json.dumps(info)
+    batch.data = pa.Table.from_pylist(rows, schema=batch.data.schema)

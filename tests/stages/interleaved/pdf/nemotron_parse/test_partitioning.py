@@ -11,14 +11,12 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.tasks import EmptyTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import partition, write_manifest
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import partition, pdf, write_manifest
 
 
 @pytest.mark.parametrize("size", [64, 128])
 def test_page_cap_covers_long_and_short_documents_exactly(tmp_path: Path, size: int):
-    _, tasks = partition(
-        tmp_path, [{"file_name": "long.pdf", "num_pages": 257}, {"file_name": "short.pdf", "num_pages": 3}], size
-    )
+    _, tasks = partition(tmp_path, [pdf("long.pdf", 257), pdf("short.pdf", 3)], size)
     observed = {"long.pdf": [], "short.pdf": []}
     for task in tasks:
         entries = [json.loads(value) for value in task.data]
@@ -31,9 +29,7 @@ def test_page_cap_covers_long_and_short_documents_exactly(tmp_path: Path, size: 
 
 @pytest.mark.parametrize("legacy_pdfs_per_task", [1, 8, 100])
 def test_pages_are_the_only_packing_limit(tmp_path: Path, legacy_pdfs_per_task: int):
-    _, tasks = partition(
-        tmp_path, [{"file_name": f"{i}.pdf", "num_pages": 1} for i in range(130)], pdfs=legacy_pdfs_per_task
-    )
+    _, tasks = partition(tmp_path, [pdf(f"{i}.pdf") for i in range(130)], pdfs=legacy_pdfs_per_task)
     assert [len(task.data) for task in tasks] == [64, 64, 2]
 
 
@@ -45,15 +41,13 @@ def test_noncontiguous_selection_is_not_renumbered_or_sorted(tmp_path: Path):
 @pytest.mark.parametrize("size", [0, -1, True, 1.5])
 def test_invalid_page_cap_fails_before_work(tmp_path: Path, size: int):
     with pytest.raises(ValueError, match="pages_per_task"):
-        partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}], size)
+        partition(tmp_path, [pdf("a.pdf")], size)
 
 
-def test_duplicate_document_and_legacy_sample_identity_fail(tmp_path: Path):
-    entries = [{"file_name": "a.pdf", "num_pages": 1}] * 2
+@pytest.mark.parametrize("other_name", ["a.pdf", "a.png"])
+def test_duplicate_document_and_legacy_sample_identity_fail(tmp_path: Path, other_name: str):
     with pytest.raises(ValueError, match="ambiguous sample_id"):
-        partition(tmp_path, entries)
-    with pytest.raises(ValueError, match="ambiguous sample_id"):
-        partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}, {"file_name": "a.png", "num_pages": 1}])
+        partition(tmp_path, [pdf("a.pdf"), pdf(other_name)])
 
 
 def test_default_partitioning_keeps_existing_manifest_contract(tmp_path: Path):
@@ -69,7 +63,7 @@ def test_default_partitioning_keeps_existing_manifest_contract(tmp_path: Path):
 def test_standalone_page_partitioner_can_run_on_other_backends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, executor_type: type
 ):
-    manifest = write_manifest(tmp_path, [{"file_name": "p.pdf", "num_pages": 3}])
+    manifest = write_manifest(tmp_path, [pdf("p.pdf", 3)])
     stage = PDFPartitioningStage(manifest_path=str(manifest), pages_per_task=2)
     executor = executor_type()
     # Exercise public pipeline admission and the real stage without launching a cluster.
