@@ -8,7 +8,19 @@ from types import ModuleType
 
 import pytest
 
+from nemo_curator.tasks.file_group import FileGroupTask
+from nemo_curator.utils.performance_utils import StagePerfStats
+
 TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
+
+
+def completed_pdf(path: str | Path, **metrics: int) -> FileGroupTask:
+    return FileGroupTask(
+        dataset_name="pdf",
+        data=[str(path)],
+        _metadata={"source_files": ["sample.pdf"]},
+        _stage_perf=[StagePerfStats(stage_name="nemotron_parse_inference", custom_metrics=metrics)],
+    )
 
 
 def load_tutorial(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:

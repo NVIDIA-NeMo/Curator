@@ -72,12 +72,10 @@ def test_direct_benchmark_requires_valid_pages_and_retains_outputs(sampler: Mock
     run_dir = tmp_path / "run"
     cli = pdf_args(
         run_dir / "output",
-        "--inference-server-endpoint",
-        "http://unused/v1",
-        "--parse-mode",
-        "single",
         manifest=manifest,
         pdf_dir=tmp_path,
+        inference_server_endpoint="http://unused/v1",
+        parse_mode="single",
     )
     result = benchmark_run.measure_command(
         [sys.executable, "-c", DIRECT_DRIVER, str(TUTORIAL), str(fixture), str(valid_pages), outcome, *cli],

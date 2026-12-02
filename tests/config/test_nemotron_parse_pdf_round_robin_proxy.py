@@ -32,24 +32,30 @@ async def proxy_client(method: str, path: str, *handlers, **options):
 
 
 @pytest.mark.anyio
-async def test_proxy_does_not_replay_failed_post():
+@pytest.mark.parametrize(
+    ("disconnect", "expected_status"), [(False, 503), (True, 502)], ids=["busy", "connection-lost"]
+)
+async def test_proxy_does_not_replay_failed_post(disconnect: bool, expected_status: int):
     calls = []
 
     async def first(request: web.Request) -> web.Response:
-        calls.append(await request.read())
+        calls.append(("first", await request.read()))
+        if disconnect:
+            request.transport.close()
+            return web.Response()
         return web.Response(status=503, text="busy")
 
-    async def second(_request: web.Request) -> web.Response:
-        calls.append(b"second")
+    async def second(request: web.Request) -> web.Response:
+        calls.append(("second", await request.read()))
         return web.Response(text="ok")
 
     async with proxy_client("POST", "/v1/chat/completions", first, second) as client:
         response = await client.post("/v1/chat/completions", data=b"page")
-        assert response.status == 503
-        assert calls == [b"page"]
+        assert response.status == expected_status
+        assert calls == [("first", b"page")]
         response = await client.post("/v1/chat/completions", data=b"next")
         assert response.status == 200
-        assert calls == [b"page", b"second"]
+        assert calls == [("first", b"page"), ("second", b"next")]
 
 
 @pytest.mark.anyio
@@ -71,22 +77,3 @@ async def test_proxy_timeout_is_bounded():
     async with proxy_client("GET", "/health", slow, request_timeout_s=0.01) as client:
         response = await client.get("/health")
         assert response.status == 504
-
-
-@pytest.mark.anyio
-async def test_proxy_does_not_fail_over_after_connection_loss():
-    calls = []
-
-    async def disconnect(request: web.Request) -> web.Response:
-        calls.append("first")
-        request.transport.close()
-        return web.Response()
-
-    async def other(_request: web.Request) -> web.Response:
-        calls.append("second")
-        return web.Response(text="must not replay")
-
-    async with proxy_client("POST", "/v1/chat/completions", disconnect, other) as client:
-        response = await client.post("/v1/chat/completions", data=b"one model request")
-        assert response.status == 502
-        assert calls == ["first"]

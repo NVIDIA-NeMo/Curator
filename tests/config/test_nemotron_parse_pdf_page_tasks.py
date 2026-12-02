@@ -13,10 +13,8 @@ from unittest.mock import Mock
 import pytest
 
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.tasks import FileGroupTask
-from nemo_curator.utils.performance_utils import StagePerfStats
 from tests.backends.utils import capture_logs
-from tests.config._parse_pdf_cli import TUTORIAL, invoke_cli, load_tutorial, pdf_args
+from tests.config._parse_pdf_cli import TUTORIAL, completed_pdf, invoke_cli, load_tutorial, pdf_args
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, write_manifest
 
 
@@ -40,13 +38,11 @@ def run_page_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, directory:
     config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
     args = pdf_args(
         output,
-        "--pages-per-task",
-        "64",
-        "--page-budget-extraction-config",
-        config,
         *options,
         manifest=manifest,
         pdf_dir=directory,
+        pages_per_task=64,
+        page_budget_extraction_config=config,
     )
     if module.__name__ != "main":
         args.extend(["--benchmark-results-path", str(directory / "results")])
@@ -57,13 +53,7 @@ def run_page_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, directory:
 def test_page_task_entry_points_require_fresh_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry_point: ModuleType, existing_output: bool
 ):
-    completed = FileGroupTask(
-        dataset_name="pdf",
-        data=["sample.parquet"],
-        _metadata={"source_files": ["sample.pdf"]},
-        _stage_perf=[StagePerfStats(stage_name="nemotron_parse_inference", custom_metrics={"num_valid_pages": 2})],
-    )
-    run = Mock(return_value=[completed])
+    run = Mock(return_value=[completed_pdf("sample.parquet", num_valid_pages=2)])
     monkeypatch.setattr(Pipeline, "run", run)
     output = tmp_path / "output"
     if existing_output:
