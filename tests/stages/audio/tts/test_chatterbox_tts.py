@@ -33,6 +33,8 @@ from filelock import FileLock, Timeout
 
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
+from nemo_curator.stages.audio._agent._planning import validate_pipeline
+from nemo_curator.stages.audio.common import ManifestWriterStage
 from nemo_curator.stages.audio.common.duration import GetAudioDurationStage
 from nemo_curator.stages.audio.tts.chatterbox_tts import (
     _CHATTERBOX_MODEL_REVISION,
@@ -437,6 +439,19 @@ class TestChatterboxTTSStage:
         assert "audio_filepath" in results[0].data
         assert "audio_filepath" not in results[1].data
         assert "audio_filepath" not in results[2].data
+
+    def test_skipped_turn_keeps_waveform_and_planner_blocks_json_sink(self, output_dir: str, ref_dataset: str) -> None:
+        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+            stage = _build_stage(output_dir, ref_dataset)
+            stage.setup()
+            task = _make_task("", waveform=torch.zeros(1, 16000), sample_rate=16000)
+            result = stage.process_batch([task])[0]
+
+        assert "waveform" in result.data
+        assert "sample_rate" in result.data
+        writer = ManifestWriterStage(output_path=os.path.join(output_dir, "out.jsonl"))
+        report = validate_pipeline([stage, writer], initial_keys=set(result.data))
+        assert any(issue.code == "tensor_into_sink" for issue in report.issues)
 
     def test_process_batch_text_field_fallback(self, output_dir: str, ref_dataset: str) -> None:
         with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):

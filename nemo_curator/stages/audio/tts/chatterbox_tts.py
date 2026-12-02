@@ -311,11 +311,10 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             conditional_writes=[
                 ConditionalWrite(
                     writes=IOSpec(data_keys=self.outputs()[1], produces=["disk"]),
-                    condition="the turn has non-empty text and reference selection succeeds; "
-                    "otherwise the task passes through unchanged",
+                    condition="the turn has non-empty text and reference selection succeeds, which also "
+                    "drops its resident waveform and sample rate; otherwise the task passes through unchanged",
                 ),
             ],
-            removes_keys=[self.waveform_key, self.sample_rate_key],
             cardinality="1:1",
             gates=Gates(
                 writes_to_disk=True,
