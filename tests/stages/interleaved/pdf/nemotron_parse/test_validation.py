@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -19,6 +20,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import (
     validate_page_budget_outputs,
 )
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_OUTPUT_VERSION, partition, project
+
+validate_outputs = partial(validate_page_budget_outputs, expected_output_version=TEST_OUTPUT_VERSION)
 
 
 def outputs(tmp_path: Path):
@@ -68,7 +71,7 @@ def test_writer_and_reader_roundtrip_preserve_lineage_and_failures(tmp_path: Pat
     reader = Mock(wraps=pq.read_table)
     monkeypatch.setattr(validation.pq, "read_table", reader)
     monkeypatch.setattr(validation.ray, "is_initialized", Mock(side_effect=AssertionError("Ray queried")))
-    result = validate_page_budget_outputs(str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION)
+    result = validate_outputs(str(manifest), paths)
     assert result == ACCEPTED
     assert [call.args[0] for call in reader.call_args_list] == paths
 
@@ -77,9 +80,7 @@ def test_writer_and_reader_roundtrip_preserve_lineage_and_failures(tmp_path: Pat
 def test_completely_missing_documents_are_rejected(tmp_path: Path, empty: bool):
     manifest, _, _, files = outputs(tmp_path)
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        validate_page_budget_outputs(
-            str(manifest), [] if empty else [files[0].data[0]], expected_output_version=TEST_OUTPUT_VERSION
-        )
+        validate_outputs(str(manifest), [] if empty else [files[0].data[0]])
 
 
 def test_replayed_writer_uses_same_filename_after_fanin_task_id_changes(tmp_path: Path):
@@ -96,17 +97,13 @@ def test_swapped_source_version_is_not_accepted_as_same_document(tmp_path: Path)
     records[0]["source_version"] = "new-bytes"
     manifest.write_text("".join(json.dumps(record) + "\n" for record in records))
     with pytest.raises(ValueError, match="Unexpected"):
-        validate_page_budget_outputs(
-            str(manifest), [task.data[0] for task in files], expected_output_version=TEST_OUTPUT_VERSION
-        )
+        validate_outputs(str(manifest), [task.data[0] for task in files])
 
 
 def test_duplicate_delivered_documents_fail(tmp_path: Path):
     manifest, _, _, files = outputs(tmp_path)
     with pytest.raises(ValueError, match="Duplicate output paths"):
-        validate_page_budget_outputs(
-            str(manifest), [files[0].data[0]] * 2, expected_output_version=TEST_OUTPUT_VERSION
-        )
+        validate_outputs(str(manifest), [files[0].data[0]] * 2)
 
 
 def test_readback_resolves_configured_columns_from_the_original_record(tmp_path: Path):
@@ -116,12 +113,8 @@ def test_readback_resolves_configured_columns_from_the_original_record(tmp_path:
         record["local_name"] = record["file_name"]
         record["file_name"] = record.pop("url")
     manifest.write_text("".join(json.dumps(record) + "\n" for record in records))
-    result = validate_page_budget_outputs(
-        str(manifest),
-        [task.data[0] for task in files],
-        expected_output_version=TEST_OUTPUT_VERSION,
-        file_name_field="local_name",
-        url_field="file_name",
+    result = validate_outputs(
+        str(manifest), [task.data[0] for task in files], file_name_field="local_name", url_field="file_name"
     )
     assert result["coverage_passed"]
 
@@ -135,9 +128,7 @@ def test_persisted_page_omission_is_rejected_independently(tmp_path: Path):
     documents[0].data = pa.Table.from_pylist(rows, schema=documents[0].data.schema)
     writer.process(documents[0])
     with pytest.raises(ValueError, match="outcome"):
-        validate_page_budget_outputs(
-            str(manifest), [task.data[0] for task in files], expected_output_version=TEST_OUTPUT_VERSION
-        )
+        validate_outputs(str(manifest), [task.data[0] for task in files])
 
 
 def test_driver_validation_checks_even_an_empty_result_list(tmp_path: Path):
@@ -167,9 +158,7 @@ def test_wrong_or_mixed_output_version_is_rejected(tmp_path: Path, mixed: bool):
         document.data = pa.Table.from_pylist(rows, schema=document.data.schema)
         writer.process(document)
     with pytest.raises(ValueError, match="expected_output_version"):
-        validate_page_budget_outputs(
-            str(manifest), [task.data[0] for task in files], expected_output_version=TEST_OUTPUT_VERSION
-        )
+        validate_outputs(str(manifest), [task.data[0] for task in files])
 
 
 @pytest.mark.parametrize("stream_page_tasks", [False, True])
@@ -202,12 +191,7 @@ def test_other_layouts_stay_with_the_dataset_reader(tmp_path: Path, monkeypatch:
             str(Path(copy(path, tmp_path / str(index) / "part.parquet")).parent) for index, path in enumerate(paths)
         ]
     monkeypatch.setattr(validation.pq, "ParquetFile", Mock(side_effect=AssertionError("direct reader used")))
-    assert (
-        validate_page_budget_outputs(
-            str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
-        == ACCEPTED
-    )
+    assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
 
 
 FAULTS = {
@@ -250,13 +234,7 @@ def test_faults_keep_the_error_of_the_dataset_reader_loop(tmp_path: Path, fault:
         paths[0] = copy(first, tmp_path / "sample_id=other" / "document.parquet")
     error_type, message = FAULTS[fault]
     with pytest.raises(error_type, match=message) as raised:
-        validate_page_budget_outputs(
-            str(manifest),
-            paths,
-            expected_output_version=TEST_OUTPUT_VERSION,
-            max_pdfs=max_pdfs,
-            stream_page_tasks=stream_page_tasks,
-        )
+        validate_outputs(str(manifest), paths, max_pdfs=max_pdfs, stream_page_tasks=stream_page_tasks)
     assert type(raised.value) is error_type
 
 
@@ -278,9 +256,7 @@ def test_ray_tasks_reread_ready_shares(tmp_path: Path, monkeypatch: pytest.Monke
     read = validation._file_receipt
     driver = Mock(side_effect=read)
     monkeypatch.setattr(validation, "_file_receipt", driver)
-    result = validate_page_budget_outputs(
-        str(manifest), [first, second], expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-    )
+    result = validate_outputs(str(manifest), [first, second], stream_page_tasks=True)
     assert result == ACCEPTED
     assert [call.args[0] for call in driver.call_args_list] == ([first] if reread == "ray_tasks" else [first, second])
 
@@ -290,12 +266,7 @@ def test_cluster_without_cpus_rereads_in_the_calling_process(tmp_path: Path, mon
     monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
     monkeypatch.setattr(validation.ray, "available_resources", dict)
     monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
-    result = validate_page_budget_outputs(
-        str(manifest),
-        [task.data[0] for task in files],
-        expected_output_version=TEST_OUTPUT_VERSION,
-        stream_page_tasks=True,
-    )
+    result = validate_outputs(str(manifest), [task.data[0] for task in files], stream_page_tasks=True)
     assert result == ACCEPTED
 
 
@@ -305,12 +276,7 @@ def test_relative_output_paths_use_the_calling_directory(tmp_path: Path, monkeyp
     monkeypatch.chdir(tmp_path)
     paths = [str(Path(task.data[0]).relative_to(tmp_path)) for task in files]
     monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
-    assert (
-        validate_page_budget_outputs(
-            str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
-        == ACCEPTED
-    )
+    assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
 
 
 def test_driver_takes_over_a_pending_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reread: str):
@@ -320,12 +286,7 @@ def test_driver_takes_over_a_pending_share(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(validation, "_file_receipt", driver)
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
     monkeypatch.setattr(validation.ray, "wait", Mock(return_value=([], [])))
-    assert (
-        validate_page_budget_outputs(
-            str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
-        == ACCEPTED
-    )
+    assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
     assert [call.args[0] for call in driver.call_args_list] == paths
     if reread == "ray_tasks":
         validation.ray.wait.assert_called_once()
@@ -359,12 +320,7 @@ def test_unavailable_ray_read_uses_driver_files(
 
     driver = Mock(side_effect=validation._file_receipt)
     monkeypatch.setattr(validation, "_file_receipt", driver)
-    assert (
-        validate_page_budget_outputs(
-            str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
-        == ACCEPTED
-    )
+    assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
     assert [call.args[0] for call in driver.call_args_list] == paths
     assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
 
@@ -387,9 +343,7 @@ def test_ready_worker_result_does_not_hide_a_changed_driver_file(tmp_path: Path,
         error, message = ValueError, "Unexpected or duplicate delivered PDF"
 
     with pytest.raises(error, match=message):
-        validate_page_budget_outputs(
-            str(manifest), [first, second], expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
+        validate_outputs(str(manifest), [first, second], stream_page_tasks=True)
     validation.ray.get.assert_called_once()
 
 
@@ -408,9 +362,7 @@ def test_ready_worker_result_needs_the_same_file_version_on_the_driver(
     driver = Mock(wraps=validation._file_receipt)
     monkeypatch.setattr(validation, "_file_receipt", driver)
 
-    result = validate_page_budget_outputs(
-        str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-    )
+    result = validate_outputs(str(manifest), paths, stream_page_tasks=True)
     assert result == ACCEPTED
     assert [call.args[0] for call in driver.call_args_list] == paths
 
@@ -423,9 +375,7 @@ def test_multi_file_share_keeps_the_first_file_error(tmp_path: Path):
     truncated.write_bytes(b"PAR1truncated")
     paths = [*[task.data[0] for task in files], str(missing), str(truncated)]
     with pytest.raises(FileNotFoundError, match=r"missing\.parquet") as error:
-        validate_page_budget_outputs(
-            str(manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks=True
-        )
+        validate_outputs(str(manifest), paths, stream_page_tasks=True)
     assert type(error.value) is FileNotFoundError
 
 
@@ -443,18 +393,10 @@ def test_first_failure_in_delivery_order_is_raised(tmp_path: Path, unreadable_fi
         else (ValueError, "Unexpected or duplicate delivered PDF")
     )
     with pytest.raises(error_type, match=message) as raised:
-        validate_page_budget_outputs(
-            str(manifest),
-            paths,
-            expected_output_version=TEST_OUTPUT_VERSION,
-            max_pdfs=1,
-            stream_page_tasks=stream_page_tasks,
-        )
+        validate_outputs(str(manifest), paths, max_pdfs=1, stream_page_tasks=stream_page_tasks)
     assert type(raised.value) is error_type
 
 
 def test_stream_page_tasks_requires_a_boolean():
     with pytest.raises(TypeError, match="stream_page_tasks must be a boolean"):
-        validate_page_budget_outputs(
-            "unused.jsonl", [], expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks="false"
-        )
+        validate_outputs("unused.jsonl", [], stream_page_tasks="false")

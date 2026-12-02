@@ -167,7 +167,7 @@ def _owner_watch(read_fd: int) -> None:
     os._exit(0)
 
 
-def _page_count(pdf: bytes) -> int:
+def pdf_page_count(pdf: bytes) -> int:
     import pypdfium2 as pdfium
 
     with contextlib.closing(pdfium.PdfDocument(pdf)) as document:
@@ -256,7 +256,7 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
             pages: list[Image.Image | None] = []
             try:
                 if count_pages:
-                    count = _page_count(pdf)
+                    count = pdf_page_count(pdf)
             except Exception:  # noqa: BLE001
                 sock.sendall(_COUNT.pack(-1))
             else:

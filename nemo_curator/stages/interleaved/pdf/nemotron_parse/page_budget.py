@@ -72,6 +72,16 @@ def document_identity(entry: dict[str, Any]) -> dict[str, str]:
     return {**source, "document_id": identity_digest(source)}
 
 
+def valid_page_indices(pages: object) -> bool:
+    """A selection has at least one distinct, nonnegative physical page number."""
+    return (
+        isinstance(pages, list)
+        and bool(pages)
+        and all(isinstance(page, int) and not isinstance(page, bool) and page >= 0 for page in pages)
+        and len(set(pages)) == len(pages)
+    )
+
+
 def selected_pages(entry: dict[str, Any]) -> list[int]:
     """Resolve authoritative page selections without opening or rendering PDFs."""
     count = entry.get("num_pages")
@@ -80,13 +90,7 @@ def selected_pages(entry: dict[str, Any]) -> list[int]:
         raise ValueError(msg)
     selection = entry.get("selected_page_indices")
     if selection is not None:
-        if (
-            not isinstance(selection, list)
-            or not selection
-            or any(isinstance(page, bool) or not isinstance(page, int) or page < 0 for page in selection)
-            or len(selection) != len(set(selection))
-            or (count is not None and max(selection) >= count)
-        ):
+        if not valid_page_indices(selection) or (count is not None and max(selection) >= count):
             msg = f"Invalid selected_page_indices for {entry.get('file_name')!r}"
             raise ValueError(msg)
         return list(selection)
