@@ -208,12 +208,9 @@ def _benchmark_server_type(args: argparse.Namespace) -> InferenceServerBackend |
     return server_type
 
 
-def _validate_output_directory(output_dir: Path, *, require_fresh: bool) -> None:
-    if require_fresh and output_dir.exists():
-        msg = f"Output directory {output_dir} already exists"
-        raise FileExistsError(msg)
-    if require_fresh:
-        validate_output_directory(output_dir)
+def _validate_page_budget_output(output_dir: Path, pages_per_task: int | None) -> None:
+    if pages_per_task is not None:
+        validate_output_directory(output_dir, require_fresh=True)
 
 
 def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]:
@@ -247,7 +244,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
 
     try:
         validate_manifest_path(args.manifest)
-        _validate_output_directory(output_dir, require_fresh=args.pages_per_task is not None)
+        _validate_page_budget_output(output_dir, args.pages_per_task)
         server_type = _benchmark_server_type(args)
         if server_type is not None:
             if args.backend != "vllm":
