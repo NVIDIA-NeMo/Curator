@@ -151,26 +151,9 @@ The pipeline supports three input formats selected by a mutually exclusive flag:
 | `--zip-base-dir PATH` | CC-MAIN-style numbered zip archives |
 | `--jsonl-base-dir PATH` | GitHub-style JSONL with base64-encoded PDFs |
 
-For a page-level subset, add `selected_page_indices` to a single-PDF manifest
-entry (`file_name`, or the configured `file_name_field`):
-
-```json
-{"file_name": "document.pdf", "selected_page_indices": [0, 4, 12]}
-```
-
-Use a nonempty list of unique, nonnegative integers. The values identify physical
-pages in the original PDF, starting at zero. Explicit selection replaces the
-first-`--max-pages` selection for that entry and keeps the original page numbers.
-Rendering and inference receive the declared selection order. PDF-based output
-orders content and error rows by ascending physical page number, so `[2, 0]`
-produces page `0` before page `2`. Page-based tasking instead retains the declared
-selection order during document regrouping. With served Parse 3.5, failed selected
-pages retain error rows.
-
-Grouped `cc_pdf_file_names` records do not retain per-file selections. For selected
-CC-MAIN pages, expand the group into one `file_name` record per PDF, copy the
-source `url`, and add each PDF's `selected_page_indices`; keep the same
-`--zip-base-dir` storage source.
+To select individual pages, add `"selected_page_indices": [0, 4, 12]` to a
+single-PDF manifest record. Page numbers start at zero. See the guide for
+[output ordering and selecting pages from CC-MAIN archives](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#select-a-page-subset).
 
 ## Output schema
 
@@ -300,32 +283,10 @@ on RTX GPUs. Use the parameterized `main.py` entry point for another topology
 and validate its dependencies, memory headroom, output coverage, and failures.
 The benchmark launchers refuse to overwrite existing result directories.
 
-The generic `benchmarking/scripts/nemotron_parse_pdf_benchmark.py` also defaults
-to Parse 3.5 single mode: supply `--nemotron-parse-path` for managed Dynamo, or
-`--inference-server-endpoint` to reuse an existing server, and always provide
-`--benchmark-results-path`. For v1.2 use `--legacy-parse` with an explicit
-`--model-path`; the pinned v1.2 regression configurations retain that selection.
-
-For an external endpoint, the generic benchmark requires explicit positive
-`--num-replicas` and `--inference-server-num-gpus`. Replicas determine the HTTP
-client-worker count; GPU count is only the throughput-normalization denominator.
-It does not use client-side GPU discovery for external endpoints, or discover or
-verify the remote topology. Declare the actual serving topology; managed-server
-GPU discovery is unchanged.
-
-For two replicas sharing one remote GPU:
-
-```bash
-python benchmarking/scripts/nemotron_parse_pdf_benchmark.py \
-    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir ./benchmark-output \
-    --benchmark-results-path ./benchmark-results \
-    --inference-server-endpoint http://parse-server:8000/v1 \
-    --model-id nemotron-parse --executor ray_data \
-    --num-replicas 2 --inference-server-num-gpus 1
-```
-
-The default four client workers per replica produce eight client workers here;
-per-GPU throughput is divided by one. These flags apply to the benchmark only.
+For the generic benchmark, declare the replica and GPU counts of your external
+endpoint. The replica count sizes the client pool and the GPU count normalizes
+throughput. The [benchmark guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking)
+includes the command for two replicas sharing one GPU and the managed-server and legacy options.
 
 ### Included files
 

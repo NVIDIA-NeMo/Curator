@@ -22,8 +22,8 @@ FIELDS = ("timestamp_utc", "gpu_index", "gpu_uuid", "utilization_gpu_pct", "memo
 def _sample(stop: threading.Event, destination: Path, gpu_indexes: set[int]) -> None:
     query = "index,uuid,utilization.gpu,memory.used,power.draw"
     with destination.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=FIELDS)
-        writer.writeheader()
+        writer = csv.writer(stream)
+        writer.writerow(FIELDS)
         while True:
             sampled_at = datetime.now(UTC).isoformat()
             result = subprocess.run(  # noqa: S603
@@ -39,7 +39,7 @@ def _sample(stop: threading.Event, destination: Path, gpu_indexes: set[int]) -> 
                 if int(index) not in gpu_indexes:
                     continue
                 observed.add(int(index))
-                writer.writerow(dict(zip(FIELDS, (sampled_at, index, uuid, utilization, memory, power), strict=True)))
+                writer.writerow((sampled_at, index, uuid, utilization, memory, power))
             stream.flush()
             if observed != gpu_indexes:
                 msg = f"Missing GPU samples: {sorted(gpu_indexes - observed)}"
@@ -89,7 +89,7 @@ def summarize_gpus(
 ) -> dict:
     """Summarize the declared window while retaining every raw observation."""
     with destination.open(newline="") if destination.exists() else contextlib.nullcontext([]) as stream:
-        raw_samples = list(csv.DictReader(stream)) if destination.exists() else []
+        raw_samples = list(csv.DictReader(stream))
     samples = [
         row
         for row in raw_samples
@@ -220,6 +220,11 @@ def measure_command(command: list[str], run_dir: Path, gpu_indexes: set[int]) ->
     return exit_code
 
 
+def exit_on_sigterm(signum: int, _frame: object) -> None:
+    """Unwind owned processes and write the summary on termination."""
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
@@ -231,10 +236,7 @@ def main() -> None:
     if any(index < 0 for index in args.gpu_index):
         parser.error("GPU indexes must be nonnegative")
 
-    def interrupted(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
-
-    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
     raise SystemExit(measure_command(args.command[1:], args.run_dir, set(args.gpu_index)))
 
 

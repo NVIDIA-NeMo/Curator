@@ -25,6 +25,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     iter_manifest_documents,
     output_inventory_scope,
     selected_pages,
+    validate_boolean_flags,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import validate_document_rows
 from nemo_curator.tasks import FileGroupTask
@@ -208,9 +209,7 @@ def validate_page_budget_outputs(  # noqa: PLR0913
     local files can be opened directly, and Ray tasks on the driver's node can share the reads.
     """
     _check_output_version(expected_output_version)
-    if type(stream_page_tasks) is not bool:
-        msg = "stream_page_tasks must be a boolean"
-        raise TypeError(msg)
+    validate_boolean_flags(stream_page_tasks=stream_page_tasks)
     expected = {
         doc["document_id"]: {**doc, "pages": selected_pages(doc["entry"])}
         for doc in iter_manifest_documents(manifest_path, max_pdfs, file_name_field)

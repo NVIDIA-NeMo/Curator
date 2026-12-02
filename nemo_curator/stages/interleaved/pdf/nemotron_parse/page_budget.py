@@ -24,6 +24,13 @@ class ExtractionConfigMismatchError(ValueError):
     """An admitted extraction contract differs from effective runtime settings."""
 
 
+def validate_boolean_flags(**flags: object) -> None:
+    for name, value in flags.items():
+        if type(value) is not bool:
+            msg = f"{name} must be a boolean"
+            raise TypeError(msg)
+
+
 def validate_extraction_config(config: dict[str, Any] | None) -> dict[str, Any]:
     """Copy and check a resolved contract; task layout is not part of it."""
     keys = {"schema", "parser", "model", "request", "render", "transport", "projection"}

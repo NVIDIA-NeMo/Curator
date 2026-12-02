@@ -592,94 +592,55 @@ pixels before reusing the producer bytes. Crops, changed images, metadata-bearin
 images, or unverified inputs use the ordinary PNG encoding path. Reuse leaves
 rendering, parser settings, page identities, and output handling unchanged.
 
-For example, add the flag to the served single-pass command:
-
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
-    --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
-    --parse-mode single --reuse-encoded-images --executor ray-data
-```
-
-Use `image_reuse_count`, `image_encode_count`, and `image_reuse_fallback_count` in
-the existing inference-stage custom metrics to confirm whether reuse applies.
-These count image preparations for logical parser backend calls, rather than HTTP
-retry attempts, successful pages, or unique physical pages.
-Aggregate these additive counters with `_sum` as shown in
-[Inspect Inference Metrics](#inspect-inference-metrics). This saves CPU encoding
-work; measure pipeline wall time to determine whether encoding limits your workload.
-It does not require page-based tasking or a separate HTTP-client reuse option.
+Add `--reuse-encoded-images` to the [external vLLM example](#usage). The option also
+works with PDF-based tasks. For stage composition, enable it on the HTTP stage as
+shown above. To measure reuse, sum `image_reuse_count`, `image_encode_count`, and
+`image_reuse_fallback_count` as described in [Inspect Inference Metrics](#inspect-inference-metrics).
+These counters measure image preparations for logical parser calls. Measure
+end-to-end throughput to see whether skipping re-encoding saves time on your corpus.
 
 ### Stop Repeated Output
 
-A page whose generation falls into a loop normally runs to the output-token limit
-and fails with finish reason `length`. To stop loops earlier, use
-[page-based tasking](#page-based-tasking) with an external vLLM OpenAI endpoint
-that supports repetition detection. To use the evaluated setting, set
-`inference_server_repetition_detection=(128, 200, 8)` on
-`NemotronParsePDFReader`, or pass `--repetition-detection 128 200 8` together with
-`--inference-server-endpoint` to the tutorial or benchmark. Both launchers require
-an external endpoint when you enable the guard.
-When composing stages directly, set `repetition_detection` on
-`NemotronParseHTTPClientStage`. The option is unset by default, and requests are
-then unchanged.
+With an external vLLM endpoint and [page-based tasking](#page-based-tasking), you can
+stop a generation when its last tokens repeat. The option defaults off. Enable it
+with `--repetition-detection 128 200 8` and `--inference-server-endpoint` in the
+tutorial or benchmark. In Python, pass `inference_server_repetition_detection=(128, 200, 8)`
+to the reader or `repetition_detection=(128, 200, 8)` to `NemotronParseHTTPClientStage`.
 
-With two values, every page request carries `max_pattern_size` and `min_count` in
-vLLM's `repetition_detection` field. The server stops when the output ends in
-`min_count` consecutive copies of the same token pattern, and `max_pattern_size` is
-the longest pattern it checks, in tokens. To set the shortest
-pattern the server checks, pass a third integer, for example
-`--repetition-detection 128 200 8` or `(128, 200, 8)`. This adds
-`"min_pattern_size": 8` to the field. The shortest pattern defaults to one token.
-A shorter repeated sequence can still trigger a stop when its copies form a longer
-pattern within the requested range.
-Use integers. Set `min_count` to 2 or more and `max_pattern_size` from 1 to one less
-than the output-token limit.
-The optional `min_pattern_size` accepts integers from 0 through `max_pattern_size`.
-vLLM treats 0 as one token. The minimum pattern must fit `min_count` times before
-the token limit. For example, with an 8,744-token limit
-and 200 required repeats, only patterns of up to 43 tokens can trigger a stop
-before the limit.
+| Argument, in CLI order | Meaning and bounds |
+| --- | --- |
+| `max_pattern_size` | Longest pattern to check, in tokens. Use an integer from 1 through the output-token limit minus one. |
+| `min_count` | Required consecutive copies of the same pattern at the end of the output. Use an integer of at least 2. |
+| `min_pattern_size` (optional) | Shortest pattern to check, in tokens. Use an integer from 0 through `max_pattern_size`. Omitting it or passing 0 gives an effective minimum of one token. |
+
+The shortest pattern must fit `min_count` times within the output budget. With
+8,744 tokens and 200 repeats, a pattern of at most 43 tokens can trigger a stop.
+A shorter sequence can qualify when several copies form a longer eligible pattern.
 
 <Warning>
-This option changes extraction results. By default, a stopped page is a failed page, so any
-correct text generated before the repetition is not published as page content; the
-raw output is kept in the failed row's `materialize_error`. A page that would
-have finished on its own can also be stopped when its content legitimately repeats,
-such as a long empty ruled table. Choose the settings on a sample of your corpus and
-compare failed pages with the option unset before adopting it.
+Legitimate content can repeat, including cells in a long empty table. By default,
+a stopped page becomes a failure even if the model produced useful text before the
+loop. Compare the failed pages with the guard on and off on a sample of your corpus.
+See [Recover Partial Pages](#recover-partial-pages) for opt-in partial output.
 </Warning>
 
-- **Default outcome.** The parser package accepts only a completed generation, so a stopped
-  page becomes an error row like a page that reaches the token limit. Its
-  `materialize_error` has `type` `GenerationError`, and its `requests` entry records
-  `finish_reason` `repetition` where a token-limit failure records `length`. Other
-  pages of the task are unaffected. The page is not retried.
-- **Metric.** `repetition_stops` counts these requests; aggregate it with `_sum` as
-  shown in [Inspect Inference Metrics](#inspect-inference-metrics).
-- **Extraction contract.** The option requires an extraction contract, and the field
-  is part of its admitted request. Record it at
-  `request.generation.extra_kwargs.extra_body.repetition_detection` as
-  `{"max_pattern_size": 128, "min_count": 200, "min_pattern_size": 8}` for the
-  evaluated setting. Include `min_pattern_size` in the contract when you supply
-  the third value, including an
-  explicit value of 1. Workers refuse a
-  contract that does not match their setting, so outputs produced with the option
-  have a different output version from outputs produced without it.
-- **Server support.** During setup, each guarded worker reads the server's OpenAPI
-  schema at `/openapi.json`, next to the endpoint's `/v1` path, and requires the chat
-  completion request to declare `repetition_detection` with every parameter the
-  option sends. A vLLM server started with `--disable-fastapi-docs` does not publish
-  that schema, so the option cannot be used with it. If you use a gateway, expose the
-  serving engine's schema, configure every replica with the same supported vLLM
-  version, and forward the field unchanged to each replica. An advertised schema
-  alone cannot establish that a gateway forwards the field. If a gateway rejects the
-  field, every page fails with a `parse_request` error; if only some pages fail that
-way, the replicas differ and the populated pages are not all guarded. If it drops the field, looping
-  pages still fail with `finish_reason` `length` in their `requests` entry and
-  `repetition_stops` stays at zero.
+- **Output.** By default, a stopped page retains the raw response in its error row's
+  `materialize_error` with type `GenerationError`. The `requests` entry records
+  `finish_reason="repetition"` for a guard stop or `"length"` for a token cutoff.
+  Other pages continue. A guard stop triggers no retry. Sum `repetition_stops`
+  across requests using [inference metrics](#inspect-inference-metrics).
+- **Extraction contract.** Set `request.generation.extra_kwargs.extra_body.repetition_detection`
+  to `{"max_pattern_size": 128, "min_count": 200, "min_pattern_size": 8}` for the
+  example. With two CLI values, omit the minimum-pattern field. With three, include
+  it even when you pass 1 explicitly. Workers reject mismatches. Enabling the guard
+  changes the output version.
+- **Endpoint.** Workers check `/openapi.json` beside the endpoint's `/v1` path.
+  Its chat-completion schema must declare every repetition parameter sent.
+  vLLM's `--disable-fastapi-docs` prevents this check. A gateway must expose the
+  engine schema and forward the field to every identically configured replica.
+  If it rejects the field, requests fail with `parse_request`. Failures on only
+  some replicas indicate inconsistent support. If it silently drops the field,
+  looping pages can reach `length` with `repetition_stops` at zero.
 
 ### Recover Partial Pages
 

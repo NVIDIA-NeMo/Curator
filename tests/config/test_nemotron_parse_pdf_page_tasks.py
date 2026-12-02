@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import Mock
@@ -85,10 +86,11 @@ def test_page_task_entry_points_require_fresh_output(
     options = ["--parse-mode", "single", "--inference-server-endpoint", "http://served/v1"]
     if entry_point == "benchmark":
         options.extend(["--num-replicas", "1", "--inference-server-num-gpus", "1"])
-    if entry_point == "main" and existing_output:
-        with pytest.raises(FileExistsError, match="already exists"):
-            page_cli(manifest, output, *options)
-    else:
+    with (
+        pytest.raises(FileExistsError, match="already exists")
+        if entry_point == "main" and existing_output
+        else nullcontext()
+    ):
         page_cli(manifest, output, *options)
     assert run.call_count == int(not existing_output)
     assert output.is_dir()
@@ -108,10 +110,7 @@ def test_managed_page_mode_rejects_existing_output_before_serving(
     manifest = tmp_path / "manifest.jsonl"
     manifest.touch()
     options = ["--nemotron-parse-path", str(tmp_path / "model")]
-    if entry_point == "main":
-        with pytest.raises(FileExistsError, match="already exists"):
-            page_cli(manifest, tmp_path, *options)
-    else:
+    with pytest.raises(FileExistsError, match="already exists") if entry_point == "main" else nullcontext():
         page_cli(manifest, tmp_path, *options)
     probe.assert_not_called()
     factory.assert_not_called()
@@ -136,10 +135,7 @@ def test_page_mode_unwritable_parent_fails_before_serving(
         pipeline_utils, "make_named_temporary_file", Mock(side_effect=PermissionError("output denied"))
     )
     options = ["--nemotron-parse-path", str(tmp_path / "model")]
-    if entry_point == "main":
-        with pytest.raises(PermissionError, match="output denied"):
-            page_cli(manifest, output, *options)
-    else:
+    with pytest.raises(PermissionError, match="output denied") if entry_point == "main" else nullcontext():
         page_cli(manifest, output, *options)
     assert not output.exists()
     probe.assert_not_called()

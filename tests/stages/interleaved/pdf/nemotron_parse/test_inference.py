@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -36,8 +37,13 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
-from nemo_curator.tasks import FileGroupTask, InterleavedBatch
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec, teardown_after
+from nemo_curator.tasks import InterleavedBatch
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    TABLE,
+    chat_request_spec,
+    manifest_task,
+    teardown_after,
+)
 
 PARSED_TABLE = {"raw_out": TABLE, "blocks": [{"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"}]}
 
@@ -86,6 +92,11 @@ def table_completion() -> SimpleNamespace:
     )
 
 
+def count_image_saves():
+    """Record calls while still running Pillow's real encoder."""
+    return patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save)
+
+
 def task(colors: tuple[str, ...] = ("red",)):
     rows = []
     for index, color in enumerate(colors):
@@ -115,9 +126,7 @@ def test_served_composition_requires_physical_page_identity(monkeypatch: pytest.
     images = [Image.new("RGB", (37, 29), color) for color in ("red", "blue")]
     monkeypatch.setattr(producer, "_get_pdf_bytes", lambda *_args, **_kwargs: b"pdf")
     monkeypatch.setattr(producer, "_render_with_timeout", lambda *_args: images)
-    batch = producer.process(
-        FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "pages.pdf", "url": "source"})])
-    )
+    batch = producer.process(manifest_task({"file_name": "pages.pdf", "url": "source"}))
     calls = []
 
     def parse(image: Image.Image, **_kwargs) -> dict:
@@ -355,14 +364,8 @@ def test_malformed_output_keeps_raw_response_and_physical_error_row():
 
 @pytest.mark.parametrize(("mode", "call_count"), [("single", 1), ("double", 2), ("triple", 3)])
 def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPatch, mode: str, call_count: int):
-    class Client:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def query_model_response(self, **_kwargs) -> SimpleNamespace:
-            return table_completion()
-
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
+    response = AsyncMock(return_value=table_completion())
+    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_: SimpleNamespace(query_model_response=response))
     stage = inference.NemotronParseHTTPClientStage(endpoint="http://unused/v1", model_name="served", parse_mode=mode)
 
     def parse(image: Image.Image, **_kwargs) -> dict:
@@ -381,20 +384,8 @@ def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPat
 
 
 def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pytest.MonkeyPatch):
-    calls = []
-
-    class Client:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def query_model_response(self, **_kwargs) -> SimpleNamespace:
-            calls.append(True)
-            if len(calls) == 2:
-                msg = "crop connection failed"
-                raise RuntimeError(msg)
-            return table_completion()
-
-    monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
+    response = AsyncMock(side_effect=[table_completion(), RuntimeError("crop connection failed")])
+    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_: SimpleNamespace(query_model_response=response))
     stage = inference.NemotronParseHTTPClientStage(
         endpoint="http://unused/v1", model_name="served", parse_mode="double"
     )
@@ -456,18 +447,13 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
         "alpha.pdf": [Image.new("RGB", (37, 29), color) for color in ("red", "blue")],
         "beta.pdf": [Image.frombytes("RGB", (31, 23), bytes((i * 17) % 256 for i in range(31 * 23 * 3)))],
     }
-    original_save = Image.Image.save
     outputs, requests, encode_counts = [], [], []
     for enabled in (False, True):
         producer = PDFPreprocessStage(retain_failures=True, reuse_encoded_images=enabled)
         monkeypatch.setattr(producer, "_get_pdf_bytes", lambda name, *_args, **_kwargs: name.encode())
         monkeypatch.setattr(producer, "_render_with_timeout", lambda _data, name, *_args: images[name])
         batch = producer.process(
-            FileGroupTask(
-                dataset_name="test",
-                data=[json.dumps({"file_name": name}) for name in images],
-                _metadata={"source_files": list(images)},
-            )
+            manifest_task(*({"file_name": name} for name in images), metadata={"source_files": list(images)})
         )
         rows = batch.to_pyarrow().to_pylist()
         for row, response in zip(
@@ -479,18 +465,11 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
             endpoint=http_endpoint.endpoint, inference_batch_size=3, reuse_encoded_images=enabled
         )
         client.setup()
-        encoded = []
-
-        def save(image: Image.Image, *args, _encoded: list[tuple[int, int]] = encoded, **kwargs) -> None:
-            _encoded.append(image.size)
-            return original_save(image, *args, **kwargs)
-
         start = len(http_endpoint.requests)
         with teardown_after(client):
-            with monkeypatch.context() as patched:
-                patched.setattr(Image.Image, "save", save)
+            with count_image_saves() as encoded:
                 inferred = client.process(batch)
-            encode_counts.append(len(encoded))
+            encode_counts.append(encoded.call_count)
             projected = NemotronParsePostprocessStage().process(inferred)
             table = projected.to_pyarrow()
             writer = InterleavedParquetWriterStage(
@@ -516,9 +495,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
 @pytest.mark.parametrize(
     "case", ["eligible", "missing", "unknown", "stale", "rgba", "metadata", "mutated", "in_place", "crop"]
 )
-def test_encoded_image_reuse_falls_back_without_changing_request_pixels(  # noqa: C901, PLR0915
-    http_endpoint: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, case: str
-):
+def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_endpoint: SimpleNamespace, case: str):
     batch = task()
     rows = batch.to_pyarrow().to_pylist()
     if case == "rgba":
@@ -561,21 +538,13 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(  # noqa
         return PARSED_TABLE
 
     client._parser = StubParser(parse)
-    original_save = Image.Image.save
-    encodes = []
-
-    def save(image: Image.Image, *args, **kwargs) -> None:
-        encodes.append(True)
-        return original_save(image, *args, **kwargs)
-
-    monkeypatch.setattr(Image.Image, "save", save)
-    with teardown_after(client):
+    with count_image_saves() as encodes, teardown_after(client):
         result = client.process(batch)
         assert not result.to_pyarrow().to_pylist()[0]["materialize_error"]
-    assert len(encodes) == (0 if case == "eligible" else 1)
+    assert encodes.call_count == (0 if case == "eligible" else 1)
     assert client._custom_metrics["image_reuse_count"] == (1 if case == "eligible" else 0)
-    assert client._custom_metrics["image_encode_count"] == len(encodes)
-    assert client._custom_metrics["image_reuse_fallback_count"] == len(encodes)
+    assert client._custom_metrics["image_encode_count"] == encodes.call_count
+    assert client._custom_metrics["image_reuse_fallback_count"] == encodes.call_count
     data_url = http_endpoint.requests[-1]["messages"][0]["content"][1]["image_url"]["url"]
     with Image.open(io.BytesIO(base64.b64decode(data_url.split(",", 1)[1]))) as image:
         assert image.tobytes() == expected["pixels"]
@@ -603,28 +572,18 @@ def test_encoded_image_context_resets_and_input_stream_closes_after_parser_failu
     assert seen[0]._fp.closed
 
 
-def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(
-    http_endpoint: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-):
+def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: SimpleNamespace):
     marked = task(("red", "blue"))
     marked._metadata[PNG_METADATA_KEY] = png_batch_provenance(marked.to_pyarrow().column("binary_content").to_pylist())
     client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
-    original_save = Image.Image.save
-    encoded = []
-
-    def save(image: Image.Image, *args, **kwargs) -> None:
-        encoded.append(True)
-        return original_save(image, *args, **kwargs)
-
     unmarked = task(("red", "blue"))
-    monkeypatch.setattr(Image.Image, "save", save)
-    with teardown_after(client):
+    with count_image_saves() as encoded, teardown_after(client):
         assert client.process(marked).to_pyarrow().num_rows == 2
-        assert encoded == []
+        assert encoded.call_count == 0
         assert client.process(unmarked).to_pyarrow().num_rows == 2
-        assert len(encoded) == 2
+        assert encoded.call_count == 2
         assert client.process(marked).to_pyarrow().num_rows == 2
-        assert len(encoded) == 2
+        assert encoded.call_count == 2
 
 
 @pytest.mark.parametrize("status", [429, 400])
@@ -829,10 +788,8 @@ def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: Simp
                 ),
             ],
             initial_tasks=[
-                FileGroupTask(
-                    dataset_name="test",
-                    data=[json.dumps({"file_name": "two.pdf", "selected_page_indices": [1, 0]})],
-                    _metadata={"source_files": ["two.pdf"]},
+                manifest_task(
+                    {"file_name": "two.pdf", "selected_page_indices": [1, 0]}, metadata={"source_files": ["two.pdf"]}
                 )
             ],
         )

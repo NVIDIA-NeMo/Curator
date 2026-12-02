@@ -142,6 +142,9 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             raise ValueError(msg)
         results = []
         version = output_version(task._metadata)
+        shared_metadata = task._metadata.copy()
+        for key in ("source_files", "pdf_page_chunks", "partition_index"):
+            shared_metadata.pop(key, None)
         for chunk in chunks.values():
             pages = by_document[chunk["document_id"]]
             validate_chunk_pages(chunk, pages)
@@ -178,11 +181,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                     dataset_name=task.dataset_name,
                     data=table,
                     _metadata={
-                        **{
-                            key: value
-                            for key, value in task._metadata.items()
-                            if key not in {"source_files", "pdf_page_chunks", "partition_index"}
-                        },
+                        **shared_metadata,
                         "source_files": [chunk["source_locator"]],
                         "pdf_document_id": chunk["document_id"],
                         "pdf_chunk": chunk,

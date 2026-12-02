@@ -21,10 +21,8 @@ from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch, Task
@@ -32,6 +30,7 @@ from tests.backends.utils import capture_logs
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     TEST_OUTPUT_VERSION,
+    page_output_writer,
     partition,
     project,
     write_manifest,
@@ -316,16 +315,7 @@ def test_real_ray_fanin_and_validation_for_large_document(tmp_path: Path):
 def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]:
     return [
         PDFDocumentMergeStage(manifest_path=str(manifest)),
-        InterleavedParquetWriterStage(
-            path=str(tmp_path / "out"),
-            materialize_on_write=False,
-            on_materialize_error="warn",
-            schema=PAGE_OUTPUT_SCHEMA,
-            reject_unknown_columns=True,
-            atomic_local_write=True,
-            use_output_file_id=True,
-            mode="error",
-        ),
+        page_output_writer(tmp_path / "out"),
         PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION),
     ]
 

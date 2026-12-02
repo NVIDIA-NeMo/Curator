@@ -37,8 +37,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
     png_batch_provenance,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import RenderCancelledError
-from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, partition
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, manifest_task, partition
 
 
 def test_failure_retention_does_not_rebind_existing_positional_stage_name():
@@ -50,7 +49,7 @@ def test_failure_retention_does_not_rebind_existing_positional_stage_name():
 @pytest.mark.parametrize("retain", [False, True])
 def test_unreadable_document_failure_is_opt_in(tmp_path: Path, retain: bool):
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=retain)
-    task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "missing.pdf"})])
+    task = manifest_task({"file_name": "missing.pdf"})
     result = stage.process(task)
     if not retain:
         assert result is None
@@ -64,8 +63,8 @@ def test_unreadable_document_failure_is_opt_in(tmp_path: Path, retain: bool):
 def test_unopened_document_keeps_integer_page_numbers(tmp_path: Path):
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    entries = [json.dumps({"file_name": name}) for name in ("missing.pdf", "three.pdf")]
-    table = stage.process(FileGroupTask(dataset_name="test", data=entries)).to_pyarrow()
+    task = manifest_task({"file_name": "missing.pdf"}, {"file_name": "three.pdf"})
+    table = stage.process(task).to_pyarrow()
     assert table.schema.field("page_number").type == pa.int64()
     assert table.column("page_number").to_pylist() == [None, 0, 1, 2]
 
@@ -79,7 +78,7 @@ def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(utils, "_render_page", render)
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "three.pdf"})])
+    task = manifest_task({"file_name": "three.pdf"})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [(row["position"], row["page_number"]) for row in rows] == [(0, 0), (1, 1), (2, 2)]
     assert rows[0]["binary_content"]
@@ -91,10 +90,7 @@ def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPat
 def test_manifest_selected_pages_only_preserve_physical_indexes(tmp_path: Path):
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    task = FileGroupTask(
-        dataset_name="test",
-        data=[json.dumps({"file_name": "three.pdf", "selected_page_indices": [2, 0]})],
-    )
+    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [(row["position"], row["page_number"]) for row in rows] == [(2, 2), (0, 0)]
 
@@ -109,10 +105,7 @@ def test_selected_pages_keep_successful_indexes_after_render_failure(
     monkeypatch.setattr(utils, "_render_page", render)
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=retain)
-    task = FileGroupTask(
-        dataset_name="test",
-        data=[json.dumps({"file_name": "three.pdf", "selected_page_indices": [2, 1, 0]})],
-    )
+    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 1, 0]})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert [row["position"] for row in rows] == ([2, 1, 0] if retain else [2, 0])
     if retain:
@@ -161,10 +154,7 @@ def test_single_page_timeout_does_not_drop_successful_siblings(monkeypatch: pyte
 def test_invalid_manifest_selected_pages_are_retained_as_failures(tmp_path: Path, indexes: list[int]):
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    task = FileGroupTask(
-        dataset_name="test",
-        data=[json.dumps({"file_name": "three.pdf", "selected_page_indices": indexes})],
-    )
+    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": indexes})
     rows = stage.process(task).to_pyarrow().to_pylist()
     assert len(rows) == 1
     assert json.loads(rows[0]["materialize_error"])["stage"] == "manifest"
@@ -367,11 +357,7 @@ def test_encoded_png_provenance_binds_actual_producer_and_survives_serialization
     monkeypatch.setattr(stage, "_get_pdf_bytes", lambda *_args, **_kwargs: b"pdf")
     monkeypatch.setattr(stage, "_render_with_timeout", lambda *_args, **_kwargs: images)
     metadata = {"source": {"name": "test"}, PNG_METADATA_KEY: {"stale": "marker"}}
-    task = FileGroupTask(
-        dataset_name="test",
-        data=[json.dumps({"file_name": "three.pdf", "selected_page_indices": [5, 1, 9]})],
-        _metadata=metadata,
-    )
+    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [5, 1, 9]}, metadata=metadata)
 
     result = stage.process(task)
     rows = result.to_pyarrow().to_pylist()
@@ -402,7 +388,7 @@ def test_disabled_png_reuse_preserves_content_and_drops_stale_provenance(
     if stale_marker:
         metadata[PNG_METADATA_KEY] = png_batch_provenance([b"old payload"])
     original_metadata = metadata.copy()
-    task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "one.pdf"})], _metadata=metadata)
+    task = manifest_task({"file_name": "one.pdf"}, metadata=metadata)
 
     result = stage.process(task)
     assert PNG_METADATA_KEY not in result._metadata
@@ -421,7 +407,7 @@ def test_png_provenance_keeps_empty_and_failed_document_behavior(
         stage, "_get_pdf_bytes", lambda *_args, **_kwargs: None if failure_stage == "read_pdf" else b"pdf"
     )
     monkeypatch.setattr(stage, "_render_with_timeout", lambda *_args, **_kwargs: rendered)
-    task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "missing.pdf"})])
+    task = manifest_task({"file_name": "missing.pdf"})
 
     result = stage.process(task)
     assert task._metadata == {}
@@ -460,7 +446,7 @@ def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path
     # Legacy max_pages=1 must not truncate explicit page-mode ranges.
     assert [row["page_number"] for row in split_rows] == [0, 1, 2]
     whole = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True, max_pages=3)
-    task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "three.pdf"})])
+    task = manifest_task({"file_name": "three.pdf"})
     whole_rows = whole.process(task).to_pyarrow().to_pylist()
     assert [hashlib.sha256(row["binary_content"]).hexdigest() for row in split_rows] == [
         hashlib.sha256(row["binary_content"]).hexdigest() for row in whole_rows
@@ -472,11 +458,7 @@ def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_co
     stage = preprocess.PDFPreprocessStage(
         pdf_dir=str(tmp_path), retain_failures=True, reuse_encoded_images=True, raster_max_size=(110, 110)
     )
-    entries = [
-        json.dumps({"file_name": "three.pdf", "selected_page_indices": [2, 0]}),
-        json.dumps({"file_name": "missing.pdf"}),
-    ]
-    task = FileGroupTask(dataset_name="test", data=entries)
+    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]}, {"file_name": "missing.pdf"})
     delivered = []
     rendered = stage._process(task, range_sink=delivered.append)
     assert [[row["page_number"] for row in batch] for batch in delivered] == [[2, 0], [None]]
@@ -494,9 +476,7 @@ def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_co
 def test_cancel_after_first_range_does_not_deliver_sibling_ranges(tmp_path: Path) -> None:
     (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
     stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    task = FileGroupTask(
-        dataset_name="test", data=[json.dumps({"file_name": name}) for name in ("three.pdf", "missing.pdf")]
-    )
+    task = manifest_task({"file_name": "three.pdf"}, {"file_name": "missing.pdf"})
     cancel_event = threading.Event()
     batches = []
 

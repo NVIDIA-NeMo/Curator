@@ -40,6 +40,11 @@ def outputs(tmp_path: Path):
     return manifest, writer, documents, files
 
 
+def output_paths(tmp_path: Path) -> tuple[Path, list[str]]:
+    manifest, _, _, files = outputs(tmp_path)
+    return manifest, [task.data[0] for task in files]
+
+
 ACCEPTED = {
     "coverage_passed": True,
     "documents": 2,
@@ -66,8 +71,7 @@ def reread(request: pytest.FixtureRequest) -> str:
 
 
 def test_writer_and_reader_roundtrip_preserve_lineage_and_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, _, _, files = outputs(tmp_path)
-    paths = [task.data[0] for task in files]
+    manifest, paths = output_paths(tmp_path)
     reader = Mock(wraps=pq.read_table)
     monkeypatch.setattr(validation.pq, "read_table", reader)
     monkeypatch.setattr(validation.ray, "is_initialized", Mock(side_effect=AssertionError("Ray queried")))
@@ -78,9 +82,9 @@ def test_writer_and_reader_roundtrip_preserve_lineage_and_failures(tmp_path: Pat
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_completely_missing_documents_are_rejected(tmp_path: Path, empty: bool):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        validate_outputs(str(manifest), [] if empty else [files[0].data[0]])
+        validate_outputs(str(manifest), [] if empty else [paths[0]])
 
 
 def test_replayed_writer_uses_same_filename_after_fanin_task_id_changes(tmp_path: Path):
@@ -92,30 +96,28 @@ def test_replayed_writer_uses_same_filename_after_fanin_task_id_changes(tmp_path
 
 
 def test_swapped_source_version_is_not_accepted_as_same_document(tmp_path: Path):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     records = [json.loads(line) for line in manifest.read_text().splitlines()]
     records[0]["source_version"] = "new-bytes"
     manifest.write_text("".join(json.dumps(record) + "\n" for record in records))
     with pytest.raises(ValueError, match="Unexpected"):
-        validate_outputs(str(manifest), [task.data[0] for task in files])
+        validate_outputs(str(manifest), paths)
 
 
 def test_duplicate_delivered_documents_fail(tmp_path: Path):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     with pytest.raises(ValueError, match="Duplicate output paths"):
-        validate_outputs(str(manifest), [files[0].data[0]] * 2)
+        validate_outputs(str(manifest), [paths[0]] * 2)
 
 
 def test_readback_resolves_configured_columns_from_the_original_record(tmp_path: Path):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     records = [json.loads(line) for line in manifest.read_text().splitlines()]
     for record in records:
         record["local_name"] = record["file_name"]
         record["file_name"] = record.pop("url")
     manifest.write_text("".join(json.dumps(record) + "\n" for record in records))
-    result = validate_outputs(
-        str(manifest), [task.data[0] for task in files], file_name_field="local_name", url_field="file_name"
-    )
+    result = validate_outputs(str(manifest), paths, file_name_field="local_name", url_field="file_name")
     assert result["coverage_passed"]
 
 
@@ -180,8 +182,7 @@ def test_finalizer_reads_local_files_directly_only_when_requested(
 
 @pytest.mark.parametrize("layout", ["file_uri", "hive_segment", "directory"])
 def test_other_layouts_stay_with_the_dataset_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str):
-    manifest, _, _, files = outputs(tmp_path)
-    paths = [task.data[0] for task in files]
+    manifest, paths = output_paths(tmp_path)
     if layout == "file_uri":
         paths = [Path(path).as_uri() for path in paths]
     elif layout == "hive_segment":
@@ -251,8 +252,7 @@ def ready_workers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("ready_workers")
 def test_ray_tasks_reread_ready_shares(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reread: str):
-    manifest, _, _, files = outputs(tmp_path)
-    first, second = [task.data[0] for task in files]
+    manifest, (first, second) = output_paths(tmp_path)
     read = validation._file_receipt
     driver = Mock(side_effect=read)
     monkeypatch.setattr(validation, "_file_receipt", driver)
@@ -262,26 +262,25 @@ def test_ray_tasks_reread_ready_shares(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_cluster_without_cpus_rereads_in_the_calling_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
     monkeypatch.setattr(validation.ray, "available_resources", dict)
     monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
-    result = validate_outputs(str(manifest), [task.data[0] for task in files], stream_page_tasks=True)
+    result = validate_outputs(str(manifest), paths, stream_page_tasks=True)
     assert result == ACCEPTED
 
 
 def test_relative_output_paths_use_the_calling_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
     monkeypatch.chdir(tmp_path)
-    paths = [str(Path(task.data[0]).relative_to(tmp_path)) for task in files]
+    paths = [str(Path(path).relative_to(tmp_path)) for path in paths]
     monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
     assert validate_outputs(str(manifest), paths, stream_page_tasks=True) == ACCEPTED
 
 
 def test_driver_takes_over_a_pending_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reread: str):
-    manifest, _, _, files = outputs(tmp_path)
-    paths = [task.data[0] for task in files]
+    manifest, paths = output_paths(tmp_path)
     driver = Mock(side_effect=validation._file_receipt)
     monkeypatch.setattr(validation, "_file_receipt", driver)
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
@@ -311,8 +310,7 @@ def worker_share(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_unavailable_ray_read_uses_driver_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_step: str, worker_share: Mock
 ):
-    manifest, _, _, files = outputs(tmp_path)
-    paths = [task.data[0] for task in files]
+    manifest, paths = output_paths(tmp_path)
     if failed_step == "resources":
         validation.ray.available_resources.side_effect = validation.RayError("unavailable")
     elif failed_step == "submission":
@@ -328,8 +326,7 @@ def test_unavailable_ray_read_uses_driver_files(
 @pytest.mark.usefixtures("worker_share")
 @pytest.mark.parametrize("change", ["removed", "replaced"])
 def test_ready_worker_result_does_not_hide_a_changed_driver_file(tmp_path: Path, change: str):
-    manifest, _, _, files = outputs(tmp_path)
-    first, second = (task.data[0] for task in files)
+    manifest, (first, second) = output_paths(tmp_path)
     receipt = validation._local_receipt(second)
     assert receipt is not None
     validation.ray.get.return_value = [receipt]
@@ -351,8 +348,7 @@ def test_ready_worker_result_does_not_hide_a_changed_driver_file(tmp_path: Path,
 def test_ready_worker_result_needs_the_same_file_version_on_the_driver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    manifest, _, _, files = outputs(tmp_path)
-    paths = [task.data[0] for task in files]
+    manifest, paths = output_paths(tmp_path)
     second = Path(paths[1])
     receipt = validation._local_receipt(str(second))
     assert receipt is not None
@@ -369,11 +365,11 @@ def test_ready_worker_result_needs_the_same_file_version_on_the_driver(
 
 @pytest.mark.usefixtures("shared_ray_client", "ready_workers")
 def test_multi_file_share_keeps_the_first_file_error(tmp_path: Path):
-    manifest, _, _, files = outputs(tmp_path)
+    manifest, paths = output_paths(tmp_path)
     missing = tmp_path / "missing.parquet"
     truncated = tmp_path / "truncated.parquet"
     truncated.write_bytes(b"PAR1truncated")
-    paths = [*[task.data[0] for task in files], str(missing), str(truncated)]
+    paths = [*paths, str(missing), str(truncated)]
     with pytest.raises(FileNotFoundError, match=r"missing\.parquet") as error:
         validate_outputs(str(manifest), paths, stream_page_tasks=True)
     assert type(error.value) is FileNotFoundError
@@ -382,8 +378,8 @@ def test_multi_file_share_keeps_the_first_file_error(tmp_path: Path):
 @pytest.mark.parametrize("unreadable_first", [True, False])
 @pytest.mark.parametrize("stream_page_tasks", [False, True])
 def test_first_failure_in_delivery_order_is_raised(tmp_path: Path, unreadable_first: bool, stream_page_tasks: bool):
-    manifest, _, _, files = outputs(tmp_path)
-    unexpected = files[1].data[0]
+    manifest, paths = output_paths(tmp_path)
+    unexpected = paths[1]
     unreadable = str(tmp_path / "truncated.parquet")
     Path(unreadable).write_bytes(b"PAR1truncated")
     paths = [unreadable, unexpected] if unreadable_first else [unexpected, unreadable]
