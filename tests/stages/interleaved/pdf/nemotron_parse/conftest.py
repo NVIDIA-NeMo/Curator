@@ -44,11 +44,28 @@ def http_endpoint():
     from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec
 
     state = SimpleNamespace(
-        requests=[], raw=[], statuses=[], outputs={}, respond=None, entered=threading.Event(), release=None
+        requests=[],
+        raw=[],
+        statuses=[],
+        outputs={},
+        respond=None,
+        entered=threading.Event(),
+        release=threading.Event(),
     )
+    state.release.set()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def send_json(self, value: dict, status: int = 200) -> None:
+            payload = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            if self.command == "POST":
+                self.send_header("Retry-After", "0.01")
+            self.end_headers()
+            self.wfile.write(payload)
 
         def do_GET(self) -> None:
             if self.path == "/openapi.json":
@@ -62,12 +79,7 @@ def http_endpoint():
                 )
             else:
                 value = {"data": [{"id": "served", "object": "model"}]}
-            payload = json.dumps(value).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self.send_json(value)
 
         def do_POST(self) -> None:
             data = self.rfile.read(int(self.headers["Content-Length"]))
@@ -75,39 +87,27 @@ def http_endpoint():
             state.requests.append(body)
             state.raw.append(data)
             state.entered.set()
-            if state.release is not None:
-                state.release.wait(timeout=5)
+            state.release.wait(timeout=5)
             status = state.statuses.pop(0) if state.statuses else 200
             image_url = body["messages"][0]["content"][1]["image_url"]["url"]
             output, finish_reason = state.outputs.get(image_url, (TABLE, "stop"))
             if state.respond is not None:
                 status, output = state.respond(image_url)
             if status == 200:
+                message = {"role": "assistant", "content": output}
                 response = {
                     "id": "test-completion",
                     "object": "chat.completion",
                     "created": 0,
                     "model": "served",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": output},
-                            "finish_reason": finish_reason,
-                        }
-                    ],
+                    "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
                     "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
                 }
             else:
-                message, code = ("rate limited", "rate_limit") if status == 429 else ("bad request", "invalid_request")
-                response = {"error": {"message": message, "type": code, "code": code}}
-            payload = json.dumps(response).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Retry-After", "0.01")
-            self.end_headers()
+                detail, code = ("rate limited", "rate_limit") if status == 429 else ("bad request", "invalid_request")
+                response = {"error": {"message": detail, "type": code, "code": code}}
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self.wfile.write(payload)
+                self.send_json(response, status)
 
         def log_message(self, *_args) -> None:
             pass
@@ -119,8 +119,7 @@ def http_endpoint():
     try:
         yield state
     finally:
-        if state.release is not None:
-            state.release.set()
+        state.release.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)

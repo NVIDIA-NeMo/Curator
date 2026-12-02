@@ -21,6 +21,7 @@ import io
 import json
 import zipfile
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -160,17 +161,12 @@ class TestRenderPdfPages:
         assert render_pdf_pages(pdf) == [page, page]
         assert render_pdf_pages(pdf, keep_failed=True) == [page, None, page]
 
-    def test_selected_page_indexes_preserve_requested_order(self, monkeypatch: pytest.MonkeyPatch):
-        pdf = blank_pdf([(100, 100)] * 3)
-        rendered: list[int] = []
-
-        def render(_doc: object, index: int, _scale: float, _size: tuple[int, int] | None) -> Image.Image:
-            rendered.append(index)
-            return Image.new("RGB", (10, 10), (index, index, index))
-
-        monkeypatch.setattr(utils, "_render_page", render)
-        assert len(render_pdf_pages(pdf, page_indices=[2, 0])) == 2
-        assert rendered == [2, 0]
+    def test_selected_page_indexes_preserve_requested_order(self):
+        pdf = blank_pdf([(72, 72), (144, 72), (216, 72)])
+        with patch.object(utils, "_render_page", wraps=utils._render_page) as render:
+            pages = render_pdf_pages(pdf, dpi=72, page_indices=[2, 0])
+        assert [call.args[1] for call in render.call_args_list] == [2, 0]
+        assert [page.size for page in pages] == [(216, 72), (72, 72)]
 
     def test_keep_failed_still_accepts_a_positional_argument(self, monkeypatch: pytest.MonkeyPatch):
         pdf = blank_pdf([(100, 100)])
