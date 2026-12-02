@@ -264,22 +264,21 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
         "request": fullpage_request("served", parse_package.PROMPT, asdict(parse_package.GenerationSettings())),
     }
     published, requests, rendered_ahead = {}, {}, {}
+    streaming = {"overlap_rendering": True, "stream_page_tasks": True}
     for arm, options in {
         "separate": {},
         "overlap": {"overlap_rendering": True},
-        "streaming": {"overlap_rendering": True, "stream_page_tasks": True},
+        "streaming": streaming,
         "streaming_persistent_reuse": {
-            "stream_page_tasks": True,
-            "overlap_rendering": True,
+            **streaming,
             "persistent_rendering": True,
             "inference_server_reuse_encoded_images": True,
         },
     }.items():
         start = len(http_endpoint.requests)
-        reader = NemotronParsePDFReader(
+        reader = page_reader(
             manifest_path=str(manifest),
             pdf_dir=str(tmp_path),
-            parse_mode="single",
             pages_per_task=4,
             page_budget_extraction_config=config,
             inference_server_endpoint=http_endpoint.endpoint,
