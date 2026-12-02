@@ -20,7 +20,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, fullpage_request
 
 
 @dataclass
@@ -39,13 +39,7 @@ def contracted_client(monkeypatch: pytest.MonkeyPatch) -> inference.NemotronPars
     monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
     monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
     config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
-    generation = inference._server_generation_config({**asdict(Settings()), "skip_special_tokens": False})
-    config["request"] = {
-        "model": "served-alias",
-        "prompt": package.PROMPT,
-        "stage": "fullpage",
-        "generation": asdict(generation),
-    }
+    config["request"] = fullpage_request("served-alias", package.PROMPT, asdict(Settings()))
     return inference.NemotronParseHTTPClientStage(
         endpoint="http://unused/v1",
         model_name="served-alias",

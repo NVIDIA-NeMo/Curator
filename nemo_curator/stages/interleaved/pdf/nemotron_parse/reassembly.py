@@ -16,6 +16,7 @@ import pyarrow.compute as pc
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PROVENANCE_FIELDS,
     identity_digest,
     iter_manifest_documents,
     output_inventory_scope,
@@ -23,6 +24,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
 from nemo_curator.tasks import InterleavedBatch
+
+_CHUNK_IDENTITY_FIELDS = (*PROVENANCE_FIELDS, "total_pages", "sample_id", "pdf_name")
 
 
 def validate_document_rows(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -151,26 +154,12 @@ class PDFDocumentMergeStage(ProcessingStage[InterleavedBatch, InterleavedBatch])
     def _merge(self, tasks: list[InterleavedBatch]) -> InterleavedBatch:
         ordered = sorted(tasks, key=lambda task: task._metadata["pdf_chunk"]["offset"])
         first = ordered[0]._metadata["pdf_chunk"]
-        offset, content, outcomes = 0, [], []
+        content, outcomes = [], []
         position = 0
         metadata_row, document_info = None, None
         for task in ordered:
             chunk = task._metadata["pdf_chunk"]
-            if (
-                any(
-                    chunk[key] != first[key]
-                    for key in (
-                        "document_id",
-                        "source_locator",
-                        "source_version",
-                        "selection_sha256",
-                        "total_pages",
-                        "sample_id",
-                        "pdf_name",
-                    )
-                )
-                or chunk["offset"] != offset
-            ):
+            if any(chunk[key] != first[key] for key in _CHUNK_IDENTITY_FIELDS) or chunk["offset"] != len(outcomes):
                 msg = "PDF chunks must cover consecutive, nonoverlapping ranges of one versioned document"
                 raise ValueError(msg)
             table = align_page_output(task.to_pyarrow())
@@ -194,18 +183,17 @@ class PDFDocumentMergeStage(ProcessingStage[InterleavedBatch, InterleavedBatch])
             content.append(element_table)
             position += len(elements)
             outcomes.extend(info["page_outcomes"])
-            offset += len(chunk["page_indices"])
         indexes = [outcome["page_number"] for outcome in outcomes]
-        if offset != first["total_pages"] or identity_digest(indexes) != first["selection_sha256"]:
+        if len(indexes) != first["total_pages"] or identity_digest(indexes) != first["selection_sha256"]:
             msg = "Incomplete or substituted PDF page selection; refusing to emit a partial document"
             raise ValueError(msg)
-        document_info.update(num_pages=offset, page_outcomes=outcomes)
+        document_info.update(num_pages=len(indexes), page_outcomes=outcomes)
         metadata_row["text_content"] = json.dumps(document_info)
         metadata_table = pa.Table.from_pylist([metadata_row], schema=PAGE_OUTPUT_SCHEMA)
         merged = pa.concat_tables([metadata_table, *content])
         validate_document_rows(merged.drop(["binary_content"]).to_pylist())
         output_id = identity_digest([first["document_id"], first["selection_sha256"], document_info["pdf_provenance"]])
-        self._log_metrics({"merged_chunks": float(len(ordered)), "merged_pages": float(offset)})
+        self._log_metrics({"merged_chunks": float(len(ordered)), "merged_pages": float(len(indexes))})
         return InterleavedBatch(
             dataset_name=ordered[0].dataset_name,
             data=merged,

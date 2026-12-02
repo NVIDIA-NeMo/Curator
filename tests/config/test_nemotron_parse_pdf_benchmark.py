@@ -21,21 +21,21 @@ def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
     module = importlib.import_module("nemotron_parse_pdf_benchmark")
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
-    args = module.create_nemotron_parse_pdf_argparser().parse_args(
-        ["--manifest", str(manifest), "--pdf-dir", ".", "--output-dir", str(tmp_path)]
-    )
-    vars(args).update(
-        executor="ray_data",
-        backend="vllm",
-        inference_server_type=None,
-        num_replicas=1,
-        inference_server_num_gpus=None,
-        inference_server_client_workers_per_replica=4,
-        model_id=None,
-        engine_kwargs=None,
-        inference_server_request_timeout_s=300,
-        inference_server_health_timeout_s=900,
-        benchmark_results_path=tmp_path / "results",
+    args = module.create_benchmark_argparser().parse_args(
+        [
+            "--manifest",
+            str(manifest),
+            "--pdf-dir",
+            ".",
+            "--output-dir",
+            str(tmp_path),
+            "--benchmark-results-path",
+            str(tmp_path / "results"),
+            "--executor",
+            "ray_data",
+            "--num-replicas",
+            "1",
+        ]
     )
     pipeline = Mock()
     pipeline.run.return_value = []

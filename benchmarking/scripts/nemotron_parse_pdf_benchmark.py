@@ -392,7 +392,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     }
 
 
-def main() -> int:
+def create_benchmark_argparser() -> argparse.ArgumentParser:
     parser = create_nemotron_parse_pdf_argparser()
 
     parser.add_argument(
@@ -468,7 +468,11 @@ def main() -> int:
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = create_benchmark_argparser().parse_args()
     save_tasks = vars(args).pop("save_tasks")
 
     logger.info("=== Nemotron-Parse PDF Pipeline Benchmark Starting ===")

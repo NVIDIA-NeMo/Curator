@@ -21,6 +21,7 @@ import os
 import time
 from collections import Counter
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -31,7 +32,6 @@ from PIL import Image
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
@@ -41,8 +41,19 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPU
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks.utils import TaskPerfUtils
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, write_manifest
-from tests.stages.interleaved.pdf.nemotron_parse.test_inference import http_endpoint  # noqa: F401 - pytest fixture
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    TEST_EXTRACTION_CONFIG,
+    fullpage_request,
+    write_manifest,
+)
+
+served_reader = partial(
+    NemotronParsePDFReader,
+    manifest_path="input.jsonl",
+    parse_mode="single",
+    inference_server_endpoint="http://unused/v1",
+)
+page_reader = partial(served_reader, pages_per_task=64, page_budget_extraction_config=TEST_EXTRACTION_CONFIG)
 
 
 def test_served_options_do_not_rebind_existing_positional_endpoint():
@@ -83,13 +94,7 @@ def test_parse_mode_requires_endpoint():
 
 
 def test_served_modes_keep_default_model_and_client_workers():
-    reader = NemotronParsePDFReader(
-        manifest_path="input.jsonl",
-        parse_mode="triple",
-        triple_regions="detector",
-        inference_server_endpoint="http://unused/v1",
-        inference_server_client_num_workers=8,
-    )
+    reader = served_reader(parse_mode="triple", triple_regions="detector", inference_server_client_num_workers=8)
     assert reader.model_path == DEFAULT_MODEL_PATH
     assert reader._inference.model_name == DEFAULT_MODEL_PATH
     assert reader._inference.parse_mode == "triple"
@@ -102,13 +107,8 @@ def test_served_modes_keep_default_model_and_client_workers():
 
 
 def test_encoded_image_reuse_wires_both_stages_without_changing_execution_controls():
-    settings = {
-        "manifest_path": "input.jsonl",
-        "parse_mode": "single",
-        "inference_server_endpoint": "http://unused/v1",
-    }
-    control = NemotronParsePDFReader(**settings)
-    candidate = NemotronParsePDFReader(**settings, inference_server_reuse_encoded_images=True)
+    control = served_reader()
+    candidate = served_reader(inference_server_reuse_encoded_images=True)
     assert not control._preprocessor.reuse_encoded_images
     assert not control._inference.reuse_encoded_images
     assert candidate._preprocessor.reuse_encoded_images
@@ -120,12 +120,7 @@ def test_encoded_image_reuse_wires_both_stages_without_changing_execution_contro
 @pytest.mark.parametrize("mode", [None, "double", "triple"])
 def test_encoded_image_reuse_requires_served_single_mode(mode: str | None):
     with pytest.raises(ValueError, match=r"requires served Parse 3\.5 single mode"):
-        NemotronParsePDFReader(
-            manifest_path="input.jsonl",
-            parse_mode=mode,
-            inference_server_endpoint="http://unused/v1",
-            inference_server_reuse_encoded_images=True,
-        )
+        served_reader(parse_mode=mode, inference_server_reuse_encoded_images=True)
 
 
 def test_encoded_image_reuse_requires_endpoint_and_boolean():
@@ -140,24 +135,11 @@ def test_encoded_image_reuse_requires_endpoint_and_boolean():
 @pytest.mark.parametrize("mode", [None, "double", "triple"])
 def test_page_budget_rejects_untested_parser_modes(mode: str | None):
     with pytest.raises(ValueError, match="single mode"):
-        NemotronParsePDFReader(
-            manifest_path="input.jsonl",
-            parse_mode=mode,
-            pages_per_task=64,
-            inference_server_endpoint="http://unused/v1",
-        )
+        served_reader(parse_mode=mode, pages_per_task=64)
 
 
 def test_page_budget_keeps_http_capacity_and_adds_nonresumable_merge():
-    reader = NemotronParsePDFReader(
-        manifest_path="input.jsonl",
-        parse_mode="single",
-        pages_per_task=64,
-        page_budget_extraction_config=TEST_EXTRACTION_CONFIG,
-        inference_server_endpoint="http://unused/v1",
-        inference_batch_size=64,
-        inference_server_client_num_workers=36,
-    )
+    reader = page_reader(inference_batch_size=64, inference_server_client_num_workers=36)
     assert reader._inference.inference_batch_size == 64
     assert reader._inference.num_workers() == 36
     assert reader._partitioner.pages_per_task == 64
@@ -173,29 +155,14 @@ def test_legacy_postprocess_graph_does_not_gain_a_fanout_boundary():
 
 
 def test_ignored_legacy_controls_do_not_change_page_mode_output_version():
-    settings = {
-        "manifest_path": "input.jsonl",
-        "parse_mode": "single",
-        "pages_per_task": 64,
-        "page_budget_extraction_config": TEST_EXTRACTION_CONFIG,
-        "inference_server_endpoint": "http://unused/v1",
-    }
-    first = NemotronParsePDFReader(**settings, pdfs_per_task=1, max_pages=1)
-    second = NemotronParsePDFReader(**settings, pdfs_per_task=100, max_pages=500)
+    first = page_reader(pdfs_per_task=1, max_pages=1)
+    second = page_reader(pdfs_per_task=100, max_pages=500)
     assert first._partitioner._parser_config == second._partitioner._parser_config
 
 
 def test_page_budget_rejects_other_executors_before_processing():
     pipeline = Pipeline(name="wrong_backend")
-    pipeline.add_stage(
-        NemotronParsePDFReader(
-            manifest_path="not-opened.jsonl",
-            parse_mode="single",
-            pages_per_task=64,
-            page_budget_extraction_config=TEST_EXTRACTION_CONFIG,
-            inference_server_endpoint="http://unused/v1",
-        )
-    )
+    pipeline.add_stage(page_reader(manifest_path="not-opened.jsonl"))
     with pytest.raises(ValueError, match="RayDataExecutor"):
         pipeline.run(executor=object())
 
@@ -212,11 +179,7 @@ def test_overlap_keeps_page_tasking_and_inference_worker_settings() -> None:
         **TEST_EXTRACTION_CONFIG,
         "render": {**TEST_EXTRACTION_CONFIG["render"], "raster_max_size": [1024, 1024]},
     }
-    reader = NemotronParsePDFReader(
-        manifest_path="input.jsonl",
-        parse_mode="single",
-        inference_server_endpoint="http://unused/v1",
-        pages_per_task=64,
+    reader = page_reader(
         page_budget_extraction_config=config,
         raster_max_size=(1024, 1024),
         persistent_rendering=True,
@@ -261,21 +224,14 @@ def test_repetition_detection_reaches_the_http_stage_and_requires_page_mode() ->
 
 def test_custom_raster_cap_requires_matching_extraction_identity() -> None:
     with pytest.raises(ValueError, match="does not match rendering settings"):
-        NemotronParsePDFReader(
-            manifest_path="input.jsonl",
-            parse_mode="single",
-            inference_server_endpoint="http://unused/v1",
-            pages_per_task=64,
-            page_budget_extraction_config=TEST_EXTRACTION_CONFIG,
-            raster_max_size=(1024, 1024),
-        )
+        page_reader(raster_max_size=(1024, 1024))
 
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
     tmp_path: Path,
     parse_package: ModuleType,
-    http_endpoint: SimpleNamespace,  # noqa: F811
+    http_endpoint: SimpleNamespace,
 ) -> None:
     pytest.importorskip("pypdfium2")
     pages = {"short.pdf": 3, "long.pdf": 9, "absent.pdf": 2, "refused.pdf": 4}
@@ -309,18 +265,10 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
             ]
             images[0].save(tmp_path / name, save_all=True, append_images=images[1:])
     manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
-    generation = inference._server_generation_config(
-        {**asdict(parse_package.GenerationSettings()), "skip_special_tokens": False}
-    )
     config = {
         **TEST_EXTRACTION_CONFIG,
         "parser": parser_package_identity(),
-        "request": {
-            "model": "served",
-            "stage": "fullpage",
-            "prompt": parse_package.PROMPT,
-            "generation": asdict(generation),
-        },
+        "request": fullpage_request("served", parse_package.PROMPT, asdict(parse_package.GenerationSettings())),
     }
     published, requests, rendered_ahead = {}, {}, {}
     for arm, options in {

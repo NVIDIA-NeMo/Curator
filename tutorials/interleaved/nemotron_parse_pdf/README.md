@@ -232,34 +232,9 @@ images = [Image.open(io.BytesIO(b)) for b in df[df["modality"] == "image"]["bina
 
 ## Served Nemotron Parse 3.5
 
-One-token MTP is the model package's default for the documented vLLM setup and
-remains unchanged by Curator. DFlash2 is an optional Parse 3.5 acceleration path
-that requires a compatible serving runtime and a matching drafter configured
-separately; any throughput improvement depends on the workload.
-
-On a runtime with native Parse 3.5 and DFlash2 support, enable it on the vLLM server:
-
-```bash
-vllm serve /models/parse35 \
-    --served-model-name nemotron-parse --trust-remote-code \
-    --speculative-config '{"method":"dflash","model":"/models/parse35/dflash2","num_speculative_tokens":32}'
-```
-
-For a compatible Curator-managed Dynamo **benchmark**, forward the same setting
-with this `--engine-kwargs` option (`main.py` does not accept it):
-
-```text
---engine-kwargs '{"speculative_config":{"method":"dflash","model":"/models/parse35/dflash2","num_speculative_tokens":32}}'
-```
-
-The matching drafter must exist at that path on the serving workers. `32` is an
-example draft length to tune for the workload. The pinned Dynamo 1.4.2/vLLM 0.26
-recipe below uses MTP and is not DFlash2-qualified; without this opt-in, MTP remains
-the documented default.
-
-The served CLI defaults to Parse 3.5 `single` mode. Use an existing endpoint or
-let Curator manage Dynamo with a complete local model repository. Install the model team's package from the model repository,
-without the weights or its inference dependencies, at the revision that your server runs:
+For an existing vLLM endpoint, install the parser package at the revision served
+by the model. The client needs the Python package and PDF dependencies; weights
+stay on the server.
 
 ```bash
 uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"
@@ -268,186 +243,53 @@ hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068
 uv pip install --no-deps ./nemotron-parse
 ```
 
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
-    --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
-    --parse-mode single --inference-batch-size 32 --client-num-workers 4 \
-    --executor ray-data
-```
+Run the [external-endpoint example](#run-the-tutorial). Single pass reads the
+whole page. Double pass also reads table and chart crops. Triple pass adds a
+region-detection request. See [parsing modes and failures][parse-modes] for the
+request sequence, render timeouts, and the errors recorded in the output.
 
-To let the tutorial manage the model through Dynamo instead, download the complete
-repository and pass it as both `--model-path` and `--nemotron-parse-path`. The
-driver environment needs `ai-dynamo==1.4.2`, which pins vLLM 0.26; Curator's
-locked release pins a vLLM that is older than Parse 3.5 supports. Each serving
-worker installs the repository package with its own dependencies. For Parse 3.5,
-the helper's keyword-only `dynamo_chat_processor="dynamo"` default selects the native
-Rust frontend and configures the bundled `parse35_dynamo.jinja` template on the
-vLLM workers. These settings form a matched pair; the v1.2 helper path is unchanged.
-Dynamo needs local `etcd` and `nats-server` binaries: repository container images
-include them;
-source environments can use
-[`install_etcd_nats.sh`](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh).
-CUDA 13 environments must
-set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130`; the default remains Curator's `cu129`
-actor environment. A CPU-only driver can keep CPU PyTorch: serving workers replace
-it with the selected CUDA build.
-
-```bash
-hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
-    --local-dir /path/to/nemotron-parse
-uv pip install --no-deps /path/to/nemotron-parse
-NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130 python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
-    --model-path /path/to/nemotron-parse \
-    --nemotron-parse-path /path/to/nemotron-parse \
-    --parse-mode single --executor ray-data
-```
-
-The native template is referenced by its absolute installed path. That path and
-the local model repository must be visible on the serving nodes. Multi-node
-serving requires a consistent, accessible Curator installation path on every node.
-
-For the advanced Python alternative, pass `dynamo_chat_processor="vllm"` to the
-helper so it selects both the compatibility processor and the model repository's
-Python chat template. Do not switch only the router selector. Renderer/cache
-controls require a qualified Dynamo build containing the forwarding fix in
-[ai-dynamo/dynamo#17797](https://github.com/ai-dynamo/dynamo/pull/17797); set them
-through existing router options **before starting** the server:
-
-```python
-from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
-
-server = create_nemotron_parse_inference_server(
-    backend="dynamo",
-    model_path="/models/parse35",
-    nemotron_parse_path="/models/parse35",
-    dynamo_chat_processor="vllm",
-)
-server.backend.router.router_kwargs.update(renderer_num_workers=4, mm_processor_cache_gb=0)
-```
-
-Start the configured server with `with server:` as usual. Renderer/cache values
-are illustrative: zero intentionally disables the multimodal processor cache;
-omitted renderer/cache options keep the installed vLLM defaults. Renderer workers
-are distinct from multimodal executor workers. Put these frontend options in
-`router_kwargs`, not model-worker `engine_kwargs`. The pinned Dynamo 1.4.2 recipe
-and tags 1.6.1/1.6.2 do not contain that forwarding fix; qualify a build containing
-it before using these renderer/cache controls. Performance requires
-workload-specific validation.
-
-- `single` reads the whole page.
-- `double` also rereads table and chart crops from that answer.
-- `triple` adds a boxes-only detection request before reading the crops;
-  `--triple-regions` selects `union` (default) or `detector` regions.
-
-Without page-based tasking, use `--executor xenna` to run the pipeline on Xenna.
-Page-based tasking requires Ray Data. A page that fails to render
-or parse is written as one `text` row with `materialize_error` set, which the tutorial
-writer keeps with `on_materialize_error="warn"`. A response with no decoded blocks
-also becomes an error row. The served path recovers missing or timed-out render
-results with smaller page windows: the initial attempt has a 60-second timeout,
-then recovery shares a 120-second budget and uses at most seven attempts including
-the initial attempt. Unrecovered pages keep their physical page numbers and error
-rows. The explicit v1.2 path keeps its single render attempt. See the
-[Nemotron Parse PDF guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx)
-for serving limits and parser behavior.
+For managed Dynamo, download the **complete** model repository. Pass its path to
+both `--model-path` and `--nemotron-parse-path`. The [managed setup][managed]
+includes the launch command, driver and worker versions, `etcd` and NATS
+requirements, CUDA selection, and multi-node paths. The [serving guide][serving]
+also documents the default MTP setup and the optional DFlash2 drafter.
 
 ### Optional PNG reuse
 
-Add `--reuse-encoded-images` to a served `--parse-mode single` command to avoid a
-second PNG encode when preparing full-page requests. The matching Python option is
-`NemotronParsePDFReader.inference_server_reuse_encoded_images=True`; directly
-composed HTTP stages use `NemotronParseHTTPClientStage.reuse_encoded_images=True`.
-All default to `False`, and enabling reuse requires served single-pass mode.
-
-Reuse verifies the ordered producer batch, Pillow and zlib versions, dimensions,
-and unchanged RGB pixels. Crops, altered images, image metadata, and unverified
-inputs fall back to normal PNG encoding. It preserves rendering, parser settings,
-page references, and output handling, and does not depend on page-based tasking
-or a separate persistent HTTP client.
-
-The existing inference-stage custom metrics include `image_reuse_count`,
-`image_encode_count`, and `image_reuse_fallback_count`. The fallback count is a
-subset of normal encodes. These count image preparations for logical parser
-backend calls, rather than HTTP retry attempts, successful pages, or unique physical
-pages. Sum them across tasks to check eligibility; compare pipeline wall time to
-assess the benefit on a CPU-constrained workload.
+Add `--reuse-encoded-images` in served single-pass mode. Curator can send the
+rasterizer's original PNG when its pixels and provenance verify. Other images
+follow the ordinary encoding path. See [PNG reuse][png-reuse] for the Python
+settings, eligibility checks, and counters.
 
 ### Optional page-based tasking
 
-Use `--pages-per-task 64` with `--parse-mode single --executor ray-data` to pack
-64 selected pages per task, except the final tail, across document boundaries.
-Long PDFs are split for processing and regrouped into complete documents before
-writing. This is a task budget, not an inference batch size or page cap:
-`--pdfs-per-task` and `--max-pages` are ignored. Without the option, the existing
-PDF-based tasking remains unchanged. Construct page mode through
-`NemotronParsePDFReader` or this tutorial's shared builder so partitioning receives
-the resolved extraction contract; setting a page budget on a standalone
-`PDFPartitioningStage` is insufficient.
-
-Page mode requires one PDF per manifest record with `source_locator`, an immutable
-`source_version` for its actual bytes, and either `num_pages` (all pages) or
-`selected_page_indices` (an explicit ordered selection). `source_version` is
-caller-declared provenance, not automatic PDF-hash verification; keep inputs
-immutable throughout every chunk read. Duplicate document identities, ambiguous
-sample IDs, and grouped filename lists are rejected.
-
-For Python callers, `NemotronParsePDFReader.file_name_field` selects the PDF
-path relative to `pdf_dir`, and `url_field` selects the source URL retained in
-the output. The configured fields take precedence when a record also contains
-`file_name` or `url`.
-
-Page mode also requires `--page-budget-extraction-config extraction.json`, containing a
-resolved `pdf-page-extraction.v1` contract for parser identity, model artifacts,
-requests, rendering/recovery, transport, and output projection. This records
-settings rather than overriding them. Prepare it from the installed parser and
-verified serving configuration; see the
-[page-based tasking guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
-for the required sections and source helpers.
+Use a counted, versioned manifest, a matching extraction contract and a fresh
+output directory shared by all writers and the validating driver. This example
+packs up to 64 selected pages per task across PDF boundaries. Each result keeps
+its physical page number.
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --manifest counted-versioned.jsonl --pdf-dir /path/to/pdfs \
     --output-dir /path/to/fresh-output \
     --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
+    --model-path nvidia/Nemotron-3.5-Parse --inference-server-model-name nemotron-parse \
     --parse-mode single --executor ray-data \
     --pages-per-task 64 --page-budget-extraction-config extraction.json
 ```
 
-To stream the same workload, append `--overlap-rendering --stream-page-tasks`.
-Workers can render the next assigned task while HTTP requests finish, and
-each complete PDF can reach the writer while other PDFs are still processing.
-Page packing follows manifest order. See [Stream Page Tasks](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks)
-for placement, final readback and recovery.
+See [page-based tasking][page-mode] for the manifest and contract fields, storage
+requirements, output identity and final readback. Add
+`--overlap-rendering --stream-page-tasks` to render the next task while current
+requests finish and publish each complete PDF. The [streaming guide][stream]
+covers memory use, placement and failure handling.
 
-Use a fresh, locally addressed output directory for each run and verify its backing
-mount; a local filesystem API does not prove SSD storage or exclude NFS. On a
-multi-node cluster, every writer node and the validating driver must access the
-same output directory at the same absolute path. Separate node-local directories
-are insufficient. Input and model/template paths must also be available to their
-respective reader and serving nodes. The builder writes the fixed page-output schema, rejects undeclared columns, retains
-failed-page rows, and runs a mandatory final inventory check after writing. That
-check detects missing whole PDFs as well as missing, duplicate, or substituted
-pages; coverage passing does not establish extraction quality or all-page success.
-A successfully parsed picture-only page can retain zero elements when its pictures
-are all smaller than `min_crop_px`; page-success counts do not imply populated
-content. Selections retain their declared order and physical page identities,
-including when that order is not ascending.
-
-Output filenames derive from verified document/selection/extraction identities.
-The writer publishes each closed temporary Parquet with atomic replacement: a
-complete retry can replace that file, and the last complete concurrent replacement
-wins. It is not crash durability, no-clobber publication, exactly-once inference,
-or a multi-document transaction. Interrupted temporary files are retained. A run
-that raises during writing or final validation leaves already-published files;
-those files alone do not establish completion.
-By default, regrouping is a global barrier. Both modes materialize planning,
-inventory and results in memory. Regrouping has no checkpoint support.
+[serving]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35
+[managed]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo
+[parse-modes]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#parsing-modes-and-failures
+[png-reuse]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#reuse-rendered-png-bytes
+[page-mode]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking
+[stream]: ../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks
 
 ## Reproducing the Parse 3.5 serving benchmarks
 

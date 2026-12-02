@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import io
 import os
 import signal
 import socket
@@ -21,6 +20,7 @@ from loguru import logger
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, teardown_after
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
 
@@ -29,19 +29,6 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker pass
 def reusable_pdfium() -> None:
     if not _pdf_renderer._supports_pdfium_reset():
         pytest.skip("Same-process PDFium reset is unavailable")
-
-
-def _pdf(page_sizes: list[tuple[int, int]]) -> bytes:
-    pdfium = pytest.importorskip("pypdfium2")
-    with io.BytesIO() as stream:
-        pdf = pdfium.PdfDocument.new()
-        try:
-            for width, height in page_sizes:
-                pdf.new_page(width, height).close()
-            pdf.save(stream)
-        finally:
-            pdf.close()
-        return stream.getvalue()
 
 
 def _signature(result: _pdf_renderer.RenderResult) -> tuple[list[bytes | None], bool, int | None]:
@@ -55,10 +42,10 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
     options = {"retain_failures": True, "raster_max_size": sizes}
     fresh = PDFPreprocessStage(**options)
     persistent = PDFPreprocessStage(**options, persistent_rendering=True)
-    wide = _pdf([(800, 200), (400, 800)])
-    tall = _pdf([(220, 600), (380, 140), (270, 320)])
+    wide = blank_pdf([(800, 200), (400, 800)])
+    tall = blank_pdf([(220, 600), (380, 140), (270, 320)])
     inputs = [(wide, [1, 0]), (b"invalid PDF", None), (tall, [2, 99, 0]), (wide, [1, 0])]
-    try:
+    with teardown_after(persistent):
         pids = set()
         for pdf, indexes in inputs:
             assert _signature(persistent._render_once(pdf, indexes)) == _signature(fresh._render_once(pdf, indexes))
@@ -66,8 +53,6 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
         (worker_pid,) = pids
         assert worker_pid is not None
         assert worker_pid != os.getpid()
-    finally:
-        persistent.teardown()
     with pytest.raises(ProcessLookupError):
         os.kill(worker_pid, 0)
 
@@ -77,8 +62,8 @@ def test_reusable_worker_restarts_after_exit_and_releases_oversized_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
-    pdf = _pdf([(240, 330)])
-    try:
+    pdf = blank_pdf([(240, 330)])
+    with teardown_after(stage):
         before = _signature(stage._render_once(pdf, [0]))
         assert before[0][0] is not None
         renderer = stage._persistent_renderer
@@ -93,12 +78,10 @@ def test_reusable_worker_restarts_after_exit_and_releases_oversized_fallback(
         assert renderer.worker_pid is None
         with pytest.raises(ProcessLookupError):
             os.kill(second_pid, 0)
-    finally:
-        stage.teardown()
 
 
 def test_unqualified_pdfium_uses_fresh_renderer_without_starting_a_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    pdf = _pdf([(240, 330)])
+    pdf = blank_pdf([(240, 330)])
     options = {"retain_failures": True, "raster_max_size": (64, 64)}
     fresh = PDFPreprocessStage(**options)
     stage = PDFPreprocessStage(**options, persistent_rendering=True)
@@ -108,11 +91,9 @@ def test_unqualified_pdfium_uses_fresh_renderer_without_starting_a_helper(monkey
         pytest.fail("An unqualified runtime started a persistent helper")
 
     monkeypatch.setattr(_pdf_renderer.PersistentPdfRenderer, "_start", unexpected_start)
-    try:
+    with teardown_after(stage):
         assert _signature(stage._render_once(pdf, [0])) == _signature(fresh._render_once(pdf, [0]))
         assert stage._persistent_renderer.worker_pid is None
-    finally:
-        stage.teardown()
 
 
 @pytest.mark.usefixtures("reusable_pdfium")
@@ -178,7 +159,7 @@ def test_worker_reports_its_own_renderer_choice_once(
     monkeypatch: pytest.MonkeyPatch, worker_release: str | None
 ) -> None:
     pdfium = pytest.importorskip("pypdfium2")
-    pdf = _pdf([(240, 330)])
+    pdf = blank_pdf([(240, 330)])
     options = {"retain_failures": True, "raster_max_size": (64, 64)}
     expected = _signature(PDFPreprocessStage(**options)._render_once(pdf, [0]))
     built_on_driver = cloudpickle.dumps(PDFPreprocessStage(**options, persistent_rendering=True))
@@ -208,8 +189,8 @@ def test_helper_death_during_a_range_recovers_through_a_fresh_child_and_a_new_he
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
-    pdf = _pdf([(240, 330)])
-    try:
+    pdf = blank_pdf([(240, 330)])
+    with teardown_after(stage):
         before = _signature(stage._render_once(pdf, [0]))
         assert before[0][0] is not None
         helper = stage._persistent_renderer._worker[0]
@@ -227,8 +208,6 @@ def test_helper_death_during_a_range_recovers_through_a_fresh_child_and_a_new_he
         assert stage._persistent_renderer.worker_pid is None
         assert _signature(stage._render_once(pdf, [0])) == before
         assert stage._persistent_renderer.worker_pid not in (None, helper.pid)
-    finally:
-        stage.teardown()
 
 
 def test_cancelled_range_does_not_create_a_worker() -> None:
@@ -243,9 +222,9 @@ def test_cancelled_range_does_not_create_a_worker() -> None:
 @pytest.mark.usefixtures("reusable_pdfium")
 def test_cancellation_reaps_an_inflight_worker() -> None:
     stage = PDFPreprocessStage(persistent_rendering=True, raster_max_size=(64, 64))
-    pdf = _pdf([(240, 330)])
+    pdf = blank_pdf([(240, 330)])
     event = threading.Event()
-    try:
+    with teardown_after(stage):
         stage._render_once(pdf, [0])
         worker_pid = stage._persistent_renderer.worker_pid
         os.kill(worker_pid, signal.SIGSTOP)
@@ -260,8 +239,6 @@ def test_cancellation_reaps_an_inflight_worker() -> None:
         assert stage._persistent_renderer.worker_pid is None
         with pytest.raises(ProcessLookupError):
             os.kill(worker_pid, 0)
-    finally:
-        stage.teardown()
 
 
 def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> None:
@@ -288,12 +265,10 @@ trailer <</Root 1 0 R>>
 %%EOF"""
     stage = PDFPreprocessStage(retain_failures=True, persistent_rendering=persistent)
     stage._extraction_config = {"projection": {"page_recovery": "strict-v1"}}
-    try:
+    with teardown_after(stage):
         images, timed_out, _ = stage._render_once(pdf, [0, 1])
         assert not timed_out
         assert all(image.getextrema() == ((255, 255),) * 3 for image in images)
         rows = [stage._page_row("doc", "doc.pdf", "", i, image) for i, image in enumerate(images)]
         assert rows[0]["source_ref"] == '{"verified_blank":true}'
         assert rows[1]["source_ref"] is None
-    finally:
-        stage.teardown()

@@ -16,15 +16,12 @@
 
 import asyncio
 import base64
-import contextlib
 import io
 import json
-import threading
 import urllib.error
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,8 +37,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec, teardown_after
 
-TABLE = r"<x_0.1><y_0.1>\begin{tabular}{cc}A & B\\1 & 2\end{tabular}<x_0.9><y_0.9><class_Table>"
 PARSED_TABLE = {"raw_out": TABLE, "blocks": [{"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"}]}
 
 
@@ -80,6 +77,13 @@ class StubParser:
 
     def close(self) -> None:
         pass
+
+
+def table_completion() -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
+        usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3),
+    )
 
 
 def task(colors: tuple[str, ...] = ("red",)):
@@ -149,7 +153,7 @@ def test_real_parser_modes(mode: str, expected: list[str]):
     stage.setup()
     stage._parser.close()
     stage._parser = package.DocumentParser(backend=backend)
-    try:
+    with teardown_after(stage):
         result = stage.process(task())
         document = json.loads(result.to_pyarrow().to_pylist()[0]["parse_document"])
         assert [entry[0] for entry in calls] == expected
@@ -166,8 +170,6 @@ def test_real_parser_modes(mode: str, expected: list[str]):
         assert tables
         assert all(row["content_type"] == "text/html" for row in tables)
         assert "<table" in tables[0]["text_content"]
-    finally:
-        stage.teardown()
     assert stage._parser is None
 
 
@@ -182,7 +184,7 @@ def test_generation_failure_preserves_one_error_row_and_successful_sibling():
     stage = single_page_client()
     stage.setup()
     stage._parser = package.DocumentParser(backend=backend)
-    try:
+    with teardown_after(stage):
         result = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue"))))
         rows = result.to_pyarrow().to_pylist()
         failed = [row for row in rows if row["materialize_error"]]
@@ -190,8 +192,6 @@ def test_generation_failure_preserves_one_error_row_and_successful_sibling():
         assert failed[0]["page_number"] == 0
         assert json.loads(failed[0]["materialize_error"])["type"] == "GenerationError"
         assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
-    finally:
-        stage.teardown()
 
 
 def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyPatch):
@@ -213,10 +213,7 @@ def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyP
             active -= 1
             assert kwargs["messages"][0]["content"][0]["text"].endswith("<predict_text_in_pic>")
             assert kwargs["generation_config"].temperature == 0.2
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
-                usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3),
-            )
+            return table_completion()
 
         async def close(self) -> None:
             closed.append(True)
@@ -224,15 +221,13 @@ def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
     stage = single_page_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
     stage.setup()
-    try:
+    with teardown_after(stage):
         result = stage.process(task(("red", "blue", "green", "yellow")))
         assert result.to_pyarrow().num_rows == 4
         assert peak == 2
         assert configs[0]["max_retries"] == 7
         assert configs[0]["timeout"] == 91
         assert closed == [True]
-    finally:
-        stage.teardown()
 
 
 def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.MonkeyPatch):
@@ -243,10 +238,7 @@ def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.Mon
         async def query_model_response(self, **_kwargs) -> SimpleNamespace:
             # The OpenAI SDK runs part of each request on the loop's default executor.
             await asyncio.to_thread(lambda: None)
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
-                usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3),
-            )
+            return table_completion()
 
         async def close(self) -> None:
             pass
@@ -259,11 +251,9 @@ def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.Mon
             **stage._parse_backend(image, prompt="p", stage="fullpage", settings=Settings()),
         }
     )
-    try:
+    with teardown_after(stage):
         pages = task(("red",) * 32).to_pyarrow().to_pylist()
         rows = asyncio.run(asyncio.wait_for(stage._parse_pages(pages), timeout=30))
-    finally:
-        stage.teardown()
     assert len(rows) == 32
     assert not any(row["materialize_error"] for row in rows)
 
@@ -274,14 +264,12 @@ def test_prior_render_failure_is_not_sent_to_model():
     rows[0]["materialize_error"] = json.dumps({"stage": "render_pdf", "message": "bad page"})
     stage = single_page_client()
     stage._parser = StubParser(lambda *_a, **_k: pytest.fail("must not infer a render failure"))
-    try:
+    with teardown_after(stage):
         batch = stage.process(InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows)))
         metadata, failed = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
         assert (metadata["position"], metadata["modality"], metadata["materialize_error"]) == (-1, "metadata", None)
         assert (failed["position"], failed["modality"], failed["page_number"]) == (0, "text", 0)
         assert failed["materialize_error"] == rows[0]["materialize_error"]
-    finally:
-        stage.teardown()
 
 
 @pytest.mark.parametrize("failure_stage", ["fullpage", "detection", "crop"])
@@ -298,13 +286,11 @@ def test_each_generation_stage_failure_has_one_error_row(failure_stage: str):
     )
     stage.setup()
     stage._parser = package.DocumentParser(backend=backend)
-    try:
+    with teardown_after(stage):
         batch = stage.process(task())
         _, failed = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
         assert json.loads(failed["materialize_error"])["stage"] == failure_stage
         assert calls.count(failure_stage) == 1
-    finally:
-        stage.teardown()
 
 
 def test_http_status_error_retains_failed_page_and_sibling():
@@ -321,15 +307,13 @@ def test_http_status_error_retains_failed_page_and_sibling():
 
     stage = single_page_client()
     stage._parser = StubParser(parse)
-    try:
+    with teardown_after(stage):
         rows = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue")))).to_pyarrow().to_pylist()
         failed = [row for row in rows if row["materialize_error"]]
         assert len(failed) == 1
         assert failed[0]["page_number"] == 0
         assert json.loads(failed[0]["materialize_error"])["type"] == "APIStatusError"
         assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
-    finally:
-        stage.teardown()
 
 
 def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
@@ -356,7 +340,7 @@ def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
 def test_malformed_output_keeps_raw_response_and_physical_error_row():
     stage = single_page_client()
     stage._parser = StubParser(lambda *_a, **_k: {"raw_out": "<x_0.1>unfinished map labels", "blocks": []})
-    try:
+    with teardown_after(stage):
         batch = stage.process(task())
         rows = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
         failed = [row for row in rows if row["materialize_error"]]
@@ -367,8 +351,6 @@ def test_malformed_output_keeps_raw_response_and_physical_error_row():
         assert error["raw_response"]["raw_out"] == "<x_0.1>unfinished map labels"
         assert stage._custom_metrics["num_valid_pages"] == 0
         assert stage._custom_metrics["num_error_pages"] == 1
-    finally:
-        stage.teardown()
 
 
 @pytest.mark.parametrize(("mode", "call_count"), [("single", 1), ("double", 2), ("triple", 3)])
@@ -378,10 +360,7 @@ def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPat
             pass
 
         async def query_model_response(self, **_kwargs) -> SimpleNamespace:
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
-                usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3),
-            )
+            return table_completion()
 
     monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
     stage = inference.NemotronParseHTTPClientStage(endpoint="http://unused/v1", model_name="served", parse_mode=mode)
@@ -392,15 +371,13 @@ def test_served_metrics_count_every_stage_response(monkeypatch: pytest.MonkeyPat
         return PARSED_TABLE
 
     stage._parser = StubParser(parse)
-    try:
+    with teardown_after(stage):
         result = stage.process(task())
         assert "_parse_metrics" not in result.to_pyarrow().column_names
         assert stage._custom_metrics["num_valid_pages"] == 1
         assert stage._custom_metrics["num_requests"] == call_count
         assert stage._custom_metrics["total_prompt_tokens"] == 2 * call_count
         assert stage._custom_metrics["total_output_tokens"] == 3 * call_count
-    finally:
-        stage.teardown()
 
 
 def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pytest.MonkeyPatch):
@@ -415,10 +392,7 @@ def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pyt
             if len(calls) == 2:
                 msg = "crop connection failed"
                 raise RuntimeError(msg)
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=TABLE), finish_reason="stop")],
-                usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3),
-            )
+            return table_completion()
 
     monkeypatch.setattr(inference, "AsyncOpenAIClient", Client)
     stage = inference.NemotronParseHTTPClientStage(
@@ -431,7 +405,7 @@ def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pyt
         return PARSED_TABLE
 
     stage._parser = StubParser(parse)
-    try:
+    with teardown_after(stage):
         result = stage.process(task())
         error = json.loads(result.to_pyarrow().to_pylist()[0]["materialize_error"])
         assert error["requests"][0]["raw_out"] == TABLE
@@ -439,8 +413,6 @@ def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pyt
         assert stage._custom_metrics["num_failed_requests"] == 1
         assert stage._custom_metrics["total_output_tokens"] == 3
         assert stage._custom_metrics["num_valid_pages"] == 0
-    finally:
-        stage.teardown()
 
 
 def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling():
@@ -453,7 +425,7 @@ def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling()
 
     stage = single_page_client()
     stage._parser = package.DocumentParser(backend=backend)
-    try:
+    with teardown_after(stage):
         result = NemotronParsePostprocessStage().process(stage.process(task(("red", "blue"))))
         rows = result.to_pyarrow().to_pylist()
         failed = [row for row in rows if row["materialize_error"]]
@@ -463,115 +435,6 @@ def test_actual_parser_malformed_layout_retains_failure_and_successful_sibling()
         assert error["type"] == "NoDecodedBlocks"
         assert error["raw_response"]["stages"]["fullpage"]["raw_out"] == malformed
         assert any(row["page_number"] == 1 and row["modality"] == "table" for row in rows)
-    finally:
-        stage.teardown()
-
-
-@pytest.fixture
-def http_endpoint():
-    """Exercise real SDK sockets, response decoding, retries and keep-alive."""
-    state = SimpleNamespace(
-        requests=[], raw=[], peers=[], statuses=[], outputs={}, respond=None, entered=threading.Event(), release=None
-    )
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def do_GET(self) -> None:
-            if self.path == "/openapi.json":
-                schema = {"$ref": "#/components/schemas/ChatCompletionRequest"}
-                body = {"content": {"application/json": {"schema": schema}}}
-                value = {
-                    "paths": {"/v1/chat/completions": {"post": {"requestBody": body}}},
-                    "components": {
-                        "schemas": {
-                            "ChatCompletionRequest": {
-                                "properties": {
-                                    "repetition_detection": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/RepetitionDetectionParams"},
-                                            {"type": "null"},
-                                        ]
-                                    }
-                                }
-                            },
-                            "RepetitionDetectionParams": {
-                                "properties": {"max_pattern_size": {}, "min_count": {}, "min_pattern_size": {}}
-                            },
-                        }
-                    },
-                }
-            else:
-                value = {"data": [{"id": "served", "object": "model"}]}
-            payload = json.dumps(value).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def do_POST(self) -> None:
-            data = self.rfile.read(int(self.headers["Content-Length"]))
-            body = json.loads(data)
-            state.requests.append(body)
-            state.raw.append(data)
-            state.peers.append(self.client_address)
-            state.entered.set()
-            if state.release is not None:
-                state.release.wait(timeout=5)
-            status = state.statuses.pop(0) if state.statuses else 200
-            image_url = body["messages"][0]["content"][1]["image_url"]["url"]
-            output, finish_reason = state.outputs.get(image_url, (TABLE, "stop"))
-            if state.respond is not None:
-                status, output = state.respond(image_url)
-            response = (
-                {
-                    "id": "test-completion",
-                    "object": "chat.completion",
-                    "created": 0,
-                    "model": "served",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": output},
-                            "finish_reason": finish_reason,
-                        }
-                    ],
-                    "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
-                }
-                if status == 200
-                else {
-                    "error": {
-                        "message": "rate limited" if status == 429 else "bad request",
-                        "type": "rate_limit" if status == 429 else "invalid_request",
-                        "code": "rate_limit" if status == 429 else "invalid_request",
-                    }
-                }
-            )
-            payload = json.dumps(response).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Retry-After", "0.01")
-            self.end_headers()
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                self.wfile.write(payload)
-
-        def log_message(self, *_args) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    thread.start()
-    state.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
-    try:
-        yield state
-    finally:
-        if state.release is not None:
-            state.release.set()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _http_stage(endpoint: str, **kwargs) -> inference.NemotronParseHTTPClientStage:
@@ -623,7 +486,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
             return original_save(image, *args, **kwargs)
 
         start = len(http_endpoint.requests)
-        try:
+        with teardown_after(client):
             with monkeypatch.context() as patched:
                 patched.setattr(Image.Image, "save", save)
                 inferred = client.process(batch)
@@ -641,8 +504,6 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
             requests.append(
                 sorted(http_endpoint.requests[start:], key=lambda request: json.dumps(request, sort_keys=True))
             )
-        finally:
-            client.teardown()
         assert inference._PARSE_ENCODED_IMAGE.get() is None
     assert encode_counts == [3, 0]
     assert requests[0] == requests[1]
@@ -708,11 +569,9 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(  # noqa
         return original_save(image, *args, **kwargs)
 
     monkeypatch.setattr(Image.Image, "save", save)
-    try:
+    with teardown_after(client):
         result = client.process(batch)
         assert not result.to_pyarrow().to_pylist()[0]["materialize_error"]
-    finally:
-        client.teardown()
     assert len(encodes) == (0 if case == "eligible" else 1)
     assert client._custom_metrics["image_reuse_count"] == (1 if case == "eligible" else 0)
     assert client._custom_metrics["image_encode_count"] == len(encodes)
@@ -759,15 +618,13 @@ def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(
 
     unmarked = task(("red", "blue"))
     monkeypatch.setattr(Image.Image, "save", save)
-    try:
+    with teardown_after(client):
         assert client.process(marked).to_pyarrow().num_rows == 2
         assert encoded == []
         assert client.process(unmarked).to_pyarrow().num_rows == 2
         assert len(encoded) == 2
         assert client.process(marked).to_pyarrow().num_rows == 2
         assert len(encoded) == 2
-    finally:
-        client.teardown()
 
 
 @pytest.mark.parametrize("status", [429, 400])
@@ -782,7 +639,7 @@ def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoin
         max_retries=1,
         retry_base_delay_s=0,
     )
-    try:
+    with teardown_after(client):
         rows = client.process(batch).to_pyarrow().to_pylist()
         assert bool(rows[0]["materialize_error"]) is (status == 400)
         if status == 429:
@@ -792,8 +649,6 @@ def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoin
             assert json.loads(rows[0]["materialize_error"])["type"] == "BadRequestError"
         assert client._custom_metrics["image_reuse_count"] == 1
         assert client._custom_metrics["image_encode_count"] == 0
-    finally:
-        client.teardown()
 
 
 @pytest.mark.parametrize(
@@ -858,22 +713,18 @@ def test_repetition_detection_adds_one_field_to_the_request_body_and_nothing_whe
 ):
     for setting in (None, (128, 200), (128, 200, 1), (128, 200, 8)):
         client = _http_stage(http_endpoint.endpoint, repetition_detection=setting)
-        try:
+        with teardown_after(client):
             client.process(task())
-        finally:
-            client.teardown()
         assert client._custom_metrics["repetition_stops"] == 0
 
     plain, guarded, explicit_one, explicit_eight = http_endpoint.raw
     image_url = http_endpoint.requests[-1]["messages"][0]["content"][1]["image_url"]["url"]
     client = _http_stage(http_endpoint.endpoint, repetition_detection=(128, 200))
-    try:
+    with teardown_after(client):
         for reason, stops in (("length", 0), ("repetition", 1)):
             http_endpoint.outputs[image_url] = (TABLE, reason)
             client.process(task())
             assert client._custom_metrics["repetition_stops"] == stops
-    finally:
-        client.teardown()
     assert plain.endswith(b'"skip_special_tokens":false}')
     assert guarded == plain[:-1] + b',"repetition_detection":{"max_pattern_size":128,"min_count":200}}'
     assert explicit_one == guarded[:-2] + b',"min_pattern_size":1}}'
@@ -898,18 +749,13 @@ def test_repetition_detection_adds_one_field_to_the_request_body_and_nothing_whe
 def test_repetition_detection_requires_the_chat_request_schema(monkeypatch: pytest.MonkeyPatch, schema_case: str):
     stage = _http_stage("http://gateway/prefix/v1/", repetition_detection=(128, 200))
     requested = []
-    body = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}}
-    spec = {
-        "paths": {"/v1/chat/completions": {"post": {"requestBody": body}}},
-        "components": {
-            "schemas": {
-                "ChatRequest": {"properties": {}},
-                "UnusedRequest": {
-                    "properties": {"repetition_detection": {"properties": {"max_pattern_size": {}, "min_count": {}}}}
-                },
-            }
+    spec = chat_request_spec(
+        "ChatRequest",
+        {},
+        UnusedRequest={
+            "properties": {"repetition_detection": {"properties": {"max_pattern_size": {}, "min_count": {}}}}
         },
-    }
+    )
     if schema_case == "missing-route":
         spec["paths"].clear()
     chat = spec["components"]["schemas"]["ChatRequest"]["properties"]
@@ -938,21 +784,13 @@ def test_repetition_detection_requires_the_chat_request_schema(monkeypatch: pyte
 
 
 def test_minimum_pattern_requires_the_nested_request_field(monkeypatch: pytest.MonkeyPatch):
-    body = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}}
     old_params = {"properties": {"max_pattern_size": {}, "min_count": {}}}
-    spec = {
-        "paths": {"/v1/chat/completions": {"post": {"requestBody": body}}},
-        "components": {
-            "schemas": {
-                "ChatRequest": {
-                    "properties": {
-                        "repetition_detection": {"anyOf": [{"$ref": "#/components/schemas/Params"}, {"type": "null"}]}
-                    }
-                },
-                "Params": old_params,
-            }
-        },
-    }
+    reference = {"$ref": "#/components/schemas/Params"}
+    spec = chat_request_spec(
+        "ChatRequest",
+        {"repetition_detection": {"anyOf": [reference, {"type": "null"}]}},
+        Params=old_params,
+    )
     monkeypatch.setattr(inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(json.dumps(spec).encode()))
     _http_stage("http://unused/v1", repetition_detection=(128, 200))._require_repetition_detection()
     stage = _http_stage("http://unused/v1", repetition_detection=(128, 200, 8))

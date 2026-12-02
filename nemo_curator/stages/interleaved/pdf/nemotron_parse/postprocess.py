@@ -26,7 +26,11 @@ import pyarrow as pa
 from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version, validate_chunk_pages
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PROVENANCE_FIELDS,
+    output_version,
+    validate_chunk_pages,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     DEFAULT_MIN_CROP_PX,
@@ -147,7 +151,9 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                 page = by_page[index]
                 document = json.loads(page["parse_document"]) if page.get("parse_document") else {}
                 projected = self._page_rows(page, document)
-                content.extend({**row, "document_id": chunk["document_id"]} for row in projected)
+                for position, row in enumerate(projected, start=len(content)):
+                    row.update(document_id=chunk["document_id"], position=position)
+                    content.append(row)
                 outcomes.append(
                     {
                         "page_number": index,
@@ -156,16 +162,17 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                         **({"page_recovery": document["page_recovery"]} if "page_recovery" in document else {}),
                     }
                 )
-            metadata = build_metadata_row(chunk["sample_id"], pages[0].get("url"), chunk["pdf_name"], len(pages))
-            info = json.loads(metadata["text_content"])
-            info["pdf_provenance"] = {
-                key: chunk[key] for key in ("document_id", "source_locator", "source_version", "selection_sha256")
-            }
-            info["pdf_provenance"]["output_version"] = version
-            info["page_outcomes"] = outcomes
-            metadata.update(document_id=chunk["document_id"], text_content=json.dumps(info), materialize_error=None)
-            rows = [metadata, *({**row, "position": index} for index, row in enumerate(content))]
-            table = align_page_output(pa.Table.from_pylist(rows))
+            provenance = {key: chunk[key] for key in PROVENANCE_FIELDS}
+            metadata = build_metadata_row(
+                chunk["sample_id"],
+                pages[0].get("url"),
+                chunk["pdf_name"],
+                len(pages),
+                pdf_provenance={**provenance, "output_version": version},
+                page_outcomes=outcomes,
+            )
+            metadata.update(document_id=chunk["document_id"], materialize_error=None)
+            table = align_page_output(pa.Table.from_pylist([metadata, *content]))
             results.append(
                 InterleavedBatch(
                     dataset_name=task.dataset_name,

@@ -215,7 +215,7 @@ def validate_page_budget_outputs(  # noqa: PLR0913
         doc["document_id"]: {**doc, "pages": selected_pages(doc["entry"])}
         for doc in iter_manifest_documents(manifest_path, max_pdfs, file_name_field)
     }
-    seen, failed, successful = set(), 0, 0
+    failed = successful = 0
     if len(output_paths) != len(set(output_paths)):
         msg = "Duplicate output paths in delivered inventory"
         raise ValueError(msg)
@@ -232,10 +232,10 @@ def validate_page_budget_outputs(  # noqa: PLR0913
                 msg = "Delivered PDF extraction version differs from the admitted expected_output_version"
                 raise ValueError(msg)
             key = provenance["document_id"]
-            if key not in expected or key in seen:
+            wanted = expected.pop(key, None)
+            if wanted is None:
                 msg = f"Unexpected or duplicate delivered PDF: {key}"
                 raise ValueError(msg)
-            wanted = expected[key]
             url = wanted["entry"].get(url_field, "")
             if (
                 any(provenance[field] != wanted[field] for field in ("source_locator", "source_version"))
@@ -248,15 +248,14 @@ def validate_page_budget_outputs(  # noqa: PLR0913
             ):
                 msg = f"Delivered PDF does not match original expected inventory: {key}"
                 raise ValueError(msg)
-            seen.add(key)
             failed += receipt["failed"]
             successful += receipt["successful"]
-    if seen != set(expected):
-        msg = f"Missing whole PDFs in delivered inventory: {sorted(set(expected) - seen)!r}"
+    if expected:
+        msg = f"Missing whole PDFs in delivered inventory: {sorted(expected)!r}"
         raise ValueError(msg)
     return {
         "coverage_passed": True,
-        "documents": len(expected),
+        "documents": len(output_paths),
         "pages": successful + failed,
         "successful_pages": successful,
         "failed_pages": failed,

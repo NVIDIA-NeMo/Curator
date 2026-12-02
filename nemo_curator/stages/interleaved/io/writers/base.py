@@ -136,8 +136,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         """Reconcile or align *df* to the declared schema."""
         table = pa.Table.from_pandas(df, preserve_index=False)
         if self.schema is not None:
-            unexpected = set(table.column_names) - set(self.schema.names)
-            if self.reject_unknown_columns and unexpected:
+            if self.reject_unknown_columns and (unexpected := set(table.column_names) - set(self.schema.names)):
                 msg = f"Undeclared output columns: {sorted(unexpected)}"
                 raise ValueError(msg)
             table = align_table(table, self.schema)

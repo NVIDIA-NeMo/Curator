@@ -38,17 +38,21 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
 )
 
 
-def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest, _ = partition(tmp_path, [{"file_name": "missing.pdf", "num_pages": 1}])
-    stage = PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION)
-    runner = RayDataExecutor()
+def _stub_ray_driver(runner: RayDataExecutor, monkeypatch: pytest.MonkeyPatch, output: list[Task]) -> None:
     monkeypatch.setattr(executor_module, "install_ray_data_diagnostics", lambda: None)
     monkeypatch.setattr(executor_module, "register_loguru_serializer", lambda: None)
     monkeypatch.setattr(executor_module, "execute_setup_on_node", lambda *_a, **_k: None)
     monkeypatch.setattr(ray, "init", lambda **_kwargs: None)
     monkeypatch.setattr(ray, "shutdown", lambda: None)
     monkeypatch.setattr(runner, "_tasks_to_dataset", lambda _tasks: None)
-    monkeypatch.setattr(runner, "_dataset_to_tasks", lambda _dataset: [])
+    monkeypatch.setattr(runner, "_dataset_to_tasks", lambda _dataset: output)
+
+
+def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest, _ = partition(tmp_path, [{"file_name": "missing.pdf", "num_pages": 1}])
+    stage = PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION)
+    runner = RayDataExecutor()
+    _stub_ray_driver(runner, monkeypatch, [])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
         runner.execute([stage])
 
@@ -85,12 +89,6 @@ def test_page_budget_stages_require_ray_data(tmp_path: Path):
 class _PassThroughStage(ProcessingStage[Task, Task]):
     name: str = "pass_through"
 
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
     def process(self, task: Task) -> Task:
         return task
 
@@ -110,13 +108,7 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
             runner.execute(stages)
         return
 
-    monkeypatch.setattr(executor_module, "install_ray_data_diagnostics", lambda: None)
-    monkeypatch.setattr(executor_module, "register_loguru_serializer", lambda: None)
-    monkeypatch.setattr(executor_module, "execute_setup_on_node", lambda *_a, **_k: None)
-    monkeypatch.setattr(ray, "init", lambda **_kwargs: None)
-    monkeypatch.setattr(ray, "shutdown", lambda: None)
-    monkeypatch.setattr(runner, "_tasks_to_dataset", lambda _tasks: None)
-    monkeypatch.setattr(runner, "_dataset_to_tasks", lambda _dataset: [EmptyTask()])
+    _stub_ray_driver(runner, monkeypatch, [EmptyTask()])
     distributed_adapter, driver_adapter = Mock(), Mock()
     driver_adapter.return_value.process_batch.return_value = [EmptyTask()]
     monkeypatch.setattr(executor_module, "RayDataStageAdapter", distributed_adapter)
@@ -269,12 +261,6 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
 class _FanOutStage(ProcessingStage[Task, FileGroupTask]):
     name: str = "fan_out"
 
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
     def process(self, _task: Task) -> list[FileGroupTask]:
         return [FileGroupTask(dataset_name="fan_out", data=[str(index)]) for index in range(3)]
 
@@ -354,12 +340,16 @@ def test_real_ray_run_of_single_range_documents_publishes_each_one(tmp_path: Pat
     assert all(task._metadata["pdf_page_budget_validation"]["pages"] == 10 for task in results)
 
 
-@pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_document_missing_a_range_is_not_published_and_fails_the_run(tmp_path: Path):
+def _long_and_short_chunks(tmp_path: Path) -> tuple[Path, list[InterleavedBatch]]:
     manifest, tasks = partition(
         tmp_path, [{"file_name": "long.pdf", "num_pages": 130}, {"file_name": "short.pdf", "num_pages": 3}]
     )
-    chunks = [chunk for task in tasks for chunk in project(task)]
+    return manifest, [chunk for task in tasks for chunk in project(task)]
+
+
+@pytest.mark.usefixtures("shared_ray_client")
+def test_real_ray_document_missing_a_range_is_not_published_and_fails_the_run(tmp_path: Path):
+    manifest, chunks = _long_and_short_chunks(tmp_path)
     assert [chunk._metadata["pdf_chunk"]["pdf_name"] for chunk in chunks] == ["long.pdf"] * 3 + ["short.pdf"]
     del chunks[1]
     with pytest.raises(ValueError, match="Missing whole PDFs"):
@@ -392,10 +382,7 @@ def test_streaming_merge_requires_final_validation_of_the_same_manifest_selectio
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_range_delivered_twice_fails_the_run(tmp_path: Path):
-    manifest, tasks = partition(
-        tmp_path, [{"file_name": "long.pdf", "num_pages": 130}, {"file_name": "short.pdf", "num_pages": 3}]
-    )
-    chunks = [chunk for task in tasks for chunk in project(task)]
+    manifest, chunks = _long_and_short_chunks(tmp_path)
     with pytest.raises(ray.exceptions.RayTaskError, match="nonoverlapping ranges"):
         RayDataExecutor().execute(
             _page_output_stages(tmp_path, manifest), initial_tasks=[*chunks, copy.deepcopy(chunks[1])]
@@ -410,12 +397,6 @@ class _ProcessMarkStage(ProcessingStage[Task, Task]):
     name: str = "mark_process"
     _supports_fan_in_fusion: ClassVar[bool] = True
 
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
     def process(self, task: Task) -> Task:
         task._metadata.setdefault(self.mark, []).append(os.getpid())
         return task
@@ -428,12 +409,6 @@ class _PairStage(ProcessingStage[Task, Task]):
     name: str = "pair"
     _supports_fan_in_fusion: ClassVar[bool] = True
     _first: dict[int, int] = field(default_factory=dict, init=False, repr=False)
-
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return [], []
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return [], []
 
     def ray_stage_spec(self) -> dict[str, bool]:
         return {RayStageSpecKeys.STREAMING_FAN_IN: True}

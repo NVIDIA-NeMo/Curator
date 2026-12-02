@@ -1,14 +1,18 @@
 # Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import importlib
 import importlib.util
+import json
 import os
 import shutil
 import sys
+import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -32,3 +36,98 @@ def parse_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[M
     yield importlib.import_module("nemotron_parse.inference")
     if stand_in:
         del sys.modules["nemotron_parse.inference"], sys.modules["nemotron_parse"]
+
+
+@pytest.fixture
+def http_endpoint():
+    """Exercise real SDK sockets, response decoding, retries and keep-alive."""
+    from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec
+
+    state = SimpleNamespace(
+        requests=[], raw=[], peers=[], statuses=[], outputs={}, respond=None, entered=threading.Event(), release=None
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            if self.path == "/openapi.json":
+                params = {"$ref": "#/components/schemas/RepetitionDetectionParams"}
+                value = chat_request_spec(
+                    "ChatCompletionRequest",
+                    {"repetition_detection": {"anyOf": [params, {"type": "null"}]}},
+                    RepetitionDetectionParams={
+                        "properties": {"max_pattern_size": {}, "min_count": {}, "min_pattern_size": {}}
+                    },
+                )
+            else:
+                value = {"data": [{"id": "served", "object": "model"}]}
+            payload = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self) -> None:
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.loads(data)
+            state.requests.append(body)
+            state.raw.append(data)
+            state.peers.append(self.client_address)
+            state.entered.set()
+            if state.release is not None:
+                state.release.wait(timeout=5)
+            status = state.statuses.pop(0) if state.statuses else 200
+            image_url = body["messages"][0]["content"][1]["image_url"]["url"]
+            output, finish_reason = state.outputs.get(image_url, (TABLE, "stop"))
+            if state.respond is not None:
+                status, output = state.respond(image_url)
+            response = (
+                {
+                    "id": "test-completion",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "served",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": output},
+                            "finish_reason": finish_reason,
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+                }
+                if status == 200
+                else {
+                    "error": {
+                        "message": "rate limited" if status == 429 else "bad request",
+                        "type": "rate_limit" if status == 429 else "invalid_request",
+                        "code": "rate_limit" if status == 429 else "invalid_request",
+                    }
+                }
+            )
+            payload = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Retry-After", "0.01")
+            self.end_headers()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(payload)
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    state.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+    try:
+        yield state
+    finally:
+        if state.release is not None:
+            state.release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

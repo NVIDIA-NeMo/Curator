@@ -53,14 +53,13 @@ _PARSE35_ENGINE_KWARGS: dict[str, Any] = {
 _PARSE35_WORKER_PACKAGES = ["openai>=3.37,<4"]
 
 
-def _parse35_dynamo_options(
-    model_path: str, model_name: str | None, nemotron_parse_path: str, chat_processor: str
+def _dynamo_options(
+    model_path: str, model_name: str | None, nemotron_parse_path: str | None, chat_processor: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    router_kwargs: dict[str, Any] = {
-        "dyn_chat_processor": chat_processor,
-        "model_name": model_name or model_path,
-    }
     dynamo_kwargs: dict[str, Any] = {"enable_multimodal": True}
+    if nemotron_parse_path is None:
+        return {"trust_remote_code": True}, dynamo_kwargs
+    router_kwargs: dict[str, Any] = {"dyn_chat_processor": chat_processor, "model_name": model_name or model_path}
     if chat_processor == "dynamo":
         # Native processing needs image placeholders in content arrays;
         # the model's vLLM template expects already-expanded content.
@@ -128,12 +127,9 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
     }
 
     if backend == "dynamo":
-        router_kwargs: dict[str, Any] = {"trust_remote_code": True}
-        dynamo_kwargs: dict[str, Any] = {"enable_multimodal": True}
-        if nemotron_parse_path is not None:
-            router_kwargs, dynamo_kwargs = _parse35_dynamo_options(
-                model_path, model_name, nemotron_parse_path, dynamo_chat_processor
-            )
+        router_kwargs, dynamo_kwargs = _dynamo_options(
+            model_path, model_name, nemotron_parse_path, dynamo_chat_processor
+        )
         model = DynamoVLLMModelConfig(
             **model_kwargs,
             num_replicas=num_replicas,

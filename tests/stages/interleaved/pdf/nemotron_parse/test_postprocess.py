@@ -40,6 +40,18 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     partition,
 )
 
+TOKEN_LIMIT_ERROR = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "cut off"})
+
+
+def text_document(*contents: str) -> str:
+    blocks = [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": text} for text in contents]
+    return json.dumps({"blocks": blocks})
+
+
+def page_batch(sample_id: str, pages: list[dict], *, url: str = "source", **metadata) -> InterleavedBatch:
+    rows = [{"sample_id": sample_id, "url": url, "pdf_name": f"{sample_id}.pdf", **page} for page in pages]
+    return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata=metadata)
+
 
 def test_landscape_picture_crops_original_content_not_center_padding():
     package = pytest.importorskip("nemotron_parse.inference")
@@ -49,22 +61,17 @@ def test_landscape_picture_crops_original_content_not_center_padding():
     parser = package.DocumentParser(backend=lambda *_a, **_k: {"raw_out": raw, "finish_reason": "stop"})
     document = parser.parse(image)
     assert document["blocks"][0]["bbox_pixels"] == [220, 170, 1980, 1530]
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(
-            [
-                {
-                    "sample_id": "wide",
-                    "url": "source",
-                    "pdf_name": "wide.pdf",
-                    "page_number": 4,
-                    "binary_content": image_to_bytes(image),
-                    "parse_document": json.dumps(document),
-                    "materialize_error": None,
-                }
-            ]
-        ),
-        _metadata={"parse_mode": "single"},
+    batch = page_batch(
+        "wide",
+        [
+            {
+                "page_number": 4,
+                "binary_content": image_to_bytes(image),
+                "parse_document": json.dumps(document),
+                "materialize_error": None,
+            }
+        ],
+        parse_mode="single",
     )
     metadata, row = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
     assert (metadata["position"], json.loads(metadata["text_content"])["num_pages"]) == (-1, 1)
@@ -77,21 +84,16 @@ def test_landscape_picture_crops_original_content_not_center_padding():
 def test_legacy_projection_remains_unchanged():
     image = Image.new("RGB", (220, 170), "red")
     raw = "<x_0.1><y_0.1>Hello<x_0.9><y_0.9><class_Text>"
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(
-            [
-                {
-                    "sample_id": "legacy",
-                    "url": "source",
-                    "pdf_name": "legacy.pdf",
-                    "position": 0,
-                    "binary_content": image_to_bytes(image),
-                    "text_content": raw,
-                }
-            ]
-        ),
-        _metadata={"model_path": "nvidia/NVIDIA-Nemotron-Parse-v1.2"},
+    batch = page_batch(
+        "legacy",
+        [
+            {
+                "position": 0,
+                "binary_content": image_to_bytes(image),
+                "text_content": raw,
+            }
+        ],
+        model_path="nvidia/NVIDIA-Nemotron-Parse-v1.2",
     )
     actual = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
     expected = build_interleaved_rows("legacy", "source", "legacy.pdf", [image], [raw], reorder_floaters=False)
@@ -102,22 +104,18 @@ def test_legacy_projection_remains_unchanged():
 def test_legacy_selected_pages_keep_pdf_page_numbers():
     page = image_to_bytes(Image.new("RGB", (220, 170), "red"))
     raw = "<x_0.1><y_0.1>Hello<x_0.9><y_0.9><class_Text>"
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(
-            [
-                {
-                    "sample_id": "s",
-                    "url": "u",
-                    "pdf_name": "s.pdf",
-                    "position": position,
-                    "binary_content": page,
-                    "text_content": raw,
-                }
-                for position in (2, 0)
-            ]
-        ),
-        _metadata={"model_path": "nvidia/NVIDIA-Nemotron-Parse-v1.2"},
+    batch = page_batch(
+        "s",
+        [
+            {
+                "position": position,
+                "binary_content": page,
+                "text_content": raw,
+            }
+            for position in (2, 0)
+        ],
+        model_path="nvidia/NVIDIA-Nemotron-Parse-v1.2",
+        url="u",
     )
     rows = [
         row
@@ -133,38 +131,19 @@ def test_legacy_selected_pages_keep_pdf_page_numbers():
 def test_served_selected_pages_keep_pdf_reading_order_and_failures(
     tmp_path: Path, parse_mode: str, failed_page: int | None
 ):
-    from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
-
     image = image_to_bytes(Image.new("RGB", (220, 170), "red"))
-    error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "cut off"})
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(
-            [
-                {
-                    "sample_id": "selected",
-                    "url": "source",
-                    "pdf_name": "selected.pdf",
-                    "page_number": page,
-                    "binary_content": image,
-                    "parse_document": json.dumps(
-                        {
-                            "blocks": [
-                                {
-                                    "class": "Text",
-                                    "bbox": [0.1, 0.1, 0.9, 0.9],
-                                    "content": f"page {page}, block {block}",
-                                }
-                                for block in (0, 1)
-                            ]
-                        }
-                    ),
-                    "materialize_error": error if page == failed_page else None,
-                }
-                for page in (2, 0)
-            ]
-        ),
-        _metadata={"parse_mode": parse_mode},
+    batch = page_batch(
+        "selected",
+        [
+            {
+                "page_number": page,
+                "binary_content": image,
+                "parse_document": text_document(f"page {page}, block 0", f"page {page}, block 1"),
+                "materialize_error": TOKEN_LIMIT_ERROR if page == failed_page else None,
+            }
+            for page in (2, 0)
+        ],
+        parse_mode=parse_mode,
     )
     original = batch.to_pyarrow()
     projected = NemotronParsePostprocessStage().process(batch)
@@ -179,34 +158,26 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
         f"page {page}, block {block}" for page in (0, 2) if page != failed_page for block in (0, 1)
     ]
     assert [row["materialize_error"] for row in rows if row["materialize_error"]] == (
-        [] if failed_page is None else [error]
+        [] if failed_page is None else [TOKEN_LIMIT_ERROR]
     )
     assert json.loads(metadata["text_content"])["num_pages"] == 2
     assert batch.to_pyarrow().equals(original)
 
 
 def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
-    from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
-
-    error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "cut off"})
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(
-            [
-                {
-                    "sample_id": "failed",
-                    "pdf_name": "failed.pdf",
-                    "url": "source",
-                    "position": 5,
-                    "page_number": 5,
-                    "modality": "page_image",
-                    "binary_content": None,
-                    "parse_document": None,
-                    "materialize_error": error,
-                }
-            ]
-        ),
-        _metadata={"parse_mode": "single"},
+    batch = page_batch(
+        "failed",
+        [
+            {
+                "position": 5,
+                "page_number": 5,
+                "modality": "page_image",
+                "binary_content": None,
+                "parse_document": None,
+                "materialize_error": TOKEN_LIMIT_ERROR,
+            }
+        ],
+        parse_mode="single",
     )
     projected = NemotronParsePostprocessStage().process(batch)
     assert BaseInterleavedFilterStage._basic_row_validity_mask(projected.to_pandas()).all()
@@ -222,40 +193,38 @@ def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
     metadata, failed = pq.read_table(files[0]).to_pylist()
     assert (metadata["position"], metadata["materialize_error"]) == (-1, None)
     assert (failed["position"], failed["modality"], failed["page_number"]) == (0, "text", 5)
-    assert failed["materialize_error"] == error
+    assert failed["materialize_error"] == TOKEN_LIMIT_ERROR
 
 
 def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
-    from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
     from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 
-    error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "cut off"})
-    document = json.dumps({"blocks": [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "Hello"}]})
+    document = text_document("Hello")
     pages = {
         "parsed": {"page_number": 0, "binary_content": image_to_bytes(Image.new("RGB", (220, 170))), "error": None},
-        "failed": {"page_number": 0, "binary_content": None, "error": error},
-        "unopened": {"page_number": None, "binary_content": None, "error": error},
+        "failed": {"page_number": 0, "binary_content": None, "error": TOKEN_LIMIT_ERROR},
+        "unopened": {"page_number": None, "binary_content": None, "error": TOKEN_LIMIT_ERROR},
     }
     writer = InterleavedParquetWriterStage(path=str(tmp_path), materialize_on_write=False, on_materialize_error="warn")
     files = []
     for sample_id, page in pages.items():
-        row = {
-            "sample_id": sample_id,
-            "pdf_name": f"{sample_id}.pdf",
-            "url": "source",
-            "page_number": page["page_number"],
-            "binary_content": page["binary_content"],
-            "parse_document": None if page["error"] else document,
-            "materialize_error": page["error"],
-        }
-        batch = InterleavedBatch(
-            dataset_name="test", data=pa.Table.from_pylist([row]), _metadata={"parse_mode": "single"}
+        batch = page_batch(
+            sample_id,
+            [
+                {
+                    "page_number": page["page_number"],
+                    "binary_content": page["binary_content"],
+                    "parse_document": None if page["error"] else document,
+                    "materialize_error": page["error"],
+                }
+            ],
+            parse_mode="single",
         )
         files.extend(writer.process(NemotronParsePostprocessStage().process(batch)).data)
     read = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="test", data=files))
     rows = pa.concat_tables([batch.to_pyarrow() for batch in (read if isinstance(read, list) else [read])]).to_pylist()
     errors = {row["sample_id"]: row["materialize_error"] for row in rows if row["materialize_error"]}
-    assert errors == {"failed": error, "unopened": error}
+    assert errors == {"failed": TOKEN_LIMIT_ERROR, "unopened": TOKEN_LIMIT_ERROR}
     assert any(row["sample_id"] == "parsed" and row["text_content"] == "Hello" for row in rows)
 
 
@@ -266,7 +235,7 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
     source_stats = StagePerfStats("source", process_time=0.25)
     initial = []
     image = image_to_bytes(Image.new("RGB", (20, 20)))
-    document = json.dumps({"blocks": [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "text"}]})
+    document = text_document("text")
     for task in tasks:
         rows = []
         for serialized in task.data:

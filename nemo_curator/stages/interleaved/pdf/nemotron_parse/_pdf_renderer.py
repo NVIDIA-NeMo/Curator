@@ -297,31 +297,27 @@ class PersistentPdfRenderer:
         return None if self._worker is None else self._worker[0].pid
 
     def _start(self) -> socket.socket:
-        parent, child = socket.socketpair()
-        try:
-            read_fd, write_fd = os.pipe()
-            try:
-                process = subprocess.Popen(  # noqa: S603
-                    [
-                        sys.executable,
-                        "-c",
-                        "from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import _main; _main()",
-                        str(child.fileno()),
-                        str(read_fd),
-                    ],
-                    pass_fds=(child.fileno(), read_fd),
-                    stdin=subprocess.DEVNULL,
-                )
-            except BaseException:
-                os.close(write_fd)
-                raise
-            finally:
-                os.close(read_fd)
-        except BaseException:
-            parent.close()
-            raise
-        finally:
-            child.close()
+        with contextlib.ExitStack() as rollback:
+            parent, child = socket.socketpair()
+            rollback.callback(parent.close)
+            with child:
+                read_fd, write_fd = os.pipe()
+                rollback.callback(os.close, write_fd)
+                try:
+                    process = subprocess.Popen(  # noqa: S603
+                        [
+                            sys.executable,
+                            "-c",
+                            "from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import _main; _main()",
+                            str(child.fileno()),
+                            str(read_fd),
+                        ],
+                        pass_fds=(child.fileno(), read_fd),
+                        stdin=subprocess.DEVNULL,
+                    )
+                finally:
+                    os.close(read_fd)
+            rollback.pop_all()  # The stage owns the parent socket and liveness pipe after startup.
         self._worker = process, parent, write_fd
         atexit.register(self.close)
         return parent

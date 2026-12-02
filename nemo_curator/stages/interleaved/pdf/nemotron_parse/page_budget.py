@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
+PROVENANCE_FIELDS = ("document_id", "source_locator", "source_version", "selection_sha256")
 
 
 class ExtractionConfigMismatchError(ValueError):
