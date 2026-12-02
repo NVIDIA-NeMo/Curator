@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from types import ModuleType
 
 import pyarrow as pa
 import pytest
@@ -16,6 +17,7 @@ from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
@@ -54,6 +56,14 @@ def fullpage_request(model: str, prompt: str, settings: dict) -> dict:
 
     generation = _server_generation_config({**settings, "skip_special_tokens": False})
     return {"model": model, "stage": "fullpage", "prompt": prompt, "generation": asdict(generation)}
+
+
+def served_extraction_config(package: ModuleType) -> dict:
+    return {
+        **TEST_EXTRACTION_CONFIG,
+        "parser": parser_package_identity(),
+        "request": fullpage_request("served", package.PROMPT, asdict(package.GenerationSettings())),
+    }
 
 
 def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:
