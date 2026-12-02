@@ -30,8 +30,8 @@ tutorial, fixture, valid_pages, outcome = sys.argv[1:5]
 del sys.argv[1:5]
 sys.path.insert(0, tutorial)
 import main
-from nemo_curator.tasks.file_group import FileGroupTask
-from nemo_curator.utils.performance_utils import StagePerfStats
+sys.path.insert(0, str(Path(tutorial).resolve().parents[2]))
+from tests.config._parse_pdf_cli import completed_pdf
 
 def build(args, **kwargs):
     def run(executor):
@@ -39,8 +39,7 @@ def build(args, **kwargs):
             return []
         destination = Path(args.output_dir) / "output.parquet"
         shutil.copyfile(fixture, destination)
-        stats = StagePerfStats(stage_name="nemotron_parse_inference", custom_metrics={"num_valid_pages": int(valid_pages)})
-        return [FileGroupTask(dataset_name="pdf", data=[str(destination)], _stage_perf=[stats])]
+        return [completed_pdf(destination, num_valid_pages=int(valid_pages))]
     return SimpleNamespace(run=run)
 
 main.create_nemotron_parse_pdf_pipeline = build

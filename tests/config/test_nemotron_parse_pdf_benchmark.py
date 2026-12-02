@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.config._parse_pdf_cli import pdf_args
+from tests.config._parse_pdf_cli import completed_pdf, pdf_args
 
 ROOT = Path(__file__).parents[2]
 
@@ -145,7 +145,7 @@ def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple
 @pytest.mark.parametrize("client_gpus", [0, 8])
 @pytest.mark.parametrize("overlap_rendering", [False, True])
 def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
-    benchmark: tuple, monkeypatch: pytest.MonkeyPatch, client_gpus: int, overlap_rendering: bool
+    benchmark: tuple, client_gpus: int, overlap_rendering: bool
 ):
     module, args, pipeline, build, _, factory, probe = benchmark
     args.inference_server_endpoint = "http://remote/v1"
@@ -154,17 +154,9 @@ def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
     args.overlap_rendering = overlap_rendering
     args.stream_page_tasks = overlap_rendering
     probe.return_value = client_gpus
-    pipeline.run.return_value = [Mock()]
-    monkeypatch.setattr(module, "_count_unique_pdfs", lambda _tasks: 1)
-    monkeypatch.setattr(
-        module.TaskPerfUtils,
-        "aggregate_task_metrics",
-        lambda *_a, **_k: {
-            "task_nemotron_parse_inference_custom.num_valid_pages_sum": 10.0,
-            "task_nemotron_parse_inference_custom.total_output_tokens_sum": 20.0,
-            "task_nemotron_parse_inference_process_time_sum": 16.0,
-        },
-    )
+    pipeline.run.return_value = [
+        completed_pdf("output.parquet", process_time=16, num_valid_pages=10, total_output_tokens=20)
+    ]
     result = module.run_nemotron_parse_pdf_benchmark(args)
     assert result["metrics"]["is_success"]
     assert result["params"]["num_replicas"] == 2
