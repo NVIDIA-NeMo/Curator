@@ -145,13 +145,8 @@ finally:
     server.stop()
 ```
 
-Dynamo creates its managed infrastructure, model-worker, and frontend actors in
-the `nemo_curator_dynamo` Ray namespace. Actor creation and cleanup use that
-namespace explicitly, including when the caller has already initialized Ray in
-another namespace. This internal actor namespace is separate from
-`DynamoServerConfig.namespace`, which controls Dynamo service discovery.
-Dynamo reuses the caller's existing Ray connection and leaves it open after
-startup and shutdown.
+Dynamo creates and cleans up its infrastructure, model and frontend actors in the `nemo_curator_dynamo` Ray namespace, even when the caller uses another namespace.
+It reuses the caller’s Ray connection and leaves it open. `DynamoServerConfig.namespace` controls service discovery.
 
 ## Ray Serve Configuration
 
@@ -243,9 +238,10 @@ For aggregated models, a tensor-parallel replica can span multiple nodes when th
 
 ### Fractional GPU Reservations (Experimental)
 
-`DynamoVLLMModelConfig.gpu_fraction` controls the Ray GPU reservation for each aggregated replica. The default, `1.0`, keeps whole-GPU scheduling. Values must be in `(0, 1]`; values below `1.0` require `mode="aggregated"` and `tensor_parallel_size=1`. Each fractional worker still sees one physical GPU and can share it with other workers. Capacity checks and placement groups account for the requested fraction.
-
-Set vLLM's `gpu_memory_utilization` separately in `engine_kwargs`. A Ray reservation does not partition VRAM or set a compute-utilization target. Check peak memory and remaining headroom while all replicas serve a representative workload. Benchmark throughput, latency, and failures before retaining a configuration with multiple replicas on one GPU.
+Each fractional aggregated worker can share its physical GPU.
+See the [configuration reference](#dynamovllmmodelconfig) for allowed values and [resource placement](#resource-placement) for admission checks.
+Set vLLM’s `gpu_memory_utilization` separately in `engine_kwargs`. Ray’s reservation sets neither a VRAM limit nor a compute target.
+With all replicas serving, check peak memory, headroom, throughput, latency and failures.
 
 ## Dynamo Disaggregated Serving
 
@@ -359,12 +355,8 @@ backend = DynamoServerConfig(
 
 Additional `router_kwargs` are forwarded to the Dynamo frontend. Do not put `router_mode` or `router_kv_events` in that dictionary; use the typed fields instead. Boolean false values are emitted as `--no-*` flags.
 
-Optional Python frontend renderer and multimodal-processor cache settings belong
-in `router_kwargs`, not the model's `engine_kwargs`. Their effective forwarding
-requires a qualified Dynamo build containing
-[ai-dynamo/dynamo#17797](https://github.com/ai-dynamo/dynamo/pull/17797). See the
-[Parse 3.5 example](/main/curate-text/load-data/nemotron-parse-pdf#curator-managed-dynamo)
-for the existing helper and version limitations.
+Use `router_kwargs` for Python frontend renderer and multimodal cache options.
+See the [Parse 3.5 example and required Dynamo forwarding fix](/main/curate-text/load-data/nemotron-parse-pdf#curator-managed-dynamo).
 
 Multimodal workers need their model-specific settings, such as
 `limit_mm_per_prompt` in `engine_kwargs` and `enable_multimodal` in
@@ -433,21 +425,14 @@ Before starting Dynamo, NeMo Curator checks aggregate GPU demand and rejects it 
 - Each disaggregated role must fit on one node.
 - Set `CURATOR_IGNORE_RAY_HEAD_NODE=1` to keep model placement off the Ray head node when worker nodes are labeled for that policy.
 
-Dynamo names its detached placement groups and actors with the prefix
-`dynamo_<deployment-id>_<server-name>_`. Startup leaves earlier deployments in
-place. On shutdown or a failed startup, Curator uses that deployment's handles
-and prefix to stop its subprocesses before removing its placement groups.
+Each deployment owns detached groups and actors with prefix `dynamo_<deployment-id>_<server-name>_`. Startup preserves previous deployments.
+On shutdown or failed startup, Curator uses its deployment’s handles and prefix to stop subprocesses before removing placement groups.
 
-If a driver exits before cleanup runs, use the deployment prefix in its startup
-log or runtime `manifest.json` to identify its resources. A cluster operator can
-verify that the owner has exited and the deployment is out of use, then stop
-its detached actors through their managed subprocess shutdown before removing
-its placement groups.
+If the driver exits early, locate its prefix in the startup log or runtime `manifest.json`.
+Verify the owner has exited and the deployment is unused, then use managed subprocess shutdown on its detached actors before removing its placement groups.
 
-When running separate deployments with shared external etcd or NATS, configure
-a distinct Dynamo discovery `namespace` for each deployment. On the same host,
-choose different preferred frontend ports for simultaneous startups. The port
-check can select the next available port when a service is already listening.
+Concurrent deployments sharing external etcd or NATS need distinct discovery namespaces. Choose different preferred frontend ports on a shared host.
+When a service already listens on the requested port, the check can select the next available one.
 
 ## HAProxy Ingress
 

@@ -202,8 +202,7 @@ For scheduler diagnosis, refer to [Ray Data Scheduler Diagnostics](/reference/in
 
 #### Grouped Tasks and Driver Finalizers
 
-Stages can opt into these Ray Data stage-spec keys through `ray_stage_spec()` or
-`with_(ray_stage_spec=...)`:
+Set these keys through `ray_stage_spec()` or `with_(ray_stage_spec=...)`.
 
 | `RayStageSpecKeys` member | Value | Behavior |
 | --- | --- | --- |
@@ -212,29 +211,18 @@ Stages can opt into these Ray Data stage-spec keys through `ray_stage_spec()` or
 | `TASK_LOOKAHEAD` | `"task_lookahead"` | Call an actor stage's `lookahead(tasks)` as work arrives. Calls to `process_batch()` run serially in arrival order. |
 | `RUN_ON_DRIVER` | `"run_on_driver"` | Set to `True` to execute `process_batch()` once on the collected final task list, including an empty list. |
 
-Grouped stages wait for upstream tasks to finish. A streaming fan-in actor can
-process arrivals immediately. Actor restarts and Ray task retries are disabled
-because pending inputs live in the actor. In the streaming PDF pipeline,
-the standard `InterleavedParquetWriterStage` can run in the merge actor
-when the writer's resources, worker sizing, and runtime environment are compatible.
+Grouped stages wait for upstream completion.
+Streaming fan-in processes arrivals immediately and disables actor restarts and Ray task retries because incomplete groups live in memory.
+The [PDF streaming workflow](/main/curate-text/load-data/nemotron-parse-pdf#stream-page-tasks) describes when its standard writer can run in the merge actor.
 
-Stages marked `RUN_ON_DRIVER` must follow all distributed stages. They run
-in order after results are collected. Allow driver memory for the result list
-and any finalizer inventory. On the driver, these stages call
-`process_batch()` without `setup()` or `teardown()`. The executor still invokes
-`setup_on_node()` on Ray nodes, which does not initialize the driver instance.
-Driver processing must use its existing environment and initialize any required
-state in the constructor or `process_batch()`.
+Driver stages run in order after all distributed stages. Budget driver memory for the collected result list and finalizer inventories.
+`setup_on_node()` still runs on Ray nodes. The driver calls `process_batch()` in its existing environment without calling `setup()` or `teardown()`.
+Initialize driver state in the constructor or `process_batch()`.
 
-A stage can declare `required_finalizer` to require a matching driver stage's
-`finalizes` identifier. The executor rejects a pipeline missing that finalizer
-before execution. For example, page-based PDF regrouping requires a final
-manifest-to-output reconciliation so an entirely missing document is detected.
-`Pipeline.run()` rejects other executors for pipelines using these grouped,
-streaming fan-in, or driver-only stages. Calling an executor's `execute()` directly bypasses that
-pipeline-level compatibility check; it is not a supported way to run these stages
-on another backend. See [page-based PDF tasking](/main/curate-text/load-data/nemotron-parse-pdf#page-based-tasking)
-for the complete reader, writer, and validation workflow.
+Declare `required_finalizer` to require a matching driver stage’s `finalizes` identifier before execution.
+[Page-based PDF jobs](/main/curate-text/load-data/nemotron-parse-pdf#page-based-tasking) use this to catch entirely missing documents.
+`Pipeline.run()` checks executor compatibility for grouped, streaming fan-in and driver-only stages.
+Calling `execute()` directly bypasses this check and is unsupported on other backends.
 
 ## Per-Stage Runtime Environments
 

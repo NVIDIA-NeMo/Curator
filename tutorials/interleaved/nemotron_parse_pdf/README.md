@@ -6,14 +6,14 @@ single-pass mode. The reader API and `inprocess.py` retain their v1.2 defaults.
 
 ## Setup
 
-Install the CPU driver and PDF rendering dependencies in your Curator environment:
+Install the checkout's CPU dependencies, including `cv2` even in the Curator container. Install the client parser from the revision served by your endpoint:
 
 ```bash
 uv pip install -e ".[interleaved_cpu,text_cpu,cv2]"
+hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
+    --exclude "*.safetensors" --local-dir nemotron-parse
+uv pip install --no-deps ./nemotron-parse
 ```
-
-The `cv2` extra is also needed in the Curator container. For served extraction,
-install the matching model parser as shown below.
 
 ## Run the tutorial
 
@@ -37,26 +37,15 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --inference-batch-size 32
 ```
 
-The external path defaults to four HTTP workers and 32 concurrent pages per worker.
-For managed Dynamo, pass a complete local model repository using both
-`--model-path` and `--nemotron-parse-path`. Curator starts one replica per
-Ray-visible GPU and defaults to four HTTP workers per GPU. Tune concurrency on
-your workload. [Managed Dynamo setup](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo)
+The external client defaults to four workers and 32 concurrent pages per worker.
+For managed Dynamo, pass the complete local model repository with both `--model-path` and `--nemotron-parse-path`.
+It starts one replica and four HTTP workers per Ray-visible GPU.
+[Managed setup and tuning](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo)
 
 ## Served Nemotron Parse 3.5
 
-Install the client-side parser at the revision served by the endpoint. For example:
-
-```bash
-uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"
-hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
-    --exclude "*.safetensors" --local-dir nemotron-parse
-uv pip install --no-deps ./nemotron-parse
-```
-
-The serving guide includes the external vLLM command, optional DFlash2 settings,
-Dynamo prerequisites and the matching chat processor/template.
-[Serving guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35)
+For a packaged client, use `uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"` in place of the editable install in [Setup](#setup).
+For external vLLM, optional DFlash2, or the matching Dynamo chat processor and template, see the [serving guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35).
 
 ### Optional page-based tasking
 
@@ -141,33 +130,17 @@ uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
 
 ## Reproducing the Parse 3.5 serving benchmarks
 
-The generic benchmark supports remote endpoints and managed Dynamo. With an
-external endpoint, declare both the number of replicas (client pool sizing) and
-the physical GPU count (throughput denominator). [Benchmark command and metrics](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking)
-
-The scripts below reproduce the fixed eight-B200, CUDA 13 experiments. For
-another GPU or topology, use `main.py` and validate capacity and page coverage.
-The launchers require fresh result directories.
+For the generic benchmark, declare remote replicas and physical GPUs separately.
+The [benchmark reference](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking) explains client sizing and throughput normalization.
+The launchers below reproduce fixed eight-B200 CUDA 13 experiments in fresh result directories. On other hardware use `main.py` and validate capacity and page coverage.
 
 ### Prerequisites
 
-- A Curator checkout with the Parse 3.5 and CUDA 13 Dynamo changes.
-- A CUDA 13 Python environment containing Curator's PDF dependencies, vLLM,
-  Dynamo, Ray, `aiohttp`, and the model's Python dependencies.
-- Dynamo's `etcd` and NATS executables on `PATH` for managed-Dynamo runs.
-- Linux with Bash, `setsid`, `nvidia-smi`, and `curl` on `PATH`.
-- A local Nemotron Parse 3.5 model directory.
-- A JSONL PDF manifest and the corresponding PDF root.
-- Eight physical GPUs assigned to the experiment for the preserved 16-replica
-  topology. The direct launchers preserve the order of eight distinct GPU
-  indexes or eight full GPU UUIDs supplied in `CUDA_VISIBLE_DEVICES`. An
-  explicit empty, partial, or invalid list stops the launch. On a dedicated
-  eight-GPU node with no visibility setting, the archived profile uses
-  indexes 0–7.
+- Use a checkout with the Parse 3.5 and CUDA 13 Dynamo changes. Install Curator’s PDF dependencies, the model's Python dependencies, vLLM, Dynamo, Ray and `aiohttp` in a CUDA 13 environment.
+- Provide a local Parse 3.5 model directory, the JSONL manifest and its PDF root. Linux launchers require Bash, `setsid`, `nvidia-smi` and `curl`. Managed serving also needs `etcd` and `nats-server` on `PATH`.
+- Assign eight physical GPUs for the 16 replicas. Direct launchers honor eight distinct indexes or full UUIDs in `CUDA_VISIBLE_DEVICES`, in order. An explicitly empty, partial or invalid list fails. An unset variable selects indexes 0–7 on a dedicated eight-GPU node.
 
-The shell launchers derive `CURATOR_ROOT` from their location and default
-`PYTHON` to `${CURATOR_ROOT}/.venv-parse35-cuda13/bin/python`. Set either value
-explicitly when the environment lives elsewhere.
+The shell launchers derive `CURATOR_ROOT` from their location. Override `PYTHON` if the CUDA 13 environment is outside `${CURATOR_ROOT}/.venv-parse35-cuda13/bin/python`.
 
 ### Managed Dynamo: uncapped DC10K
 
