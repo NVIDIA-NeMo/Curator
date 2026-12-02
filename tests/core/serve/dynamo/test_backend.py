@@ -579,28 +579,21 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespac
     module = dynamo_backend
     server = InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="model")], backend=DynamoServerConfig())
     backend = module.DynamoBackend(server)
-    registry, children_alive, events, spawn_options = {}, {}, [], []
+    registry, events = {}, []
     pg = mock.Mock()
 
-    def factory(_label: str) -> mock.Mock:
-        def options(**kwargs: object) -> mock.Mock:
-            spawn_options.append(kwargs)
-            actor = mock.Mock()
-            key = (kwargs.get("namespace") or ambient_namespace, kwargs["name"])
-            registry[key] = actor
-            children_alive[key] = True
-            actor.initialize.remote.return_value = "initialized"
-            actor.run.remote.return_value = "running"
+    def actor_options(**kwargs: object) -> mock.Mock:
+        key = (kwargs.get("namespace") or ambient_namespace, kwargs["name"])
+        actor = registry[key] = mock.Mock()
+        actor.initialize.remote.return_value = "initialized"
+        actor.run.remote.return_value = "running"
 
-            def stop() -> str:
-                children_alive[key] = False
-                events.append(("stop-child", key))
-                return "stopped"
+        def stop() -> str:
+            events.append(("stop-child", key))
+            return "stopped"
 
-            actor.stop.remote.side_effect = stop
-            return mock.Mock(remote=mock.Mock(return_value=actor))
-
-        return mock.Mock(options=options)
+        actor.stop.remote.side_effect = stop
+        return mock.Mock(remote=mock.Mock(return_value=actor))
 
     def get_actor(name: str, namespace: str) -> mock.Mock:
         try:
@@ -610,7 +603,7 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespac
             raise ValueError(msg) from exc
 
     def remove_pg(_pg: object) -> None:
-        events.append(("remove-pg", sum(children_alive.values())))
+        events.append(("remove-pg", sum(not actor.stop.remote.called for actor in registry.values())))
 
     def deploy(*_: object) -> None:
         backend._infra_pg = pg
@@ -633,15 +626,16 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespac
         mock.patch.object(module.ray.util, "remove_placement_group", side_effect=remove_pg),
         mock.patch.object(module, "remove_named_pgs_with_prefix"),
         mock.patch.object(module, "_wait_for_port"),
-        mock.patch.object(subprocess_mgr, "_define_subprocess_actor", side_effect=factory),
+        mock.patch.object(subprocess_mgr, "_define_subprocess_actor", return_value=mock.Mock(options=actor_options)),
         mock.patch.object(module, "sweep_orphan_actors_by_prefix"),
         mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=deploy),
         pytest.raises(TypeError, match="worker runtime serialization"),
     ):
         backend.start()
-    assert not any(children_alive.values()), {"alive": children_alive, "events": events}
+    assert len(registry) == 2
+    assert all(actor.stop.remote.called for actor in registry.values()), events
     assert events[-1] == ("remove-pg", 0)
-    assert all(options.get("namespace") == NEMO_CURATOR_DYNAMO_NAMESPACE for options in spawn_options)
+    assert {namespace for namespace, _ in registry} == {NEMO_CURATOR_DYNAMO_NAMESPACE}
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -652,12 +646,10 @@ def test_dynamo_preserves_callers_ray_session() -> None:
         mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
         mock.patch.object(backend, "_deploy_and_healthcheck"),
     ):
-        backend.start()
-        assert ray.is_initialized()
-        assert ray.get_runtime_context().get_job_id() == job
-        backend.stop()
-        assert ray.is_initialized()
-        assert ray.get_runtime_context().get_job_id() == job
+        for operation in (backend.start, backend.stop):
+            operation()
+            assert ray.is_initialized()
+            assert ray.get_runtime_context().get_job_id() == job
 
 
 @pytest.mark.usefixtures("stub_ray_deployment")
@@ -714,31 +706,21 @@ def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
 def test_infrastructure_readiness_failure_stops_unreturned_child(cleanup_raises: bool):
     server = InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="unused")], backend=DynamoServerConfig())
     backend = DynamoBackend(server)
-    backend._infra_pg = mock.Mock()
+    pg = backend._infra_pg = mock.Mock()
     backend._infra_ip = "127.0.0.1"
-    proc = mock.Mock()
-    events = []
-
-    def stop_child() -> None:
-        events.append("stop-child")
-        if cleanup_raises:
-            msg = "cleanup error must not mask the readiness timeout"
-            raise RuntimeError(msg)
-
-    proc.stop.side_effect = stop_child
+    lifecycle = mock.Mock()
+    if cleanup_raises:
+        lifecycle.proc.stop.side_effect = RuntimeError("cleanup error must not mask the readiness timeout")
     with (
-        mock.patch.object(dynamo_backend.ManagedSubprocess, "spawn", return_value=proc),
+        mock.patch.object(dynamo_backend.ManagedSubprocess, "spawn", return_value=lifecycle.proc),
         mock.patch.object(dynamo_backend, "_wait_for_port", side_effect=TimeoutError("infra readiness failed")),
         mock.patch.object(dynamo_backend, "reacquire_detached_actor_handles", side_effect=lambda procs, **_: procs),
         mock.patch.object(dynamo_backend.ManagedSubprocess, "stop_many"),
-        mock.patch.object(
-            dynamo_backend.ray.util, "remove_placement_group", side_effect=lambda _: events.append("remove-pg")
-        ),
+        mock.patch.object(dynamo_backend.ray.util, "remove_placement_group", lifecycle.remove_pg),
     ):
         with pytest.raises(TimeoutError, match="infra readiness failed"):
             backend._etcd_actor = backend._start_infra_service(
                 label="Dynamo_ETCD", bundle_index=0, port=12345, command=["unused"]
             )
         backend._teardown_actors_and_pgs()
-    assert events == ["stop-child", "remove-pg"]
-    proc.stop.assert_called_once_with()
+    assert lifecycle.mock_calls == [mock.call.proc.stop(), mock.call.remove_pg(pg)]
