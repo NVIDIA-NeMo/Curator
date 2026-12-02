@@ -25,6 +25,7 @@ import io
 import json
 import time
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
@@ -102,11 +103,10 @@ class _ActiveParseRequests:
 
 _PARSE_ACTIVE_REQUESTS: ContextVar[_ActiveParseRequests | None] = ContextVar("active_parse_requests", default=None)
 _PARSE_TRANSPORT: ContextVar[tuple[AsyncOpenAIClient, asyncio.AbstractEventLoop]] = ContextVar("parse_transport")
-_PARSE_REQUESTS: ContextVar[list[dict[str, Any]]] = ContextVar("parse_requests")
+_PARSE_TRACE: ContextVar[tuple[list[dict[str, Any]], Counter[str]]] = ContextVar("parse_trace")
 _PARSE_ENCODED_IMAGE: ContextVar[tuple[bytes, tuple[int, int], bytes] | None] = ContextVar(
     "parse_encoded_image", default=None
 )
-_PARSE_IMAGE_METRICS: ContextVar[dict[str, int] | None] = ContextVar("parse_image_metrics", default=None)
 _PARSE_INSTALL_HINT = (
     "Served Parse 3.5 requires the model team's nemotron-parse package. "
     "Install nemo-curator[interleaved_cpu,text_cpu,cv2] for client dependencies, then install nemotron-parse --no-deps."
@@ -712,11 +712,10 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         else:
             image_bytes = image_to_bytes(image)
             reused = False
-        if (metrics := _PARSE_IMAGE_METRICS.get()) is not None:
-            key = "image_reuse_count" if reused else "image_encode_count"
-            metrics[key] = metrics.get(key, 0) + 1
-            if self.reuse_encoded_images and not reused:
-                metrics["image_reuse_fallback_count"] = metrics.get("image_reuse_fallback_count", 0) + 1
+        requests, metrics = _PARSE_TRACE.get()
+        metrics["image_reuse_count" if reused else "image_encode_count"] += 1
+        if self.reuse_encoded_images and not reused:
+            metrics["image_reuse_fallback_count"] += 1
         generation = self._parse_generation_config(settings)
         self._check_extraction_request(prompt, stage, generation)
         response = asyncio.run_coroutine_threadsafe(
@@ -726,7 +725,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 prompt=prompt,
                 generation=generation,
                 stage=stage,
-                requests=_PARSE_REQUESTS.get(),
+                requests=requests,
             ),
             loop,
         ).result()
@@ -829,10 +828,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
 
     def _parse_page(self, row: dict[str, Any], reuse_encoded_images: bool) -> dict[str, Any]:
         requests: list[dict[str, Any]] = []
-        request_token = _PARSE_REQUESTS.set(requests)
-        image_metrics: dict[str, int] = {}
-        image_token = _PARSE_IMAGE_METRICS.set(image_metrics)
-        document = None
+        image_metrics: Counter[str] = Counter()
+        token = _PARSE_TRACE.set((requests, image_metrics))
         try:
             image_args = (row["binary_content"], True) if reuse_encoded_images else (row["binary_content"],)
             verified_blank = (
@@ -854,9 +851,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 result = {**row, "parse_document": None, "materialize_error": json.dumps(error)}
             else:
                 result = {**row, "parse_document": json.dumps(document), "materialize_error": None}
-        except Exception as exc:
-            if isinstance(exc, ExtractionConfigMismatchError):
-                raise
+        except ExtractionConfigMismatchError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - Preserve per-page decoder and transport errors.
             error = {
                 "stage": getattr(exc, "stage", "parse_request"),
                 "type": type(exc).__name__,
@@ -875,8 +872,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 error["requests"] = requests
             result = {**row, "parse_document": None, "materialize_error": json.dumps(error)}
         finally:
-            _PARSE_REQUESTS.reset(request_token)
-            _PARSE_IMAGE_METRICS.reset(image_token)
+            _PARSE_TRACE.reset(token)
         result["_parse_metrics"] = {
             "num_requests": len(requests),
             "num_failed_requests": sum("error" in request for request in requests),
@@ -948,16 +944,13 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float, *, includes_rendering: bool = False
     ) -> InterleavedBatch:
         time_metric = "render_parse_time" if includes_rendering else "inference_server_request_time"
-        metrics = {
-            time_metric: time.perf_counter() - started,
-            "num_input_pages": float(sum(row.get("page_number") is not None for row in rows)),
-            "num_error_pages": float(
-                sum(row.get("page_number") is not None and bool(row.get("materialize_error")) for row in rows)
-            ),
-            "num_valid_pages": float(
-                sum(row.get("page_number") is not None and not row.get("materialize_error") for row in rows)
-            ),
-        }
+        metrics = {time_metric: time.perf_counter() - started}
+        pages = sum(row.get("page_number") is not None for row in rows)
+        errors = sum(row.get("page_number") is not None and bool(row.get("materialize_error")) for row in rows)
+        metrics.update(
+            num_input_pages=float(pages), num_error_pages=float(errors), num_valid_pages=float(pages - errors)
+        )
+        page_metrics = [row.pop("_parse_metrics", {}) for row in rows]
         for name in (
             "num_requests",
             "num_failed_requests",
@@ -968,22 +961,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             "image_encode_count",
             "image_reuse_fallback_count",
         ):
-            metrics[name] = float(sum(row.get("_parse_metrics", {}).get(name, 0) for row in rows))
-        for row in rows:
-            row.pop("_parse_metrics", None)
+            metrics[name] = float(sum(page.get(name, 0) for page in page_metrics))
         self._log_metrics(metrics)
-        return InterleavedBatch(
-            dataset_name=task.dataset_name,
-            data=pa.Table.from_pylist(rows),
-            _metadata={
-                **task._metadata,
-                "proc_size": list(self.proc_size),
-                "model_path": self.model_path or self.model_name,
-                "parse_mode": self.parse_mode,
-                "inference_server_endpoint": self.endpoint,
-            },
-            _stage_perf=task._stage_perf,
-        )
+        return self._result_batch(task, pa.Table.from_pylist(rows))
 
     async def _query_page(
         self,
@@ -1099,14 +1079,19 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         result_iter = iter(result.text for result in results)
         task_df["text_content"] = [next(result_iter) if is_valid else "" for is_valid in valid_mask]
 
+        return self._result_batch(task, pa.Table.from_pandas(task_df, preserve_index=False))
+
+    def _result_batch(self, task: InterleavedBatch, table: pa.Table) -> InterleavedBatch:
         metadata = dict(task._metadata)
         metadata["proc_size"] = list(self.proc_size)
         metadata["model_path"] = self.model_path or self.model_name
+        if self.parse_mode is not None:
+            metadata["parse_mode"] = self.parse_mode
         metadata["inference_server_endpoint"] = self.endpoint
 
         return InterleavedBatch(
             dataset_name=task.dataset_name,
-            data=pa.Table.from_pandas(task_df, preserve_index=False),
+            data=table,
             _metadata=metadata,
             _stage_perf=task._stage_perf,
         )

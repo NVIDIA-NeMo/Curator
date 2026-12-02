@@ -105,12 +105,14 @@ def test_managed_page_mode_rejects_existing_output_before_serving(
     probe, factory = serving_mocks
     run = Mock(side_effect=AssertionError("existing output cannot be reused"))
     monkeypatch.setattr(Pipeline, "run", run)
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.touch()
     options = ["--nemotron-parse-path", str(tmp_path / "model")]
     if entry_point == "main":
         with pytest.raises(FileExistsError, match="already exists"):
-            page_cli(tmp_path / "manifest.jsonl", tmp_path, *options)
+            page_cli(manifest, tmp_path, *options)
     else:
-        page_cli(tmp_path / "manifest.jsonl", tmp_path, *options)
+        page_cli(manifest, tmp_path, *options)
     probe.assert_not_called()
     factory.assert_not_called()
     run.assert_not_called()

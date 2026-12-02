@@ -17,6 +17,7 @@ and _align_output schema alignment."""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Barrier
 from typing import Any
@@ -43,6 +44,10 @@ _BASE_ROW: dict[str, Any] = {
 }
 
 
+# The failure and publication tests use rows with no external assets to materialize.
+_unmaterialized_writer = partial(InterleavedParquetWriterStage, materialize_on_write=False)
+
+
 def _make_task(rows: list[dict[str, Any]]) -> InterleavedBatch:
     return InterleavedBatch(
         dataset_name="test",
@@ -64,9 +69,7 @@ def _writer(tmp_path: Path, on_error: str = "error") -> InterleavedParquetWriter
 def test_atomic_write_preserves_prior_final_and_failed_temporary_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completed: bool
 ):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "out"), mode="error", atomic_local_write=True, materialize_on_write=False
-    )
+    writer = _unmaterialized_writer(path=str(tmp_path / "out"), mode="error", atomic_local_write=True)
     task = _make_task([_BASE_ROW])
     final = Path(writer.process(task).data[0])
     before = final.read_bytes()
@@ -103,9 +106,7 @@ def test_atomic_write_preserves_prior_final_and_failed_temporary_file(
 
 
 def test_interrupted_first_write_exposes_no_final_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "out"), mode="error", atomic_local_write=True, materialize_on_write=False
-    )
+    writer = _unmaterialized_writer(path=str(tmp_path / "out"), mode="error", atomic_local_write=True)
 
     def interrupted_write(_task: InterleavedBatch, path: str) -> None:
         Path(path).write_bytes(b"partial")
@@ -128,12 +129,7 @@ def test_atomic_write_rejects_nonlocal_filesystem():
 
 
 def test_strict_writer_refuses_to_drop_extra_columns(tmp_path: Path):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "out"),
-        schema=INTERLEAVED_SCHEMA,
-        reject_unknown_columns=True,
-        materialize_on_write=False,
-    )
+    writer = _unmaterialized_writer(path=str(tmp_path / "out"), schema=INTERLEAVED_SCHEMA, reject_unknown_columns=True)
     with pytest.raises(ValueError, match="customer_metadata"):
         writer.process(_make_task([{**_BASE_ROW, "customer_metadata": "preserve me"}]))
 
@@ -322,7 +318,7 @@ def test_legacy_writer_ignores_output_file_id_metadata(tmp_path: Path, output_id
 
 @pytest.mark.parametrize("output_id", [None, "invalid", "A" * 64, 42])
 def test_explicit_output_file_id_requires_valid_identity(tmp_path: Path, output_id: object):
-    writer = InterleavedParquetWriterStage(path=str(tmp_path), use_output_file_id=True, materialize_on_write=False)
+    writer = _unmaterialized_writer(path=str(tmp_path), use_output_file_id=True)
     task = _make_task([_BASE_ROW])
     if output_id is not None:
         task._metadata["output_file_id"] = output_id
@@ -331,7 +327,7 @@ def test_explicit_output_file_id_requires_valid_identity(tmp_path: Path, output_
 
 
 def test_explicit_output_file_id_is_independent_of_task_id(tmp_path: Path):
-    writer = InterleavedParquetWriterStage(path=str(tmp_path), use_output_file_id=True, materialize_on_write=False)
+    writer = _unmaterialized_writer(path=str(tmp_path), use_output_file_id=True)
     task = _make_task([_BASE_ROW])
     task._metadata["output_file_id"] = "a" * 64
     first = writer.process(task)
@@ -341,12 +337,7 @@ def test_explicit_output_file_id_is_independent_of_task_id(tmp_path: Path):
 
 
 def test_atomic_completed_retry_replaces_the_prior_complete_file(tmp_path: Path):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path),
-        atomic_local_write=True,
-        use_output_file_id=True,
-        materialize_on_write=False,
-    )
+    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=True, use_output_file_id=True)
     task = _make_task([_BASE_ROW])
     task._metadata["output_file_id"] = "a" * 64
     first = writer.process(task)
@@ -356,12 +347,7 @@ def test_atomic_completed_retry_replaces_the_prior_complete_file(tmp_path: Path)
 
 
 def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path),
-        atomic_local_write=True,
-        use_output_file_id=True,
-        materialize_on_write=False,
-    )
+    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=True, use_output_file_id=True)
     tasks = [
         _make_task([{**_BASE_ROW, "position": n, "text_content": text} for n in range(3)])
         for text in ("first", "second")

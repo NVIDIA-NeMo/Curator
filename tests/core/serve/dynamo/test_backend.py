@@ -558,6 +558,27 @@ class TestDynamoBackendLaunchFrontend:
         assert "--no-router-kv-events" not in python_args
 
 
+def _backend_with_external_infra() -> DynamoBackend:
+    return DynamoBackend(
+        InferenceServer(
+            models=[DynamoVLLMModelConfig(model_identifier="m")],
+            backend=DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222"),
+        )
+    )
+
+
+@pytest.fixture
+def stub_ray_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = mock.Mock()
+    context.get_temp_dir.return_value = "/unused"
+    context.get_session_name.return_value = "no-runtime-created"
+    monkeypatch.setattr(ray, "init", mock.Mock(return_value=contextlib.nullcontext()))
+    monkeypatch.setattr(ray, "get_runtime_context", mock.Mock(return_value=context))
+    monkeypatch.setattr(dynamo_backend.os, "makedirs", mock.Mock())
+    monkeypatch.setattr(dynamo_backend, "ensure_actor_overrides_on_all_nodes", mock.Mock())
+
+
+@pytest.mark.usefixtures("stub_ray_deployment")
 @pytest.mark.parametrize("ambient_namespace", ["anonymous-driver-job", "existing-user-namespace"])
 def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespace: str) -> None:
     module = dynamo_backend
@@ -608,20 +629,13 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespac
         msg = "worker runtime serialization failed before model load"
         raise TypeError(msg)
 
-    context = mock.Mock()
-    context.get_temp_dir.return_value = "/unused"
-    context.get_session_name.return_value = "no-runtime-created"
     with (
         mock.patch.object(module, "_check_binary"),
-        mock.patch.object(module.ray, "init", return_value=contextlib.nullcontext()),
-        mock.patch.object(module.ray, "get_runtime_context", return_value=context),
         mock.patch.object(module.ray, "get", side_effect=lambda value, **_: value),
         mock.patch.object(module.ray, "wait", side_effect=lambda refs, **_: (refs, [])),
         mock.patch.object(module.ray, "get_actor", side_effect=get_actor),
         mock.patch.object(module.ray, "kill"),
         mock.patch.object(module.ray.util, "remove_placement_group", side_effect=remove_pg),
-        mock.patch.object(module.os, "makedirs"),
-        mock.patch.object(module, "ensure_actor_overrides_on_all_nodes"),
         mock.patch.object(module, "remove_named_pgs_with_prefix"),
         mock.patch.object(module, "_wait_for_port"),
         mock.patch.object(subprocess_mgr, "_define_subprocess_actor", side_effect=factory),
@@ -637,12 +651,7 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespac
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_dynamo_preserves_callers_ray_session() -> None:
-    backend = DynamoBackend(
-        InferenceServer(
-            models=[DynamoVLLMModelConfig(model_identifier="m")],
-            backend=DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222"),
-        )
-    )
+    backend = _backend_with_external_infra()
     job = ray.get_runtime_context().get_job_id()
     with (
         mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
@@ -656,16 +665,9 @@ def test_dynamo_preserves_callers_ray_session() -> None:
         assert ray.get_runtime_context().get_job_id() == job
 
 
+@pytest.mark.usefixtures("stub_ray_deployment")
 def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
-    def make_backend() -> DynamoBackend:
-        return DynamoBackend(
-            InferenceServer(
-                models=[DynamoVLLMModelConfig(model_identifier="m")],
-                backend=DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222"),
-            )
-        )
-
-    first, second = make_backend(), make_backend()
+    first, second = _backend_with_external_infra(), _backend_with_external_infra()
     actor_names: set[str] = set()
     pg_names: set[str] = set()
     cleanup: list[tuple[str, str]] = []
@@ -688,14 +690,7 @@ def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
         cleanup.append(("pgs", prefix))
         pg_names.difference_update({name for name in pg_names if name.startswith(prefix)})
 
-    context = mock.Mock()
-    context.get_temp_dir.return_value = "/unused"
-    context.get_session_name.return_value = "no-runtime-created"
     with (
-        mock.patch.object(dynamo_backend.ray, "init", return_value=contextlib.nullcontext()),
-        mock.patch.object(dynamo_backend.ray, "get_runtime_context", return_value=context),
-        mock.patch.object(dynamo_backend.os, "makedirs"),
-        mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
         mock.patch.object(dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=sweep),
         mock.patch.object(dynamo_backend, "remove_named_pgs_with_prefix", side_effect=remove),
         mock.patch.object(first, "_deploy_and_healthcheck", side_effect=lambda *_: create(first)),

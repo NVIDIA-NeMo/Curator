@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
-import pytest
+    import pytest
+
 from PIL import Image
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import utils
@@ -42,6 +43,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     render_pdf_pages,
     resolve_cc_pdf_zip_path,
 )
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf
 
 
 class TestParseNemotronOutput:
@@ -152,26 +154,14 @@ class TestImageToBytes:
 
 class TestRenderPdfPages:
     def test_keep_failed_preserves_physical_page_indexes(self, monkeypatch: pytest.MonkeyPatch):
-        pdfium = pytest.importorskip("pypdfium2")
-        doc = pdfium.PdfDocument.new()
-        for _ in range(3):
-            doc.new_page(100, 100).close()
-        stream = io.BytesIO()
-        doc.save(stream)
-        doc.close()
+        pdf = blank_pdf([(100, 100)] * 3)
         page = Image.new("RGB", (10, 10))
         monkeypatch.setattr(utils, "_render_page", lambda _doc, index, _scale, _size: None if index == 1 else page)
-        assert render_pdf_pages(stream.getvalue()) == [page, page]
-        assert render_pdf_pages(stream.getvalue(), keep_failed=True) == [page, None, page]
+        assert render_pdf_pages(pdf) == [page, page]
+        assert render_pdf_pages(pdf, keep_failed=True) == [page, None, page]
 
     def test_selected_page_indexes_preserve_requested_order(self, monkeypatch: pytest.MonkeyPatch):
-        pdfium = pytest.importorskip("pypdfium2")
-        doc = pdfium.PdfDocument.new()
-        for _ in range(3):
-            doc.new_page(100, 100).close()
-        stream = io.BytesIO()
-        doc.save(stream)
-        doc.close()
+        pdf = blank_pdf([(100, 100)] * 3)
         rendered: list[int] = []
 
         def render(_doc: object, index: int, _scale: float, _size: tuple[int, int] | None) -> Image.Image:
@@ -179,18 +169,13 @@ class TestRenderPdfPages:
             return Image.new("RGB", (10, 10), (index, index, index))
 
         monkeypatch.setattr(utils, "_render_page", render)
-        assert len(render_pdf_pages(stream.getvalue(), page_indices=[2, 0])) == 2
+        assert len(render_pdf_pages(pdf, page_indices=[2, 0])) == 2
         assert rendered == [2, 0]
 
     def test_keep_failed_still_accepts_a_positional_argument(self, monkeypatch: pytest.MonkeyPatch):
-        pdfium = pytest.importorskip("pypdfium2")
-        doc = pdfium.PdfDocument.new()
-        doc.new_page(100, 100).close()
-        stream = io.BytesIO()
-        doc.save(stream)
-        doc.close()
+        pdf = blank_pdf([(100, 100)])
         monkeypatch.setattr(utils, "_render_page", lambda *_args: None)
-        assert render_pdf_pages(stream.getvalue(), 300, 50, (1664, 2048), True) == [None]
+        assert render_pdf_pages(pdf, 300, 50, (1664, 2048), True) == [None]
 
 
 class TestBuildInterleavedRows:

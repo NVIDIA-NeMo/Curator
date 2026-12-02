@@ -361,14 +361,14 @@ def interleave_floaters(
     return result
 
 
-def build_metadata_row(sample_id: str, url: str, pdf_name: str, num_pages: int) -> dict[str, Any]:
+def build_metadata_row(sample_id: str, url: str, pdf_name: str, num_pages: int, **details: Any) -> dict[str, Any]:  # noqa: ANN401
     """Return the document-level metadata row, which always sits at position -1."""
     return {
         "sample_id": sample_id,
         "position": -1,
         "modality": "metadata",
         "content_type": "application/json",
-        "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": num_pages}),
+        "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": num_pages, **details}),
         "binary_content": None,
         "source_ref": None,
         "url": url,

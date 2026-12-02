@@ -13,17 +13,14 @@
 # limitations under the License.
 
 import hashlib
+import re
 
-SHA256_HEX_LENGTH = hashlib.sha256().digest_size * 2
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 def is_sha256_hex(value: object) -> bool:
     """Check the full lowercase SHA-256 representation used for content identity."""
-    return (
-        isinstance(value, str)
-        and len(value) == SHA256_HEX_LENGTH
-        and all(char in "0123456789abcdef" for char in value)
-    )
+    return isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
 
 
 def get_deterministic_hash(inputs: list[str], seed: str = "") -> str:
