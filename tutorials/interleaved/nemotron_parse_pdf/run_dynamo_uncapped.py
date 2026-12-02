@@ -50,12 +50,6 @@ def ensure_cuda13_python(args: argparse.Namespace) -> None:
         )
 
 
-def child_command(mode: str) -> list[str]:
-    """Recreate this command with one concrete eager-mode value."""
-    # argparse uses the final occurrence of a store option, including after --eager-mode=both.
-    return [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--eager-mode", mode]
-
-
 def run_both(args: argparse.Namespace) -> None:
     """Run off and on in isolated processes, matching the former wrapper."""
     args.output_root.mkdir(parents=True, exist_ok=True)
@@ -64,11 +58,11 @@ def run_both(args: argparse.Namespace) -> None:
         if run_dir.exists():
             msg = f"Refusing to overwrite existing run: {run_dir}"
             raise FileExistsError(msg)
-        log_path = args.output_root / f"{args.run_name}-eager-{mode}.command.log"
+        log_path = run_dir.with_name(run_dir.name + ".command.log")
         print(f"Running eager mode {mode}; log: {log_path}", flush=True)
         with log_path.open("x", encoding="utf-8") as log:
             process = subprocess.Popen(  # noqa: S603
-                child_command(mode),
+                [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--eager-mode", mode],
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
@@ -85,23 +79,23 @@ def run_both(args: argparse.Namespace) -> None:
                         process.wait(timeout=5)
 
 
-def execute_run(  # noqa: PLR0913
+def execute_run(
     server: InferenceServer,
     pipeline_factory: Callable[[], Pipeline],
     executor: RayDataExecutor,
     *,
     run_dir: Path,
     topology: dict,
-    compute_metrics: Callable,
-    count_pdfs: Callable,
 ) -> None:
     """Measure the pipeline and clean up even if startup or construction fails."""
+    from nemotron_parse_pdf_benchmark import _compute_pdf_parse_metrics, _count_unique_pdfs
+
     gpu_csv = run_dir / "gpu-samples.csv"
-    sampler = GPUSampler(gpu_csv, set(GPU_INDEXES))
+    gpu_indexes = set(GPU_INDEXES)
+    sampler = GPUSampler(gpu_csv, gpu_indexes)
     started_utc = finished_utc = None
     started = None
     elapsed = startup_seconds = 0.0
-    exit_code = 1
     error = None
     output_tasks = []
     cleanup_errors = []
@@ -114,7 +108,6 @@ def execute_run(  # noqa: PLR0913
         started = time.perf_counter()
         sampler.start()
         output_tasks = pipeline.run(executor)
-        exit_code = 0
     except BaseException as exc:
         error = f"{type(exc).__name__}: {exc}"
         raise
@@ -134,27 +127,25 @@ def execute_run(  # noqa: PLR0913
         except Exception as exc:  # noqa: BLE001
             cleanup_errors.append(f"Server cleanup failed: {exc}")
         metrics = (
-            compute_metrics(output_tasks, elapsed, len(GPU_INDEXES), 16)
+            _compute_pdf_parse_metrics(output_tasks, elapsed, len(GPU_INDEXES), 16)
             if output_tasks
             else {"num_pages_processed": 0}
         )
-        no_valid_pages = exit_code == 0 and metrics.get("num_pages_processed", 0) <= 0
+        no_valid_pages = error is None and metrics.get("num_pages_processed", 0) <= 0
         if no_valid_pages:
             error = "Benchmark produced no valid pages"
-        if cleanup_errors or no_valid_pages:
-            exit_code = 1
         summary = {
             "schema": "curator.parse35.dynamo-pipeline-only.v1",
-            "exit_code": exit_code,
+            "exit_code": int(bool(error or cleanup_errors)),
             "error": error,
             "cleanup_errors": cleanup_errors,
             "started_utc": started_utc.isoformat() if started_utc else None,
             "finished_utc": finished_utc.isoformat() if finished_utc else None,
             "inference_server_startup_seconds_excluded": startup_seconds,
             "pipeline_elapsed_seconds": elapsed,
-            "num_pdfs_processed": count_pdfs(output_tasks) if output_tasks else 0,
+            "num_pdfs_processed": _count_unique_pdfs(output_tasks),
             **metrics,
-            **summarize_gpus(gpu_csv, set(GPU_INDEXES), started_utc=started_utc, finished_utc=finished_utc),
+            **summarize_gpus(gpu_csv, gpu_indexes, started_utc=started_utc, finished_utc=finished_utc),
             "topology": topology,
         }
         (run_dir / "run-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -204,7 +195,6 @@ def main() -> None:
     sys.path.insert(0, str(curator / "tutorials/interleaved/nemotron_parse_pdf"))
     sys.path.insert(0, str(curator / "benchmarking/scripts"))
 
-    from nemotron_parse_pdf_benchmark import _compute_pdf_parse_metrics, _count_unique_pdfs
     from pipeline_utils import create_nemotron_parse_pdf_argparser, create_nemotron_parse_pdf_pipeline
 
     from nemo_curator.backends.ray_data import RayDataExecutor
@@ -222,14 +212,13 @@ def main() -> None:
         "attention_config": {"flash_attn_version": 3},
         "enforce_eager": eager_mode,
     }
+    page_batch = {"inference_batch_size": 4, "pdfs_per_task": 16, "dpi": 300}
     topology = {
         "physical_gpus": 8,
         "replicas": 16,
         "replicas_per_gpu": 2,
         "client_workers": 16,
-        "inference_batch_size": 4,
-        "pdfs_per_task": 16,
-        "dpi": 300,
+        **page_batch,
         "eager_mode": eager_mode,
         "engine_kwargs": engine_kwargs,
     }
@@ -240,11 +229,9 @@ def main() -> None:
         dataset_name=run_dir.name,
         model_path=str(cli_args.model_path.resolve()),
         parse_mode="single",
-        inference_batch_size=topology["inference_batch_size"],
         client_num_workers=topology["client_workers"],
-        pdfs_per_task=topology["pdfs_per_task"],
-        dpi=topology["dpi"],
         max_pages=1_000_000,
+        **page_batch,
     )
     args = parser.parse_args(
         [
@@ -279,15 +266,7 @@ def main() -> None:
             inference_server_client_num_workers=args.client_num_workers,
         )
 
-    execute_run(
-        server,
-        pipeline_factory,
-        RayDataExecutor(),
-        run_dir=run_dir,
-        topology=topology,
-        compute_metrics=_compute_pdf_parse_metrics,
-        count_pdfs=_count_unique_pdfs,
-    )
+    execute_run(server, pipeline_factory, RayDataExecutor(), run_dir=run_dir, topology=topology)
 
 
 if __name__ == "__main__":
