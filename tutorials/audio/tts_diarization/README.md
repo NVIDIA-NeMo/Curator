@@ -1,10 +1,10 @@
 # Generate meeting audio for speaker diarization
 
-Speaker diarization tracks when each person speaks in a recording. Training a model to do this takes many hours of conversations labeled with the start and end of each speaker’s turns. This pipeline lets you build that training data from text and short voice recordings. The simulator tracks where it places each voice, so you get labels even when two people speak at once.
+If you have English text and short voice samples but few annotated meetings, you can use this tutorial to build a training set for speaker diarization. Each example pairs a simulated meeting with a timeline of who spoke when. The timeline also covers overlapping speech, which is particularly time-consuming to label by hand.
 
-Chatterbox text-to-speech (TTS) reads each English utterance in the voice of its reference speaker. Montreal Forced Aligner (MFA) marks when each word is spoken. FastMSS then mixes the aligned utterances into one- to four-speaker meetings and can add background noise and room reverberation. Each meeting comes with a mono 16 kHz WAV and an RTTM file containing the speaker ID, start time and duration of each speech interval.
+For example, take a sentence from LibriSpeech and a short clip of a speaker from an AMI meeting. Chatterbox uses the clip as a voice prompt and reads the sentence in that speaker’s voice. You can also use the original narrator as the reference or draw voices from multilingual recordings to vary the accents in your English training data.
 
-You can pair the same English text with different voices. Use the original narrator to expand an existing corpus, multilingual speakers to introduce accent variation, or speakers from your target meetings to generate more speech in those voices. Mix the generated utterances with real recordings or use them on their own to compare how each choice affects diarization accuracy.
+Montreal Forced Aligner (MFA) marks the word boundaries in each generated utterance. Curator resamples the aligned speech to 16 kHz, and FastMSS mixes it into meetings with one to four speakers, optionally adding real utterances, background noise, or room reverberation. For each meeting, you get a mono WAV and a matching RTTM file with the speaker ID, start time, and duration of each speech interval.
 
 ![Text and speaker references feed Chatterbox, aligned utterances feed FastMSS, and labeled meetings feed Sortformer training.](figures/pipeline_figure4.png)
 
