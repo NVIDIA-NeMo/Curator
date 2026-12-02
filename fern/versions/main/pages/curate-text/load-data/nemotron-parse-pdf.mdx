@@ -12,11 +12,7 @@ modality: "universal"
 
 Convert PDF datasets into interleaved Parquet output using NVIDIA's [Nemotron-Parse](https://huggingface.co/nvidia) vision-language model. Unlike traditional text-only PDF parsers, Nemotron-Parse extracts text, images, and reading order in one pass — producing rows directly compatible with the [interleaved dataset](/curate-text/process-data/interleaved) format.
 
-The served tutorial and benchmark default to **Nemotron Parse 3.5** in `single`
-mode. Choose native vLLM HTTP or Curator-managed Dynamo with vLLM workers and a
-native Rust frontend. Both use the same Curator HTTP extraction pipeline. The
-public reader still defaults to Parse v1.2 with `parse_mode=None`; programmatic
-callers opt into 3.5 explicitly.
+The tutorial and benchmark default to served **Nemotron Parse 3.5** in `single` mode. The public reader defaults to Parse v1.2. Python callers opt in to 3.5 with `parse_mode`.
 
 ## How it Works
 
@@ -39,11 +35,7 @@ The output is interleaved Parquet ready to be filtered with [Interleaved Filters
 
 ## Before You Start
 
-Choose your PDF source and confirm the prerequisites:
-
-- **GPU**: Required by the model server. The Curator client can run on CPU with a remote endpoint. Start with one model replica per serving GPU.
-- **Inference server**: Choose native vLLM HTTP or managed Dynamo. Both batch page requests across pipeline tasks while Curator handles PDF rendering and postprocessing. Benchmark your corpus before tuning.
-- **In-process inference**: Retained for Parse v1.2 validation and debugging. Use vLLM when possible, or set `backend="hf"` when vLLM is unavailable. Served Parse 3.5 uses the HTTP stage.
+- **GPU**: The server needs a GPU. Clients can use a remote endpoint from a CPU-only machine. For v1.2 debugging, use in-process vLLM or `backend="hf"`.
 - **`pypdfium2`**: Required Python dependency for PDF rendering. Installed automatically with the `interleaved_cpu` or `interleaved_cuda12` extras (e.g., `uv sync --extra interleaved_cuda12`).
 - **OpenCV**: Required for PDF rendering plus the postprocessing color conversion and resizing paths. Install the optional extra with `uv pip install "nemo-curator[cv2]"` (or add `--extra cv2` to a source checkout).
 - **Manifest**: A JSONL file listing the PDFs to process. Each line should specify the PDF location relative to the source directory you choose.
@@ -60,39 +52,25 @@ Pass exactly one of `pdf_dir`, `zip_base_dir`, or `jsonl_base_dir` so the prepro
 
 ### Inference Topology
 
-| Topology | When to Use |
-|---------|-------------|
-| Native vLLM HTTP + `NemotronParseHTTPClientStage` | Run vLLM independently and pass its OpenAI-compatible endpoint to Curator. |
-| Curator-managed Dynamo + `NemotronParseHTTPClientStage` | Curator owns server startup and shutdown. Dynamo routes through its native Rust frontend to vLLM model workers. |
+Use an existing [vLLM endpoint](#usage) or let [Dynamo](#curator-managed-dynamo) start one replica per Ray-visible GPU and manage its lifecycle.
+Both routes batch requests across tasks through `NemotronParseHTTPClientStage`.
 
-The Python vLLM compatibility chat processor is an advanced Dynamo alternative,
-not a separate primary serving path. In-process `vllm` and `hf` remain available
-for legacy Parse v1.2 validation and debugging.
-
-For managed serving, use a fixed HTTP stage pool of `4 * num_gpus` workers and start with `inference_batch_size=32` concurrent page requests per worker. The original tutorial validation compared 32 and 64 on 8 H100 GPUs and retained 32 because 64 improved aggregate page throughput only slightly while increasing individual request latency. Because the best value depends on the GPU and corpus, benchmark 64 on the target workload and keep it only when it improves throughput without request failures or out-of-memory errors. The in-process stage retries transient port collisions when starting vLLM; non-retryable startup failures fail immediately.
+For managed serving, start with four HTTP workers per GPU and 32 concurrent pages per worker.
+On eight H100s, raising concurrency to 64 gave little additional throughput and increased request latency.
+Recheck throughput, failures and memory on the target corpus and GPUs.
 
 ---
 
 ## Usage
 
-`main.py` uses served Parse 3.5 single-pass mode by default. Provide an existing
-OpenAI-compatible endpoint, or a complete local model repository for managed
-Dynamo. First install Curator's CPU PDF dependencies and the matching model-team
-parser package as described in [Served Nemotron Parse 3.5](#served-nemotron-parse-35).
-The parser package must match the revision served by the endpoint.
-
-The tutorial and generic benchmark open the manifest before GPU discovery or
-managed-server startup. Missing, unreadable, and directory paths fail early;
-manifest records are validated later by the pipeline.
-
-Create a manifest with one PDF filename per line:
+Install the [matching client parser](#served-nemotron-parse-35), then create a JSONL manifest with one PDF filename per line.
+A missing, unreadable or directory-valued manifest path fails before GPU discovery or server startup. The pipeline validates individual records later.
 
 ```jsonl
 {"file_name": "document.pdf"}
 ```
 
-**Choice 1 — Native vLLM HTTP:** run the model server separately and pass its
-Parse 3.5 endpoint to Curator:
+With an existing OpenAI-compatible Parse 3.5 endpoint:
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
@@ -105,18 +83,10 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --inference-batch-size 32
 ```
 
-An existing endpoint uses four HTTP client workers by default; set `--client-num-workers` to override.
-**Choice 2 — [Curator-managed Dynamo](#curator-managed-dynamo):** pass the local repository through
-`--nemotron-parse-path` and `--model-path`. The tutorial uses Ray Data and starts one
-`DynamoVLLMModelConfig` replica per Ray-visible GPU. Select GPUs through `CUDA_VISIBLE_DEVICES` or Ray
-cluster resources. See [Inference Topology](#inference-topology) for worker and batch sizing and
-[Curator-Managed Dynamo](#curator-managed-dynamo) for TCP transport and matching chat templates.
-[Inference Server](/curate-text/synthetic/inference-server) · [Execution Backends](/reference/infra/execution-backends)
+The external client defaults to four workers. Set `--client-num-workers` to change it.
+For [managed Dynamo](#curator-managed-dynamo), select the serving GPUs with `CUDA_VISIBLE_DEVICES` or Ray cluster resources.
 
-`main.py` does not expose a backend option. For Parse v1.2 validation without an
-inference server, run `inprocess.py` with `--backend vllm` or `--backend hf`; that
-entry point retains the v1.2 default. To use the served tutorial with v1.2,
-select `--legacy-parse` and provide its model explicitly:
+For local v1.2 inference, run `inprocess.py --backend vllm` or `--backend hf`. For served v1.2, use a compatible inference-server environment and pass the legacy model explicitly:
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
@@ -124,8 +94,7 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2
 ```
 
-Use a v1.2-compatible inference-server environment for that command. The
-`--legacy-parse` and `--parse-mode` options are mutually exclusive.
+`--legacy-parse` and `--parse-mode` are mutually exclusive. `main.py` accepts no `--backend` option.
 
 The in-process and Ray Serve paths automatically select Triton attention on
 Ampere GPUs, following the Nemotron-Parse model's A100/A10 guidance. They also
@@ -134,10 +103,7 @@ FlashInfer/TRTLLM path. Ray Serve bases this choice on the driver-visible GPU
 and assumes its architecture matches the serving replicas. Explicit settings
 always take precedence.
 
-For programmatic Parse 3.5 use, prepare the complete local repository as shown
-below. The helper returns an unstarted `InferenceServer`; use it as a context
-manager to start it, wait for health, and stop it. Both the helper and reader keep
-their existing public defaults, so pass the 3.5 model and parse mode explicitly:
+In Python, pass the 3.5 model and mode explicitly. The [managed helper](#curator-managed-dynamo) returns an unstarted server. Its context manager waits for readiness and stops it on exit.
 
 ```python
 from nemo_curator.backends.utils import get_available_cpu_gpu_resources
@@ -207,10 +173,7 @@ NemotronParsePDFReader(
 
 ### Parameters
 
-These are public `NemotronParsePDFReader` defaults. The served tutorial and
-benchmark CLI instead default to model `nvidia/Nemotron-3.5-Parse` and
-`parse_mode="single"`. New Parse 3.5 and PNG-reuse options are keyword-only;
-existing positional reader and HTTP-client calls remain compatible.
+These are reader defaults. The Parse 3.5 and PNG reuse options are keyword-only, preserving existing positional reader and HTTP-client calls.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -456,12 +419,7 @@ If startup retries are exhausted, first check the worker log for the original fa
 
 ## Served Nemotron Parse 3.5
 
-One-token MTP is the model package's default for the documented vLLM setup and
-remains unchanged by Curator. DFlash2 is an optional Parse 3.5 acceleration path
-that requires a compatible serving runtime and a matching drafter configured
-separately; any throughput improvement depends on the workload.
-
-On a runtime with native Parse 3.5 and DFlash2 support, enable it on the vLLM server:
+The documented vLLM setup defaults to one-token MTP. To opt into DFlash2, supply a matching drafter on every serving worker and use a runtime with native Parse 3.5 and DFlash2 support:
 
 ```bash
 vllm serve /models/parse35 \
@@ -476,12 +434,7 @@ with this `--engine-kwargs` option (`main.py` does not accept it):
 --engine-kwargs '{"speculative_config":{"method":"dflash","model":"/models/parse35/dflash2","num_speculative_tokens":32}}'
 ```
 
-The matching drafter must exist at that path on the serving workers. `32` is an
-example draft length to tune for the workload. The pinned Dynamo 1.4.2/vLLM 0.26
-recipe below uses MTP and is not DFlash2-qualified; without this opt-in, MTP remains
-the documented default.
-
-The served tutorial and benchmark select `single` by default. In Python, set `parse_mode` to read pages with Nemotron Parse 3.5 through an inference server that you start and stop, or through Curator-managed Dynamo as described in [Curator-Managed Dynamo](#curator-managed-dynamo).
+Tune the example draft length of `32` on your workload. The pinned Dynamo 1.4.2/vLLM 0.26 recipe below is qualified with MTP. DFlash2 requires separate qualification on that runtime.
 
 Install the model team's Python package from the model repository, without the weights or its inference dependencies:
 
@@ -494,19 +447,16 @@ uv pip install --no-deps ./nemotron-parse
 
 Use the revision that your server runs. The `text_cpu` extra supplies `beautifulsoup4`, which the parser uses for table conversion. The package is imported only when `parse_mode` is set.
 
-Run the [external endpoint example](#usage) after starting the model server.
-Without page-based tasking, use `--executor xenna` to run the same pipeline on Xenna.
-Page-based tasking requires `--executor ray-data`. The endpoint must serve the named model; each HTTP worker checks `/v1/models` at startup and fails if the model is not listed. For two GPUs, run the model team's server with `--data-parallel-size 2` behind one endpoint; Curator does not route across endpoints.
+[Connect to the endpoint](#usage) after starting the server. Each worker checks `/v1/models` for the requested model.
+For two GPUs behind Curator's single endpoint, start the server with `--data-parallel-size 2`. Whole-PDF runs also support `--executor xenna`.
 
 ### Curator-Managed Dynamo
 
 Pass `nemotron_parse_path` to `create_nemotron_parse_inference_server`, or `--nemotron-parse-path` to `main.py`, with a complete local copy of the model repository. Each Dynamo serving worker installs the repository package with its own dependencies. With `nemotron_parse_path` set, the helper's keyword-only `dynamo_chat_processor` defaults to `"dynamo"`: it selects the native Rust frontend and configures the bundled `parse35_dynamo.jinja` template on the vLLM workers. The processor and matching template are selected together. A local `model_path` is also passed to the frontend; a Hugging Face model ID is not, because the frontend accepts only local directories. `nemotron_parse_path` requires the `dynamo` backend.
 
-Dynamo also needs local `etcd` and `nats-server` binaries. Repository container
-images include them; source environments can use the
-[Dynamo dependency installation script](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh).
-
-The driver environment needs `ai-dynamo==1.4.2`, which pins vLLM 0.26; Curator's locked release pins a vLLM that is older than Parse 3.5 supports. For CUDA 13 workers, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130`; the default is `cu129`. A CPU-only driver can keep CPU PyTorch: serving workers replace it with the selected CUDA build.
+Install [etcd and NATS](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh) when running outside the repository container.
+The driver needs `ai-dynamo==1.4.2` for vLLM 0.26 because Curator's locked vLLM release predates Parse 3.5 support. A CPU driver may keep CPU PyTorch.
+The workers install the CUDA build selected by `NEMO_CURATOR_DYNAMO_CUDA_TAG` (`cu129` by default, `cu130` for CUDA 13).
 
 ```bash
 hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
@@ -519,16 +469,9 @@ NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130 python tutorials/interleaved/nemotron_parse_p
     --parse-mode single --executor ray-data
 ```
 
-The native template is referenced by its absolute installed path. That path and
-the local model repository must be visible on the serving nodes. Multi-node
-serving requires a consistent, accessible Curator installation path on every node.
-
-For the advanced Python alternative, pass `dynamo_chat_processor="vllm"` to the
-helper so it selects both the compatibility processor and the model repository's
-Python chat template. Do not switch only the router selector. Renderer/cache
-controls require a qualified Dynamo build containing the forwarding fix in
-[ai-dynamo/dynamo#17797](https://github.com/ai-dynamo/dynamo/pull/17797); set them
-through existing router options **before starting** the server:
+Expose the model repository and the native template's absolute installed path on every serving node.
+For the Python compatibility frontend, `dynamo_chat_processor="vllm"` selects both its processor and the matching Python template.
+To set frontend renderer or cache options before startup, use a build with [Dynamo's forwarding fix](https://github.com/ai-dynamo/dynamo/pull/17797):
 
 ```python
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
@@ -542,14 +485,9 @@ server = create_nemotron_parse_inference_server(
 server.backend.router.router_kwargs.update(renderer_num_workers=4, mm_processor_cache_gb=0)
 ```
 
-Start the configured server with `with server:` as usual. Renderer/cache values
-are illustrative: zero intentionally disables the multimodal processor cache;
-omitted renderer/cache options keep the installed vLLM defaults. Renderer workers
-are distinct from multimodal executor workers. Put these frontend options in
-`router_kwargs`, not model-worker `engine_kwargs`. The pinned Dynamo 1.4.2 recipe
-and tags 1.6.1/1.6.2 do not contain that forwarding fix; qualify a build containing
-it before using these renderer/cache controls. Performance requires
-workload-specific validation.
+Start the server with `with server:`. Put frontend options in `router_kwargs`. Model workers use `engine_kwargs`. Here `0` disables the multimodal processor cache.
+Omitted values use vLLM defaults. Renderer workers are separate from multimodal executor workers. Dynamo 1.4.2, 1.6.1 and 1.6.2 lack the forwarding fix.
+Qualify a patched build and measure the effect on your workload.
 
 ### Reuse Rendered PNG Bytes
 
@@ -611,7 +549,7 @@ Set `pages_per_task` on `NemotronParsePDFReader`, or `--pages-per-task` in the t
 across PDF boundaries. A budget of `64` fills each task except the final tail. Long PDFs can span tasks and
 regrouping restores the declared selection and element order. The default `None` processes whole PDFs.
 
-Page tasking requires served Parse 3.5 `single` mode, `RayDataExecutor`, and an extraction contract. The reader
+Page tasking requires served Parse 3.5 `single` mode, the [Ray Data executor](/reference/infra/execution-backends), and an extraction contract. The reader
 and shared tutorial builder pass it to `PDFPartitioningStage`. Standalone partitioning requires the caller
 to supply the same contract and include final validation. `pdfs_per_task` and `max_pages` are ignored. Supply `num_pages` for every
 physical page or `selected_page_indices` for an ordered selection. Each page keeps its original physical identity.
@@ -627,9 +565,7 @@ take precedence over `file_name` and `url`. Keep the source bytes immutable acro
 supplied `source_version`. It combines this value with the canonical locator to derive `document_id`, independent
 of task size. Duplicate identities, ambiguous `sample_id` values and grouped filename lists are rejected.
 
-Page mode also requires `page_budget_extraction_config`, supplied as JSON through
-`--page-budget-extraction-config`. Its schema is `pdf-page-extraction.v1`, with
-these nonempty sections:
+Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` or `--page-budget-extraction-config`. All six sections below are required.
 
 | Section | Required identity or effective settings |
 | --- | --- |
@@ -640,15 +576,9 @@ these nonempty sections:
 | `transport` | Effective request timeout, retry count, and retry base delay. |
 | `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. To opt in to [partial recovery](#recover-partial-pages), add `"page_recovery": "strict-v1"`. |
 
-This contract records effective settings; it does not override parser or server
-configuration. Workers verify parser, request, render, transport, and projection
-settings against the contract. The caller must establish that the server uses the
-recorded model artifacts. See the checked-in
-[contract validation](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py)
-and
-[parser identity helper](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py).
-
-After preparing the manifest and matching extraction contract, run:
+The contract records effective settings.
+Workers [verify them](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py) against the installed [parser](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py) and runtime.
+Verify the server's model artifacts independently. Then run:
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
@@ -763,23 +693,12 @@ rendering performed during the preceding task counts toward pipeline wall time.
 
 ## Benchmarking
 
-The generic benchmark defaults to Parse 3.5 single mode. Without an external
-endpoint it uses managed Dynamo and requires `--nemotron-parse-path`; an existing
-`--inference-server-endpoint` is reused without starting a model server. The shared
-model and parser defaults match `main.py`, and `--benchmark-results-path` is
-required. Use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2` for
-v1.2 runs. The pinned v1.2 regression configurations explicitly select that legacy
-path, preserving their historical model and workload.
+The generic benchmark uses the tutorial's model and parser defaults. Pass a local `--nemotron-parse-path` for managed Dynamo or reuse an external endpoint.
+The pinned v1.2 regression configs explicitly pass `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
 
-For an external endpoint, the benchmark requires positive values for both
-`--num-replicas` and `--inference-server-num-gpus`. The replica count sizes the
-client pool (`replicas × --inference-server-client-workers-per-replica`); the GPU
-count is used only to normalize throughput. The client does not probe its local
-GPUs or discover or verify the remote topology. Supply the actual remote counts;
-they are caller-declared benchmark inputs. Managed-server GPU discovery remains
-unchanged.
-
-For example, declare two replicas sharing one remote GPU:
+For external serving, declare the actual positive replica and GPU counts.
+The benchmark sizes the client pool from `--num-replicas × --inference-server-client-workers-per-replica` and uses `--inference-server-num-gpus` to normalize throughput.
+It does not probe the client GPUs or verify the remote topology. For two replicas on one remote GPU:
 
 ```bash
 python benchmarking/scripts/nemotron_parse_pdf_benchmark.py \
@@ -790,9 +709,7 @@ python benchmarking/scripts/nemotron_parse_pdf_benchmark.py \
     --num-replicas 2 --inference-server-num-gpus 1
 ```
 
-This creates eight HTTP client workers with the default four workers per replica,
-while per-GPU throughput uses one GPU as its denominator. These topology flags
-belong to the benchmark, not `main.py`.
+The four-worker default gives eight HTTP clients here, with one GPU in the denominator. Both topology flags and the required `--benchmark-results-path` are benchmark-only.
 
 A standalone benchmark script ships at `benchmarking/scripts/nemotron_parse_pdf_benchmark.py`. It uses `TaskPerfUtils` to report stage-normalized per-GPU pages, input tokens, and output tokens per second for both in-process and inference-server runs. The benchmark harness still records full-script `exec_time_s`, including inference-server startup; `time_taken_s` covers `pipeline.run()`, and `inference_server_startup_s` reports server startup separately. Managed Dynamo readiness checks model-name presence in `/v1/models`, not an independent acknowledgment from every replica; confirm per-replica readiness in worker logs when comparing warm throughput. Use a representative manifest and the public tutorial arguments to compare configurations before scaling to your full corpus; the repository's nightly benchmark orchestration is not required.
 
