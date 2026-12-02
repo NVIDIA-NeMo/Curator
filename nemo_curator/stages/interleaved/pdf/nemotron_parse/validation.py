@@ -21,7 +21,6 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
-    SHA256_HEX_LENGTH,
     identity_digest,
     iter_manifest_documents,
     output_inventory_scope,
@@ -29,6 +28,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import validate_document_rows
 from nemo_curator.tasks import FileGroupTask
+from nemo_curator.utils.hash_utils import is_sha256_hex
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -49,11 +49,7 @@ _LocalReceipt = tuple[_FileIdentity, dict[str, Any]]
 
 
 def _check_output_version(expected_output_version: str) -> None:
-    if (
-        not isinstance(expected_output_version, str)
-        or len(expected_output_version) != SHA256_HEX_LENGTH
-        or any(c not in "0123456789abcdef" for c in expected_output_version)
-    ):
+    if not is_sha256_hex(expected_output_version):
         msg = "Final validation requires the admitted expected_output_version SHA256"
         raise ValueError(msg)
 
@@ -240,14 +236,15 @@ def validate_page_budget_outputs(  # noqa: PLR0913
                 msg = f"Unexpected or duplicate delivered PDF: {key}"
                 raise ValueError(msg)
             wanted = expected[key]
+            url = wanted["entry"].get(url_field, "")
             if (
                 any(provenance[field] != wanted[field] for field in ("source_locator", "source_version"))
                 or provenance["selection_sha256"] != identity_digest(wanted["pages"])
                 or receipt["pages"] != wanted["pages"]
                 or receipt["sample_id"] != wanted["sample"]
                 or receipt["pdf_name"] != wanted["entry"][file_name_field]
-                or info["url"] != wanted["entry"].get(url_field, "")
-                or any(url != wanted["entry"].get(url_field, "") for url in receipt["urls"])
+                or info["url"] != url
+                or any(observed != url for observed in receipt["urls"])
             ):
                 msg = f"Delivered PDF does not match original expected inventory: {key}"
                 raise ValueError(msg)

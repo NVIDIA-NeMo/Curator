@@ -32,7 +32,7 @@ from nemo_curator.stages.interleaved.utils.schema import align_table, reconcile_
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import check_output_mode
-from nemo_curator.utils.hash_utils import get_deterministic_hash
+from nemo_curator.utils.hash_utils import get_deterministic_hash, is_sha256_hex
 
 
 @dataclass
@@ -168,12 +168,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         """Allow versioned fan-in stages to supply a layout-independent identity."""
         if self.use_output_file_id:
             output_id = task._metadata.get("output_file_id")
-            digest_length = 64
-            if (
-                not isinstance(output_id, str)
-                or len(output_id) != digest_length
-                or any(c not in "0123456789abcdef" for c in output_id)
-            ):
+            if not is_sha256_hex(output_id):
                 msg = "output_file_id must be a lowercase SHA256 hex digest"
                 raise ValueError(msg)
             return output_id

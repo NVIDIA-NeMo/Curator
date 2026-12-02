@@ -46,6 +46,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     output_version,
     validate_extraction_config,
 )
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 
@@ -709,9 +710,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             image_bytes = prepared[0]
             reused = True
         else:
-            stream = io.BytesIO()
-            image.save(stream, format="PNG")
-            image_bytes = stream.getvalue()
+            image_bytes = image_to_bytes(image)
             reused = False
         if (metrics := _PARSE_IMAGE_METRICS.get()) is not None:
             key = "image_reuse_count" if reused else "image_encode_count"
@@ -785,14 +784,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         self, *, settle_on_cancel: bool = False
     ) -> AsyncIterator[Callable[[dict[str, Any], bool], Awaitable[dict[str, Any]]]]:
         """Share the same HTTP client and bounded parser pool across an entire parent."""
-        client = AsyncOpenAIClient(
-            max_concurrent_requests=self.inference_batch_size,
-            max_retries=self.max_retries,
-            base_delay=self.retry_base_delay_s,
-            api_key="unused",  # pragma: allowlist secret
-            base_url=self.endpoint.rstrip("/"),
-            timeout=self.request_timeout_s,
-        )
+        client = self._new_page_client()
         loop = asyncio.get_running_loop()
         # Not the default executor: the OpenAI client needs that pool while parser threads wait on requests.
         parser_pool = ThreadPoolExecutor(max_workers=self.inference_batch_size)
@@ -1026,8 +1018,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             finish_reason=getattr(choice, "finish_reason", None),
         )
 
-    async def _query_pages(self, images: list[tuple[bytes, str]]) -> list[_HTTPPageResult]:
-        client = AsyncOpenAIClient(
+    def _new_page_client(self) -> AsyncOpenAIClient:
+        return AsyncOpenAIClient(
             max_concurrent_requests=self.inference_batch_size,
             max_retries=self.max_retries,
             base_delay=self.retry_base_delay_s,
@@ -1035,6 +1027,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             base_url=self.endpoint.rstrip("/"),
             timeout=self.request_timeout_s,
         )
+
+    async def _query_pages(self, images: list[tuple[bytes, str]]) -> list[_HTTPPageResult]:
+        client = self._new_page_client()
         try:
             return list(
                 await asyncio.gather(

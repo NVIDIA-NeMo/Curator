@@ -14,6 +14,17 @@
 
 import hashlib
 
+SHA256_HEX_LENGTH = hashlib.sha256().digest_size * 2
+
+
+def is_sha256_hex(value: object) -> bool:
+    """Check the full lowercase SHA-256 representation used for content identity."""
+    return (
+        isinstance(value, str)
+        and len(value) == SHA256_HEX_LENGTH
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
 
 def get_deterministic_hash(inputs: list[str], seed: str = "") -> str:
     """Create a deterministic hash from inputs.

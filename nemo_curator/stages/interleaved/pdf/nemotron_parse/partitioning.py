@@ -186,11 +186,10 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         return tasks
 
     def _chunk_tasks(self, entries: list[str]) -> list[FileGroupTask]:
-        tasks, batch = [], []
+        tasks, batch, chunks = [], [], {}
         batch_pages = 0
         seen_ids, seen_samples = set(), set()
-        for serialized in entries:
-            entry = json.loads(serialized)
+        for entry in map(json.loads, entries):
             identity = document_identity(entry)
             sample_id = entry["file_name"].rsplit(".", 1)[0]
             if identity["document_id"] in seen_ids or sample_id in seen_samples:
@@ -202,9 +201,9 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
             selection_sha256 = identity_digest(indexes)
             offset = 0
             while offset < len(indexes):
-                if batch and batch_pages == self.pages_per_task:
-                    tasks.append(self._make_page_task(batch, len(tasks)))
-                    batch, batch_pages = [], 0
+                if batch_pages == self.pages_per_task:
+                    tasks.append(self._make_page_task(batch, chunks, len(tasks)))
+                    batch, chunks, batch_pages = [], {}, 0
                 count = min(self.pages_per_task - batch_pages, len(indexes) - offset)
                 selected = indexes[offset : offset + count]
                 chunk = {
@@ -216,16 +215,16 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                     "selection_sha256": selection_sha256,
                     "page_indices": selected,
                 }
+                chunks[entry["file_name"]] = chunk
                 batch.append(json.dumps({**entry, "selected_page_indices": selected, "_page_chunk": chunk}))
                 batch_pages += count
                 offset += count
         if batch:
-            tasks.append(self._make_page_task(batch, len(tasks)))
+            tasks.append(self._make_page_task(batch, chunks, len(tasks)))
         logger.info(f"Created {len(tasks)} page-budget tasks from {len(entries)} PDFs")
         return tasks
 
-    def _make_page_task(self, batch: list[str], task_idx: int) -> FileGroupTask:
-        chunks = {entry["file_name"]: entry["_page_chunk"] for entry in map(json.loads, batch)}
+    def _make_page_task(self, batch: list[str], chunks: dict, task_idx: int) -> FileGroupTask:
         return FileGroupTask(
             dataset_name=self.dataset_name,
             data=batch,

@@ -555,16 +555,11 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 continue
 
             started = time.perf_counter() if metrics is not None else None
-            if entry.get("_page_chunk") and entry.get("num_pages") is not None:
-                page_images = self._render_with_timeout(
-                    pdf_bytes,
-                    file_name,
-                    page_indices,
-                    expected_page_count=entry["num_pages"],
-                    **cancel_kwargs,
-                )
-            else:
-                page_images = self._render_with_timeout(pdf_bytes, file_name, page_indices, **cancel_kwargs)
+            expected_count = entry.get("num_pages") if entry.get("_page_chunk") else None
+            count_kwargs = {"expected_page_count": expected_count} if expected_count is not None else {}
+            page_images = self._render_with_timeout(
+                pdf_bytes, file_name, page_indices, **count_kwargs, **cancel_kwargs
+            )
             if metrics is not None:
                 metrics["pdf_render_s"] += time.perf_counter() - started
             if not page_images:
@@ -595,11 +590,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             # An unopened document has no page number; without this pandas stores the column as float.
             pages_df["page_number"] = pages_df["page_number"].astype("Int64")
         metadata = {key: value for key, value in task._metadata.items() if key != PNG_METADATA_KEY}
-        metadata = (
-            {**metadata, PNG_METADATA_KEY: png_batch_provenance(row["binary_content"] for row in rows)}
-            if self.reuse_encoded_images and range_sink is None
-            else metadata
-        )
+        if self.reuse_encoded_images and range_sink is None:
+            metadata[PNG_METADATA_KEY] = png_batch_provenance(row["binary_content"] for row in rows)
         return InterleavedBatch(
             dataset_name=task.dataset_name,
             data=pa.Table.from_pandas(pages_df, preserve_index=False),
