@@ -16,7 +16,8 @@ io:
     output_dir: {kind: audio_dir}
 notes:
   - "Requires pre-aligned speech, local shared inputs, Linux and the audio_simulation extra installed through uv. No automatic model inference or data acquisition."
-  - "Single-speaker recipes and dry save_anechoic recipes are rejected before generation."
+  - "Native speaker ranges may include one speaker. Transition probabilities, Markov/fitted transitions and overlap settings pass through unchanged; max_concurrent_speakers limits simultaneous speech and null keeps the native unlimited mode."
+  - "Dry save_anechoic recipes are rejected before generation."
   - "The YAML API is for ordinary pipelines, not a supported agent dataset source. Whole-meeting semantics are documented on FastMSSManifestReaderStage."
   - "Intermediate caches are run-local only with isolate_work_dirs=true; default mode is deliberately unwrappable."
 verified: {params: mechanical, tags: mechanical, resource: best_guess, domain: best_guess, presets: mechanical, io: mechanical}
@@ -25,4 +26,4 @@ category: ingest
 model_id: null
 domain: {language: any, style: any}
 resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: cpu}
-provenance: {model_card_url: null, card_version: 2, last_validated: "2026-11-30"}
+provenance: {model_card_url: null, card_version: 3, last_validated: "2026-12-02"}

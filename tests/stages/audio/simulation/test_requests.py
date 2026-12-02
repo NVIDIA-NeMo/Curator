@@ -682,7 +682,7 @@ def test_invalid_requests_fail_before_any_generation_writes(native_job: SimpleNa
         "reverberate: true",
         "split_fa_factor: 0.2",
         "hmm_fit_transitions_to: /somewhere",
-        "min_max_spk: [1,1]",
+        "min_max_spk: [0,1]",
         "min_max_spk: [2,3]",
         "duration: 301",
         "n_meetings: 0",
@@ -784,7 +784,15 @@ def real_native_job(native_job: SimpleNamespace) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize("renamed", [False, True])
-def test_real_engine_public_smoke_and_standard_consumer(real_native_job: SimpleNamespace, renamed: bool) -> None:
+@pytest.mark.parametrize("speaker_count", [1, 2])
+def test_real_engine_public_smoke_and_standard_consumer(
+    real_native_job: SimpleNamespace, renamed: bool, speaker_count: int
+) -> None:
+    if speaker_count == 1:
+        real_native_job.config.write_text(
+            real_native_job.config.read_text().replace("min_max_spk: [2,2]", "min_max_spk: [1,1]")
+            + "\nuse_markov: false\nhmm_params:\n  p_ind: [1,0,0,0]\nhmm_fit_transitions_to: null\n"
+        )
     recipe = request_recipe(real_native_job, renamed)
     before = {p: p.read_bytes() for p in real_native_job.inputs.iterdir()}
     verdict = validate(recipe)
@@ -796,7 +804,11 @@ def test_real_engine_public_smoke_and_standard_consumer(real_native_job: SimpleN
     assert not errors
     rows = Pipeline(name="real_meetings", stages=stages).run(LocalExecutor())
     assert len(rows) == 2
-    assert len((real_native_job.root / "meetings.jsonl").read_text().splitlines()) == 2
+    saved = [json.loads(line) for line in (real_native_job.root / "meetings.jsonl").read_text().splitlines()]
+    assert len(saved) == 2
+    for row in saved:
+        rttm = Path(row["rttm" if renamed else "rttm_filepath"])
+        assert len({line.split()[7] for line in rttm.read_text().splitlines() if line.strip()}) == speaker_count
     assert {p: p.read_bytes() for p in real_native_job.inputs.iterdir()} == before
 
 
