@@ -25,7 +25,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
@@ -153,7 +153,7 @@ _CACHE_SCHEMA_VERSION = 2
 _REFERENCE_PREPROCESSING_SCHEMA_VERSION = 2
 
 
-@dataclass
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Generate audio for conversation turns using ChatterboxTTS.
 
@@ -239,11 +239,12 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
 
-    name: str = "ChatterboxTTSStage"
-    resources: Resources = field(default_factory=lambda: Resources(gpus=1.0))
+    # Class attributes, not fields, so a subclass can override them.
+    name = "ChatterboxTTSStage"
+    resources = Resources(gpus=1)
     # Turns are synthesised serially in process_batch (Chatterbox generate()
     # is single-text and per-voice-conditioned), so one task per batch.
-    batch_size: int = 1
+    batch_size = 1
     # Run in an isolated Ray virtualenv that pip-installs chatterbox-tts, so its
     # transformers==5.2.0 / torch==2.6.0 pins never collide with Curator's main
     # environment or uv.lock. To reuse a pre-provisioned environment (e.g. one

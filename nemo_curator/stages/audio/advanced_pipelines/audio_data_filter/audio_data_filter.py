@@ -40,7 +40,7 @@ Usage::
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,7 +59,7 @@ from nemo_curator.tasks import AudioTask
 from .config import _deep_merge, _validate, get_enabled_stages, load_config
 
 
-@dataclass
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
     """Complete audio data filtering and curation pipeline (CompositeStage).
 
@@ -83,7 +83,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
     """
 
     # A configurable VAD adapter may depend on other rows; only an instance can resolve this.
-    AGENT_STATIC: ClassVar[StaticHints] = StaticHints(gates=Gates(per_row_independent=False))
+    AGENT_STATIC = StaticHints(gates=Gates(per_row_independent=False))
 
     config_path: str | Path | None = None
     config: dict[str, Any] | None = None

@@ -32,6 +32,7 @@ import torch
 from filelock import FileLock, Timeout
 
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
+from nemo_curator.stages.audio._agent._agent_registry import static_contract
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.common import ManifestWriterStage
@@ -42,6 +43,7 @@ from nemo_curator.stages.audio.tts.chatterbox_tts import (
     _MULTILINGUAL_MODEL_FILES,
     ChatterboxTTSStage,
 )
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 from nemo_curator.utils.performance_utils import StagePerfStats
 
@@ -334,6 +336,18 @@ class TestChatterboxTTSStage:
             stage.process(_make_task())
         with pytest.raises(ValueError, match="Unsupported language"):
             _build_stage(output_dir, ref_dataset, language="xx")
+
+    def test_subclass_class_attributes_apply_and_static_contract_needs_gpu(
+        self, output_dir: str, ref_dataset: str
+    ) -> None:
+        class SmallTTS(ChatterboxTTSStage):
+            name = "small_tts"
+            resources = Resources(gpus=0.5)
+            batch_size = 4
+
+        stage = SmallTTS(output_audio_dir=output_dir, reference_voices_dataset=ref_dataset, device="cpu")
+        assert (stage.name, stage.resources.gpus, stage.batch_size) == ("small_tts", 0.5, 4)
+        assert static_contract(ChatterboxTTSStage).gates.requires_gpu is True
 
     def test_is_agent_ready(self, output_dir: str, ref_dataset: str) -> None:
         with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):

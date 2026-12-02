@@ -46,12 +46,19 @@ _NON_SERIALIZABLE_KEYS = frozenset(
 _DROP_VALUE = object()
 
 
+class _DefaultBatchSize(int):
+    """Sentinel that remains an ordinary integer to signature/card consumers."""
+
+
+_DEFAULT_BATCH_SIZE = _DefaultBatchSize(64)
+
+
 def _is_tensor(v: object) -> bool:
     """Check if a value is a torch.Tensor without importing torch at module level."""
     return type(v).__name__ == "Tensor" and type(v).__module__.startswith("torch")
 
 
-@dataclass
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]):
     """Convert AudioTask entries into DocumentBatch DataFrames.
 
@@ -66,7 +73,7 @@ class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]
     upstream stages failed to clean them up.
 
     Args:
-        batch_size: Number of AudioTasks aggregated into one DocumentBatch.
+        batch_size: Optional instance override for the inherited batch size.
         keep_keys: Optional allowlist of task-data keys to retain. Selected columns
             remain present with null values when missing or rejected by sanitization;
             drop_keys and excluded audio carriers are still omitted.
@@ -78,14 +85,19 @@ class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]
             for datetime, Decimal, pathlib paths, tuples, and custom scalars.
     """
 
-    batch_size: int = 64
+    name = "AudioToDocumentStage"  # a class attribute, not a field, so a subclass can override it
+    BATCH_ONLY = True  # process() raises; only process_batch is implemented (agent-discovery hint)
+    batch_size: int = _DEFAULT_BATCH_SIZE
     keep_keys: list[str] | None = None
     drop_keys: tuple[str, ...] = ()
     serialize_segments: bool = False
     segments_key: str = "segments"
     strict_json: bool = False
-    name: str = "AudioToDocumentStage"
-    BATCH_ONLY: ClassVar[bool] = True  # process() raises; only process_batch is implemented (agent-discovery hint)
+
+    def __post_init__(self) -> None:
+        # An unset batch_size falls back to the class attribute, so a subclass's batch_size still applies.
+        if self.batch_size is _DEFAULT_BATCH_SIZE:
+            del self.batch_size
 
     def process(self, task: AudioTask) -> DocumentBatch:
         msg = "AudioToDocumentStage only supports process_batch"
@@ -253,6 +265,10 @@ class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]
                 _stage_perf=perf,
             )
         ]
+
+
+# dataclass() stores the sentinel default as the class attribute; class-level reads get a plain int.
+AudioToDocumentStage.batch_size = int(_DEFAULT_BATCH_SIZE)
 
 
 @dataclass

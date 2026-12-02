@@ -55,7 +55,7 @@ class _PreparedTurn:
     start: int = 0
 
 
-@dataclass
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Merge nested conversation turns into audio and matching annotations.
 
@@ -115,12 +115,12 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
         speaker_artifacts_key: Output per-speaker channel index and file paths.
     """
 
+    name = "MergeConversationSDPStage"  # a class attribute, not a field, so a subclass can override it
     output_conversations_dir: str
     max_pause_duration: float = 2.0
     max_intra_turn_pause: float = 1.0
     randomize_pauses: bool = False
     seglst_offset: float = 0.1
-    name: str = "MergeConversationSDPStage"
     conversation_id_key: str = "conversation_id"
     turns_key: str = "turns"
     audio_filepath_key: str = "audio_filepath"

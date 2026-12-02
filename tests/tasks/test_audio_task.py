@@ -71,3 +71,13 @@ def test_audio_task_validates_on_creation(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.parametrize("value", [None, ""])
 def test_audio_task_validation_rejects_non_path_value(value: object) -> None:
     assert AudioTask(data={"audio_filepath": value}, filepath_key="audio_filepath").validate() is False
+
+
+def test_audio_task_check_error_warns_instead_of_raising(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(_path: str) -> None:
+        msg = "s3fs is not installed"
+        raise ImportError(msg)
+
+    monkeypatch.setattr("nemo_curator.tasks.audio_task.get_fs", unavailable)
+    task = AudioTask(data={"audio_filepath": "s3://bucket/a.wav"}, filepath_key="audio_filepath")
+    assert task.validate() is False

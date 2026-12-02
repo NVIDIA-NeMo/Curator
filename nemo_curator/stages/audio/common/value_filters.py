@@ -17,7 +17,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from operator import eq, ge, gt, le, lt, ne
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, Gates, IOSpec, StageContract
 from nemo_curator.stages.base import ProcessingStage
@@ -26,7 +26,20 @@ from nemo_curator.tasks import AudioTask
 _VALUE_OPERATORS = {"lt": lt, "le": le, "eq": eq, "ne": ne, "ge": ge, "gt": gt}
 
 
-@dataclass
+class _OperatorName(str):
+    """The operator's name that still calls like the function ``PreserveByValueStage.operator`` used to hold."""
+
+    __slots__ = ()
+
+    @property
+    def __name__(self) -> str:
+        return str(self)
+
+    def __call__(self, left: Any, right: Any) -> bool:  # noqa: ANN401
+        return _VALUE_OPERATORS[self](left, right)
+
+
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class PreserveByValueStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Filter entries by comparing *input_value_key* against *target_value*.
 
@@ -41,18 +54,20 @@ class PreserveByValueStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             validation error for a missing input key; ``"drop"`` removes that row.
     """
 
+    name = "PreserveByValueStage"  # a class attribute, not a field, so a subclass can override it
+    BATCH_ONLY = True  # process() raises; only process_batch is implemented (agent-discovery hint)
     input_value_key: str
     target_value: float | str
     operator: Literal["lt", "le", "eq", "ne", "ge", "gt"] = "eq"
     missing_value_policy: Literal["error", "drop"] = "error"
-    name: str = "PreserveByValueStage"
-    BATCH_ONLY: ClassVar[bool] = True  # process() raises; only process_batch is implemented (agent-discovery hint)
 
     def __post_init__(self) -> None:
         if self.missing_value_policy not in {"error", "drop"}:
             msg = "missing_value_policy must be 'error' or 'drop'"
             raise ValueError(msg)
-        self._operator = _VALUE_OPERATORS[self.operator]
+        if self.operator not in _VALUE_OPERATORS:
+            raise KeyError(self.operator)
+        self.operator = _OperatorName(self.operator)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], [self.input_value_key]
@@ -83,7 +98,7 @@ class PreserveByValueStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     continue
                 msg = f"Task {task!s} failed validation for stage {self}"
                 raise ValueError(msg)
-            if self._operator(task.data[self.input_value_key], self.target_value):
+            if self.operator(task.data[self.input_value_key], self.target_value):
                 results.append(task)
         self._log_metrics(
             {

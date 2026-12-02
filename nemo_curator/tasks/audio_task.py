@@ -76,11 +76,16 @@ class AudioTask(Task[dict]):
         if self.filepath_key and self.filepath_key in self.data:
             path = self.data[self.filepath_key]
             # fsspec resolves "" to the working directory, so reject empty values first.
-            if (
-                not path
-                or not isinstance(path, (str, os.PathLike))
-                or not get_fs(os.fspath(path)).exists(os.fspath(path))
-            ):
+            try:
+                missing = (
+                    not path
+                    or not isinstance(path, (str, os.PathLike))
+                    or not get_fs(os.fspath(path)).exists(os.fspath(path))
+                )
+            except Exception as e:  # noqa: BLE001 -- a failed check (e.g. s3:// without s3fs) must not fail task creation
+                logger.warning(f"Could not check that {path} exists: {e}")
+                return False
+            if missing:
                 logger.warning(f"File {path} does not exist")
                 return False
         return True
