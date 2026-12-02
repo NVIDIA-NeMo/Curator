@@ -42,8 +42,13 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import bla
 
 
 @pytest.fixture
-def pdf_dir(tmp_path: Path) -> Path:
-    (tmp_path / "three.pdf").write_bytes(blank_pdf([(220, 170)] * 3))
+def three_page_pdf() -> bytes:
+    return blank_pdf([(220, 170)] * 3)
+
+
+@pytest.fixture
+def pdf_dir(tmp_path: Path, three_page_pdf: bytes) -> Path:
+    (tmp_path / "three.pdf").write_bytes(three_page_pdf)
     return tmp_path
 
 
@@ -75,21 +80,31 @@ def test_unopened_document_keeps_integer_page_numbers(pdf_dir: Path):
     assert table.column("page_number").to_pylist() == [None, 0, 1, 2]
 
 
-def test_partial_render_preserves_physical_indexes(monkeypatch: pytest.MonkeyPatch, pdf_dir: Path):
+@pytest.mark.parametrize(
+    ("selection", "retain", "expected"),
+    [(None, True, [0, 1, 2]), ([2, 1, 0], True, [2, 1, 0]), ([2, 1, 0], False, [2, 0])],
+    ids=["whole-retained", "selected-retained", "selected-skipped"],
+)
+def test_render_failure_preserves_sibling_page_positions(
+    monkeypatch: pytest.MonkeyPatch, pdf_dir: Path, selection: list[int] | None, retain: bool, expected: list[int]
+):
     def render(_document: object, index: int, scale: float, max_size: tuple[int, int]) -> Image.Image | None:
         assert scale == 300 / 72.0
         assert max_size == (1664, 2048)
         return None if index == 1 else Image.new("RGB", (220, 170), "red")
 
     monkeypatch.setattr(utils, "_render_page", render)
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
-    task = manifest_task({"file_name": "three.pdf"})
-    rows = stage.process(task).to_pyarrow().to_pylist()
-    assert [(row["position"], row["page_number"]) for row in rows] == [(0, 0), (1, 1), (2, 2)]
-    assert rows[0]["binary_content"]
-    assert rows[2]["binary_content"]
-    assert rows[1]["binary_content"] is None
-    assert json.loads(rows[1]["materialize_error"])["stage"] == "render_pdf"
+    entry = {"file_name": "three.pdf"}
+    if selection is not None:
+        entry["selected_page_indices"] = selection
+    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=retain)
+    rows = stage.process(manifest_task(entry)).to_pyarrow().to_pylist()
+    assert [row["position"] for row in rows] == expected
+    assert all(row["binary_content"] for row in rows if row["position"] != 1)
+    if retain:
+        assert [row["page_number"] for row in rows] == expected
+        assert rows[1]["binary_content"] is None
+        assert json.loads(rows[1]["materialize_error"])["stage"] == "render_pdf"
 
 
 def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_dir: Path):
@@ -99,56 +114,41 @@ def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_dir: Path):
     assert [(row["position"], row["page_number"]) for row in rows] == [(2, 2), (0, 0)]
 
 
-@pytest.mark.parametrize("retain", [False, True])
-def test_selected_pages_keep_successful_indexes_after_render_failure(
-    monkeypatch: pytest.MonkeyPatch, pdf_dir: Path, retain: bool
+@pytest.mark.parametrize(
+    ("selection", "count", "attempts", "expected"),
+    [
+        (None, 4, [(None, "timeout"), ([0, 1], "ok"), ([2, 3], "ok")], [0, 1, 2, 3]),
+        (
+            [0, 1, 2],
+            None,
+            [([0, 1, 2], "timeout"), ([0], "ok"), ([1, 2], "timeout"), ([1], "timeout"), ([2], "ok")],
+            [0, None, 2],
+        ),
+    ],
+    ids=["split-full-document", "one-page-times-out"],
+)
+def test_timed_out_ranges_keep_each_physical_page(
+    monkeypatch: pytest.MonkeyPatch,
+    selection: list[int] | None,
+    count: int | None,
+    attempts: list[tuple[list[int] | None, str]],
+    expected: list[int | None],
 ):
-    def render(_document: object, index: int, _scale: float, _max_size: tuple[int, int]) -> Image.Image | None:
-        return None if index == 1 else Image.new("RGB", (10, 10), "red")
-
-    monkeypatch.setattr(utils, "_render_page", render)
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=retain)
-    task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 1, 0]})
-    rows = stage.process(task).to_pyarrow().to_pylist()
-    assert [row["position"] for row in rows] == ([2, 1, 0] if retain else [2, 0])
-    if retain:
-        assert json.loads(rows[1]["materialize_error"])["stage"] == "render_pdf"
-
-
-def test_timed_out_render_window_is_retried_in_smaller_groups(monkeypatch: pytest.MonkeyPatch):
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    calls = []
+    script = iter(attempts)
 
-    def render_once(
-        _pdf_bytes: bytes, indexes: list[int] | None, **_kwargs
-    ) -> tuple[list[Image.Image | None], bool, int | None]:
-        calls.append(indexes)
-        if indexes is None:
-            return [], True, 4
-        return [Image.new("RGB", (1, 1), "red") for _ in indexes], False, None
-
-    monkeypatch.setattr(stage, "_render_once", render_once)
-    pages = stage._render_with_timeout(b"pdf", "slow.pdf")
-
-    assert calls == [None, [0, 1], [2, 3]]
-    assert len(pages) == 4
-
-
-def test_single_page_timeout_does_not_drop_successful_siblings(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True)
-
-    def render_once(
-        _pdf_bytes: bytes, indexes: list[int] | None, **_kwargs
-    ) -> tuple[list[Image.Image | None], bool, int | None]:
+    def render_once(_data: bytes, indexes: list[int] | None, **_kwargs) -> tuple:
+        expected_indexes, outcome = next(script)
+        assert indexes == expected_indexes
+        if outcome == "timeout":
+            return [], True, count
         assert indexes is not None
-        if len(indexes) > 1 or indexes == [1]:
-            return [], True, None
-        return [Image.new("RGB", (1, 1), "red")], False, None
+        return [Image.new("RGB", (1, 1), (index, 0, 0)) for index in indexes], False, None
 
     monkeypatch.setattr(stage, "_render_once", render_once)
-    pages = stage._render_with_timeout(b"pdf", "slow.pdf", [0, 1, 2])
-
-    assert [page is not None for page in pages] == [True, False, True]
+    pages = stage._render_with_timeout(b"pdf", "slow.pdf", selection)
+    assert [None if image is None else image.getpixel((0, 0))[0] for image in pages] == expected
+    assert list(script) == []
 
 
 @pytest.mark.parametrize("indexes", [[], [-1], [1, 1], [True]])
@@ -189,17 +189,12 @@ def test_malformed_render_window_never_reassigns_page_identity(monkeypatch: pyte
 
 def test_recovery_attempt_budget_is_shared_across_siblings(monkeypatch: pytest.MonkeyPatch):
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    calls = []
-
-    def render_once(_data: bytes, indexes: list[int] | None, **kwargs) -> tuple[list, bool, int]:
-        calls.append((indexes, kwargs))
-        return [], True, 20
-
+    render_once = Mock(return_value=([], True, 20))
     monkeypatch.setattr(stage, "_render_once", render_once)
     pages = stage._render_with_timeout(b"pdf", "slow.pdf")
     assert pages == [None] * 20
-    assert len(calls) == stage._RENDER_MAX_ATTEMPTS
-    assert all(0 < kwargs["timeout_s"] <= 60 for _, kwargs in calls[1:])
+    assert render_once.call_count == stage._RENDER_MAX_ATTEMPTS
+    assert all(0 < call.kwargs["timeout_s"] <= 60 for call in render_once.call_args_list[1:])
 
 
 @pytest.mark.parametrize(
@@ -222,11 +217,13 @@ def test_unrecoverable_timeout_makes_only_one_attempt(
     render_once.assert_called_once()
 
 
-def test_render_child_crash_returns_without_waiting_full_timeout(monkeypatch: pytest.MonkeyPatch):
+def test_render_child_crash_returns_without_waiting_full_timeout(
+    monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes
+):
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
     monkeypatch.setattr(preprocess, "render_pdf_pages", lambda *_a, **_k: os._exit(2))
     started = time.monotonic()
-    pages, timed_out, count = stage._render_once(blank_pdf([(220, 170)] * 3), [2])
+    pages, timed_out, count = stage._render_once(three_page_pdf, [2])
     assert pages == []
     assert not timed_out
     assert count is None
@@ -238,10 +235,10 @@ def test_render_child_crash_returns_without_waiting_full_timeout(monkeypatch: py
     [("empty_poll", False), ("empty_poll", True), ("liveness_check", True)],
 )
 def test_result_of_a_child_that_exits_between_parent_checks_is_kept(
-    monkeypatch: pytest.MonkeyPatch, resumes_after: str, past_deadline: bool
+    monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes, resumes_after: str, past_deadline: bool
 ):
     stage = preprocess.PDFPreprocessStage(retain_failures=True, dpi=72, raster_max_size=(64, 64))
-    expected, _, _ = stage._render_once(blank_pdf([(220, 170)] * 3), [0])
+    expected, _, _ = stage._render_once(three_page_pdf, [0])
     fork = multiprocessing.get_context("fork")
     release = fork.Event()
     render = preprocess.render_pdf_pages
@@ -287,12 +284,14 @@ def test_result_of_a_child_that_exits_between_parent_checks_is_kept(
     monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
     monkeypatch.setattr(preprocess, "render_pdf_pages", render_when_released)
     observed.resume_at = time.monotonic() + 1.05 if past_deadline else 0.0
-    pages, timed_out, _ = stage._render_once(blank_pdf([(220, 170)] * 3), [0], timeout_s=1)
+    pages, timed_out, _ = stage._render_once(three_page_pdf, [0], timeout_s=1)
     assert not timed_out
     assert [page.tobytes() for page in pages] == [page.tobytes() for page in expected]
 
 
-def test_live_render_child_past_the_deadline_times_out_and_is_reaped(monkeypatch: pytest.MonkeyPatch):
+def test_live_render_child_past_the_deadline_times_out_and_is_reaped(
+    monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes
+):
     fork = multiprocessing.get_context("fork")
     children = []
 
@@ -304,9 +303,7 @@ def test_live_render_child_past_the_deadline_times_out_and_is_reaped(monkeypatch
     monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
     monkeypatch.setattr(preprocess, "render_pdf_pages", lambda *_a, **_k: time.sleep(60))
     started = time.monotonic()
-    result = preprocess.PDFPreprocessStage(retain_failures=True)._render_once(
-        blank_pdf([(220, 170)] * 3), [2], timeout_s=0.3
-    )
+    result = preprocess.PDFPreprocessStage(retain_failures=True)._render_once(three_page_pdf, [2], timeout_s=0.3)
     assert result == ([], True, None)
     assert time.monotonic() - started < 5
     (child,) = children
@@ -315,13 +312,7 @@ def test_live_render_child_past_the_deadline_times_out_and_is_reaped(monkeypatch
 
 @pytest.mark.parametrize("failure", ["start", "join", "kill", "surviving_child"])
 def test_render_queues_close_even_when_process_cleanup_fails(monkeypatch: pytest.MonkeyPatch, failure: str):
-    queues = []
-
-    def create_queue() -> SimpleNamespace:
-        result = SimpleNamespace(get=Mock(return_value=[]), close=Mock())
-        queues.append(result)
-        return result
-
+    queues = [SimpleNamespace(get=Mock(return_value=[]), close=Mock()) for _ in range(2)]
     process = SimpleNamespace(
         pid=None if failure == "start" else 42,
         start=Mock(side_effect=RuntimeError("start failed") if failure == "start" else None),
@@ -329,11 +320,11 @@ def test_render_queues_close_even_when_process_cleanup_fails(monkeypatch: pytest
         kill=Mock(side_effect=RuntimeError("kill failed") if failure == "kill" else None),
         is_alive=Mock(return_value=True),
     )
-    context = SimpleNamespace(Queue=create_queue, Process=lambda **_kwargs: process)
+    context = SimpleNamespace(Queue=Mock(side_effect=queues), Process=lambda **_kwargs: process)
     monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
     with pytest.raises(RuntimeError):
         preprocess.PDFPreprocessStage(retain_failures=True)._render_once(b"pdf", [2])
-    assert len(queues) == 2
+    assert context.Queue.call_count == 2
     for result in queues:
         result.close.assert_called_once()
 
