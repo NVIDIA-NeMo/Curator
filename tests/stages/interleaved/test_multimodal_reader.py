@@ -15,8 +15,10 @@
 import json
 import logging
 import tarfile
+from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import fsspec
 import pandas as pd
@@ -37,6 +39,8 @@ from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 from .conftest import build_multi_frame_tiff, make_interleaved_batch, make_row, task_for_tar, write_tar
+
+_PARQUET_READER_MODULE = "nemo_curator.stages.interleaved.io.readers.parquet"
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -1000,66 +1004,141 @@ def test_parquet_reader_extra_column_excluded_when_fields_set(tmp_path: Path) ->
     assert "sample_metadata" not in df.columns
 
 
-def test_parquet_reader_reserved_columns_leaves_the_rest_unread(tmp_path: Path) -> None:
-    """reserved_columns= reads the identity columns plus the named ones; other reserved columns are null-filled."""
+def test_parquet_reader_reserved_columns_subset(tmp_path: Path) -> None:
+    """reserved_columns=(...) reads the identity columns plus the named ones; other reserved columns are null."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
     pq_path = str(tmp_path / "extra.parquet")
-    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(b"jpg")), pq_path)
-    file_schema = pq.read_schema(pq_path)
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
 
-    reader = InterleavedParquetReaderStage(fields=("image_metadata",), reserved_columns=("text_content",))
-    assert set(reader._columns_to_read(file_schema)) == {
-        "sample_id",
-        "position",
-        "modality",
-        "text_content",
-        "image_metadata",
-    }
-    df = _as_df(reader.process(FileGroupTask(dataset_name="d", data=[pq_path])))
-    assert df["text_content"].notna().any()
+    reader = InterleavedParquetReaderStage(reserved_columns=("text_content",))
+    with patch(f"{_PARQUET_READER_MODULE}.pq.read_table", wraps=pq.read_table) as mock_read_table:
+        result = reader.process(FileGroupTask(dataset_name="d", data=[pq_path]))
+    assert isinstance(result, InterleavedBatch)
+    df = result.to_pandas()
+
+    assert df[df["modality"] == "text"]["text_content"].tolist() == ["hello world"]
     assert df["binary_content"].isna().all()  # on disk, but not asked for
+    assert df["sample_id"].tolist() == ["s1"] * 4
+    # The unnamed reserved columns are never decoded
+    columns_read = mock_read_table.call_args.kwargs["columns"]
+    assert "text_content" in columns_read
+    assert "binary_content" not in columns_read
+    assert "source_ref" not in columns_read
+
+
+def test_parquet_reader_reserved_columns_keeps_all_extra_columns_by_default(tmp_path: Path) -> None:
+    """reserved_columns= alone does not drop user columns: fields=None still reads every extra column."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
+    pq_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
+
+    result = InterleavedParquetReaderStage(reserved_columns=("text_content",)).process(
+        FileGroupTask(dataset_name="d", data=[pq_path])
+    )
+    assert isinstance(result, InterleavedBatch)
+    _assert_field_alignment(
+        result.to_pandas(),
+        image_vals=['{"page": 0}', '{"page": 1}'],
+        text_vals=["conf:0.9"],
+        sample_val="doc A",
+    )
+
+
+def test_parquet_reader_reserved_columns_with_fields(tmp_path: Path) -> None:
+    """reserved_columns= and fields= together read only the named reserved and extra columns."""
+    fake_jpg = b"\xff\xd8\xff\xe0fake"
+    pq_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(fake_jpg)), pq_path)
+
+    result = InterleavedParquetReaderStage(fields=("image_metadata",), reserved_columns=("text_content",)).process(
+        FileGroupTask(dataset_name="d", data=[pq_path])
+    )
+    assert isinstance(result, InterleavedBatch)
+    df = result.to_pandas()
+    assert df["image_metadata"].notna().sum() == 2
+    assert df["text_content"].notna().sum() == 1
+    assert df["binary_content"].isna().all()
     assert "sample_metadata" not in df.columns
+    assert "text_metadata" not in df.columns
 
-    # fields=None still reads every extra column
-    no_fields = InterleavedParquetReaderStage(reserved_columns=("text_content",))._columns_to_read(file_schema)
-    assert {"sample_metadata", "text_metadata", "image_metadata"} <= set(no_fields)
-    assert "binary_content" not in no_fields
 
-    with pytest.raises(ValueError, match="text_contents"):  # a typo must not read as "no data"
+def test_parquet_reader_reserved_columns_unknown_name_raises() -> None:
+    """A misspelt reserved column raises instead of reading as an all-null column."""
+    with pytest.raises(ValueError, match="reserved_columns must name reserved columns"):
         InterleavedParquetReaderStage(reserved_columns=("text_contents",))
 
 
-def test_parquet_reader_range_reads_only_projected_remote_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def local_and_remote_parquet(tmp_path: Path) -> Iterator[tuple[str, str]]:
+    """The same interleaved Parquet file on local disk and on fsspec's in-memory filesystem.
+
+    Returns ``(local_path, remote_path)``. The in-memory path is a remote URL to the reader.
+    """
+    local_path = str(tmp_path / "extra.parquet")
+    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(b"\xff\xd8\xff\xe0fake")), local_path)
+    remote_dir = "memory://interleaved_parquet_reader"
+    remote_path = f"{remote_dir}/extra.parquet"
+    memory_fs = fsspec.filesystem("memory")
+    memory_fs.put(local_path, remote_path)
+    yield local_path, remote_path
+    memory_fs.rm(remote_dir, recursive=True)
+
+
+def test_parquet_reader_projected_remote_read_requests_byte_ranges(
+    local_and_remote_parquet: tuple[str, str],
 ) -> None:
-    """Byte ranges are requested only for a projected read of a remote file; a failed range read falls back."""
-    local = str(tmp_path / "extra.parquet")
-    pq.write_table(pa.Table.from_pylist(_make_aligned_rows(b"jpg")), local)
-    remote = "memory://range_reads/extra.parquet"
-    fsspec.filesystem("memory").put(local, remote)
-    patched = "nemo_curator.stages.interleaved.io.readers.parquet.open_parquet_file"
-    opened: list[str] = []
+    """A read of selected columns from a remote file asks for their byte ranges and returns the same rows."""
+    local_path, remote_path = local_and_remote_parquet
+    reader = InterleavedParquetReaderStage(fields=("image_metadata",))
+    expected = reader.process(FileGroupTask(dataset_name="d", data=[local_path]))
 
-    def counted(path: str, **kwargs: object) -> object:
-        opened.append(path)
-        return open_parquet_file(path, **kwargs)
+    with patch(f"{_PARQUET_READER_MODULE}.open_parquet_file", wraps=open_parquet_file) as mock_open_parquet_file:
+        result = reader.process(FileGroupTask(dataset_name="d", data=[remote_path]))
 
-    def read(path: str, **reader_kwargs: object) -> pa.Table:
-        task = FileGroupTask(dataset_name="d", data=[path])
-        return InterleavedParquetReaderStage(**reader_kwargs).process(task).to_pyarrow()
+    assert isinstance(result, InterleavedBatch)
+    assert result.to_pyarrow().equals(expected.to_pyarrow())
+    assert mock_open_parquet_file.call_count == 1
+    assert mock_open_parquet_file.call_args.args[0] == remote_path
+    columns_requested = mock_open_parquet_file.call_args.kwargs["columns"]
+    assert "image_metadata" in columns_requested
+    assert "sample_metadata" not in columns_requested
 
-    monkeypatch.setattr(patched, counted)
-    expected = read(local, fields=("image_metadata",))
-    assert read(remote).num_rows == expected.num_rows
-    assert opened == []  # a local read and a full read keep the plain file object
-    assert read(remote, fields=("image_metadata",)).equals(expected)
-    assert opened == [remote]
 
-    def failed_range(*_args: object, **_kwargs: object) -> None:
-        msg = "'OSError' object is not subscriptable"  # what a failed range download raises when read
-        raise TypeError(msg)
+def test_parquet_reader_full_and_local_reads_use_plain_file(local_and_remote_parquet: tuple[str, str]) -> None:
+    """A read of every column, and any read of a local file, do not go through byte ranges."""
+    local_path, remote_path = local_and_remote_parquet
 
-    monkeypatch.setattr(patched, failed_range)
-    assert read(remote, fields=("image_metadata",)).equals(expected)
+    with patch(f"{_PARQUET_READER_MODULE}.open_parquet_file", wraps=open_parquet_file) as mock_open_parquet_file:
+        full_remote = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[remote_path]))
+        projected_local = InterleavedParquetReaderStage(fields=("image_metadata",)).process(
+            FileGroupTask(dataset_name="d", data=[local_path])
+        )
+
+    assert mock_open_parquet_file.call_count == 0
+    assert full_remote.num_items == 1
+    assert projected_local.num_items == 1
+
+
+def test_parquet_reader_range_read_failure_warns_and_falls_back_to_plain_read(
+    local_and_remote_parquet: tuple[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """When a byte range fails to download, the reader warns and reads through the plain file object instead."""
+    local_path, remote_path = local_and_remote_parquet
+    reader = InterleavedParquetReaderStage(fields=("image_metadata",))
+    expected = reader.process(FileGroupTask(dataset_name="d", data=[local_path]))
+
+    # What fsspec raises when a failed range download is read
+    failed_range = TypeError("'OSError' object is not subscriptable")
+    with (
+        caplog.at_level("WARNING"),
+        patch(f"{_PARQUET_READER_MODULE}.open_parquet_file", side_effect=failed_range) as mock_open_parquet_file,
+    ):
+        result = reader.process(FileGroupTask(dataset_name="d", data=[remote_path]))
+
+    assert mock_open_parquet_file.call_count == 1
+    assert f"Range read of {remote_path} failed" in caplog.text
+    assert isinstance(result, InterleavedBatch)
+    assert result.to_pyarrow().equals(expected.to_pyarrow())
 
 
 def test_parquet_reader_wds_to_pq_to_wds_roundtrip(tmp_path: Path) -> None:
