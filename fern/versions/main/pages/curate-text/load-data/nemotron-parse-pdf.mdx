@@ -116,19 +116,11 @@ is `4 * num_gpus`, and the pipeline uses Ray Data. Use
 entry point defaults to 32 concurrent requests per HTTP worker; pass
 `--inference-batch-size 64` to compare the higher concurrency on your corpus.
 
-The server configuration uses Dynamo's TCP request plane, enables multimodal
-vLLM, and sets the frontend and model-worker options needed by Nemotron-Parse.
-The shared `create_nemotron_parse_inference_server` helper owns those
-model-specific settings so tutorials and benchmarks use the same configuration.
-For managed Parse 3.5, it selects `dyn_chat_processor="dynamo"` and configures
-Curator's bundled native multimodal chat template on the vLLM workers. The Rust
-selector applies to frontend chat processing; PDF rendering and model-side image
-processing do not thereby become Rust. The Python compatibility processor is an
-explicit alternative below. The v1.2 path leaves that processor setting unset. See the runnable
-[`main.py`](https://github.com/NVIDIA-NeMo/Curator/blob/main/tutorials/interleaved/nemotron_parse_pdf/main.py)
-source for the complete lifecycle and [Inference Server](/curate-text/synthetic/inference-server)
-for the underlying configuration objects. For executor options, refer to
-[Execution Backends](/reference/infra/execution-backends).
+For TCP transport, the paired frontend and worker chat-template settings, and the
+Python compatibility option, see [Curator-Managed Dynamo](#curator-managed-dynamo).
+The tutorial and benchmark use the same `create_nemotron_parse_inference_server`
+helper. [Inference Server](/curate-text/synthetic/inference-server) ·
+[Execution Backends](/reference/infra/execution-backends)
 
 `main.py` does not expose a backend option. For Parse v1.2 validation without an
 inference server, run `inprocess.py` with `--backend vllm` or `--backend hf`; that
@@ -511,16 +503,7 @@ uv pip install --no-deps ./nemotron-parse
 
 Use the revision that your server runs. The `text_cpu` extra supplies `beautifulsoup4`, which the parser uses for table conversion. The package is imported only when `parse_mode` is set.
 
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
-    --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
-    --parse-mode single --inference-batch-size 32 --client-num-workers 4 \
-    --executor ray-data
-```
-
+Run the [external endpoint example](#usage) after starting the model server.
 Without page-based tasking, use `--executor xenna` to run the same pipeline on Xenna.
 Page-based tasking requires `--executor ray-data`. The endpoint must serve the named model; each HTTP worker checks `/v1/models` at startup and fails if the model is not listed. For two GPUs, run the model team's server with `--data-parallel-size 2` behind one endpoint; Curator does not route across endpoints.
 
