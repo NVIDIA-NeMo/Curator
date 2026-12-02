@@ -6,7 +6,6 @@ import os
 import signal
 import subprocess
 import sys
-import textwrap
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,19 +16,50 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from tests.config._parse_pdf_cli import TUTORIAL, pdf_args
 from tutorials.interleaved.nemotron_parse_pdf import benchmark_run
 
-TUTORIAL = Path(benchmark_run.__file__).parent
+# Run the real CLI in a child process, substituting only the pipeline and Ray executor.
+DIRECT_DRIVER = """
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+tutorial, fixture, valid_pages, outcome = sys.argv[1:5]
+del sys.argv[1:5]
+sys.path.insert(0, tutorial)
+import main
+from nemo_curator.tasks.file_group import FileGroupTask
+from nemo_curator.utils.performance_utils import StagePerfStats
+
+def build(args, **kwargs):
+    def run(executor):
+        if outcome == "empty":
+            return []
+        destination = Path(args.output_dir) / "output.parquet"
+        shutil.copyfile(fixture, destination)
+        stats = StagePerfStats(stage_name="nemotron_parse_inference", custom_metrics={"num_valid_pages": int(valid_pages)})
+        return [FileGroupTask(dataset_name="pdf", data=[str(destination)], _stage_perf=[stats])]
+    return SimpleNamespace(run=run)
+
+main.create_nemotron_parse_pdf_pipeline = build
+main.RayDataExecutor = lambda: None
+main.main()
+"""
+
+
+@pytest.fixture
+def sampler(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    instance = Mock(spec=benchmark_run.GPUSampler)
+    monkeypatch.setattr(benchmark_run, "GPUSampler", lambda *_: instance)
+    return instance
 
 
 @pytest.mark.parametrize("outcome", ["empty", "all_error", "mixed", "no_content"])
-def test_direct_benchmark_requires_valid_pages_and_retains_outputs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
-):
+def test_direct_benchmark_requires_valid_pages_and_retains_outputs(sampler: Mock, tmp_path: Path, outcome: str):
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
-    sampler = SimpleNamespace(start=Mock(), check=Mock(), stop=Mock())
-    monkeypatch.setattr(benchmark_run, "GPUSampler", lambda *_args: sampler)
     valid_pages = 1 if outcome in {"mixed", "no_content"} else 0
     rows = [{"sample_id": "pdf", "page_number": None, "text_content": "metadata", "materialize_error": None}]
     if outcome in {"all_error", "mixed"}:
@@ -39,56 +69,18 @@ def test_direct_benchmark_requires_valid_pages_and_retains_outputs(
     fixture = tmp_path / "fixture.parquet"
     pq.write_table(pa.Table.from_pylist(rows), fixture)
     original_bytes = fixture.read_bytes()
-    driver = tmp_path / "driver.py"
-    driver.write_text(
-        textwrap.dedent(
-            f"""\
-            import shutil
-            import sys
-            from pathlib import Path
-            from types import SimpleNamespace
-            sys.path.insert(0, {str(TUTORIAL)!r})
-            import main
-            from nemo_curator.tasks.file_group import FileGroupTask
-            from nemo_curator.utils.performance_utils import StagePerfStats
-
-            def build(args, **kwargs):
-                def run(executor):
-                    if {outcome == "empty"!r}:
-                        return []
-                    destination = Path(args.output_dir) / 'output.parquet'
-                    shutil.copyfile({str(fixture)!r}, destination)
-                    return [FileGroupTask(
-                        dataset_name='pdf', data=[str(destination)],
-                        _stage_perf=[StagePerfStats(
-                            stage_name='nemotron_parse_inference',
-                            custom_metrics={{'num_valid_pages': {valid_pages}}},
-                        )],
-                    )]
-                return SimpleNamespace(run=run)
-
-            main.create_nemotron_parse_pdf_pipeline = build
-            main.RayDataExecutor = lambda: None
-            main.main()
-            """
-        )
-    )
     run_dir = tmp_path / "run"
+    cli = pdf_args(
+        run_dir / "output",
+        "--inference-server-endpoint",
+        "http://unused/v1",
+        "--parse-mode",
+        "single",
+        manifest=manifest,
+        pdf_dir=tmp_path,
+    )
     result = benchmark_run.measure_command(
-        [
-            sys.executable,
-            str(driver),
-            "--manifest",
-            str(manifest),
-            "--pdf-dir",
-            str(tmp_path),
-            "--output-dir",
-            str(run_dir / "output"),
-            "--inference-server-endpoint",
-            "http://unused/v1",
-            "--parse-mode",
-            "single",
-        ],
+        [sys.executable, "-c", DIRECT_DRIVER, str(TUTORIAL), str(fixture), str(valid_pages), outcome, *cli],
         run_dir,
         {0},
     )
@@ -103,11 +95,7 @@ def test_direct_benchmark_requires_valid_pages_and_retains_outputs(
 
 
 def test_sampler_failure_stops_command_and_marks_run_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    def fail(*_args) -> None:
-        msg = "nvidia-smi failed"
-        raise OSError(msg)
-
-    monkeypatch.setattr(benchmark_run, "_sample", fail)
+    monkeypatch.setattr(benchmark_run, "_sample", Mock(side_effect=OSError("nvidia-smi failed")))
     with pytest.raises(RuntimeError, match="sampling failed"):
         benchmark_run.measure_command([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path / "run", {0})
     summary = json.loads((tmp_path / "run/run-summary.json").read_text())
@@ -160,20 +148,16 @@ def test_group_cleanup_escalates_after_leader_exits(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.parametrize("sampler_fails", [False, True])
 def test_command_cleanup_failure_still_stops_sampler_and_writes_summary(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sampler_fails: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sampler: Mock, sampler_fails: bool
 ):
-    sampler = SimpleNamespace(
-        start=Mock(),
-        check=Mock(),
-        stop=Mock(side_effect=RuntimeError("sampler stop failed") if sampler_fails else None),
-    )
+    if sampler_fails:
+        sampler.stop.side_effect = RuntimeError("sampler stop failed")
 
     def fail_stop(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
         command = "owned group"
         raise subprocess.TimeoutExpired(command, 5)
 
-    monkeypatch.setattr(benchmark_run, "GPUSampler", lambda *_args: sampler)
     monkeypatch.setattr(benchmark_run, "stop_command", fail_stop)
     result = benchmark_run.measure_command([sys.executable, "-c", "pass"], tmp_path / "run", {0})
     sampler.stop.assert_called_once()
