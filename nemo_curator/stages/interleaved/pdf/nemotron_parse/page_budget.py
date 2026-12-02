@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from nemo_curator.utils.hash_utils import is_sha256_hex
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
@@ -112,23 +112,29 @@ def iter_manifest_documents(
     manifest_path: str, max_pdfs: int | None, file_name_field: str
 ) -> Iterator[dict[str, Any]]:
     """Yield admitted identities without materializing every document's page selection."""
-    seen, samples = set(), set()
     with open(manifest_path) as manifest:
-        for line in manifest:
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            identity = document_identity(entry)
-            key = identity["document_id"]
-            sample = entry[file_name_field].rsplit(".", 1)[0]
-            if key in seen or sample in samples:
-                msg = "Duplicate document or ambiguous sample_id in expected inventory"
-                raise ValueError(msg)
-            seen.add(key)
-            samples.add(sample)
+        records = (json.loads(line) for line in manifest if line.strip())
+        for identity, sample, entry in admitted_documents(records, file_name_field, max_pdfs):
             yield {**identity, "entry": entry, "sample": sample}
-            if max_pdfs is not None and len(seen) == max_pdfs:
-                break
+
+
+def admitted_documents(
+    records: Iterable[dict[str, Any]], file_name_field: str, max_pdfs: int | None = None
+) -> Iterator[tuple[dict[str, str], str, dict[str, Any]]]:
+    """Check unique source and sample identities in manifest order."""
+    seen, samples = set(), set()
+    for entry in records:
+        identity = document_identity(entry)
+        key = identity["document_id"]
+        sample = entry[file_name_field].rsplit(".", 1)[0]
+        if key in seen or sample in samples:
+            msg = f"Duplicate document or ambiguous sample_id: {entry[file_name_field]!r}"
+            raise ValueError(msg)
+        seen.add(key)
+        samples.add(sample)
+        yield identity, sample, entry
+        if max_pdfs is not None and len(seen) == max_pdfs:
+            break
 
 
 def output_inventory_scope(
