@@ -19,6 +19,7 @@ import threading
 import time
 import weakref
 from importlib.metadata import PackageNotFoundError, distribution, version
+from typing import NotRequired, TypedDict
 
 from loguru import logger
 from PIL import Image
@@ -36,7 +37,18 @@ _RGB_CHANNELS = 3
 # objects in its tracker when the library is destroyed.
 _PDFIUM_RESET_VERSIONS = {"5.7.1": False, "5.15.0": True}
 
-RenderOptions = tuple[int, int, tuple[int, int], bool, list[int] | None, bool, bool]
+
+class RenderOptions(TypedDict):
+    """Arguments shared by fresh and persistent calls to render_pdf_pages."""
+
+    dpi: int
+    max_pages: int
+    max_size: tuple[int, int]
+    keep_failed: bool
+    page_indices: list[int] | None
+    check_blank: NotRequired[bool]
+
+
 RenderResult = tuple[list[Image.Image | None], bool, int | None]
 
 
@@ -80,17 +92,15 @@ def _transfer(
             offset += count
 
 
-def _read_frame(
-    sock: socket.socket, deadline: float | None = None, cancel_event: threading.Event | None = None
-) -> bytearray:
+def _read_frame(sock: socket.socket) -> bytearray:
     header = bytearray(_FRAME.size)
-    _transfer(sock, header, deadline=deadline, cancel_event=cancel_event)
+    _transfer(sock, header)
     (size,) = _FRAME.unpack(header)
     if size > _MAX_FRAME_BYTES:
         msg = "PDF renderer frame exceeds the transport limit"
         raise RenderWorkerUnavailableError(msg)
     body = bytearray(size)
-    _transfer(sock, body, deadline=deadline, cancel_event=cancel_event)
+    _transfer(sock, body)
     return body
 
 
@@ -250,8 +260,7 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
             if served:
                 _reset_pdfium_library()
             # The socket is inherited directly from our owner.
-            pdf, options = pickle.loads(payload)  # noqa: S301
-            dpi, max_pages, max_size, keep_failed, indexes, count_pages, check_blank = options
+            pdf, options, count_pages = pickle.loads(payload)  # noqa: S301
             count = None
             pages: list[Image.Image | None] = []
             try:
@@ -261,15 +270,7 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
                 sock.sendall(_COUNT.pack(-1))
             else:
                 sock.sendall(_COUNT.pack(-1 if count is None else count))
-                pages = render_pdf_pages(
-                    pdf,
-                    dpi=dpi,
-                    max_pages=max_pages,
-                    max_size=max_size,
-                    keep_failed=keep_failed,
-                    page_indices=indexes,
-                    check_blank=check_blank,
-                )
+                pages = render_pdf_pages(pdf, **options)
             _send_pages(sock, pages)
             del payload, pdf, pages
             served = True
@@ -349,54 +350,54 @@ class PersistentPdfRenderer:
                 raise RuntimeError(msg) from error
 
     def render(
-        self, pdf: bytes, options: RenderOptions, deadline: float, cancel_event: threading.Event | None
+        self,
+        pdf: bytes,
+        options: RenderOptions,
+        count_pages: bool,
+        deadline: float,
+        cancel_event: threading.Event | None,
     ) -> RenderResult:
         with self._lock:
-            return self._render(pdf, options, deadline, cancel_event)
-
-    def _render(
-        self, pdf: bytes, options: RenderOptions, deadline: float, cancel_event: threading.Event | None
-    ) -> RenderResult:
-        if self._failed_reap:
-            msg = "PDF renderer is closed because a previous worker could not be reaped"
-            raise RuntimeError(msg)
-        check_cancel(cancel_event)
-        if not self._supports_reset:
-            msg = "This PyPDFium2 version requires a fresh renderer"
-            raise RenderWorkerUnavailableError(msg)
-        # Do not copy oversized input into a request the worker cannot accept.
-        if len(pdf) > _MAX_FRAME_BYTES:
-            msg = "PDF input exceeds the persistent renderer transport limit"
-            raise RenderWorkerUnavailableError(msg)
-        request = pickle.dumps((pdf, options), protocol=pickle.HIGHEST_PROTOCOL)
-        if len(request) > _MAX_FRAME_BYTES:
-            msg = "PDF render request exceeds the persistent renderer transport limit"
-            raise RenderWorkerUnavailableError(msg)
-
-        count = None
-        try:
-            if self._worker is not None and self._worker[0].poll() is not None:
-                self._close()
-            sock = self._start() if self._worker is None else self._worker[1]
-            _transfer(sock, _FRAME.pack(len(request)), send=True, deadline=deadline, cancel_event=cancel_event)
-            _transfer(sock, request, send=True, deadline=deadline, cancel_event=cancel_event)
-            reported = _read_count(sock, deadline, cancel_event)
-            count = None if reported == -1 else reported
-            _, max_pages, max_size, _, indexes, _, _ = options
-            max_pages = max(0, max_pages) if indexes is None else len(indexes)
-            pages = _read_pages(sock, deadline, cancel_event, max_pages, max_size)
+            if self._failed_reap:
+                msg = "PDF renderer is closed because a previous worker could not be reaped"
+                raise RuntimeError(msg)
             check_cancel(cancel_event)
-        except TimeoutError:
-            self._close()
-            return [], True, count
-        except (OSError, EOFError) as error:
-            self._close()
-            msg = "PDF renderer exited before completing its response"
-            raise RenderWorkerUnavailableError(msg) from error
-        except BaseException:
-            self._close()
-            raise
-        return pages, False, count
+            if not self._supports_reset:
+                msg = "This PyPDFium2 version requires a fresh renderer"
+                raise RenderWorkerUnavailableError(msg)
+            # Do not copy oversized input into a request the worker cannot accept.
+            if len(pdf) > _MAX_FRAME_BYTES:
+                msg = "PDF input exceeds the persistent renderer transport limit"
+                raise RenderWorkerUnavailableError(msg)
+            request = pickle.dumps((pdf, options, count_pages), protocol=pickle.HIGHEST_PROTOCOL)
+            if len(request) > _MAX_FRAME_BYTES:
+                msg = "PDF render request exceeds the persistent renderer transport limit"
+                raise RenderWorkerUnavailableError(msg)
+
+            count = None
+            try:
+                if self._worker is not None and self._worker[0].poll() is not None:
+                    self._close()
+                sock = self._start() if self._worker is None else self._worker[1]
+                _transfer(sock, _FRAME.pack(len(request)), send=True, deadline=deadline, cancel_event=cancel_event)
+                _transfer(sock, request, send=True, deadline=deadline, cancel_event=cancel_event)
+                reported = _read_count(sock, deadline, cancel_event)
+                count = None if reported == -1 else reported
+                indexes = options["page_indices"]
+                max_pages = max(0, options["max_pages"]) if indexes is None else len(indexes)
+                pages = _read_pages(sock, deadline, cancel_event, max_pages, options["max_size"])
+                check_cancel(cancel_event)
+            except TimeoutError:
+                self._close()
+                return [], True, count
+            except (OSError, EOFError) as error:
+                self._close()
+                msg = "PDF renderer exited before completing its response"
+                raise RenderWorkerUnavailableError(msg) from error
+            except BaseException:
+                self._close()
+                raise
+            return pages, False, count
 
 
 def _main() -> None:

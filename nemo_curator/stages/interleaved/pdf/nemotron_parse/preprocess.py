@@ -35,6 +35,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
     DEFAULT_RASTER_MAX_SIZE,
     PersistentPdfRenderer,
+    RenderOptions,
     RenderWorkerUnavailableError,
     check_cancel,
     pdf_page_count,
@@ -247,40 +248,34 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         check_cancel(cancel_event)
         timeout_s = self._RENDER_TIMEOUT_S if timeout_s is None else timeout_s
         deadline = time.monotonic() + timeout_s
+        options: RenderOptions = {
+            "dpi": self.dpi,
+            "max_pages": self.max_pages,
+            "max_size": self.raster_max_size,
+            "keep_failed": self.retain_failures or page_indices is not None,
+            "page_indices": page_indices,
+        }
+        if self._check_blank:
+            options["check_blank"] = True
+        count_pages = page_indices is None or expected_page_count is not None
         if self.persistent_rendering and os.name == "posix":
             if self._persistent_renderer is None:
                 self._persistent_renderer = PersistentPdfRenderer()
-            options = (
-                self.dpi,
-                self.max_pages,
-                self.raster_max_size,
-                self.retain_failures or page_indices is not None,
-                page_indices,
-                page_indices is None or expected_page_count is not None,
-                self._check_blank,
-            )
             try:
-                return self._persistent_renderer.render(pdf_bytes, options, deadline, cancel_event)
+                return self._persistent_renderer.render(pdf_bytes, options, count_pages, deadline, cancel_event)
             except RenderWorkerUnavailableError as error:
                 logger.debug("Rendering PDF range in a fresh child: {}", error)
                 # Forking the fallback must not keep the persistent worker's
                 # owner-liveness pipe open.
                 self._persistent_renderer.close()
-        return self._render_once_fresh(
-            pdf_bytes,
-            page_indices,
-            deadline=deadline,
-            expected_page_count=expected_page_count,
-            cancel_event=cancel_event,
-        )
+        return self._render_once_fresh(pdf_bytes, options, count_pages, deadline, cancel_event)
 
     def _render_once_fresh(  # noqa: C901
         self,
         pdf_bytes: bytes,
-        page_indices: list[int] | None,
-        *,
+        options: RenderOptions,
+        count_pages: bool,
         deadline: float,
-        expected_page_count: int | None,
         cancel_event: threading.Event | None,
     ) -> tuple[list[Image.Image | None], bool, int | None]:
         """Render one window, always closing queues and reaping its child."""
@@ -288,23 +283,12 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         if time.monotonic() >= deadline:
             return [], True, None
         ctx = multiprocessing.get_context("fork")
-        count_pages = page_indices is None or expected_page_count is not None
 
         def _worker() -> None:
             try:
                 if count_pages:
                     page_count_q.put(pdf_page_count(pdf_bytes))
-                result_q.put(
-                    render_pdf_pages(
-                        pdf_bytes,
-                        dpi=self.dpi,
-                        max_pages=self.max_pages,
-                        max_size=self.raster_max_size,
-                        keep_failed=self.retain_failures or page_indices is not None,
-                        page_indices=page_indices,
-                        **({"check_blank": True} if self._check_blank else {}),
-                    )
-                )
+                result_q.put(render_pdf_pages(pdf_bytes, **options))
             except Exception:  # noqa: BLE001
                 result_q.put([])
 
@@ -415,19 +399,12 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         midpoint = len(requested) // 2
         return recover(requested[:midpoint]) + recover(requested[midpoint:])
 
-    @staticmethod
-    def _failed_rows(entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
+    def _failed_rows(self, entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
         failed = {
             "sample_id": sample_id,
             "position": -1,
             "page_number": None,
-            "modality": "page_image",
-            "content_type": "image/png",
-            "text_content": "",
-            "binary_content": None,
-            "source_ref": None,
-            "url": url,
-            "pdf_name": entry["file_name"],
+            **self._page_content(entry["file_name"], url, None),
             "materialize_error": json.dumps({"stage": stage, "type": "PDFError", "message": message}),
         }
         if chunk := entry.get("_page_chunk"):
@@ -437,12 +414,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             ]
         return [failed]
 
-    def _page_row(
-        self, sample_id: str, file_name: str, url: str, page_num: int, page_img: Image.Image | None
-    ) -> dict[str, Any]:
-        row = {
-            "sample_id": sample_id,
-            "position": page_num,
+    @staticmethod
+    def _page_content(file_name: str, url: str, page_img: Image.Image | None) -> dict:
+        return {
             "modality": "page_image",
             "content_type": "image/png",
             "text_content": "",
@@ -453,6 +427,11 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             "url": url,
             "pdf_name": file_name,
         }
+
+    def _page_row(
+        self, sample_id: str, file_name: str, url: str, page_num: int, page_img: Image.Image | None
+    ) -> dict[str, Any]:
+        row = {"sample_id": sample_id, "position": page_num, **self._page_content(file_name, url, page_img)}
         if self.retain_failures:
             row["page_number"] = page_num
             row["materialize_error"] = _PAGE_RENDER_ERROR if page_img is None else None

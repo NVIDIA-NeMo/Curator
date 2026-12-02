@@ -42,7 +42,9 @@ class _InputCredit:
 class _RangeBuffer:
     """One parent's render: a thread-to-event-loop handoff with credits held through the parser call."""
 
-    def __init__(self, credit: _InputCredit, task: FileGroupTask) -> None:
+    def __init__(
+        self, credit: _InputCredit, task: FileGroupTask, renderer: PDFPreprocessStage, previous: _RangeBuffer | None
+    ) -> None:
         self.credit = credit
         self.condition = credit.condition
         self.task = task
@@ -54,9 +56,13 @@ class _RangeBuffer:
         self.pending: deque[tuple[_Row, int]] = deque()
         self.finished = False
         self.error: BaseException | None = None
-        self.producer: threading.Thread | None = None
         self.rendered: InterleavedBatch | None = None
         self.render_metrics: dict[str, float] = {}
+
+        self.producer = threading.Thread(
+            target=self._produce, args=(renderer, previous), name="curator-pdf-render", daemon=True
+        )
+        self.producer.start()
 
     def submit(self, rows: list[_Row]) -> None:
         for row in rows:
@@ -82,13 +88,23 @@ class _RangeBuffer:
             if self.loop is not None:
                 self.loop.call_soon_threadsafe(self.ready.set)
 
-    def finish(self, error: BaseException | None = None) -> None:
+    def _produce(self, renderer: PDFPreprocessStage, previous: _RangeBuffer | None) -> None:
+        error = None
+        try:
+            if previous is not None:
+                with self.condition:
+                    self.condition.wait_for(lambda: previous.finished or self.cancelled.is_set())
+            self.rendered = renderer._process(self.task, range_sink=self.submit, cancel_event=self.cancelled)
+            # The next parent shares the renderer and can overwrite its metrics once we signal completion.
+            self.render_metrics = renderer._consume_custom_metrics()
+        except BaseException as exc:  # noqa: BLE001 - Deliver the producer's failure to its owning parent.
+            error = exc
         with self.condition:
             self.error = error
             self.finished = True
             self.condition.notify_all()
-        # A blocked source read may finish after the cancelled parent exits.
         if self.loop is not None:
+            # A blocked source read can finish after the cancelled parent exits.
             with contextlib.suppress(RuntimeError):
                 self.loop.call_soon_threadsafe(self.ready.set)
 
@@ -118,12 +134,15 @@ class _RangeBuffer:
                 self.loop.call_soon_threadsafe(self.stopped.set)
                 self.loop.call_soon_threadsafe(self.ready.set)
 
-    def discard(self) -> None:
-        """Return the credit of pages that were handed off and will never be parsed."""
+    def stop(self) -> bool:
+        """Return queued credit and report whether a blocked source read still owns the renderer."""
+        self.cancel()
+        self.producer.join(_RENDER_JOIN_SECONDS)
         with self.condition:
-            while self.pending:
-                self.credit.input_bytes -= self.pending.popleft()[1]
+            self.credit.input_bytes -= sum(size for _, size in self.pending)
+            self.pending.clear()
             self.condition.notify_all()
+        return self.producer.is_alive()
 
 
 class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
@@ -200,7 +219,7 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             except BaseException:
                 # This call will never reach process(). Retire its renders before unblocking the next call.
                 for buffer in started:
-                    self._closed |= self._stop_producer(buffer)
+                    self._closed |= buffer.stop()
                 self._last = previous
                 raise
             self._ahead.extend(started)
@@ -211,38 +230,12 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     def _start(self, task: FileGroupTask) -> _RangeBuffer:
         """Render a parent once the render queued before it has finished. Call with the state lock held."""
-        buffer = _RangeBuffer(self._credit, task)
-        previous = self._last
-
-        def produce() -> None:
-            try:
-                if previous is not None:
-                    # One renderer serves the worker, and only the newest render may wait for credit.
-                    with buffer.condition:
-                        buffer.condition.wait_for(lambda: previous.finished or buffer.cancelled.is_set())
-                buffer.rendered = self.renderer._process(task, range_sink=buffer.submit, cancel_event=buffer.cancelled)
-                # The next render overwrites the renderer's metrics as soon as this one returns.
-                buffer.render_metrics = self.renderer._consume_custom_metrics()
-            except BaseException as error:  # noqa: BLE001 - Preserve the producer's error on the owning thread.
-                buffer.finish(error)
-            else:
-                buffer.finish()
-
-        buffer.producer = threading.Thread(target=produce, name="curator-pdf-render", daemon=True)
-        buffer.producer.start()
+        buffer = _RangeBuffer(self._credit, task, self.renderer, self._last)
         self._last = buffer
         return buffer
 
-    @staticmethod
-    def _stop_producer(buffer: _RangeBuffer) -> bool:
-        buffer.cancel()
-        buffer.producer.join(_RENDER_JOIN_SECONDS)
-        buffer.discard()
-        # A producer stuck reading a source still owns the renderer.
-        return buffer.producer.is_alive()
-
     def _stop(self, buffer: _RangeBuffer) -> None:
-        stuck = self._stop_producer(buffer)
+        stuck = buffer.stop()
         with self._state_lock:
             self._closed |= stuck
             if self._buffer is buffer:
@@ -303,7 +296,6 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     async def _parse_available(
         self, buffer: _RangeBuffer, expected: set[tuple[str, str, int]]
     ) -> dict[tuple[str, str, int], _Row]:
-        seen: set[tuple[str, str, int]] = set()
         parsed: dict[tuple[str, str, int], _Row] = {}
         held_bytes = 0
         reuse = self.renderer.reuse_encoded_images and self.inference.reuse_encoded_images
@@ -316,10 +308,10 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                     row, size = entry
                     try:
                         key = _page_key(row)
-                        if key not in expected or key in seen:
+                        if key not in expected or key in parsed:
                             msg = f"Unexpected or duplicate physical page in render handoff: {key}"
                             raise ValueError(msg)
-                        seen.add(key)
+                        parsed[key] = row  # Reserve this physical page before another consumer can see it.
                         result = await parse_page(row, reuse)
                         held_bytes += len(pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL))
                         if held_bytes > _HELD_BYTES:
