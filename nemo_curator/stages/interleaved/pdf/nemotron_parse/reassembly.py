@@ -19,6 +19,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     identity_digest,
     iter_manifest_documents,
     output_inventory_scope,
+    valid_page_indices,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
 from nemo_curator.tasks import InterleavedBatch
@@ -36,9 +37,7 @@ def validate_document_rows(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
     outcomes = info["page_outcomes"]
     indexes = [outcome["page_number"] for outcome in outcomes]
     if (
-        not indexes
-        or any(isinstance(page, bool) or not isinstance(page, int) or page < 0 for page in indexes)
-        or len(indexes) != len(set(indexes))
+        not valid_page_indices(indexes)
         or info["num_pages"] != len(indexes)
         or [row["position"] for row in content] != list(range(len(content)))
     ):

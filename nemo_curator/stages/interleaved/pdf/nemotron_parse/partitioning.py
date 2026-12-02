@@ -174,13 +174,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         for i in range(0, len(entries), self.pdfs_per_task):
             batch = entries[i : i + self.pdfs_per_task]
             task_idx = i // self.pdfs_per_task
-            tasks.append(
-                FileGroupTask(
-                    dataset_name=self.dataset_name,
-                    data=batch,
-                    _metadata={"source_files": batch, "partition_index": task_idx},
-                )
-            )
+            tasks.append(self._make_task(batch, task_idx))
 
         logger.info(f"Created {len(tasks)} tasks from {len(entries)} PDFs")
         return tasks
@@ -202,7 +196,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
             offset = 0
             while offset < len(indexes):
                 if batch_pages == self.pages_per_task:
-                    tasks.append(self._make_page_task(batch, chunks, len(tasks)))
+                    tasks.append(self._make_task(batch, len(tasks), chunks))
                     batch, chunks, batch_pages = [], {}, 0
                 count = min(self.pages_per_task - batch_pages, len(indexes) - offset)
                 selected = indexes[offset : offset + count]
@@ -220,19 +214,16 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                 batch_pages += count
                 offset += count
         if batch:
-            tasks.append(self._make_page_task(batch, chunks, len(tasks)))
+            tasks.append(self._make_task(batch, len(tasks), chunks))
         logger.info(f"Created {len(tasks)} page-budget tasks from {len(entries)} PDFs")
         return tasks
 
-    def _make_page_task(self, batch: list[str], chunks: dict, task_idx: int) -> FileGroupTask:
-        return FileGroupTask(
-            dataset_name=self.dataset_name,
-            data=batch,
-            _metadata={
-                "source_files": batch,
-                "partition_index": task_idx,
-                "pdf_page_chunks": chunks,
-                "pdf_parser_config": self._parser_config,
-                "pdf_extraction_config": self._extraction_config,
-            },
-        )
+    def _make_task(self, batch: list[str], index: int, chunks: dict | None = None) -> FileGroupTask:
+        metadata = {"source_files": batch, "partition_index": index}
+        if chunks is not None:
+            metadata.update(
+                pdf_page_chunks=chunks,
+                pdf_parser_config=self._parser_config,
+                pdf_extraction_config=self._extraction_config,
+            )
+        return FileGroupTask(dataset_name=self.dataset_name, data=batch, _metadata=metadata)

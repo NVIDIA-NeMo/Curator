@@ -37,10 +37,12 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
     PersistentPdfRenderer,
     RenderWorkerUnavailableError,
     check_cancel,
+    pdf_page_count,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
+    valid_page_indices,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     extract_pdf_from_jsonl,
@@ -271,7 +273,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             cancel_event=cancel_event,
         )
 
-    def _render_once_fresh(  # noqa: C901, PLR0912, PLR0915
+    def _render_once_fresh(  # noqa: C901
         self,
         pdf_bytes: bytes,
         page_indices: list[int] | None,
@@ -285,19 +287,12 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         if time.monotonic() >= deadline:
             return [], True, None
         ctx = multiprocessing.get_context("fork")
-        result_q: multiprocessing.Queue = ctx.Queue()
-        page_count_q: multiprocessing.Queue = ctx.Queue()
+        count_pages = page_indices is None or expected_page_count is not None
 
         def _worker() -> None:
             try:
-                if page_indices is None or expected_page_count is not None:
-                    import pypdfium2 as pdfium
-
-                    doc = pdfium.PdfDocument(pdf_bytes)
-                    try:
-                        page_count_q.put(len(doc))
-                    finally:
-                        doc.close()
+                if count_pages:
+                    page_count_q.put(pdf_page_count(pdf_bytes))
                 result_q.put(
                     render_pdf_pages(
                         pdf_bytes,
@@ -312,30 +307,30 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             except Exception:  # noqa: BLE001
                 result_q.put([])
 
-        proc = ctx.Process(target=_worker)
-        pages = []
-        timed_out = False
-        page_count = None
-        try:
-            proc.start()
-            # Read before joining: a large result can fill the pipe and block the child feeder.
-            while True:
-                check_cancel(cancel_event)
-                remaining = deadline - time.monotonic()
-                # Sampled after the clock: an exited child has flushed its result, so one
-                # nonblocking read is final even when the parent resumes past the deadline.
-                exited = not proc.is_alive()
-                if remaining <= 0 and not exited:
-                    timed_out = True
-                    break
-                try:
-                    pages = result_q.get_nowait() if exited else result_q.get(timeout=min(0.1, remaining))
-                    break
-                except queue.Empty:
-                    if exited:
-                        break
-        finally:
+        with contextlib.closing(ctx.Queue()) as result_q, contextlib.closing(ctx.Queue()) as page_count_q:
+            proc = ctx.Process(target=_worker)
+            pages = []
+            timed_out = False
+            page_count = None
             try:
+                proc.start()
+                # Read before joining: a large result can fill the pipe and block the child feeder.
+                while True:
+                    check_cancel(cancel_event)
+                    remaining = deadline - time.monotonic()
+                    # Sampled after the clock: an exited child has flushed its result, so one
+                    # nonblocking read is final even when the parent resumes past the deadline.
+                    exited = not proc.is_alive()
+                    if remaining <= 0 and not exited:
+                        timed_out = True
+                        break
+                    try:
+                        pages = result_q.get_nowait() if exited else result_q.get(timeout=min(0.1, remaining))
+                        break
+                    except queue.Empty:
+                        if exited:
+                            break
+            finally:
                 if proc.pid is not None:
                     proc.join(timeout=0.1)
                     if proc.is_alive():
@@ -344,16 +339,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                     if proc.is_alive():
                         msg = f"Render subprocess {proc.pid} did not exit after being killed"
                         raise RuntimeError(msg)
-            finally:
-                try:
-                    if page_indices is None or expected_page_count is not None:
-                        with contextlib.suppress(queue.Empty):
-                            page_count = page_count_q.get(timeout=0.1)
-                finally:
-                    try:
-                        result_q.close()
-                    finally:
-                        page_count_q.close()
+            if count_pages:
+                with contextlib.suppress(queue.Empty):
+                    page_count = page_count_q.get(timeout=0.1)
         return pages, timed_out, page_count
 
     @staticmethod
@@ -542,12 +530,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 continue
 
             page_indices = entry.get("selected_page_indices")
-            if page_indices is not None and (
-                not isinstance(page_indices, list)
-                or not page_indices
-                or any(not isinstance(page, int) or isinstance(page, bool) or page < 0 for page in page_indices)
-                or len(page_indices) != len(set(page_indices))
-            ):
+            if page_indices is not None and not valid_page_indices(page_indices):
                 msg = "selected_page_indices must be a nonempty list of unique nonnegative integers"
                 if self.retain_failures:
                     emit_rows(failed_rows(entry, sample_id, url, "manifest", msg))

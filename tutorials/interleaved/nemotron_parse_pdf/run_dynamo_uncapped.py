@@ -52,19 +52,8 @@ def ensure_cuda13_python(args: argparse.Namespace) -> None:
 
 def child_command(mode: str) -> list[str]:
     """Recreate this command with one concrete eager-mode value."""
-    forwarded = []
-    skip_next = False
-    for value in sys.argv[1:]:
-        if skip_next:
-            skip_next = False
-            continue
-        if value == "--eager-mode":
-            skip_next = True
-            continue
-        if value.startswith("--eager-mode="):
-            continue
-        forwarded.append(value)
-    return [sys.executable, str(Path(__file__).resolve()), *forwarded, "--eager-mode", mode]
+    # argparse uses the final occurrence of a store option, including after --eager-mode=both.
+    return [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--eager-mode", mode]
 
 
 def run_both(args: argparse.Namespace) -> None:
@@ -248,6 +237,16 @@ def main() -> None:
     (run_dir / "topology.json").write_text(json.dumps(topology, indent=2) + "\n", encoding="utf-8")
 
     parser = create_nemotron_parse_pdf_argparser()
+    parser.set_defaults(
+        dataset_name=run_dir.name,
+        model_path=str(cli_args.model_path.resolve()),
+        parse_mode="single",
+        inference_batch_size=topology["inference_batch_size"],
+        client_num_workers=topology["client_workers"],
+        pdfs_per_task=topology["pdfs_per_task"],
+        dpi=topology["dpi"],
+        max_pages=1_000_000,
+    )
     args = parser.parse_args(
         [
             "--manifest",
@@ -256,34 +255,18 @@ def main() -> None:
             str(cli_args.pdf_dir.resolve()),
             "--output-dir",
             str(output_dir),
-            "--dataset-name",
-            f"{cli_args.run_name}-eager-{cli_args.eager_mode}",
-            "--model-path",
-            str(cli_args.model_path.resolve()),
-            "--parse-mode",
-            "single",
-            "--inference-batch-size",
-            "4",
-            "--client-num-workers",
-            "16",
-            "--pdfs-per-task",
-            "16",
-            "--dpi",
-            "300",
-            "--max-pages",
-            "1000000",
         ]
     )
 
     server = create_nemotron_parse_inference_server(
-        model_path=str(cli_args.model_path.resolve()),
+        model_path=args.model_path,
         model_name="nemotron-parse",
         backend="dynamo",
-        num_replicas=16,
+        num_replicas=topology["replicas"],
         engine_kwargs=engine_kwargs,
         request_timeout_s=300.0,
         health_check_timeout_s=1800,
-        nemotron_parse_path=str(cli_args.model_path.resolve()),
+        nemotron_parse_path=args.model_path,
     )
 
     server.models = [replace(model, gpu_fraction=0.5) for model in server.models]
@@ -294,7 +277,7 @@ def main() -> None:
             args,
             inference_server_endpoint=server.endpoint,
             inference_server_model_name="nemotron-parse",
-            inference_server_client_num_workers=16,
+            inference_server_client_num_workers=args.client_num_workers,
         )
 
     execute_run(
