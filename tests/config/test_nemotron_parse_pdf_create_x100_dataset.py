@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
+from tests.config._parse_pdf_cli import TUTORIAL
 
 
 def test_compact_json_paths_and_metadata_survive_copying(tmp_path: Path):

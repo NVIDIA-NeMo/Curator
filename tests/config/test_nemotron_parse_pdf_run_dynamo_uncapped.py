@@ -12,9 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from nemo_curator.tasks.file_group import FileGroupTask
-from nemo_curator.utils.performance_utils import StagePerfStats
-from tests.config._parse_pdf_cli import TUTORIAL, cli_options, invoke_cli, load_tutorial
+from tests.config._parse_pdf_cli import TUTORIAL, cli_options, completed_pdf, invoke_cli, load_tutorial
 
 
 @pytest.fixture
@@ -75,17 +73,7 @@ def test_managed_success_requires_valid_pages(
     outputs = []
     if outcome != "empty":
         outputs.append(
-            FileGroupTask(
-                dataset_name="pdf",
-                data=[str(tmp_path / "output.parquet")],
-                _metadata={"source_files": ["sample.pdf"]},
-                _stage_perf=[
-                    StagePerfStats(
-                        stage_name="nemotron_parse_inference",
-                        custom_metrics={"num_valid_pages": valid_pages, "num_error_pages": 3 - valid_pages},
-                    )
-                ],
-            )
+            completed_pdf(tmp_path / "output.parquet", num_valid_pages=valid_pages, num_error_pages=3 - valid_pages)
         )
     pipeline = SimpleNamespace(run=Mock(return_value=outputs))
 
