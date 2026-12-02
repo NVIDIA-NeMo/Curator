@@ -15,50 +15,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fsspec.core import url_to_fs
-from fsspec.parquet import open_parquet_file
-from loguru import logger
 from pyarrow.fs import FSSpecHandler, PyFileSystem
 
 from nemo_curator.core.utils import split_table_by_group
 from nemo_curator.stages.interleaved.utils import resolve_storage_options
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
-from nemo_curator.utils.client_utils import is_remote_url
+from nemo_curator.utils.file_utils import read_parquet_file
 
 from .base import BaseInterleavedReader
-
-if TYPE_CHECKING:
-    from fsspec import AbstractFileSystem
-
-# Byte ranges closer than this are fetched as one request. Object stores are latency-bound: a few large
-# requests per file cost about the same time as dozens of small ones, and far fewer requests are in flight.
-# The price is bytes: a file whose row groups are smaller than this is fetched whole and held until it is decoded.
-_RANGE_MERGE_GAP = 16 * 1024 * 1024
-
-
-def _read_parquet_file(path: str, columns: list[str] | None, fs: AbstractFileSystem, pa_fs: PyFileSystem) -> pa.Table:
-    """Read *columns* of one Parquet file, or every column when *columns* is ``None``.
-
-    A plain remote file object reads ahead in large blocks around every column chunk, which made a
-    projected read many times slower. A projected read of a remote file therefore requests the byte
-    ranges of the selected columns. The fetched bytes are held until they are decoded, so a full read
-    (every byte, twice in memory) and a local read (no round trips to save) keep the plain file object.
-
-    A byte range that failed to download is kept as its exception and raises when it is read. The file
-    is then read through the plain file object, which is slower but retries each request.
-    """
-    if columns is not None and is_remote_url(path):
-        try:
-            with open_parquet_file(path, fs=fs, columns=columns, engine="pyarrow", max_gap=_RANGE_MERGE_GAP) as source:
-                return pq.read_table(source, columns=columns)
-        except (OSError, TypeError) as error:
-            logger.warning(f"Range read of {path} failed ({error!r}); reading it through a plain file object")
-    return pq.read_table(path, columns=columns, filesystem=pa_fs)
 
 
 @dataclass
@@ -147,7 +117,7 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
             fs, _ = url_to_fs(path, **(self._storage_options or {}))
             pa_fs = PyFileSystem(FSSpecHandler(fs))
             file_schema = pq.read_schema(path, filesystem=pa_fs)
-            table = _read_parquet_file(path, self._columns_to_read(file_schema), fs, pa_fs)
+            table = read_parquet_file(path, fs, columns=self._columns_to_read(file_schema))
             for sid in table["sample_id"].unique().to_pylist():
                 sample_id_to_path.setdefault(sid, path)
             tables.append(table)

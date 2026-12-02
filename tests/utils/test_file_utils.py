@@ -15,21 +15,28 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import fsspec
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from fsspec.parquet import open_parquet_file
 
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.utils.file_utils import (
+    PARQUET_RANGE_MERGE_GAP,
     get_all_file_paths_and_size_under,
     get_all_file_paths_under,
     infer_dataset_name_from_path,
     parse_bytes_string_to_int,
     read_json_file,
+    read_parquet_file,
     write_json_file,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -50,6 +57,75 @@ class TestJsonFiles:
         write_json_file(path, {"value": 1}, fs)
 
         assert read_json_file(path, fs) == {"value": 1}
+
+
+class TestReadParquetFile:
+    """Test cases for read_parquet_file function."""
+
+    @pytest.fixture
+    def table(self) -> pa.Table:
+        return pa.table({"id": [1, 2, 3], "text": ["a", "b", "c"], "score": [0.1, 0.2, 0.3]})
+
+    @pytest.fixture
+    def local_path(self, tmp_path: Path, table: pa.Table) -> str:
+        path = str(tmp_path / "table.parquet")
+        pq.write_table(table, path)
+        return path
+
+    @pytest.fixture
+    def memory_path(self, tmp_path: Path, local_path: str) -> Iterator[str]:
+        """The same file on fsspec's in-memory filesystem, which is not a local filesystem."""
+        fs = fsspec.filesystem("memory")
+        directory = f"/{tmp_path.name}"
+        fs.put(local_path, f"{directory}/table.parquet")
+        yield f"{directory}/table.parquet"
+        fs.rm(directory, recursive=True)
+
+    def test_local_file(self, local_path: str, table: pa.Table):
+        fs = fsspec.filesystem("file")
+
+        assert read_parquet_file(local_path, fs).equals(table)
+        assert read_parquet_file(local_path, fs, columns=["id", "score"]).equals(table.select(["id", "score"]))
+
+    def test_fsspec_file(self, memory_path: str, table: pa.Table):
+        fs = fsspec.filesystem("memory")
+
+        assert read_parquet_file(memory_path, fs).equals(table)
+        assert read_parquet_file(memory_path, fs, columns=["text"]).equals(table.select(["text"]))
+
+    def test_selected_columns_of_fsspec_file_request_byte_ranges(self, memory_path: str):
+        fs = fsspec.filesystem("memory")
+
+        with patch("nemo_curator.utils.file_utils.open_parquet_file", wraps=open_parquet_file) as mock_open:
+            read_parquet_file(memory_path, fs, columns=["text"])
+
+        assert mock_open.call_count == 1
+        assert mock_open.call_args.kwargs["columns"] == ["text"]
+        assert mock_open.call_args.kwargs["max_gap"] == PARQUET_RANGE_MERGE_GAP
+
+    def test_all_columns_and_local_files_use_plain_file(self, local_path: str, memory_path: str):
+        with patch("nemo_curator.utils.file_utils.open_parquet_file", wraps=open_parquet_file) as mock_open:
+            read_parquet_file(memory_path, fsspec.filesystem("memory"))
+            read_parquet_file(local_path, fsspec.filesystem("file"), columns=["text"])
+
+        assert mock_open.call_count == 0
+
+    def test_failed_range_read_warns_and_falls_back(
+        self, memory_path: str, table: pa.Table, caplog: pytest.LogCaptureFixture
+    ):
+        fs = fsspec.filesystem("memory")
+        # What fsspec raises when a failed range download is read
+        failed_range = TypeError("'OSError' object is not subscriptable")
+
+        with (
+            caplog.at_level("WARNING"),
+            patch("nemo_curator.utils.file_utils.open_parquet_file", side_effect=failed_range) as mock_open,
+        ):
+            result = read_parquet_file(memory_path, fs, columns=["text"])
+
+        assert mock_open.call_count == 1
+        assert result.equals(table.select(["text"]))
+        assert f"Range read of {memory_path} failed" in caplog.text
 
 
 class TestInferDatasetNameFromPath:
