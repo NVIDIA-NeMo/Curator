@@ -12,14 +12,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import validation
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import (
     PDFPageBudgetValidationStage,
     validate_page_budget_outputs,
 )
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_OUTPUT_VERSION, partition, project
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    TEST_OUTPUT_VERSION,
+    partition,
+    project,
+    warn_writer,
+)
 
 validate_outputs = partial(validate_page_budget_outputs, expected_output_version=TEST_OUTPUT_VERSION)
 
@@ -33,9 +37,7 @@ def outputs(tmp_path: Path):
         for chunk in project(task, failed={2}):
             groups.setdefault(chunk._metadata["pdf_document_id"], []).append(chunk)
     documents = [PDFDocumentMergeStage().process_batch(chunks)[0] for chunks in groups.values()]
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "output"), materialize_on_write=False, on_materialize_error="warn", use_output_file_id=True
-    )
+    writer = warn_writer(tmp_path / "output", use_output_file_id=True)
     files = [writer.process(document) for document in documents]
     return manifest, writer, documents, files
 
