@@ -10,12 +10,13 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nemo_curator.utils.hash_utils import is_sha256_hex
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
-SHA256_HEX_LENGTH = hashlib.sha256().digest_size * 2
 
 
 class ExtractionConfigMismatchError(ValueError):
@@ -33,12 +34,7 @@ def validate_extraction_config(config: dict[str, Any] | None) -> dict[str, Any]:
             msg = f"Missing extraction configuration section: {key}"
             raise ValueError(msg)
     for section, key in (("parser", "source_sha256"), ("model", "artifacts_sha256")):
-        value = config[section].get(key)
-        if (
-            not isinstance(value, str)
-            or len(value) != SHA256_HEX_LENGTH
-            or any(c not in "0123456789abcdef" for c in value)
-        ):
+        if not is_sha256_hex(config[section].get(key)):
             msg = f"Extraction configuration requires {section}.{key}"
             raise ValueError(msg)
     if not config["parser"].get("version") or not config["model"].get("revision"):

@@ -187,8 +187,10 @@ def create_nemotron_parse_pdf_pipeline(
     concurrency on the target hardware and corpus.
     """
     stream_page_tasks = getattr(args, "stream_page_tasks", False)
+    pages_per_task = getattr(args, "pages_per_task", None)
+    page_budget = pages_per_task is not None
     extraction_config = None
-    if getattr(args, "pages_per_task", None) is not None:
+    if page_budget:
         config_path = getattr(args, "page_budget_extraction_config", None)
         if not config_path:
             msg = "--pages-per-task requires --page-budget-extraction-config"
@@ -207,7 +209,7 @@ def create_nemotron_parse_pdf_pipeline(
             model_path=args.model_path,
             backend=inprocess_backend,
             pdfs_per_task=args.pdfs_per_task,
-            pages_per_task=getattr(args, "pages_per_task", None),
+            pages_per_task=pages_per_task,
             page_budget_extraction_config=extraction_config,
             max_pdfs=args.max_pdfs,
             dpi=args.dpi,
@@ -242,14 +244,14 @@ def create_nemotron_parse_pdf_pipeline(
             path=args.output_dir,
             materialize_on_write=False,
             on_materialize_error="warn",
-            schema=PAGE_OUTPUT_SCHEMA if getattr(args, "pages_per_task", None) is not None else None,
-            mode="error" if getattr(args, "pages_per_task", None) is not None else "ignore",
-            atomic_local_write=getattr(args, "pages_per_task", None) is not None,
-            reject_unknown_columns=getattr(args, "pages_per_task", None) is not None,
-            use_output_file_id=getattr(args, "pages_per_task", None) is not None,
+            schema=PAGE_OUTPUT_SCHEMA if page_budget else None,
+            mode="error" if page_budget else "ignore",
+            atomic_local_write=page_budget,
+            reject_unknown_columns=page_budget,
+            use_output_file_id=page_budget,
         )
     )
-    if getattr(args, "pages_per_task", None) is not None:
+    if page_budget:
         pipeline.add_stage(
             PDFPageBudgetValidationStage(
                 manifest_path=args.manifest,
