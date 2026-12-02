@@ -649,56 +649,40 @@ def test_repetition_detection_adds_one_field_to_the_request_body_and_nothing_whe
     assert explicit_eight == guarded[:-2] + b',"min_pattern_size":8}}'
 
 
+def guard_spec(field: object = None) -> dict:
+    properties = {} if field is None else {"repetition_detection": field}
+    complete = {"properties": {"max_pattern_size": {}, "min_count": {}}}
+    return chat_request_spec(
+        "ChatRequest", properties, UnusedRequest={"properties": {"repetition_detection": complete}}
+    )
+
+
 @pytest.mark.parametrize(
-    "schema_case",
+    "schema",
     [
-        "missing-route",
-        "unrelated-schema",
-        "empty-field",
-        "only-max_pattern_size",
-        "only-min_count",
-        "boolean-field",
-        "properties-list",
-        "not-an-object",
-        "not-json",
-        "missing-schema",
+        pytest.param({**guard_spec(), "paths": {}}, id="missing-route"),
+        pytest.param(guard_spec(), id="unrelated-schema"),
+        pytest.param(guard_spec({}), id="empty-field"),
+        pytest.param(guard_spec({"properties": {"max_pattern_size": {}}}), id="only-max_pattern_size"),
+        pytest.param(guard_spec({"properties": {"min_count": {}}}), id="only-min_count"),
+        pytest.param(guard_spec(True), id="boolean-field"),
+        pytest.param(guard_spec({"properties": ["max_pattern_size", "min_count"]}), id="properties-list"),
+        pytest.param([], id="not-an-object"),
+        pytest.param(b"<html>", id="not-json"),
+        pytest.param(OSError("schema unavailable"), id="missing-schema"),
     ],
 )
-def test_repetition_detection_requires_the_chat_request_schema(monkeypatch: pytest.MonkeyPatch, schema_case: str):
-    stage = _http_stage("http://gateway/prefix/v1/", repetition_detection=(128, 200))
-    requested = []
-    spec = chat_request_spec(
-        "ChatRequest",
-        {},
-        UnusedRequest={
-            "properties": {"repetition_detection": {"properties": {"max_pattern_size": {}, "min_count": {}}}}
-        },
-    )
-    if schema_case == "missing-route":
-        spec["paths"].clear()
-    chat = spec["components"]["schemas"]["ChatRequest"]["properties"]
-    if schema_case == "empty-field":
-        chat["repetition_detection"] = {}
-    if schema_case.startswith("only-"):
-        chat["repetition_detection"] = {"properties": {schema_case.removeprefix("only-"): {}}}
-    if schema_case == "boolean-field":
-        chat["repetition_detection"] = True
-    if schema_case == "properties-list":
-        chat["repetition_detection"] = {"properties": ["max_pattern_size", "min_count"]}
-    if schema_case == "not-an-object":
-        spec = []
-
-    def get(url: str, **_kwargs) -> io.BytesIO:
-        requested.append(url)
-        if schema_case == "missing-schema":
-            msg = "schema unavailable"
-            raise OSError(msg)
-        return io.BytesIO(b"<html>" if schema_case == "not-json" else json.dumps(spec).encode())
-
+def test_repetition_detection_requires_the_chat_request_schema(monkeypatch: pytest.MonkeyPatch, schema: object):
+    get = Mock()
+    if isinstance(schema, OSError):
+        get.side_effect = schema
+    else:
+        get.return_value = io.BytesIO(schema if isinstance(schema, bytes) else json.dumps(schema).encode())
     monkeypatch.setattr(inference.urllib.request, "urlopen", get)
     with pytest.raises(RuntimeError, match="repetition_detection"):
-        stage._require_repetition_detection()
-    assert requested == ["http://gateway/prefix/openapi.json"]
+        _http_stage("http://gateway/prefix/v1/", repetition_detection=(128, 200))._require_repetition_detection()
+    get.assert_called_once()
+    assert get.call_args.args == ("http://gateway/prefix/openapi.json",)
 
 
 def test_minimum_pattern_requires_the_nested_request_field(monkeypatch: pytest.MonkeyPatch):

@@ -19,13 +19,14 @@ import json
 import re
 import tomllib
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from tests.config._parse_pdf_cli import invoke_cli, load_tutorial, pdf_args
+from tests.config._parse_pdf_cli import cli_options, invoke_cli, load_tutorial, pdf_args
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
 
 
@@ -42,6 +43,18 @@ def parse_args(pipeline_utils: ModuleType, tmp_path: Path):
         return parser.parse_args(pdf_args(output, *options))
 
     return parse
+
+
+@pytest.fixture
+def served_pipeline(pipeline_utils: ModuleType) -> Callable:
+    return partial(pipeline_utils.create_nemotron_parse_pdf_pipeline, inference_server_endpoint="http://served/v1")
+
+
+@pytest.fixture
+def page_mode(tmp_path: Path) -> list[str]:
+    config = tmp_path / "contract.json"
+    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
+    return cli_options(pages_per_task=64, page_budget_extraction_config=config)
 
 
 @pytest.fixture
@@ -125,11 +138,11 @@ def test_zero_valid_page_check_applies_only_to_served_parse35(monkeypatch: pytes
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_tutorial_model_and_serve_mode(pipeline_utils: ModuleType, parse_args: Callable, legacy: bool):
+def test_tutorial_model_and_serve_mode(served_pipeline: Callable, parse_args: Callable, legacy: bool):
     model = "nvidia/NVIDIA-Nemotron-Parse-v1.2" if legacy else "nvidia/Nemotron-3.5-Parse"
     mode = None if legacy else "single"
     args = parse_args("--legacy-parse", "--model-path", model) if legacy else parse_args()
-    pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
+    pipeline = served_pipeline(args)
     assert pipeline.stages[-1].on_materialize_error == "warn"
     assert args.parse_mode == pipeline.stages[0]._inference.parse_mode == mode
     assert args.model_path == pipeline.stages[0].model_path == model
@@ -137,20 +150,11 @@ def test_tutorial_model_and_serve_mode(pipeline_utils: ModuleType, parse_args: C
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_stream_page_tasks_switches_only_the_requested_pipeline(
-    pipeline_utils: ModuleType, parse_args: Callable, tmp_path: Path, stream: bool
+    served_pipeline: Callable, parse_args: Callable, page_mode: list[str], tmp_path: Path, stream: bool
 ):
-    config = tmp_path / "contract.json"
-    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    args = parse_args(
-        "--pages-per-task",
-        "64",
-        "--page-budget-extraction-config",
-        str(config),
-        "--overlap-rendering",
-        *(["--stream-page-tasks"] if stream else []),
-        output=tmp_path / "output",
-    )
-    pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
+    options = ["--overlap-rendering", "--stream-page-tasks"] if stream else ["--overlap-rendering"]
+    args = parse_args(*page_mode, *options, output=tmp_path / "output")
+    pipeline = served_pipeline(args)
     reader, _, validator = pipeline.stages
     source, client, _, merge = reader.decompose_and_apply_with()
     assert source._prefer_driver_as_source is stream
@@ -162,35 +166,24 @@ def test_stream_page_tasks_switches_only_the_requested_pipeline(
 
     args.stream_page_tasks, args.overlap_rendering = True, False
     with pytest.raises(ValueError, match="requires overlap_rendering"):
-        pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint="http://served/v1")
+        served_pipeline(args)
 
 
 def test_repetition_detection_flag_reaches_the_http_stage(
-    pipeline_utils: ModuleType, parse_args: Callable, tmp_path: Path
+    served_pipeline: Callable, parse_args: Callable, page_mode: list[str], tmp_path: Path
 ):
-    config = tmp_path / "contract.json"
-    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    page_mode = ["--pages-per-task", "64", "--page-budget-extraction-config", str(config)]
-
-    def client(name: str, *flags: str) -> object:
+    def guard(name: str, *flags: str) -> tuple[int, ...] | None:
         args = parse_args(*flags, output=tmp_path / name)
-        pipeline = pipeline_utils.create_nemotron_parse_pdf_pipeline(
-            args, inference_server_endpoint="http://served/v1"
-        )
-        return pipeline.stages[0]._inference
+        return served_pipeline(args).stages[0]._inference.repetition_detection
 
-    assert client("unset", *page_mode).repetition_detection is None
-    assert client("set", *page_mode, "--repetition-detection", "128", "200").repetition_detection == (128, 200)
-    assert client("minimum", *page_mode, "--repetition-detection", "128", "200", "8").repetition_detection == (
-        128,
-        200,
-        8,
-    )
+    assert guard("unset", *page_mode) is None
+    assert guard("set", *page_mode, "--repetition-detection", "128", "200") == (128, 200)
+    assert guard("minimum", *page_mode, "--repetition-detection", "128", "200", "8") == (128, 200, 8)
     for refused in (("128", "1"), ("128",), ("128", "200", "8", "1")):
         with pytest.raises(ValueError, match="repetition_detection must be"):
-            client("refused", *page_mode, "--repetition-detection", *refused)
+            guard("refused", *page_mode, "--repetition-detection", *refused)
     with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
-        client("unrecorded", "--repetition-detection", "128", "200")
+        guard("unrecorded", "--repetition-detection", "128", "200")
 
 
 def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
@@ -274,14 +267,12 @@ def test_served_install_declares_pdf_renderer(path: str, section_marker: str):
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["requested", "older-namespace-without-option"])
-def test_tutorial_encoded_image_reuse(pipeline_utils: ModuleType, tmp_path: Path, enabled: bool):
+def test_tutorial_encoded_image_reuse(served_pipeline: Callable, parse_args: Callable, enabled: bool):
     flags = ["--parse-mode", "single", "--reuse-encoded-images"] if enabled else []
-    args = pipeline_utils.create_nemotron_parse_pdf_argparser().parse_args(pdf_args(tmp_path, *flags))
+    args = parse_args(*flags)
     if not enabled:
         del args.reuse_encoded_images
-    reader = pipeline_utils.create_nemotron_parse_pdf_pipeline(
-        args, inference_server_endpoint="http://served/v1"
-    ).stages[0]
+    reader = served_pipeline(args).stages[0]
     assert reader._preprocessor.reuse_encoded_images is enabled
     assert reader._inference.reuse_encoded_images is enabled
 
