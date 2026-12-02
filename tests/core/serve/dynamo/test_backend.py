@@ -19,9 +19,11 @@ CLI-arg construction lives in ``test_vllm.py``; pure helpers in ``test_infra.py`
 from __future__ import annotations
 
 import contextlib
+from functools import partial
 from typing import Any
 from unittest import mock
 
+import psutil
 import pytest
 import ray
 
@@ -554,88 +556,62 @@ class TestDynamoBackendLaunchFrontend:
 
 
 def _backend_with_external_infra() -> DynamoBackend:
-    return DynamoBackend(
-        InferenceServer(
-            models=[DynamoVLLMModelConfig(model_identifier="m")],
-            backend=DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222"),
-        )
-    )
+    config = DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222")
+    return DynamoBackend(InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="m")], backend=config))
 
 
-@pytest.fixture
-def stub_ray_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
-    context = mock.Mock()
-    context.get_temp_dir.return_value = "/unused"
-    context.get_session_name.return_value = "no-runtime-created"
-    monkeypatch.setattr(ray, "init", mock.Mock(return_value=contextlib.nullcontext()))
-    monkeypatch.setattr(ray, "get_runtime_context", mock.Mock(return_value=context))
-    monkeypatch.setattr(dynamo_backend.os, "makedirs", mock.Mock())
-    monkeypatch.setattr(dynamo_backend, "ensure_actor_overrides_on_all_nodes", mock.Mock())
-
-
-@pytest.mark.usefixtures("stub_ray_deployment")
 @pytest.mark.parametrize("ambient_namespace", ["anonymous-driver-job", "existing-user-namespace"])
-def test_failed_dynamo_deploy_stops_children_before_removing_pg(ambient_namespace: str) -> None:
-    module = dynamo_backend
-    server = InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="model")], backend=DynamoServerConfig())
-    backend = module.DynamoBackend(server)
-    registry, events = {}, []
-    pg = mock.Mock()
+def test_failed_dynamo_deploy_stops_children_before_removing_pg(
+    shared_ray_cluster: str, ambient_namespace: str
+) -> None:
+    backend = DynamoBackend(
+        InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="m")], backend=DynamoServerConfig())
+    )
+    children: list[psutil.Process] = []
+    live_at_removal = []
+    remove_pg = ray.util.remove_placement_group
 
-    def actor_options(**kwargs: object) -> mock.Mock:
-        key = (kwargs.get("namespace") or ambient_namespace, kwargs["name"])
-        actor = registry[key] = mock.Mock()
-        actor.initialize.remote.return_value = "initialized"
-        actor.run.remote.return_value = "running"
+    def observe_removal(pg: object) -> None:
+        live_at_removal.append([child.is_running() for child in children])
+        remove_pg(pg)
 
-        def stop() -> str:
-            events.append(("stop-child", key))
-            return "stopped"
-
-        actor.stop.remote.side_effect = stop
-        return mock.Mock(remote=mock.Mock(return_value=actor))
-
-    def get_actor(name: str, namespace: str) -> mock.Mock:
-        try:
-            return registry[(namespace, name)]
-        except KeyError as exc:
-            msg = "actor not in requested namespace"
-            raise ValueError(msg) from exc
-
-    def remove_pg(_pg: object) -> None:
-        events.append(("remove-pg", sum(not actor.stop.remote.called for actor in registry.values())))
-
-    def deploy(*_: object) -> None:
-        backend._infra_pg = pg
+    def fail_after_infra(*_: object) -> None:
+        backend._infra_pg = dynamo_backend.build_infra_pg(name=f"{backend._actor_name_prefix}_pg_infra", num_bundles=2)
         backend._infra_ip = "127.0.0.1"
-        backend._etcd_actor = backend._start_infra_service(
-            label="Dynamo_ETCD", bundle_index=0, port=1234, command=["etcd"]
-        )
-        backend._nats_actor = backend._start_infra_service(
-            label="Dynamo_NATS", bundle_index=1, port=1235, command=["nats-server"]
-        )
+        for index, service in enumerate(("etcd", "nats")):
+            label = f"Dynamo_{service.upper()}"
+            proc = backend._start_infra_service(label=label, bundle_index=index, port=0, command=["sleep", "600"])
+            setattr(backend, f"_{service}_actor", proc)
+            child = psutil.Process(proc.pid())
+            children.append(child)
+            assert child.is_running()
+            name = f"{backend._actor_name_prefix}_{label}"
+            assert ray.get_actor(name, namespace=NEMO_CURATOR_DYNAMO_NAMESPACE) == proc.actor
         msg = "worker runtime serialization failed before model load"
         raise TypeError(msg)
 
-    with (
-        mock.patch.object(module, "_check_binary"),
-        mock.patch.object(module.ray, "get", side_effect=lambda value, **_: value),
-        mock.patch.object(module.ray, "wait", side_effect=lambda refs, **_: (refs, [])),
-        mock.patch.object(module.ray, "get_actor", side_effect=get_actor),
-        mock.patch.object(module.ray, "kill"),
-        mock.patch.object(module.ray.util, "remove_placement_group", side_effect=remove_pg),
-        mock.patch.object(module, "remove_named_pgs_with_prefix"),
-        mock.patch.object(module, "_wait_for_port"),
-        mock.patch.object(subprocess_mgr, "_define_subprocess_actor", return_value=mock.Mock(options=actor_options)),
-        mock.patch.object(module, "sweep_orphan_actors_by_prefix"),
-        mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=deploy),
-        pytest.raises(TypeError, match="worker runtime serialization"),
-    ):
-        backend.start()
-    assert len(registry) == 2
-    assert all(actor.stop.remote.called for actor in registry.values()), events
-    assert events[-1] == ("remove-pg", 0)
-    assert {namespace for namespace, _ in registry} == {NEMO_CURATOR_DYNAMO_NAMESPACE}
+    try:
+        with (
+            ray.init(address=shared_ray_cluster, namespace=ambient_namespace),
+            mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
+            mock.patch.object(dynamo_backend, "_check_binary"),
+            mock.patch.object(dynamo_backend, "_wait_for_port"),
+            mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=fail_after_infra),
+            mock.patch.object(
+                subprocess_mgr, "_dispatch_actor_stop", wraps=subprocess_mgr._dispatch_actor_stop
+            ) as stop,
+            mock.patch.object(ray.util, "remove_placement_group", side_effect=observe_removal),
+        ):
+            assert ray.get_runtime_context().namespace == ambient_namespace
+            with pytest.raises(TypeError, match="worker runtime serialization"):
+                backend.start()
+            assert live_at_removal
+            assert all(live == [False, False] for live in live_at_removal)
+            assert {"Dynamo_ETCD", "Dynamo_NATS"} <= {call.args[0] for call in stop.call_args_list}
+    finally:
+        for child in children:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                child.kill()
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -652,36 +628,30 @@ def test_dynamo_preserves_callers_ray_session() -> None:
             assert ray.get_runtime_context().get_job_id() == job
 
 
-@pytest.mark.usefixtures("stub_ray_deployment")
+@pytest.mark.usefixtures("shared_ray_client")
 def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
     first, second = _backend_with_external_infra(), _backend_with_external_infra()
-    actor_names: set[str] = set()
-    pg_names: set[str] = set()
+    resources = {"actors": set(), "pgs": set()}
     cleanup: list[tuple[str, str]] = []
 
-    def create(backend: DynamoBackend) -> None:
-        actor_names.add(f"{backend._actor_name_prefix}_Dynamo_Frontend")
-        pg_names.add(f"{backend._actor_name_prefix}_pg_infra")
+    def create(backend: DynamoBackend, *_: object) -> None:
+        resources["actors"].add(f"{backend._actor_name_prefix}_Dynamo_Frontend")
+        resources["pgs"].add(f"{backend._actor_name_prefix}_pg_infra")
+        if backend is second:
+            msg = "second deployment interrupted"
+            raise KeyboardInterrupt(msg)
 
-    def fail_after_creating(*_: object) -> None:
-        create(second)
-        msg = "second deployment interrupted"
-        raise KeyboardInterrupt(msg)
-
-    def sweep(*, prefix: str, namespace: str) -> None:
-        assert namespace == NEMO_CURATOR_DYNAMO_NAMESPACE
-        cleanup.append(("actors", prefix))
-        actor_names.difference_update({name for name in actor_names if name.startswith(prefix)})
-
-    def remove(prefix: str) -> None:
-        cleanup.append(("pgs", prefix))
-        pg_names.difference_update({name for name in pg_names if name.startswith(prefix)})
+    def release(kind: str, prefix: str, **scope: str) -> None:
+        assert scope == ({"namespace": NEMO_CURATOR_DYNAMO_NAMESPACE} if kind == "actors" else {})
+        cleanup.append((kind, prefix))
+        resources[kind] = {name for name in resources[kind] if not name.startswith(prefix)}
 
     with (
-        mock.patch.object(dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=sweep),
-        mock.patch.object(dynamo_backend, "remove_named_pgs_with_prefix", side_effect=remove),
-        mock.patch.object(first, "_deploy_and_healthcheck", side_effect=lambda *_: create(first)),
-        mock.patch.object(second, "_deploy_and_healthcheck", side_effect=fail_after_creating),
+        mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
+        mock.patch.object(dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=partial(release, "actors")),
+        mock.patch.object(dynamo_backend, "remove_named_pgs_with_prefix", side_effect=partial(release, "pgs")),
+        mock.patch.object(first, "_deploy_and_healthcheck", side_effect=partial(create, first)),
+        mock.patch.object(second, "_deploy_and_healthcheck", side_effect=partial(create, second)),
     ):
         first.start()
         assert not cleanup
@@ -693,19 +663,16 @@ def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
         for prefix in (first_prefix, second_prefix):
             assert prefix.endswith("_default_")
             assert len(prefix.split("_")[1]) == 32
-        assert actor_names == {f"{first_prefix}Dynamo_Frontend"}
-        assert pg_names == {f"{first_prefix}pg_infra"}
+        assert resources == {"actors": {f"{first_prefix}Dynamo_Frontend"}, "pgs": {f"{first_prefix}pg_infra"}}
         assert cleanup == [("actors", second_prefix), ("pgs", second_prefix)]
         first.stop()
-        assert not actor_names
-        assert not pg_names
+        assert resources == {"actors": set(), "pgs": set()}
         assert cleanup[-2:] == [("actors", first_prefix), ("pgs", first_prefix)]
 
 
 @pytest.mark.parametrize("cleanup_raises", [False, True])
 def test_infrastructure_readiness_failure_stops_unreturned_child(cleanup_raises: bool):
-    server = InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="unused")], backend=DynamoServerConfig())
-    backend = DynamoBackend(server)
+    backend = _backend_with_external_infra()
     pg = backend._infra_pg = mock.Mock()
     backend._infra_ip = "127.0.0.1"
     lifecycle = mock.Mock()

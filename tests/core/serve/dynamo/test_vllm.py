@@ -36,20 +36,20 @@ _TWO_NODES_4GPU = [
 ]
 
 
-@pytest.mark.parametrize("version", ["2.11.0+cpu", "2.11.0+cu129", "2.11.0+cu130"])
-def test_actor_replaces_only_inherited_cpu_torch(version: str) -> None:
-    with mock.patch.object(dynamo_vllm.importlib.metadata, "version", return_value=version):
+@pytest.mark.parametrize(
+    "version", ["2.11.0+cpu", "2.11.0+cu129", "2.11.0+cu130", pytest.param(None, id="missing-torch")]
+)
+def test_actor_replaces_only_inherited_cpu_torch(version: str | None) -> None:
+    metadata = dynamo_vllm.importlib.metadata
+    with mock.patch.object(metadata, "version", return_value=version) as installed:
+        if version is None:
+            installed.side_effect = metadata.PackageNotFoundError
         options = dynamo_vllm._cpu_torch_reinstall_options()
     assert options == (
-        ["--reinstall-package", "torch", "--reinstall-package", "torchvision"] if version.endswith("+cpu") else []
+        ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
+        if version and version.endswith("+cpu")
+        else []
     )
-
-
-def test_actor_without_driver_torch_uses_fresh_resolution() -> None:
-    with mock.patch.object(
-        dynamo_vllm.importlib.metadata, "version", side_effect=dynamo_vllm.importlib.metadata.PackageNotFoundError
-    ):
-        assert dynamo_vllm._cpu_torch_reinstall_options() == []
 
 
 @pytest.mark.parametrize(
@@ -492,34 +492,11 @@ def test_unreturned_worker_and_pg_cleanup(mode: str, fail_at: int, cleanup_raise
             prefill=DynamoRoleConfig(num_replicas=2),
         )
     )
-    pgs, workers, events = [], [], []
-
-    def build(*_args: object, **_kwargs: object) -> str:
-        pg = f"pg-{len(pgs)}"
-        pgs.append(pg)
-        return pg
-
-    def spawn(*args: object, **_kwargs: object) -> mock.Mock:
-        if len(pgs) == fail_at:
-            msg = "original-launch-failure"
-            raise TypeError(msg)
-        proc = mock.Mock(label=f"worker-{len(workers)}")
-        proc._probe_pg = args[1]
-        workers.append(proc)
-        return proc
-
-    def stop_many(procs: list[mock.Mock]) -> None:
-        events.extend(("stop", p._probe_pg) for p in procs)
-        if cleanup_raises:
-            msg = "cleanup failure must not replace original launch failure"
-            raise RuntimeError(msg)
-
-    def remove(pg: object) -> None:
-        events.append(("remove", pg))
-        if cleanup_raises:
-            msg = "PG cleanup failure must not replace original launch failure"
-            raise RuntimeError(msg)
-
+    pgs = [object() for _ in range(fail_at)]
+    workers = [mock.Mock() for _ in pgs[:-1]]
+    cleanup = mock.Mock()
+    if cleanup_raises:
+        cleanup.stop.side_effect = cleanup.remove.side_effect = RuntimeError("cleanup failure")
     arguments = {
         "base_env": {},
         "namespace": "discovery",
@@ -533,15 +510,23 @@ def test_unreturned_worker_and_pg_cleanup(mode: str, fail_at: int, cleanup_raise
         arguments.update(router_mode="round_robin", router_kv_events=False)
     function = dynamo_vllm.launch_replicas if mode == "aggregate" else dynamo_vllm.launch_disagg_replicas
     with (
-        mock.patch.object(dynamo_vllm, "build_replica_pg", side_effect=build),
+        mock.patch.object(dynamo_vllm, "build_replica_pg", side_effect=pgs),
         mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=12345),
-        mock.patch.object(dynamo_vllm.ManagedSubprocess, "spawn", side_effect=spawn),
-        mock.patch.object(dynamo_vllm.ManagedSubprocess, "stop_many", side_effect=stop_many),
-        mock.patch.object(dynamo_vllm.ray.util, "remove_placement_group", side_effect=remove),
+        mock.patch.object(
+            dynamo_vllm.ManagedSubprocess, "spawn", side_effect=[*workers, TypeError("original-launch-failure")]
+        ) as spawn,
+        mock.patch.object(dynamo_vllm.ManagedSubprocess, "stop_many", cleanup.stop),
+        mock.patch.object(dynamo_vllm.ray.util, "remove_placement_group", cleanup.remove),
         pytest.raises(TypeError, match="original-launch-failure"),
     ):
         function(model, **arguments)
-    assert {pg for action, pg in events if action == "remove"} == set(pgs), events
-    assert {pg for action, pg in events if action == "stop"} == {p._probe_pg for p in workers}, events
-    for proc in workers:
-        assert events.index(("stop", proc._probe_pg)) < events.index(("remove", proc._probe_pg))
+    assert [call.args[1] for call in spawn.call_args_list] == pgs
+    pending = dict(zip(workers, pgs[:-1], strict=True))
+    for action, (target,), _ in cleanup.mock_calls:
+        if action == "stop":
+            for worker in target:
+                del pending[worker]
+        else:
+            assert target not in pending.values(), "a worker's placement group was released before it stopped"
+    assert not pending
+    assert {call.args[0] for call in cleanup.remove.call_args_list} == set(pgs)
