@@ -285,27 +285,19 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         ):
             msg = "Page recovery requires strict-v1 and configured repetition detection"
             raise ValueError(msg)
-        if projection != {
-            "schema": "pdf-page-budget.v1",
-            "min_crop_px": self.min_crop_px,
-        }:
+        if projection != {"schema": "pdf-page-budget.v1", "min_crop_px": self.min_crop_px}:
             msg = "Page-budget extraction configuration does not match projection settings"
             raise ValueError(msg)
-        self._partitioner._parser_config = {
-            "model_path": self.model_path,
-            "parse_mode": self.parse_mode,
-            "triple_regions": self.triple_regions,
-            "dpi": self.dpi,
-            "max_tokens": self.max_tokens,
-            "text_in_pic": self.text_in_pic,
-            "min_crop_px": self.min_crop_px,
-        }
-
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return self._partitioner.inputs()
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return self._postprocessor.outputs()
+        parser_fields = (
+            "model_path",
+            "parse_mode",
+            "triple_regions",
+            "dpi",
+            "max_tokens",
+            "text_in_pic",
+            "min_crop_px",
+        )
+        self._partitioner._parser_config = {name: getattr(self, name) for name in parser_fields}
 
     def decompose(self) -> list[ProcessingStage]:
         stages = [self._partitioner, self._preprocessor, self._inference, self._postprocessor]
