@@ -21,6 +21,7 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PDF_ROW_IDENTITY_FIELDS,
     identity_digest,
     iter_manifest_documents,
     output_inventory_scope,
@@ -35,10 +36,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 _COLUMNS = [
-    "sample_id",
+    *PDF_ROW_IDENTITY_FIELDS,
     "url",
-    "pdf_name",
-    "document_id",
     "position",
     "modality",
     "page_number",
@@ -146,18 +145,15 @@ def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] 
 
 def _concurrent_receipts(output_paths: list[str]) -> Generator[dict[str, Any], None, None]:
     """Read in delivery order, accepting only worker results ready at the driver's turn."""
+    cpus = 0
     if (
-        len(output_paths) <= 1
-        or not ray.is_initialized()
-        or ray_client.is_connected()
-        or not all(isinstance(path, str) and os.path.isabs(path) for path in output_paths)
+        len(output_paths) > 1
+        and ray.is_initialized()
+        and not ray_client.is_connected()
+        and all(isinstance(path, str) and os.path.isabs(path) for path in output_paths)
     ):
-        yield from map(_file_receipt, output_paths)
-        return
-    try:
-        cpus = int(ray.available_resources().get("CPU", 0))
-    except RayError:
-        cpus = 0
+        with suppress(RayError):
+            cpus = int(ray.available_resources().get("CPU", 0))
     if cpus <= 1:
         yield from map(_file_receipt, output_paths)
         return
@@ -168,11 +164,8 @@ def _concurrent_receipts(output_paths: list[str]) -> Generator[dict[str, Any], N
     try:
         # Output paths are interpreted on the driver's filesystem, including paths on local disks.
         with suppress(RayError):
-            reader = _share_receipts.options(
-                scheduling_strategy=NodeAffinitySchedulingStrategy(
-                    node_id=ray.get_runtime_context().get_node_id(), soft=False
-                )
-            )
+            local = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
+            reader = _share_receipts.options(scheduling_strategy=local)
             for index, share in enumerate(shares[1:], start=1):
                 pending[index] = reader.remote(share)
 
@@ -181,8 +174,7 @@ def _concurrent_receipts(output_paths: list[str]) -> Generator[dict[str, Any], N
             if receipts is None:
                 yield from map(_file_receipt, share)
             else:
-                for path, receipt in zip(share, receipts, strict=True):
-                    yield _driver_receipt(path, receipt)
+                yield from (_driver_receipt(path, receipt) for path, receipt in zip(share, receipts, strict=True))
     finally:
         for reference in pending.values():
             with suppress(RayError):
@@ -199,14 +191,9 @@ def validate_page_budget_outputs(  # noqa: PLR0913
     url_field: str = "url",
     stream_page_tasks: bool = False,
 ) -> dict[str, Any]:
-    """Reconcile all expected documents, even those with no surviving chunks.
+    """Read back published headers and page outcomes against every admitted PDF, including failed pages.
 
-    Read output columns without binary payloads. Coverage is a separate gate
-    from model/extraction quality: retained failed pages are accounted for,
-    never converted into successful pages.
-
-    By default the driver reads every file in delivery order. With ``stream_page_tasks=True``,
-    local files can be opened directly, and Ray tasks on the driver's node can share the reads.
+    Reads follow delivery order. Streaming mode can share local files across Ray workers on the driver's node.
     """
     _check_output_version(expected_output_version)
     validate_boolean_flags(stream_page_tasks=stream_page_tasks)
@@ -214,7 +201,7 @@ def validate_page_budget_outputs(  # noqa: PLR0913
         doc["document_id"]: {**doc, "pages": selected_pages(doc["entry"])}
         for doc in iter_manifest_documents(manifest_path, max_pdfs, file_name_field)
     }
-    failed = successful = 0
+    failed = pages = 0
     if len(output_paths) != len(set(output_paths)):
         msg = "Duplicate output paths in delivered inventory"
         raise ValueError(msg)
@@ -248,15 +235,15 @@ def validate_page_budget_outputs(  # noqa: PLR0913
                 msg = f"Delivered PDF does not match original expected inventory: {key}"
                 raise ValueError(msg)
             failed += receipt["failed"]
-            successful += receipt["successful"]
+            pages += len(receipt["pages"])
     if expected:
         msg = f"Missing whole PDFs in delivered inventory: {sorted(expected)!r}"
         raise ValueError(msg)
     return {
         "coverage_passed": True,
         "documents": len(output_paths),
-        "pages": successful + failed,
-        "successful_pages": successful,
+        "pages": pages,
+        "successful_pages": pages - failed,
         "failed_pages": failed,
         "all_pages_succeeded": failed == 0,
         "extraction_quality_validated": False,

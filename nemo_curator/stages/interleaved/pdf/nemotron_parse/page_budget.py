@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
+PDF_ROW_IDENTITY_FIELDS = ("sample_id", "pdf_name", "document_id")
 PROVENANCE_FIELDS = ("document_id", "source_locator", "source_version", "selection_sha256")
 
 
@@ -109,21 +110,36 @@ def selected_pages(entry: dict[str, Any]) -> list[int]:
 
 
 def iter_manifest_documents(
-    manifest_path: str, max_pdfs: int | None, file_name_field: str
+    manifest_path: str, max_pdfs: int | None, file_name_field: str, *, file_names_field: str | None = None
 ) -> Iterator[dict[str, Any]]:
-    """Yield admitted identities without materializing every document's page selection."""
+    """Read and uniquely identify counted manifest documents in their original order."""
     with open(manifest_path) as manifest:
         records = (json.loads(line) for line in manifest if line.strip())
-        for identity, sample, entry in admitted_documents(records, file_name_field, max_pdfs):
-            yield {**identity, "entry": entry, "sample": sample}
+        for identity, sample, entry in admitted_documents(
+            records, file_name_field, max_pdfs, file_names_field=file_names_field
+        ):
+            yield {**identity, "sample": sample, "entry": entry}
 
 
 def admitted_documents(
-    records: Iterable[dict[str, Any]], file_name_field: str, max_pdfs: int | None = None
+    records: Iterable[dict[str, Any]],
+    file_name_field: str,
+    max_pdfs: int | None = None,
+    *,
+    file_names_field: str | None = None,
 ) -> Iterator[tuple[dict[str, str], str, dict[str, Any]]]:
-    """Check unique source and sample identities in manifest order."""
+    """Check unique document and sample identities without changing the manifest items."""
     seen, samples = set(), set()
     for entry in records:
+        if file_names_field is not None:
+            if file_names_field in entry:
+                msg = "Page budgeting requires one counted, versioned PDF per manifest record"
+                raise ValueError(msg)
+            if not entry.get(file_name_field):
+                msg = f"Page-budget manifest record lacks a nonempty {file_name_field!r}"
+                raise ValueError(msg)
+            if max_pdfs is not None and max_pdfs < 0:
+                break
         identity = document_identity(entry)
         key = identity["document_id"]
         sample = entry[file_name_field].rsplit(".", 1)[0]
@@ -133,7 +149,7 @@ def admitted_documents(
         seen.add(key)
         samples.add(sample)
         yield identity, sample, entry
-        if max_pdfs is not None and len(seen) == max_pdfs:
+        if len(seen) == max_pdfs:
             break
 
 
@@ -144,21 +160,24 @@ def output_inventory_scope(
     return ("pdf_page_budget_validation", str(Path(manifest_path).resolve()), max_pdfs, file_name_field)
 
 
-def validate_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> None:
-    """Verify actual physical pages against a chunk, rather than its row count."""
+def ordered_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Check the actual input pages and return them in the admitted selection order."""
     expected = chunk["page_indices"]
-    actual = [page.get("page_number") for page in pages]
-    if len(actual) != len(expected) or set(actual) != set(expected):
+    by_number = {page.get("page_number"): page for page in pages}
+    if len(pages) != len(expected) or by_number.keys() != set(expected):
+        actual = [page.get("page_number") for page in pages]
         msg = f"Missing, duplicate or unexpected physical pages for {chunk['document_id']}: {actual!r}"
         raise ValueError(msg)
     for page in pages:
-        if (
-            page.get("document_id") != chunk["document_id"]
-            or page.get("pdf_name") != chunk["pdf_name"]
-            or page.get("sample_id") != chunk["sample_id"]
-        ):
+        if any(page.get(key) != chunk[key] for key in PDF_ROW_IDENTITY_FIELDS):
             msg = f"Page provenance does not match document {chunk['document_id']}"
             raise ValueError(msg)
+    return [by_number[number] for number in expected]
+
+
+def validate_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> None:
+    """Verify a chunk's identity and page membership without modifying its rows."""
+    ordered_chunk_pages(chunk, pages)
 
 
 def output_version(metadata: dict[str, Any]) -> str:

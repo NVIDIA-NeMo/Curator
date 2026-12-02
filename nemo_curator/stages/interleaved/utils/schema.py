@@ -77,11 +77,11 @@ def resolve_schema(
     return None
 
 
-def align_table(table: pa.Table, target: pa.Schema) -> pa.Table:
+def align_table(table: pa.Table, target: pa.Schema, *, reject_unknown_columns: bool = False) -> pa.Table:
     """Pad, reorder, and cast *table* to match *target* exactly.
 
     - Columns in *target* absent from *table* are added as null arrays.
-    - Columns in *table* absent from *target* are dropped.
+    - Columns in *table* absent from *target* are dropped unless *reject_unknown_columns* is set.
     - Column order matches *target*.
 
     Reserved INTERLEAVED_SCHEMA columns allow ``safe=False`` casts so that
@@ -91,6 +91,9 @@ def align_table(table: pa.Table, target: pa.Schema) -> pa.Table:
     data (e.g. ``large_string``→``string`` on a >2 GB column).
     """
     existing = set(table.schema.names)
+    if reject_unknown_columns and (unknown := existing - set(target.names)):
+        msg = f"Undeclared output columns: {sorted(unknown)}"
+        raise ValueError(msg)
     arrays: list[pa.Array] = []
     for field in target:
         if field.name in existing:
@@ -110,7 +113,9 @@ def align_table(table: pa.Table, target: pa.Schema) -> pa.Table:
     return pa.table(arrays, schema=target)
 
 
-def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) -> pa.Table:
+def align_interleaved_table(
+    table: pa.Table, schema: pa.Schema | None = None, *, reject_unknown_columns: bool = False
+) -> pa.Table:
     """Reconcile or strictly align an interleaved Arrow table.
 
     With ``schema=None``, reserved interleaved columns are cast to the canonical
@@ -118,5 +123,5 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
     table is padded, reordered, and cast exactly to that schema.
     """
     if schema is not None:
-        return align_table(table, schema)
+        return align_table(table, schema, reject_unknown_columns=reject_unknown_columns)
     return table.cast(reconcile_schema(table.schema))

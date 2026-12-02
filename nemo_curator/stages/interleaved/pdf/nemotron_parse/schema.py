@@ -5,7 +5,7 @@
 
 import pyarrow as pa
 
-from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table
+from nemo_curator.stages.interleaved.utils.schema import align_table
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 PAGE_OUTPUT_SCHEMA = pa.schema(
@@ -29,8 +29,4 @@ PAGE_OUTPUT_SCHEMA = pa.schema(
 
 def align_page_output(table: pa.Table) -> pa.Table:
     """Align known PDF fields without silently discarding undeclared columns."""
-    unexpected = set(table.column_names) - set(PAGE_OUTPUT_SCHEMA.names)
-    if unexpected:
-        msg = f"Undeclared page-budget output columns: {sorted(unexpected)}"
-        raise ValueError(msg)
-    return align_interleaved_table(table, PAGE_OUTPUT_SCHEMA)
+    return align_table(table, PAGE_OUTPUT_SCHEMA, reject_unknown_columns=True)

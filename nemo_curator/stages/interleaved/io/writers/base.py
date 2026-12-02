@@ -28,7 +28,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.utils import materialize_task_binary_content
-from nemo_curator.stages.interleaved.utils.schema import align_table, reconcile_schema, resolve_schema
+from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table, resolve_schema
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import check_output_mode
@@ -51,15 +51,11 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     Use *schema* or *schema_overrides* only when strict column control is needed
     (e.g. to prevent heterogeneous-schema crashes).
 
-    Set *reject_unknown_columns* with a declared schema to reject extra fields
-    instead of dropping them. Parquet then also preserves declared nullability.
-    *atomic_local_write* writes a temporary sibling before atomic replacement;
-    it requires a locally addressed filesystem and does not provide crash
-    durability, no-clobber publication or a multi-file transaction. A completed
-    retry replaces the same destination; interrupted temporary files are retained.
-    A local filesystem interface does not establish the backing mount type.
-    *use_output_file_id* opts into validated deterministic IDs from task metadata;
-    ordinary writers ignore that metadata by default.
+    With a declared schema, *reject_unknown_columns* rejects extra fields and preserves Parquet nullability.
+    *use_output_file_id* admits a deterministic filename from task metadata. On a locally addressed filesystem,
+    *atomic_local_write* publishes each completed file by replacing its destination with a temporary sibling.
+    Retries replace previous results. Interrupted temporary files remain; neither crash durability nor multi-file
+    transactions are guaranteed.
     """
 
     path: str
@@ -135,13 +131,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     def _align_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Reconcile or align *df* to the declared schema."""
         table = pa.Table.from_pandas(df, preserve_index=False)
-        if self.schema is not None:
-            if self.reject_unknown_columns and (unexpected := set(table.column_names) - set(self.schema.names)):
-                msg = f"Undeclared output columns: {sorted(unexpected)}"
-                raise ValueError(msg)
-            table = align_table(table, self.schema)
-        else:
-            table = table.cast(reconcile_schema(table.schema))
+        table = align_interleaved_table(table, self.schema, reject_unknown_columns=self.reject_unknown_columns)
         return table.to_pandas(types_mapper=pd.ArrowDtype)
 
     def _write_dataframe(self, df: pd.DataFrame, file_path: str, write_kwargs: dict[str, Any]) -> None:
@@ -163,21 +153,18 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         df = self._align_output(df)
         self._write_dataframe(df, file_path, self._effective_write_kwargs)
 
-    def _get_filename(self, task: InterleavedBatch) -> str:
-        """Allow versioned fan-in stages to supply a layout-independent identity."""
+    def process(self, task: InterleavedBatch) -> FileGroupTask:
         if self.use_output_file_id:
-            output_id = task._metadata.get("output_file_id")
-            if not is_sha256_hex(output_id):
+            filename = task._metadata.get("output_file_id")
+            if not is_sha256_hex(filename):
                 msg = "output_file_id must be a lowercase SHA256 hex digest"
                 raise ValueError(msg)
-            return output_id
-        if source_files := task._metadata.get("source_files"):
-            return get_deterministic_hash(source_files, task.task_id)
-        logger.warning("The task does not have source_files in metadata, using UUID for base filename")
-        return uuid.uuid4().hex
+        elif source_files := task._metadata.get("source_files"):
+            filename = get_deterministic_hash(source_files, task.task_id)
+        else:
+            logger.warning("The task does not have source_files in metadata, using UUID for base filename")
+            filename = uuid.uuid4().hex
 
-    def process(self, task: InterleavedBatch) -> FileGroupTask:
-        filename = self._get_filename(task)
         file_path = self.fs.sep.join([self._fs_path, f"{filename}.{self.file_extension}"])
         file_path_with_protocol = self.fs.unstrip_protocol(file_path) if is_remote_url(self.path) else file_path
 

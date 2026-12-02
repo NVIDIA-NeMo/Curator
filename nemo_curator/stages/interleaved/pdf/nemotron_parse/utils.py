@@ -383,12 +383,13 @@ def build_interleaved_rows(  # noqa: PLR0913
     url: str,
     pdf_name: str,
     page_images: list[Image.Image],
-    page_outputs: list[str],
+    page_outputs: list[str | list[dict]],
     proc_size: tuple[int, int] = (2048, 1664),
     reorder_floaters: bool = True,
     min_crop_px: int = DEFAULT_MIN_CROP_PX,
     *,
     page_numbers: list[int] | None = None,
+    include_metadata: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert Nemotron-Parse page outputs into interleaved-schema rows.
 
@@ -397,20 +398,23 @@ def build_interleaved_rows(  # noqa: PLR0913
         url: Source URL of the PDF.
         pdf_name: Original PDF filename.
         page_images: Rendered page images.
-        page_outputs: Raw Nemotron-Parse output per page.
+        page_outputs: Raw output per page, or decoded Parse 3.5 blocks in original image coordinates.
         proc_size: Model processor's expected (height, width).
         reorder_floaters: If True, re-insert Pictures/Captions in reading order
             (needed for v1.1).  If False, preserve raw model output order (v1.2+).
         min_crop_px: Minimum pixel dimension for image crops.
         page_numbers: PDF page index of each image. Defaults to ``0..n-1``.
+        include_metadata: Include a document header when projecting whole documents.
     """
-    rows: list[dict[str, Any]] = [build_metadata_row(sample_id, url, pdf_name, len(page_images))]
+    rows = [build_metadata_row(sample_id, url, pdf_name, len(page_images))] if include_metadata else []
 
     position = 0
     numbers = range(len(page_images)) if page_numbers is None else page_numbers
     for page_num, page_img, raw_output in zip(numbers, page_images, page_outputs, strict=True):
-        canvas = build_canvas(page_img, proc_size)
-        elements = parse_nemotron_output(raw_output)
+        served = isinstance(raw_output, list)
+        canvas = page_img if served else build_canvas(page_img, proc_size)
+        elements = raw_output if served else parse_nemotron_output(raw_output)
+        text_key = "content" if served else "text"
 
         if reorder_floaters:
             anchored = [e for e in elements if e["class"] not in ("Picture", "Caption")]
@@ -421,7 +425,7 @@ def build_interleaved_rows(  # noqa: PLR0913
 
         for elem in ordered:
             cls = elem["class"]
-            bbox = elem.get("bbox")
+            bbox = elem["bbox"] if served else elem.get("bbox")
             source_ref = json.dumps({"page": page_num, "bbox": bbox})
 
             if cls == "Picture":
@@ -429,13 +433,16 @@ def build_interleaved_rows(  # noqa: PLR0913
                 cropped = crop_to_bbox(canvas, bbox, proc_size, min_crop_px)
                 if cropped is None:
                     continue
-                binary, text = image_to_bytes(cropped), elem.get("text")
+                binary = image_to_bytes(cropped)
+                if cropped is not canvas:
+                    cropped.close()
+                text = elem[text_key] if served else elem.get(text_key)
             elif cls == "Table":
-                modality, content_type = "table", "text/markdown"
-                binary, text = None, elem["text"]
+                modality, content_type = "table", "text/html" if served else "text/markdown"
+                binary, text = None, elem[text_key]
             else:
                 modality, content_type = "text", "text/markdown"
-                binary, text = None, elem["text"]
+                binary, text = None, elem[text_key]
 
             rows.append(
                 {

@@ -12,15 +12,20 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import identity_digest
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, partition, project
 
 
+def projected_ranges(tmp_path: Path, entries: list[dict], size: int, **kwargs):
+    manifest, tasks = partition(tmp_path, entries, size)
+    return manifest, [chunk for task in tasks for chunk in project(task, **kwargs)]
+
+
 def chunks(tmp_path: Path, size: int = 64, **kwargs):
-    _, tasks = partition(tmp_path, [{"file_name": "long.pdf", "num_pages": 130}], size)
-    return [chunk for task in tasks for chunk in project(task, **kwargs)]
+    return projected_ranges(tmp_path, [{"file_name": "long.pdf", "num_pages": 130}], size, **kwargs)[1]
 
 
 def test_unordered_chunks_reconstruct_content_images_boxes_and_order(tmp_path: Path):
@@ -35,29 +40,45 @@ def test_unordered_chunks_reconstruct_content_images_boxes_and_order(tmp_path: P
     assert all(row["document_id"] for row in rows)
 
 
-@pytest.mark.parametrize("mutation", ["duplicate_chunk", "wrong_page", "missing_content", "wrong_version"])
-def test_declared_chunk_counts_do_not_hide_corruption(tmp_path: Path, mutation: str):
-    tasks = chunks(tmp_path)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "mutation", ["duplicate_chunk", "wrong_page", "missing_content", "wrong_version", "mixed_samples", "repeated_page"]
+)
+def test_declared_chunk_counts_do_not_hide_corruption(tmp_path: Path, mutation: str, stream: bool):
+    manifest, tasks = projected_ranges(tmp_path, [{"file_name": "long.pdf", "num_pages": 2}], 1)
     if mutation == "duplicate_chunk":
         tasks.append(copy.deepcopy(tasks[-1]))
     elif mutation == "wrong_version":
         tasks[-1]._metadata["pdf_chunk"]["source_version"] = "wrong-version"
     else:
-        rows = tasks[0].to_pyarrow().to_pylist()
+        chunk = tasks[-1]
+        rows = chunk.data.to_pylist()
         if mutation == "wrong_page":
             rows[1]["page_number"] = 500
-        else:
+        elif mutation == "missing_content":
             rows.pop(1)
             for position, row in enumerate(rows[1:]):
                 row["position"] = position
-        tasks[0].data = pa.Table.from_pylist(rows, schema=tasks[0].data.schema)
+        elif mutation == "mixed_samples":
+            for row in rows:
+                row["sample_id"] = "different_sample"
+        else:
+            for task in tasks:
+                task._metadata["pdf_chunk"]["selection_sha256"] = identity_digest([0, 0])
+            chunk._metadata["pdf_chunk"]["page_indices"] = [0]
+            info = json.loads(rows[0]["text_content"])
+            info["page_outcomes"][0]["page_number"] = 0
+            rows[0]["text_content"] = json.dumps(info)
+            for row in rows[1:]:
+                row["page_number"] = 0
+        chunk.data = pa.Table.from_pylist(rows, schema=chunk.data.schema)
+    merge = PDFDocumentMergeStage(manifest_path=str(manifest) if stream else None)
     with pytest.raises(ValueError, match=r"PDF|Chunk|outcome|page|document"):
-        PDFDocumentMergeStage().process_batch(tasks)
+        merge.process_batch(tasks)
 
 
 def test_noncontiguous_physical_pages_preserve_selection_order(tmp_path: Path):
-    _, tasks = partition(tmp_path, [{"file_name": "a.pdf", "selected_page_indices": [19, 2, 7, 0]}], 2)
-    projected = [chunk for task in tasks for chunk in project(task)]
+    _, projected = projected_ranges(tmp_path, [{"file_name": "a.pdf", "selected_page_indices": [19, 2, 7, 0]}], 2)
     result = PDFDocumentMergeStage().process_batch(list(reversed(projected)))[0]
     rows = result.to_pyarrow().to_pylist()
     assert [row["page_number"] for row in rows[1:]][::3] == [19, 2, 7, 0]
@@ -114,15 +135,11 @@ def _mixed_documents(tmp_path: Path) -> tuple[Path, list[InterleavedBatch], dict
         {"file_name": "tail.pdf", "num_pages": 2},
         {"file_name": "wide.pdf", "num_pages": 7},
     ]
-    manifest, tasks = partition(tmp_path, entries, 4)
-    _, unsplit = partition(tmp_path, entries, 64)
-    grouped = PDFDocumentMergeStage()
-    whole = [grouped.process_batch([chunk])[0] for chunk in project(unsplit[0], failed={2}, no_elements={5})]
-    return (
-        manifest,
-        [chunk for task in tasks for chunk in project(task, failed={2}, no_elements={5})],
-        {document._metadata["output_file_id"]: document for document in whole},
-    )
+    projected = {"failed": {2}, "no_elements": {5}}
+    manifest, split = projected_ranges(tmp_path, entries, 4, **projected)
+    _, unsplit = projected_ranges(tmp_path, entries, 64, **projected)
+    whole = [PDFDocumentMergeStage().process_batch([chunk])[0] for chunk in unsplit]
+    return manifest, split, {doc._metadata["output_file_id"]: doc for doc in whole}
 
 
 @pytest.mark.parametrize("order", ["task_order", "reversed", "interleaved"])
@@ -147,26 +164,19 @@ def test_ranges_arriving_one_at_a_time_in_any_order_match_whole_documents(tmp_pa
 
 
 def test_incomplete_document_is_never_emitted(tmp_path: Path):
-    manifest, tasks = partition(tmp_path, [{"file_name": "long.pdf", "num_pages": 130}])
+    manifest, ranges = projected_ranges(tmp_path, [{"file_name": "long.pdf", "num_pages": 130}], 64)
     stage = PDFDocumentMergeStage(manifest_path=str(manifest))
-    ranges = [chunk for task in tasks for chunk in project(task)]
     assert stage.process_batch(ranges[:-1]) == []
     assert stage.process_batch([]) == []
 
 
 @pytest.mark.parametrize("arrival", ["while_held", "after_its_document_merged", "single_range_document"])
 def test_range_arriving_twice_is_rejected(tmp_path: Path, arrival: str):
-    if arrival == "single_range_document":
-        manifest, tasks = partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 3}])
-        stage = PDFDocumentMergeStage(manifest_path=str(manifest))
-        ranges = project(tasks[0])
-        assert len(stage.process_batch(copy.deepcopy(ranges))) == 1
-    else:
-        manifest, tasks = partition(tmp_path, [{"file_name": "long.pdf", "num_pages": 130}])
-        stage = PDFDocumentMergeStage(manifest_path=str(manifest))
-        ranges = [chunk for task in tasks for chunk in project(task)]
-        delivered = ranges[:1] if arrival == "while_held" else ranges
-        assert len(stage.process_batch(copy.deepcopy(delivered))) == (arrival != "while_held")
+    pages = 3 if arrival == "single_range_document" else 130
+    manifest, ranges = projected_ranges(tmp_path, [{"file_name": "a.pdf", "num_pages": pages}], 64)
+    stage = PDFDocumentMergeStage(manifest_path=str(manifest))
+    delivered = ranges[:1] if arrival == "while_held" else ranges
+    assert len(stage.process_batch(copy.deepcopy(delivered))) == (arrival != "while_held")
     with pytest.raises(ValueError, match="nonoverlapping ranges"):
         stage.process_batch([ranges[0]])
 
@@ -204,10 +214,9 @@ def test_held_ranges_are_released_when_their_document_is_merged(tmp_path: Path):
 
 @pytest.mark.parametrize("length", [0, 1, 3])
 def test_merge_accepts_ray_numpy_groups(tmp_path: Path, length: int):
-    _, tasks = partition(tmp_path, [{"file_name": "a.pdf", "num_pages": max(length, 1)}], 1)
-    projected = [chunk for task in tasks for chunk in project(task)] if length else []
+    _, projected = projected_ranges(tmp_path, [{"file_name": "a.pdf", "num_pages": max(length, 1)}], 1)
     group = np.empty(length, dtype=object)
-    group[:] = projected
+    group[:] = projected[:length]
     result = PDFDocumentMergeStage().process_batch(group)
     if length:
         assert json.loads(result[0].data["text_content"][0].as_py())["num_pages"] == length
@@ -217,13 +226,11 @@ def test_merge_accepts_ray_numpy_groups(tmp_path: Path, length: int):
 
 @pytest.mark.parametrize("first_range", ["text_only", "failed", "no_elements"])
 def test_heterogeneous_ranges_match_whole_document(tmp_path: Path, first_range: str):
-    kwargs = {first_range: {0}}
-    _, split = partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 2}], 1)
-    split_output = PDFDocumentMergeStage().process_batch(
-        [chunk for task in reversed(split) for chunk in project(task, **kwargs)]
-    )[0]
-    _, whole = partition(tmp_path, [{"file_name": "a.pdf", "num_pages": 2}], 2)
-    whole_output = PDFDocumentMergeStage().process_batch(project(whole[0], **kwargs))[0]
+    entries = [{"file_name": "a.pdf", "num_pages": 2}]
+    _, split = projected_ranges(tmp_path, entries, 1, **{first_range: {0}})
+    _, whole = projected_ranges(tmp_path, entries, 2, **{first_range: {0}})
+    split_output = PDFDocumentMergeStage().process_batch(split[::-1])[0]
+    whole_output = PDFDocumentMergeStage().process_batch(whole)[0]
     assert split_output.data.equals(whole_output.data)
     assert split_output._metadata["output_file_id"] == whole_output._metadata["output_file_id"]
 
