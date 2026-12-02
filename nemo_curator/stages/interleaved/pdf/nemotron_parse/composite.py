@@ -286,7 +286,13 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         ):
             msg = "Page-budget extraction configuration does not match rendering settings"
             raise ValueError(msg)
-        if self.page_budget_extraction_config["projection"] != {
+        projection = self.page_budget_extraction_config["projection"].copy()
+        if "page_recovery" in projection and (
+            projection.pop("page_recovery") != "strict-v1" or self._inference.repetition_detection is None
+        ):
+            msg = "Page recovery requires strict-v1 and configured repetition detection"
+            raise ValueError(msg)
+        if projection != {
             "schema": "pdf-page-budget.v1",
             "min_crop_px": self.min_crop_px,
         }:

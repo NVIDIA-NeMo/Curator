@@ -226,6 +226,12 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     _RENDER_RETRY_TIMEOUT_S: ClassVar[float] = 60
     _RENDER_MAX_ATTEMPTS: ClassVar[int] = 7
 
+    @property
+    def _check_blank(self) -> bool:
+        return bool(
+            self._extraction_config and self._extraction_config["projection"].get("page_recovery") == "strict-v1"
+        )
+
     def _render_once(
         self,
         pdf_bytes: bytes,
@@ -248,6 +254,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 self.retain_failures or page_indices is not None,
                 page_indices,
                 page_indices is None or expected_page_count is not None,
+                self._check_blank,
             )
             try:
                 return self._persistent_renderer.render(pdf_bytes, options, deadline, cancel_event)
@@ -299,6 +306,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                         max_size=self.raster_max_size,
                         keep_failed=self.retain_failures or page_indices is not None,
                         page_indices=page_indices,
+                        **({"check_blank": True} if self._check_blank else {}),
                     )
                 )
             except Exception:  # noqa: BLE001
@@ -444,7 +452,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             "content_type": "image/png",
             "text_content": "",
             "binary_content": None if page_img is None else image_to_bytes(page_img),
-            "source_ref": None,
+            "source_ref": '{"verified_blank":true}'
+            if page_img is not None and page_img.info.get("verified_blank")
+            else None,
             "url": url,
             "pdf_name": file_name,
         }

@@ -28,7 +28,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import render_pdf_
 DEFAULT_RASTER_MAX_SIZE = (1664, 2048)
 _FRAME = struct.Struct("!Q")
 _COUNT = struct.Struct("!q")
-_DIMENSIONS = struct.Struct("!II")
+_DIMENSIONS = struct.Struct("!II?")
 _MAX_FRAME_BYTES = 256 * 1024**2
 _POLL_SECONDS = 0.1
 _RGB_CHANNELS = 3
@@ -36,7 +36,7 @@ _RGB_CHANNELS = 3
 # objects in its tracker when the library is destroyed.
 _PDFIUM_RESET_VERSIONS = {"5.7.1": False, "5.15.0": True}
 
-RenderOptions = tuple[int, int, tuple[int, int], bool, list[int] | None, bool]
+RenderOptions = tuple[int, int, tuple[int, int], bool, list[int] | None, bool, bool]
 RenderResult = tuple[list[Image.Image | None], bool, int | None]
 
 
@@ -120,7 +120,7 @@ def _read_pages(
     header = bytearray(_DIMENSIONS.size)
     for _ in range(count):
         _transfer(sock, header, deadline=deadline, cancel_event=cancel_event)
-        width, height = _DIMENSIONS.unpack(header)
+        width, height, verified_blank = _DIMENSIONS.unpack(header)
         if not width and not height:
             pages.append(None)
             continue
@@ -131,7 +131,10 @@ def _read_pages(
             raise RenderWorkerUnavailableError(msg)
         pixels = bytearray(size)
         _transfer(sock, pixels, deadline=deadline, cancel_event=cancel_event)
-        pages.append(Image.frombytes("RGB", (width, height), bytes(pixels)))
+        image = Image.frombytes("RGB", (width, height), bytes(pixels))
+        if verified_blank:
+            image.info["verified_blank"] = True
+        pages.append(image)
         remaining -= size
     return pages
 
@@ -147,7 +150,11 @@ def _send_pages(sock: socket.socket, pages: list[Image.Image | None]) -> None:
         return
     sock.sendall(_COUNT.pack(len(pages)))
     for page in pages:
-        sock.sendall(_DIMENSIONS.pack(*(page.size if page is not None else (0, 0))))
+        sock.sendall(
+            _DIMENSIONS.pack(*page.size, bool(page.info.get("verified_blank")))
+            if page is not None
+            else _DIMENSIONS.pack(0, 0, False)
+        )
         if page is not None:
             sock.sendall(page.tobytes())
 
@@ -244,7 +251,7 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
                 _reset_pdfium_library()
             # The socket is inherited directly from our owner.
             pdf, options = pickle.loads(payload)  # noqa: S301
-            dpi, max_pages, max_size, keep_failed, indexes, count_pages = options
+            dpi, max_pages, max_size, keep_failed, indexes, count_pages, check_blank = options
             count = None
             pages: list[Image.Image | None] = []
             try:
@@ -255,7 +262,13 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
             else:
                 sock.sendall(_COUNT.pack(-1 if count is None else count))
                 pages = render_pdf_pages(
-                    pdf, dpi=dpi, max_pages=max_pages, max_size=max_size, keep_failed=keep_failed, page_indices=indexes
+                    pdf,
+                    dpi=dpi,
+                    max_pages=max_pages,
+                    max_size=max_size,
+                    keep_failed=keep_failed,
+                    page_indices=indexes,
+                    check_blank=check_blank,
                 )
             _send_pages(sock, pages)
             del payload, pdf, pages
@@ -373,7 +386,7 @@ class PersistentPdfRenderer:
             _transfer(sock, request, send=True, deadline=deadline, cancel_event=cancel_event)
             reported = _read_count(sock, deadline, cancel_event)
             count = None if reported == -1 else reported
-            _, max_pages, max_size, _, indexes, _ = options
+            _, max_pages, max_size, _, indexes, _, _ = options
             max_pages = max(0, max_pages) if indexes is None else len(indexes)
             pages = _read_pages(sock, deadline, cancel_event, max_pages, max_size)
             check_cancel(cancel_event)

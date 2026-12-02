@@ -264,7 +264,7 @@ existing positional reader and HTTP-client calls remain compatible.
 | `inference_server_request_timeout_s` | float | `300.0` | Per-page HTTP request timeout. |
 | `inference_server_max_retries` | int | `3` | Outer Curator retries for errors its client recognizes as rate limits or connection failures; separate from OpenAI SDK retries. |
 | `inference_server_reuse_encoded_images` | bool | `False` | Reuse verified PNG bytes for served Parse 3.5 single-pass full-page requests; see [PNG reuse](#reuse-rendered-png-bytes). |
-| `inference_server_repetition_detection` | tuple[int, int] \| tuple[int, int, int] \| None | `None` | Ask an external vLLM server to stop a repeated generation. The page fails. Requires `pages_per_task` and server support. See [Stop Repeated Output](#stop-repeated-output). |
+| `inference_server_repetition_detection` | tuple[int, int] \| tuple[int, int, int] \| None | `None` | Ask an external vLLM server to stop a repeated generation. By default, the page fails. Requires `pages_per_task` and server support. See [Stop Repeated Output](#stop-repeated-output). |
 
 ### Failure Behavior
 
@@ -644,7 +644,7 @@ and 200 required repeats, only patterns of up to 43 tokens can trigger a stop
 before the limit.
 
 <Warning>
-This option changes extraction results. A stopped page is a failed page, so any
+This option changes extraction results. By default, a stopped page is a failed page, so any
 correct text generated before the repetition is not published as page content; the
 raw output is kept in the failed row's `materialize_error`. A page that would
 have finished on its own can also be stopped when its content legitimately repeats,
@@ -652,7 +652,7 @@ such as a long empty ruled table. Choose the settings on a sample of your corpus
 compare failed pages with the option unset before adopting it.
 </Warning>
 
-- **Outcome.** The parser package accepts only a completed generation, so a stopped
+- **Default outcome.** The parser package accepts only a completed generation, so a stopped
   page becomes an error row like a page that reaches the token limit. Its
   `materialize_error` has `type` `GenerationError`, and its `requests` entry records
   `finish_reason` `repetition` where a token-limit failure records `length`. Other
@@ -680,6 +680,26 @@ compare failed pages with the option unset before adopting it.
 way, the replicas differ and the populated pages are not all guarded. If it drops the field, looping
   pages still fail with `finish_reason` `length` in their `requests` entry and
   `repetition_stops` stays at zero.
+
+### Recover Partial Pages
+
+To enable recovery on an external single-pass, page-budget run, add
+`"page_recovery": "strict-v1"` to the existing `projection` object in your
+extraction JSON. Enable [repetition detection](#stop-repeated-output) and set
+`--model-path` to a local copy of the served checkpoint containing
+`tokenizer.json`, accessible to each worker. Omit `page_recovery` to keep the
+default handling.
+
+- An entirely white RGB render can bypass inference when PDFium confirms that
+  the page contains zero text characters. Pages with embedded text or an
+  inconclusive text check follow the ordinary parsing path.
+- After a repetition stop, Curator trims a confirmed repeating suffix and checks
+  the remaining output. For an output-length cutoff, it checks the response as
+  received. Recovery requires body content that passes validation. It does
+  not issue another model request.
+- The document metadata records recovery in `page_outcomes`. Treat a flagged
+  partial as an incomplete extraction when consuming its content. A response
+  that fails the recovery checks remains a failed page.
 
 ### Page-Based Tasking
 
@@ -732,7 +752,7 @@ these nonempty sections:
 | `request` | Exact served `model`, `stage="fullpage"`, prompt, and normalized generation settings. |
 | `render` | Effective DPI, processing size, timeout, recovery budget, retry timeout, and attempt limit. For a nondefault raster cap, include `raster_max_size` as `[width, height]`. |
 | `transport` | Effective request timeout, retry count, and retry base delay. |
-| `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. |
+| `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. To opt in to [partial recovery](#recover-partial-pages), add `"page_recovery": "strict-v1"`. |
 
 This contract records effective settings; it does not override parser or server
 configuration. Workers verify parser, request, render, transport, and projection

@@ -267,6 +267,33 @@ def test_cancellation_reaps_an_inflight_worker() -> None:
 def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> None:
     receiver, sender = socket.socketpair()
     with receiver, sender:
-        sender.sendall(_pdf_renderer._COUNT.pack(1) + _pdf_renderer._DIMENSIONS.pack(0, 1))
+        sender.sendall(_pdf_renderer._COUNT.pack(1) + _pdf_renderer._DIMENSIONS.pack(0, 1, False))
         with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="invalid dimensions"):
             _pdf_renderer._read_pages(receiver, time.monotonic() + 1, None, 1, (64, 64))
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_recovery_marks_only_verified_blank_renders(persistent: bool) -> None:
+    # PDF text rendering mode 3 draws invisible text on the second page.
+    pdf = b"""%PDF-1.4
+1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj
+2 0 obj <</Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 100 100]>> endobj
+3 0 obj <</Type /Page /Parent 2 0 R>> endobj
+4 0 obj <</Type /Page /Parent 2 0 R /Resources <</Font <</F1 5 0 R>>>> /Contents 6 0 R>> endobj
+5 0 obj <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>> endobj
+6 0 obj <<>> stream
+BT /F1 12 Tf 3 Tr 10 20 Td (invisible text) Tj ET
+endstream endobj
+trailer <</Root 1 0 R>>
+%%EOF"""
+    stage = PDFPreprocessStage(retain_failures=True, persistent_rendering=persistent)
+    stage._extraction_config = {"projection": {"page_recovery": "strict-v1"}}
+    try:
+        images, timed_out, _ = stage._render_once(pdf, [0, 1])
+        assert not timed_out
+        assert all(image.getextrema() == ((255, 255),) * 3 for image in images)
+        rows = [stage._page_row("doc", "doc.pdf", "", i, image) for i, image in enumerate(images)]
+        assert rows[0]["source_ref"] == '{"verified_blank":true}'
+        assert rows[1]["source_ref"] is None
+    finally:
+        stage.teardown()

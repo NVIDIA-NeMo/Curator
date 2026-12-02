@@ -145,13 +145,15 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             content, outcomes = [], []
             for index in chunk["page_indices"]:
                 page = by_page[index]
-                projected = self._page_rows(page)
+                document = json.loads(page["parse_document"]) if page.get("parse_document") else {}
+                projected = self._page_rows(page, document)
                 content.extend({**row, "document_id": chunk["document_id"]} for row in projected)
                 outcomes.append(
                     {
                         "page_number": index,
                         "status": "failed" if page.get("materialize_error") else "success",
                         "element_count": len(projected),
+                        **({"page_recovery": document["page_recovery"]} if "page_recovery" in document else {}),
                     }
                 )
             metadata = build_metadata_row(chunk["sample_id"], pages[0].get("url"), chunk["pdf_name"], len(pages))
@@ -210,7 +212,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             _stage_perf=task._stage_perf,
         )
 
-    def _page_rows(self, page: dict[str, Any]) -> list[dict[str, Any]]:
+    def _page_rows(self, page: dict[str, Any], document: dict | None = None) -> list[dict[str, Any]]:
         common = {key: page.get(key) for key in ("sample_id", "url", "pdf_name", "page_number")}
         if page.get("materialize_error"):
             return [
@@ -227,7 +229,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             ]
         rows = []
         with Image.open(io.BytesIO(page["binary_content"])) as image:
-            for block in json.loads(page["parse_document"])["blocks"]:
+            for block in (document if document is not None else json.loads(page["parse_document"]))["blocks"]:
                 kind = block["class"]
                 binary = None
                 if kind == "Picture":

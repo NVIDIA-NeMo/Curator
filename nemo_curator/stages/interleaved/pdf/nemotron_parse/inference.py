@@ -538,6 +538,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     name: str = "nemotron_parse_inference"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
 
+    _recovery_tokenizer = None
+
     def __post_init__(self) -> None:
         if type(self.reuse_encoded_images) is not bool:
             msg = "reuse_encoded_images must be a boolean"
@@ -606,6 +608,16 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 self._check_extraction_request(PROMPT, "fullpage", generation)
                 if self.repetition_detection is not None:
                     self._require_repetition_detection()
+                policy = self.extraction_config["projection"].get("page_recovery")
+                if policy is not None:
+                    if policy != "strict-v1" or self.repetition_detection is None or not self.model_path:
+                        msg = "Page recovery requires strict-v1, repetition detection and a local model path"
+                        raise ValueError(msg)
+                    from pathlib import Path
+
+                    from tokenizers import Tokenizer
+
+                    self._recovery_tokenizer = Tokenizer.from_file(str(Path(self.model_path) / "tokenizer.json"))
 
     def _parse_generation_config(self, settings: Any) -> GenerationConfig:  # noqa: ANN401
         sampling = {**asdict(settings), "skip_special_tokens": False}
@@ -831,8 +843,15 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         document = None
         try:
             image_args = (row["binary_content"], True) if reuse_encoded_images else (row["binary_content"],)
-            document = self._parse_image(*image_args)
-            if not isinstance(document, dict) or not document.get("blocks"):
+            verified_blank = (
+                self._recovery_tokenizer is not None and row.get("source_ref") == '{"verified_blank":true}'
+            )
+            document = (
+                {"blocks": [], "page_recovery": {"state": "empty", "reason": "verified_blank"}}
+                if verified_blank
+                else self._parse_image(*image_args)
+            )
+            if not verified_blank and (not isinstance(document, dict) or not document.get("blocks")):
                 error = {
                     "stage": "parse_output",
                     "type": "NoDecodedBlocks",
@@ -892,6 +911,19 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             token = _PARSE_ENCODED_IMAGE.set(prepared)
             try:
                 return self._parser.parse(image, mode=self.parse_mode, triple_regions=self.triple_regions)
+            except Exception as exc:
+                if self._recovery_tokenizer is not None:
+                    from nemotron_parse.inference import GenerationError
+
+                    from nemo_curator.stages.interleaved.pdf.nemotron_parse._partial_recovery import recover
+
+                    if isinstance(exc, GenerationError):
+                        partial = recover(
+                            exc, image.size, self._parser.options, self._recovery_tokenizer, self.repetition_detection
+                        )
+                        if partial is not None:
+                            return partial
+                raise
             finally:
                 _PARSE_ENCODED_IMAGE.reset(token)
 

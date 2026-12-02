@@ -112,6 +112,7 @@ def render_pdf_pages(  # noqa: PLR0913
     keep_failed: bool = False,
     *,
     page_indices: list[int] | None = None,
+    check_blank: bool = False,
 ) -> list[Image.Image | None]:
     """Render PDF pages to PIL images using pypdfium2.
 
@@ -143,6 +144,13 @@ def render_pdf_pages(  # noqa: PLR0913
         indexes = range(min(len(doc), max_pages)) if page_indices is None else page_indices
         for page_num in indexes:
             img = _render_page(doc, page_num, base_scale, max_size)
+            if check_blank and img is not None and img.getextrema() == ((255, 255),) * 3:
+                # A white raster may still contain an invisible text layer.
+                try:
+                    with contextlib.closing(doc[page_num]) as page, contextlib.closing(page.get_textpage()) as layer:
+                        img.info["verified_blank"] = layer.count_chars() == 0
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Could not verify blank PDF page {}: {}", page_num, exc)
             if img is not None or keep_failed:
                 images.append(img)
     except Exception as e:  # noqa: BLE001
