@@ -127,7 +127,6 @@ For multi-node Ray or Xenna runs, make FFmpeg available on every executor node a
 | `single_speaker_filter/` | `ffmpeg` | `audio_cuda12` |
 | `readspeech/` | `ffmpeg` | `audio_cuda12` (recommended) or `audio_cpu` |
 | `tts/` | `ffmpeg` | `audio_cuda12` |
-| `tts_diarization/` | `ffmpeg`, MFA CLI and English models | `audio_cuda12`, `audio_simulation` |
 
 Install pip extras from the repo root:
 
