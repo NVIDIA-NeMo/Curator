@@ -30,7 +30,7 @@ import pytest
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.io.writers.base import BaseInterleavedWriter
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
-from nemo_curator.tasks import EmptyTask, InterleavedBatch
+from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 _BASE_ROW: dict[str, Any] = {
@@ -65,14 +65,23 @@ def _writer(tmp_path: Path, on_error: str = "error") -> InterleavedParquetWriter
     )
 
 
-@pytest.mark.parametrize("completed", [False, True], ids=["truncated", "complete_unpublished"])
-def test_atomic_write_preserves_prior_final_and_failed_temporary_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completed: bool
+def _partition_parquet(directory: Path) -> list[FileGroupTask]:
+    return FilePartitioningStage(file_paths=str(directory), file_extensions=[".parquet"]).process(EmptyTask())
+
+
+@pytest.mark.parametrize(
+    ("prior", "completed"),
+    [(False, False), (True, False), (True, True)],
+    ids=["first-write", "truncated-replacement", "complete-unpublished"],
+)
+def test_interrupted_atomic_write_exposes_only_previously_published_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior: bool, completed: bool
 ):
-    writer = _unmaterialized_writer(path=str(tmp_path / "out"), mode="error", atomic_local_write=True)
+    output = tmp_path / "out"
+    writer = _unmaterialized_writer(path=str(output), mode="error", atomic_local_write=True)
     task = _make_task([_BASE_ROW])
-    final = Path(writer.process(task).data[0])
-    before = final.read_bytes()
+    final = Path(writer.process(task).data[0]) if prior else None
+    before = final.read_bytes() if final is not None else None
     original_write = writer.write_data
 
     def interrupted_write(task: InterleavedBatch, path: str) -> None:
@@ -86,41 +95,27 @@ def test_atomic_write_preserves_prior_final_and_failed_temporary_file(
     monkeypatch.setattr(writer, "write_data", interrupted_write)
     with pytest.raises(OSError, match="interrupted"):
         writer.process(task)
-    assert final.read_bytes() == before
-    partials = [path for path in final.parent.iterdir() if path != final]
-    assert len(partials) == 1
+    (partial,) = (path for path in output.iterdir() if path != final)
+    assert partial.name.startswith(".")
     if completed:
-        assert pq.read_table(partials[0]).column("text_content").to_pylist() == ["hello"]
+        assert pq.read_table(partial).column("text_content").to_pylist() == ["hello"]
     else:
-        assert partials[0].read_bytes() == b"incomplete parquet"
-    listed = FilePartitioningStage(file_paths=str(final.parent), file_extensions=[".parquet"]).process(EmptyTask())
+        assert partial.read_bytes() == b"incomplete parquet"
+    listed = _partition_parquet(output)
+    if final is None:
+        assert listed == []
+        return
+
+    assert final.read_bytes() == before
     paths = [path for task in listed for path in task.data]
     assert paths == [str(final)]
     assert pq.read_table(paths).num_rows == pq.read_table(final.parent).num_rows == 1
     monkeypatch.setattr(writer, "write_data", original_write)
     assert writer.process(task).data == [str(final)]
     assert pq.read_table(final)["text_content"].to_pylist() == ["hello"]
-    assert partials[0].exists()
+    assert partial.exists()
     with pytest.raises(FileExistsError):
         InterleavedParquetWriterStage(path=str(final.parent), mode="error")
-
-
-def test_interrupted_first_write_exposes_no_final_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    writer = _unmaterialized_writer(path=str(tmp_path / "out"), mode="error", atomic_local_write=True)
-
-    def interrupted_write(_task: InterleavedBatch, path: str) -> None:
-        Path(path).write_bytes(b"partial")
-        msg = "interrupted"
-        raise OSError(msg)
-
-    monkeypatch.setattr(writer, "write_data", interrupted_write)
-    with pytest.raises(OSError, match="interrupted"):
-        writer.process(_make_task([_BASE_ROW]))
-    assert all(path.name.startswith(".") for path in (tmp_path / "out").iterdir())
-    assert (
-        FilePartitioningStage(file_paths=str(tmp_path / "out"), file_extensions=[".parquet"]).process(EmptyTask())
-        == []
-    )
 
 
 def test_atomic_write_rejects_nonlocal_filesystem():
@@ -326,24 +321,20 @@ def test_explicit_output_file_id_requires_valid_identity(tmp_path: Path, output_
         writer.process(task)
 
 
-def test_explicit_output_file_id_is_independent_of_task_id(tmp_path: Path):
-    writer = _unmaterialized_writer(path=str(tmp_path), use_output_file_id=True)
+@pytest.mark.parametrize("atomic", [False, True], ids=["direct-retry", "atomic-replacement"])
+def test_explicit_output_file_id_is_independent_of_retried_task(tmp_path: Path, *, atomic: bool):
+    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=atomic, use_output_file_id=True)
     task = _make_task([_BASE_ROW])
     task._metadata["output_file_id"] = "a" * 64
     first = writer.process(task)
-    task.task_id = "a different fan-in invocation"
+    if atomic:
+        task.data.loc[0, "text_content"] = "replacement"
+    else:
+        task.task_id = "a different fan-in invocation"
     assert writer.process(task).data == first.data
     assert Path(first.data[0]).stem == "a" * 64
-
-
-def test_atomic_completed_retry_replaces_the_prior_complete_file(tmp_path: Path):
-    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=True, use_output_file_id=True)
-    task = _make_task([_BASE_ROW])
-    task._metadata["output_file_id"] = "a" * 64
-    first = writer.process(task)
-    task.data = pd.DataFrame([{**_BASE_ROW, "text_content": "replacement"}])
-    assert writer.process(task).data == first.data
-    assert pq.read_table(first.data[0]).column("text_content").to_pylist() == ["replacement"]
+    expected = "replacement" if atomic else "hello"
+    assert pq.read_table(first.data[0]).column("text_content").to_pylist() == [expected]
 
 
 def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -369,7 +360,7 @@ def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path, 
     assert [row["position"] for row in rows] == [0, 1, 2]
     assert {row["text_content"] for row in rows} in ({"first"}, {"second"})
     assert len(list(tmp_path.glob("*.parquet"))) == 1
-    listed = FilePartitioningStage(file_paths=str(tmp_path), file_extensions=[".parquet"]).process(EmptyTask())
+    listed = _partition_parquet(tmp_path)
     paths = [path for task in listed for path in task.data]
     assert paths == results[0].data
     assert pq.read_table(paths).to_pylist() == pq.read_table(tmp_path).to_pylist() == rows

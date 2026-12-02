@@ -26,13 +26,13 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDoc
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch, Task
-from tests.backends.utils import capture_logs
+from tests.backends.utils import PassThroughStage, capture_logs
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     TEST_OUTPUT_VERSION,
     page_output_writer,
-    partition,
-    project,
+    pdf,
+    projected_ranges,
     write_manifest,
 )
 
@@ -54,7 +54,7 @@ def _stub_ray_driver(runner: RayDataExecutor, monkeypatch: pytest.MonkeyPatch, o
 
 
 def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest = write_manifest(tmp_path, [{"file_name": "missing.pdf", "num_pages": 1}])
+    manifest = write_manifest(tmp_path, [pdf("missing.pdf")])
     runner = RayDataExecutor()
     _stub_ray_driver(runner, monkeypatch, [])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
@@ -62,7 +62,7 @@ def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, mon
 
 
 def test_driver_validation_must_follow_distributed_stages(tmp_path: Path):
-    manifest = write_manifest(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}])
+    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
     with pytest.raises(ValueError, match="must follow"):
         RayDataExecutor().execute([_validation(manifest), PDFDocumentMergeStage()])
 
@@ -79,26 +79,19 @@ def test_page_budget_stages_require_ray_data(tmp_path: Path):
             Pipeline(name="test", stages=[stage]).run(XennaExecutor())
 
 
-@dataclass
-class _PassThroughStage(ProcessingStage[Task, Task]):
-    name: str = "pass_through"
-
-    def process(self, task: Task) -> Task:
-        return task
-
-
-@pytest.mark.parametrize("driver_last", [True, False])
+@pytest.mark.parametrize(("driver_index", "workers"), [(0, 1), (1, 2), (1, 1)], ids=["first", "middle", "last"])
 def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
-    monkeypatch: pytest.MonkeyPatch, driver_last: bool
+    monkeypatch: pytest.MonkeyPatch, driver_index: int, workers: int
 ):
-    distributed = _PassThroughStage()
-    driver = _PassThroughStage().with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
+    stages = [PassThroughStage() for _ in range(workers)]
+    distributed = stages[0]
+    driver = PassThroughStage().with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
     assert distributed == driver
     assert distributed is not driver
-    stages = [distributed, driver] if driver_last else [driver, distributed]
+    stages.insert(driver_index, driver)
     runner = RayDataExecutor()
-    if not driver_last:
-        with pytest.raises(ValueError, match="must follow"):
+    if stages[-1] is not driver:
+        with pytest.raises(ValueError, match="must follow all distributed stages"):
             runner.execute(stages)
         return
 
@@ -116,12 +109,6 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
     driver_adapter.return_value.process_batch.assert_called_once()
 
 
-def test_driver_stage_between_distributed_stages_is_rejected():
-    driver = _PassThroughStage().with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
-    with pytest.raises(ValueError, match="must follow all distributed stages"):
-        RayDataExecutor().execute([_PassThroughStage(), driver, _PassThroughStage()])
-
-
 def _page_reader(manifest: Path) -> NemotronParsePDFReader:
     return NemotronParsePDFReader(
         manifest_path=str(manifest),
@@ -136,7 +123,7 @@ def _page_reader(manifest: Path) -> NemotronParsePDFReader:
 
 def test_page_reader_after_another_stage_keeps_its_distributed_partitioner(tmp_path: Path):
     reader = _page_reader(tmp_path / "manifest.jsonl")
-    stages = [_PassThroughStage(), reader]
+    stages = [PassThroughStage(), reader]
     pipeline = Pipeline(name="prefixed", stages=stages)
     pipeline.build()
     assert executor_module._distributed_stage_range(pipeline.stages) == (0, len(pipeline.stages))
@@ -179,13 +166,13 @@ def test_page_reader_partition_worker_options_reach_worker_adapter(tmp_path: Pat
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_decomposed_page_source_without_a_distributed_consumer_preserves_seed_ids(tmp_path: Path):
-    manifest = write_manifest(tmp_path, [{"file_name": "nine.pdf", "num_pages": 9}])
+    manifest = write_manifest(tmp_path, [pdf("nine.pdf", 9)])
 
     def run(*, trailing_driver: bool) -> list[str]:
         source = _page_reader(manifest).decompose_and_apply_with()[0]
         stages = [source]
         if trailing_driver:
-            stages.append(_PassThroughStage().with_(ray_stage_spec={"run_on_driver": True}))
+            stages.append(PassThroughStage().with_(ray_stage_spec={"run_on_driver": True}))
         seeds = [EmptyTask(), EmptyTask()]
         for index, seed in enumerate(seeds):
             seed.task_id = f"0_{index}"
@@ -200,7 +187,7 @@ def test_decomposed_page_source_without_a_distributed_consumer_preserves_seed_id
 
 @pytest.mark.parametrize(("batch_size", "sizes"), [(None, [1, 1, 1]), (2, [2, 1])])
 def test_leading_stage_honors_task_batches(batch_size: int | None, sizes: list[int]):
-    stage = _PassThroughStage()
+    stage = PassThroughStage()
     stage.batch_size = batch_size
     stage.process_batch = Mock(side_effect=stage.process_batch)
     tasks = [FileGroupTask(dataset_name="seeds", data=[str(i)]) for i in range(3)]
@@ -213,7 +200,7 @@ def test_leading_stage_honors_task_batches(batch_size: int | None, sizes: list[i
 def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_without_repartition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    manifest = write_manifest(tmp_path, [{"file_name": f"{i}.pdf", "num_pages": 5} for i in range(6)])
+    manifest = write_manifest(tmp_path, [pdf(f"{i}.pdf", 5) for i in range(6)])
     on_driver = _page_reader(manifest).decompose_and_apply_with()[0]
     on_driver.is_source_stage = True
     in_worker = on_driver.with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: False})
@@ -230,7 +217,7 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
 
         monkeypatch.setattr(runner, "_tasks_to_dataset", to_dataset)
         with capture_logs() as logs:
-            tasks = runner.execute([source, _PassThroughStage()])
+            tasks = runner.execute([source, PassThroughStage()])
         plans[placement] = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
         delivered[placement] = [
             (task._metadata["partition_index"], task.task_id, task.data, task._metadata)
@@ -242,7 +229,7 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
         "TaskPoolMapOperator[MapBatches(PDFPartitioningStageTask)]",
         "TaskPoolMapOperator[StreamingRepartition[num_rows_per_block=1,strict=False]]",
     ]
-    assert plans["driver"] == "InputDataBuffer[Input] -> TaskPoolMapOperator[MapBatches(_PassThroughStageTask)]"
+    assert plans["driver"] == "InputDataBuffer[Input] -> TaskPoolMapOperator[MapBatches(PassThroughStageTask)]"
     seeded, blocks = seeds["driver"]
     assert blocks == len(seeded) == 8
     assert seeds["worker"] == ([EmptyTask()], 1)
@@ -262,7 +249,7 @@ class _FanOutStage(ProcessingStage[Task, FileGroupTask]):
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_fanout_source_without_driver_placement_keeps_its_repartition():
     with capture_logs() as logs:
-        tasks = RayDataExecutor().execute([_FanOutStage(), _PassThroughStage()])
+        tasks = RayDataExecutor().execute([_FanOutStage(), PassThroughStage()])
     plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
     # Ray Data may fuse the repartition into the stage's own operator.
     assert "MapBatches(_FanOutStageTask)" in plan
@@ -278,23 +265,23 @@ def test_real_ray_fanout_without_tasks_yields_no_results_on_either_placement(tmp
     source = _page_reader(manifest).decompose_and_apply_with()[0]
     if not on_driver:
         source = source.with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: False})
-    assert RayDataExecutor().execute([source, _PassThroughStage()]) == []
+    assert RayDataExecutor().execute([source, PassThroughStage()]) == []
 
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_fanin_and_validation_for_large_document(tmp_path: Path):
-    manifest, tasks = partition(
+    manifest, chunks = projected_ranges(
         tmp_path,
         [
-            {"file_name": "largest.pdf", "num_pages": 2227},
-            {"file_name": "tail.pdf", "num_pages": 3},
-            {"file_name": "failed.pdf", "num_pages": 1},
-            {"file_name": "empty.pdf", "num_pages": 2, "selected_page_indices": [1]},
+            pdf("largest.pdf", 2227),
+            pdf("tail.pdf", 3),
+            pdf("failed.pdf"),
+            {**pdf("empty.pdf", 2), "selected_page_indices": [1]},
         ],
+        failed={0},
+        no_elements={1},
+        text_only=set(range(2, 64)),
     )
-    chunks = [
-        chunk for task in tasks for chunk in project(task, failed={0}, no_elements={1}, text_only=set(range(2, 64)))
-    ]
     results = RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=list(reversed(chunks)))
     assert len(results) == 4
     assert all(task._metadata["pdf_page_budget_validation"]["pages"] == 2232 for task in results)
@@ -317,30 +304,31 @@ def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_run_of_single_range_documents_publishes_each_one(tmp_path: Path):
-    manifest, tasks = partition(tmp_path, [{"file_name": f"{index}.pdf", "num_pages": 2} for index in range(5)])
-    chunks = [chunk for task in tasks for chunk in project(task)]
+    manifest, chunks = projected_ranges(tmp_path, [pdf(f"{index}.pdf", 2) for index in range(5)])
     assert len(chunks) == 5
     results = RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
     assert len({path for task in results for path in task.data}) == 5
     assert all(task._metadata["pdf_page_budget_validation"]["pages"] == 10 for task in results)
 
 
-def _long_and_short_chunks(tmp_path: Path) -> tuple[Path, list[InterleavedBatch]]:
-    manifest, tasks = partition(
-        tmp_path, [{"file_name": "long.pdf", "num_pages": 130}, {"file_name": "short.pdf", "num_pages": 3}]
-    )
-    return manifest, [chunk for task in tasks for chunk in project(task)]
-
-
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_document_missing_a_range_is_not_published_and_fails_the_run(tmp_path: Path):
-    manifest, chunks = _long_and_short_chunks(tmp_path)
+@pytest.mark.parametrize(
+    ("missing", "error", "message"),
+    [(True, ValueError, "Missing whole PDFs"), (False, ray.exceptions.RayTaskError, "nonoverlapping ranges")],
+    ids=["missing-range", "duplicate-range"],
+)
+def test_real_ray_rejects_missing_or_duplicate_ranges(tmp_path: Path, missing: bool, error: type, message: str):
+    manifest, chunks = projected_ranges(tmp_path, [pdf("long.pdf", 130), pdf("short.pdf", 3)])
     assert [chunk._metadata["pdf_chunk"]["pdf_name"] for chunk in chunks] == ["long.pdf"] * 3 + ["short.pdf"]
-    del chunks[1]
-    with pytest.raises(ValueError, match="Missing whole PDFs"):
+    if missing:
+        del chunks[1]
+    else:
+        chunks.append(copy.deepcopy(chunks[1]))
+    with pytest.raises(error, match=message):
         RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
-    (published,) = (tmp_path / "out").glob("*.parquet")
-    assert pq.read_table(published, columns=["pdf_name"])["pdf_name"][0].as_py() == "short.pdf"
+    if missing:
+        (published,) = (tmp_path / "out").glob("*.parquet")
+        assert pq.read_table(published, columns=["pdf_name"])["pdf_name"][0].as_py() == "short.pdf"
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -348,28 +336,18 @@ def test_real_ray_incomplete_unlisted_document_fails_even_when_expected_outputs_
     admitted, unlisted = tmp_path / "admitted", tmp_path / "unlisted"
     admitted.mkdir()
     unlisted.mkdir()
-    manifest, expected = partition(admitted, [{"file_name": "expected.pdf", "num_pages": 2}])
-    _, extra = partition(unlisted, [{"file_name": "unlisted.pdf", "num_pages": 3}], 2)
-    chunks = [*project(expected[0]), project(extra[0])[0]]
+    manifest, expected = projected_ranges(admitted, [pdf("expected.pdf", 2)])
+    _, extra = projected_ranges(unlisted, [pdf("unlisted.pdf", 3)], 2)
     with pytest.raises(ray.exceptions.RayTaskError, match="outside the admitted manifest"):
-        RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
+        RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=[*expected, extra[0]])
 
 
 def test_streaming_merge_requires_final_validation_of_the_same_manifest_selection(tmp_path: Path):
-    manifest = write_manifest(tmp_path, [{"file_name": "expected.pdf", "num_pages": 2}])
+    manifest = write_manifest(tmp_path, [pdf("expected.pdf", 2)])
     merge, writer, _ = _page_output_stages(tmp_path, manifest)
     shorter = _validation(manifest, max_pdfs=1)
     with pytest.raises(ValueError, match="Required final driver validation is missing"):
         RayDataExecutor().execute([merge, writer, shorter])
-
-
-@pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_range_delivered_twice_fails_the_run(tmp_path: Path):
-    manifest, chunks = _long_and_short_chunks(tmp_path)
-    with pytest.raises(ray.exceptions.RayTaskError, match="nonoverlapping ranges"):
-        RayDataExecutor().execute(
-            _page_output_stages(tmp_path, manifest), initial_tasks=[*chunks, copy.deepcopy(chunks[1])]
-        )
 
 
 @dataclass
@@ -453,6 +431,6 @@ class _LostOutputStage(ProcessingStage[InterleavedBatch, InterleavedBatch]):
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path):
-    manifest, tasks = partition(tmp_path, [{"file_name": "lost.pdf", "num_pages": 2}])
+    manifest, chunks = projected_ranges(tmp_path, [pdf("lost.pdf", 2)])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        RayDataExecutor().execute([_LostOutputStage(), _validation(manifest)], initial_tasks=project(tasks[0]))
+        RayDataExecutor().execute([_LostOutputStage(), _validation(manifest)], initial_tasks=chunks)
