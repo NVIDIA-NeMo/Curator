@@ -125,19 +125,18 @@ def test_merge_requires_streaming_fan_in_execution():
         PDFDocumentMergeStage().process(None)
 
 
-def _mixed_documents(tmp_path: Path) -> tuple[Path, list[InterleavedBatch], dict[str, InterleavedBatch]]:
-    """Ranges in task order for two single-range and two multi-range documents, and each whole document."""
+def _mixed_ranges(tmp_path: Path, size: int) -> tuple[Path, list[InterleavedBatch]]:
+    """Four documents that produce both single- and multi-range inputs with a page budget of four."""
     entries = [pdf("short.pdf", 3), pdf("long.pdf", 11), pdf("tail.pdf", 2), pdf("wide.pdf", 7)]
-    projected = {"failed": {2}, "no_elements": {5}}
-    manifest, split = projected_ranges(tmp_path, entries, 4, **projected)
-    _, unsplit = projected_ranges(tmp_path, entries, 64, **projected)
-    whole = [PDFDocumentMergeStage().process_batch([chunk])[0] for chunk in unsplit]
-    return manifest, split, {doc._metadata["output_file_id"]: doc for doc in whole}
+    return projected_ranges(tmp_path, entries, size, failed={2}, no_elements={5})
 
 
 @pytest.mark.parametrize("order", ["task_order", "reversed", "interleaved"])
 def test_ranges_arriving_one_at_a_time_in_any_order_match_whole_documents(tmp_path: Path, order: str):
-    manifest, ranges, whole = _mixed_documents(tmp_path)
+    manifest, ranges = _mixed_ranges(tmp_path, 4)
+    _, unsplit = _mixed_ranges(tmp_path, 64)
+    documents = [PDFDocumentMergeStage().process_batch([chunk])[0] for chunk in unsplit]
+    whole = {doc._metadata["output_file_id"]: doc for doc in documents}
     arrivals = {"task_order": ranges, "reversed": ranges[::-1], "interleaved": ranges[1::2] + ranges[-2::-2]}[order]
     assert len({id(arrival) for arrival in arrivals}) == len(ranges) > len(whole)
     stage = PDFDocumentMergeStage(manifest_path=str(manifest))
@@ -191,7 +190,7 @@ def test_single_range_documents_pass_straight_through(tmp_path: Path):
 
 
 def test_held_ranges_are_released_when_their_document_is_merged(tmp_path: Path):
-    manifest, ranges, _ = _mixed_documents(tmp_path)
+    manifest, ranges = _mixed_ranges(tmp_path, 4)
     first = weakref.ref(ranges[1])
     stage = PDFDocumentMergeStage(manifest_path=str(manifest))
     for arrival in ranges:

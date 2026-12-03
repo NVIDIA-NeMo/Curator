@@ -189,12 +189,9 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
     document = text_document("text")
 
     def content(page: int) -> dict:
-        failed = page == 0
-        return {
-            "binary_content": image,
-            "parse_document": None if failed else document,
-            "materialize_error": json.dumps({"message": "retained failure"}) if failed else None,
-        }
+        if page == 0:
+            return parsed_page(page, image, None, json.dumps({"message": "retained failure"}))
+        return parsed_page(page, image, document)
 
     for task in tasks:
         batch = parsed_pages(task, content)
