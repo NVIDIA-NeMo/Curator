@@ -22,7 +22,7 @@ from loguru import logger
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, teardown_after
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, stage_lifecycle
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
 RasterSignature = tuple[list[bytes | None], bool, int | None]
@@ -54,7 +54,7 @@ def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
     def render(**kwargs) -> RasterSignature:
         return _signature(stage._render_once(pdf, [0], **kwargs))
 
-    with teardown_after(stage):
+    with stage_lifecycle(stage):
         before = render()
         assert before[0][0] is not None
         yield render, before, stage._persistent_renderer
@@ -69,7 +69,7 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
     wide = blank_pdf([(800, 200), (400, 800)])
     tall = blank_pdf([(220, 600), (380, 140), (270, 320)])
     inputs = [(wide, [1, 0]), (b"invalid PDF", None), (tall, [2, 99, 0]), (wide, [1, 0])]
-    with teardown_after(persistent):
+    with stage_lifecycle(persistent):
         pids = set()
         for pdf, indexes in inputs:
             assert _signature(persistent._render_once(pdf, indexes)) == _signature(fresh._render_once(pdf, indexes))
@@ -250,7 +250,7 @@ trailer <</Root 1 0 R>>
 %%EOF"""
     stage = PDFPreprocessStage(retain_failures=True, persistent_rendering=persistent)
     stage._extraction_config = {"projection": {"page_recovery": "strict-v1"}}
-    with teardown_after(stage):
+    with stage_lifecycle(stage):
         images, timed_out, _ = stage._render_once(pdf, [0, 1])
         assert not timed_out
         assert all(image.getextrema() == ((255, 255),) * 3 for image in images)

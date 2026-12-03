@@ -43,20 +43,11 @@ def _validation(manifest: Path, **options) -> PDFPageBudgetValidationStage:
     )
 
 
-def _stub_ray_driver(runner: RayDataExecutor, monkeypatch: pytest.MonkeyPatch, output: list[Task]) -> None:
-    monkeypatch.setattr(executor_module, "install_ray_data_diagnostics", lambda: None)
-    monkeypatch.setattr(executor_module, "register_loguru_serializer", lambda: None)
-    monkeypatch.setattr(executor_module, "execute_setup_on_node", lambda *_a, **_k: None)
-    monkeypatch.setattr(ray, "init", lambda **_kwargs: None)
-    monkeypatch.setattr(ray, "shutdown", lambda: None)
-    monkeypatch.setattr(runner, "_tasks_to_dataset", lambda _tasks: None)
-    monkeypatch.setattr(runner, "_dataset_to_tasks", lambda _dataset: output)
-
-
+@pytest.mark.usefixtures("shared_ray_client")
 def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manifest = write_manifest(tmp_path, [pdf("missing.pdf")])
     runner = RayDataExecutor()
-    _stub_ray_driver(runner, monkeypatch, [])
+    monkeypatch.setattr(runner, "_tasks_to_dataset", lambda _tasks: ray.data.from_items([]))
     with pytest.raises(ValueError, match="Missing whole PDFs"):
         runner.execute([_validation(manifest)])
 
@@ -79,6 +70,7 @@ def test_page_budget_stages_require_ray_data(tmp_path: Path):
             Pipeline(name="test", stages=[stage]).run(XennaExecutor())
 
 
+@pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize(("driver_index", "workers"), [(0, 1), (1, 2), (1, 1)], ids=["first", "middle", "last"])
 def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
     monkeypatch: pytest.MonkeyPatch, driver_index: int, workers: int
@@ -95,8 +87,8 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
             runner.execute(stages)
         return
 
-    _stub_ray_driver(runner, monkeypatch, [EmptyTask()])
     distributed_adapter, driver_adapter = Mock(), Mock()
+    distributed_adapter.return_value.process_dataset.side_effect = lambda dataset: dataset
     driver_adapter.return_value.process_batch.return_value = [EmptyTask()]
     monkeypatch.setattr(executor_module, "RayDataStageAdapter", distributed_adapter)
     monkeypatch.setattr(executor_module, "BaseStageAdapter", driver_adapter)
