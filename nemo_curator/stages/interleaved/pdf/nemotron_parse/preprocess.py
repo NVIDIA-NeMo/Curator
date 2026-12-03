@@ -376,28 +376,26 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         deadline = time.monotonic() + self._RENDER_RECOVERY_BUDGET_S
         attempts = 1
 
-        def recover(indexes: list[int]) -> list[Image.Image | None]:
+        def recover(indexes: list[int], *, retry: bool = True) -> list[Image.Image | None]:
             nonlocal attempts
-            check_cancel(cancel_event)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or attempts >= self._RENDER_MAX_ATTEMPTS:
-                return [None] * len(indexes)
-            attempts += 1
-            result, timeout, _ = self._render_once(
-                pdf_bytes, indexes, timeout_s=min(self._RENDER_RETRY_TIMEOUT_S, remaining), **cancel_kwargs
-            )
-            if not timeout and self._valid_render_result(result, len(indexes)):
-                return result
+            if retry:
+                check_cancel(cancel_event)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or attempts >= self._RENDER_MAX_ATTEMPTS:
+                    return [None] * len(indexes)
+                attempts += 1
+                result, timeout, _ = self._render_once(
+                    pdf_bytes, indexes, timeout_s=min(self._RENDER_RETRY_TIMEOUT_S, remaining), **cancel_kwargs
+                )
+                if not timeout and self._valid_render_result(result, len(indexes)):
+                    return result
             if len(indexes) <= 1:
                 return [None] * len(indexes)
             midpoint = len(indexes) // 2
             return recover(indexes[:midpoint]) + recover(indexes[midpoint:])
 
         logger.warning(f"Recovering failed render window for {file_name}; preserving physical page slots")
-        if len(requested) <= 1:
-            return [None] * len(requested)
-        midpoint = len(requested) // 2
-        return recover(requested[:midpoint]) + recover(requested[midpoint:])
+        return recover(requested, retry=False)
 
     def _failed_rows(self, entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
         failed = {
