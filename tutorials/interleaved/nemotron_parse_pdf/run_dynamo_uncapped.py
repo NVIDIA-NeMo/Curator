@@ -136,8 +136,8 @@ def execute_run(
             if output_tasks
             else {"num_pages_processed": 0}
         )
-        no_valid_pages = error is None and metrics.get("num_pages_processed", 0) <= 0
-        if no_valid_pages:
+        completed = error is None
+        if completed and metrics.get("num_pages_processed", 0) <= 0:
             error = "Benchmark produced no valid pages"
         summary = {
             "schema": "curator.parse35.dynamo-pipeline-only.v1",
@@ -154,10 +154,8 @@ def execute_run(
             "topology": topology,
         }
         (run_dir / "run-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        if no_valid_pages:
-            raise RuntimeError(error)
-        if cleanup_errors and error is None:
-            raise RuntimeError("; ".join(cleanup_errors))
+        if completed and (error or cleanup_errors):
+            raise RuntimeError(error or "; ".join(cleanup_errors))
 
 
 def main() -> None:

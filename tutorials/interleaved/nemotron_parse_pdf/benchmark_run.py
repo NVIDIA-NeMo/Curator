@@ -35,10 +35,9 @@ def _sample(stop: threading.Event, destination: Path, gpu_indexes: set[int]) -> 
             observed = set()
             for line in inventory.splitlines():
                 index, uuid, utilization, memory, power = (value.strip() for value in line.split(","))
-                if int(index) not in gpu_indexes:
-                    continue
-                observed.add(int(index))
-                writer.writerow((sampled_at, index, uuid, utilization, memory, power))
+                if (gpu := int(index)) in gpu_indexes:
+                    observed.add(gpu)
+                    writer.writerow((sampled_at, index, uuid, utilization, memory, power))
             stream.flush()
             if observed != gpu_indexes:
                 msg = f"Missing GPU samples: {sorted(gpu_indexes - observed)}"
@@ -143,14 +142,13 @@ def stop_command(process: subprocess.Popen) -> None:
     """Stop the owned group before reaping its leader, which pins the PGID."""
     try:
         if _group_has_live_processes(process.pid):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-            if not _wait_for_group_exit(process.pid, 5):
+            for sig in (signal.SIGTERM, signal.SIGKILL):
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                if not _wait_for_group_exit(process.pid, 5):
-                    command = f"process group {process.pid}"
-                    raise subprocess.TimeoutExpired(command, 5)
+                    os.killpg(process.pid, sig)
+                if _wait_for_group_exit(process.pid, 5):
+                    return
+            command = f"process group {process.pid}"
+            raise subprocess.TimeoutExpired(command, 5)
     finally:
         process.wait(timeout=5)
 
@@ -163,7 +161,6 @@ def measure_command(command: list[str], run_dir: Path, gpu_indexes: set[int]) ->
     process = None
     started_utc = datetime.now(UTC)
     started = time.perf_counter()
-    exit_code = 1
     command_exit_code = None
     error = None
     cleanup_errors = []
@@ -176,8 +173,7 @@ def measure_command(command: list[str], run_dir: Path, gpu_indexes: set[int]) ->
             while (completed := os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)) is None:
                 sampler.check()
                 time.sleep(0.05)
-            exit_code = completed.si_status if completed.si_code == os.CLD_EXITED else -completed.si_status
-            command_exit_code = exit_code
+            command_exit_code = completed.si_status if completed.si_code == os.CLD_EXITED else -completed.si_status
     except BaseException as exc:
         error = f"{type(exc).__name__}: {exc}"
         raise
@@ -195,9 +191,8 @@ def measure_command(command: list[str], run_dir: Path, gpu_indexes: set[int]) ->
                 cleanup_errors.append(f"{label} failed: {type(exc).__name__}: {exc}")
                 if not isinstance(exc, Exception):
                     cleanup_interrupt = exc
-        if cleanup_errors:
-            exit_code = 1
-            error = error or "; ".join(cleanup_errors)
+        exit_code = command_exit_code if command_exit_code is not None and not cleanup_errors else 1
+        error = error or "; ".join(cleanup_errors) or None
         cleanup_elapsed = time.perf_counter() - cleanup_started
         summary = {
             "schema": "curator.parse35.benchmark.v1",
