@@ -18,14 +18,15 @@ from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import ProcessingStage
 
 
-def get_actor_compute_strategy_for_stage(stage: ProcessingStage) -> ActorPoolStrategy:
+def get_actor_compute_strategy_for_stage(stage: ProcessingStage, *, size: int | None = None) -> ActorPoolStrategy:
     """Get the Ray Data actor-pool compute strategy for a processing stage.
 
+    The optional fixed pool size takes precedence over stage settings.
     Explicit stage ``num_workers`` requests a fixed-size actor pool. Otherwise,
     actor stages use Ray Data's autoscaling pool and can optionally override
     min/max/initial workers through ``ray_stage_spec``.
     """
-    num_workers = stage.num_workers()
+    num_workers = size if size is not None else stage.num_workers()
     if num_workers is not None and num_workers > 0:
         return ActorPoolStrategy(size=num_workers)
 
