@@ -569,33 +569,31 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(
     children: list[psutil.Process] = []
     live_at_removal = []
     remove_pg = ray.util.remove_placement_group
+    start_service = backend._start_infra_service
+    failure = TypeError("worker runtime serialization failed before model load")
 
     def observe_removal(pg: object) -> None:
         live_at_removal.append([child.is_running() for child in children])
         remove_pg(pg)
 
-    def fail_after_infra(*_: object) -> None:
-        backend._infra_pg = dynamo_backend.build_infra_pg(name=f"{backend._actor_name_prefix}_pg_infra", num_bundles=2)
-        backend._infra_ip = "127.0.0.1"
-        for index, service in enumerate(("etcd", "nats")):
-            label = f"Dynamo_{service.upper()}"
-            proc = backend._start_infra_service(label=label, bundle_index=index, port=0, command=["sleep", "600"])
-            setattr(backend, f"_{service}_actor", proc)
-            child = psutil.Process(proc.pid())
-            children.append(child)
-            assert child.is_running()
-            name = f"{backend._actor_name_prefix}_{label}"
-            assert ray.get_actor(name, namespace=NEMO_CURATOR_DYNAMO_NAMESPACE) == proc.actor
-        msg = "worker runtime serialization failed before model load"
-        raise TypeError(msg)
+    def start_test_child(*, label: str, **options) -> subprocess_mgr.ManagedSubprocess:
+        options["command"] = ["sleep", "600"]
+        proc = start_service(label=label, **options)
+        child = psutil.Process(proc.pid())
+        children.append(child)
+        assert child.is_running()
+        name = f"{backend._actor_name_prefix}_{label}"
+        assert ray.get_actor(name, namespace=NEMO_CURATOR_DYNAMO_NAMESPACE) == proc.actor
+        return proc
 
     try:
         with (
             ray.init(address=shared_ray_cluster, namespace=ambient_namespace),
-            mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
             mock.patch.object(dynamo_backend, "_check_binary"),
             mock.patch.object(dynamo_backend, "_wait_for_port"),
-            mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=fail_after_infra),
+            mock.patch.object(backend, "_validate_gpu_requirements"),
+            mock.patch.object(backend, "_start_infra_service", side_effect=start_test_child),
+            mock.patch.object(dynamo_backend, "launch_replicas", side_effect=failure),
             mock.patch.object(
                 subprocess_mgr, "_dispatch_actor_stop", wraps=subprocess_mgr._dispatch_actor_stop
             ) as stop,
