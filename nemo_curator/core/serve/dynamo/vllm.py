@@ -339,52 +339,55 @@ def launch_replicas(  # noqa: PLR0913
     worker_actors: list[ManagedSubprocess] = []
     entries: list[dict[str, Any]] = []
 
+    def launch_replica(replica_index: int) -> None:
+        pg_name = f"{actor_name_prefix}_pg_{component}_DP{replica_index}"
+        pg = build_replica_pg(spec, name=pg_name)
+        replica_pgs.append(pg)
+
+        master_addr = get_bundle_node_ip(pg, 0) if spec.is_multi_node else None
+        if spec.is_multi_node:
+            logger.info(
+                f"Replica {replica_index}: multi-node TP across {spec.nnodes} nodes "
+                f"(total {spec.total_gpus} GPUs, master={master_addr})"
+            )
+        else:
+            logger.info(f"Replica {replica_index}: single-node, {spec.total_gpus} GPU(s)")
+
+        for node_rank in range(spec.nnodes):
+            worker_actors.append(
+                _launch_vllm_worker(
+                    model_config=model_config,
+                    base_env=base_env,
+                    pg=pg,
+                    spec=spec,
+                    replica_index=replica_index,
+                    node_rank=node_rank,
+                    master_addr=master_addr,
+                    namespace=namespace,
+                    request_plane=request_plane,
+                    event_plane=event_plane,
+                    runtime_dir=runtime_dir,
+                    actor_name_prefix=actor_name_prefix,
+                    router_mode=router_mode,
+                    router_kv_events=router_kv_events,
+                )
+            )
+
+        entries.append(
+            {
+                "model": model_name,
+                "replica": replica_index,
+                "nnodes": spec.nnodes,
+                "gpus_per_node": spec.per_node_gpus,
+                "gpu_reservation_per_node": spec.bundles[0]["GPU"],
+                "multi_node": spec.is_multi_node,
+                "master_addr": master_addr,
+            }
+        )
+
     try:
         for replica_index in range(model_config.num_replicas):
-            pg_name = f"{actor_name_prefix}_pg_{component}_DP{replica_index}"
-            pg = build_replica_pg(spec, name=pg_name)
-            replica_pgs.append(pg)
-
-            master_addr = get_bundle_node_ip(pg, 0) if spec.is_multi_node else None
-            if spec.is_multi_node:
-                logger.info(
-                    f"Replica {replica_index}: multi-node TP across {spec.nnodes} nodes "
-                    f"(total {spec.total_gpus} GPUs, master={master_addr})"
-                )
-            else:
-                logger.info(f"Replica {replica_index}: single-node, {spec.total_gpus} GPU(s)")
-
-            for node_rank in range(spec.nnodes):
-                worker_actors.append(
-                    _launch_vllm_worker(
-                        model_config=model_config,
-                        base_env=base_env,
-                        pg=pg,
-                        spec=spec,
-                        replica_index=replica_index,
-                        node_rank=node_rank,
-                        master_addr=master_addr,
-                        namespace=namespace,
-                        request_plane=request_plane,
-                        event_plane=event_plane,
-                        runtime_dir=runtime_dir,
-                        actor_name_prefix=actor_name_prefix,
-                        router_mode=router_mode,
-                        router_kv_events=router_kv_events,
-                    )
-                )
-
-            entries.append(
-                {
-                    "model": model_name,
-                    "replica": replica_index,
-                    "nnodes": spec.nnodes,
-                    "gpus_per_node": spec.per_node_gpus,
-                    "gpu_reservation_per_node": spec.bundles[0]["GPU"],
-                    "multi_node": spec.is_multi_node,
-                    "master_addr": master_addr,
-                }
-            )
+            launch_replica(replica_index)
     except Exception:
         _cleanup_failed_launch(replica_pgs, worker_actors)
         raise
