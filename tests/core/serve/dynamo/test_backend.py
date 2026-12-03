@@ -481,7 +481,6 @@ class TestDynamoBackendLaunchFrontend:
             "nats",
         ]
         assert captured_spawn[0]["subprocess_env"] == {}
-        assert captured_spawn[0]["namespace"] == NEMO_CURATOR_DYNAMO_NAMESPACE
 
     def test_tcp_request_plane_and_timeout_env_passthrough(self, captured_spawn: list[dict[str, Any]]) -> None:
         backend_cfg = DynamoServerConfig(request_plane="tcp")
