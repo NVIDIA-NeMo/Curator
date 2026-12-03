@@ -545,14 +545,13 @@ Responses that fail validation remain failed pages.
 
 ### Page-Based Tasking
 
-Set `pages_per_task` on `NemotronParsePDFReader`, or `--pages-per-task` in the tutorial, to pack selected pages
-across PDF boundaries. A budget of `64` fills each task except the final tail. Long PDFs can span tasks and
-regrouping restores the declared selection and element order. The default `None` processes whole PDFs.
+Set `pages_per_task=64` on `NemotronParsePDFReader` or pass `--pages-per-task 64` to pack 64 selected
+pages per task across PDF boundaries, except for the final tail. The default `None` groups whole PDFs.
 
-Page tasking requires served Parse 3.5 `single` mode, the [Ray Data executor](/reference/infra/execution-backends), and an extraction contract. The reader
-and shared tutorial builder pass it to `PDFPartitioningStage`. Standalone partitioning requires the caller
-to supply the same contract and include final validation. `pdfs_per_task` and `max_pages` are ignored. Supply `num_pages` for every
-physical page or `selected_page_indices` for an ordered selection. Each page keeps its original physical identity.
+Page tasks require served Parse 3.5 `single`, the [Ray Data executor](/reference/infra/execution-backends)
+and an extraction contract. Supply `num_pages` for the whole document or [select physical pages](#select-a-page-subset).
+Regrouping preserves the declared page and element order. In this mode `pdfs_per_task` and `max_pages` have no effect.
+For a custom pipeline, pass the same contract to `PDFPartitioningStage` and finish with the validation stage below.
 
 Use one versioned PDF per manifest record:
 
@@ -560,10 +559,9 @@ Use one versioned PDF per manifest record:
 {"file_name": "document.pdf", "num_pages": 120, "source_locator": "corpus/document.pdf", "source_version": "sha256:<actual-pdf-digest>"}
 ```
 
-The reader’s `file_name_field` and `url_field` select the path relative to `pdf_dir` and the retained URL. They
-take precedence over `file_name` and `url`. Keep the source bytes immutable across chunk reads. Curator trusts the
-supplied `source_version`. It combines this value with the canonical locator to derive `document_id`, independent
-of task size. Duplicate identities, ambiguous `sample_id` values and grouped filename lists are rejected.
+Custom `file_name_field` and `url_field` override the default relative path and URL fields. Keep source
+bytes immutable across reads. Curator trusts `source_version` and combines it with the canonical locator
+to identify the document across tasks. Duplicate identities, ambiguous sample IDs and grouped filename lists fail.
 
 Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` or `--page-budget-extraction-config`. All six sections below are required.
 
@@ -576,9 +574,8 @@ Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` 
 | `transport` | Effective request timeout, retry count, and retry base delay. |
 | `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. To opt in to [partial recovery](#recover-partial-pages), add `"page_recovery": "strict-v1"`. |
 
-The contract records effective settings.
-Workers [verify them](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py) against the installed [parser](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py) and runtime.
-Verify the server's model artifacts independently. Then run:
+Workers verify the contract against the installed [parser](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py)
+and [runtime](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py). Verify the served model artifacts independently.
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
@@ -591,21 +588,21 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --pages-per-task 64 --page-budget-extraction-config extraction.json
 ```
 
-Finish custom pipelines with `PDFPageBudgetValidationStage` after the writer. It reads the writer’s `FileGroupTask`
-results against the original manifest, including documents with no surviving ranges. Missing or duplicate ranges fail
-validation. Coverage counts include failed pages. A successful page may have zero elements after `min_crop_px`
-filtering. Inspect page outcomes and retrieval metrics separately to evaluate content quality.
+Place `PDFPageBudgetValidationStage` after the writer. It checks the writer’s `FileGroupTask` results
+against every manifest document, even one with no surviving ranges, and fails on missing or duplicate
+ranges. Coverage includes failed pages and successes with no elements after `min_crop_px` filtering.
+Use page outcomes and retrieval metrics to assess quality.
 
-Use a fresh output directory. Page mode enables `reject_unknown_columns`, `atomic_local_write` and `use_output_file_id`,
-all normally off. Regrouping supplies the lowercase SHA-256 `output_file_id`. The writer publishes each Parquet file
-from a temporary sibling with `os.replace`. A complete retry replaces the destination. With concurrent writers, the
-last replacement wins. Failed runs can leave temporary or published files. Check final validation before consuming
-them. Per-file replacement provides neither crash durability nor exactly-once inference or a whole-run transaction.
+Give every writer and the validating driver the same fresh, absolute output path. A shared filesystem
+such as NFS works. Check its backing device for SSD benchmarks. Workers also need their input, model and template paths.
+Page mode enables `reject_unknown_columns`, `atomic_local_write` and `use_output_file_id`. Each write
+publishes a temporary sibling via `os.replace` under the lowercase SHA-256 ID supplied by regrouping.
+Retries replace individual files. The last concurrent replacement wins. Interrupted runs can leave
+temporary or published files. Require final validation before consuming them.
 
-Use a filesystem addressable through local paths. All writers and the validating driver must see the same storage at
-the same absolute path. That path may be an NFS mount. Verify its backing device when benchmarking SSDs. Make input,
-model and template paths accessible to the workers that use them. Default regrouping waits for all ranges. Planning,
-inventory validation and final results require memory beyond the page budget, and regrouping has no resume checkpoint.
+Default regrouping waits for every range and has no resume checkpoint. The page budget bounds task
+size. Planning, inventory validation and final results consume additional memory. Atomic replacement
+applies per file and provides no crash durability, exactly-once inference or run-wide transaction.
 
 ### Stream Page Tasks
 
@@ -632,20 +629,14 @@ configured `file_name_field`) to render selected physical pages:
 {"file_name": "document.pdf", "selected_page_indices": [0, 4, 12]}
 ```
 
-Use a nonempty list of unique, nonnegative integers. Indexes start at zero in the
-original PDF and replace the first-`max_pages` selection for that entry. Rendering
-and inference receive the supplied selection order and preserve physical page
-numbers. PDF-based output orders content and failed-page rows by ascending
-physical page number: selection `[2, 0]` produces output for page `0` before page
-`2`. Page-based tasking instead retains the declared selection order during
-document regrouping. Served Parse 3.5 retains failed selected pages as error rows.
-PDF-based tasking records an invalid selection as a manifest error for the
-document; page-based tasking rejects an invalid selection before creating tasks.
+Use distinct nonnegative integers in a nonempty list. These zero-based physical indexes replace the
+first-`max_pages` selection. Rendering and inference follow the list. PDF-based output sorts content and
+failed-page rows by physical number (`[2, 0]` yields `0, 2`). Page-based output retains the list order.
+Served Parse 3.5 keeps selected failures as error rows. An invalid selection produces a document-level
+manifest error in PDF mode and fails before task creation in page mode.
 
-Grouped `cc_pdf_file_names` records do not carry per-file selection fields through
-expansion. To select pages from a CC-MAIN dump, expand each group into one
-`file_name` record per PDF, copy its source `url`, and add that PDF's
-`selected_page_indices`. Keep the existing `zip_base_dir` storage configuration.
+For grouped `cc_pdf_file_names`, expand the group to one `file_name` record per PDF, copy its source
+`url` and add the per-file selection. Keep `zip_base_dir` pointing to the original archives.
 
 ### Parsing Modes and Failures
 
@@ -665,31 +656,20 @@ With `parse_mode` unset, rendering uses a single attempt. Served Parse 3.5 can r
 
 ### Fitted rendering and overlap
 
-Use `--raster-max-size 1024 1024` to fit pages inside a smaller raster. The PDF
-aspect ratio is preserved. In page mode, record `"raster_max_size": [1024, 1024]`
-in the extraction contract's `render` section. A smaller raster can reduce
-fine detail, so validate extraction quality on representative documents.
+- `--raster-max-size 1024 1024` fits the PDF inside a smaller raster while preserving its aspect ratio.
+  In page mode record `"raster_max_size": [1024, 1024]` under `render`. Check fine detail on representative pages.
+- `--persistent-rendering` reuses a CPU-only PDFium process across ranges on POSIX with PyPDFium2 5.7.1
+  or 5.15.0. It closes native handles and resets PDFium between ranges. If reuse or reset is unavailable,
+  a fresh child renders with the remaining time.
+- `--overlap-rendering` sends completed ranges to single-pass HTTP inference while the same task continues
+  rendering, including with fresh render children. One actor reserves both stages’ CPU resources and keeps
+  the HTTP worker count and concurrency. Manifest packing, physical page identities and complete-task
+  assembly still apply.
 
-Use `--persistent-rendering` to reuse a CPU-only PDFium process across render
-ranges on POSIX with PyPDFium2 5.7.1 or 5.15.0. The helper resets its PDFium library between
-ranges after its native handles have closed. If reuse is unavailable or the
-helper cannot safely reset, Curator uses a fresh child with the remaining
-render time.
-
-Use `--overlap-rendering` to send completed ranges to the single-pass HTTP
-server while rendering continues for the same parent task. This handoff also
-works when rendering uses a fresh child. Overlap uses
-one CPU actor for both stages and retains the HTTP stage's worker count and
-request concurrency. It reserves both stages' CPU resources. Document
-assembly retains the original physical pages and waits for a complete task.
-Page packing follows the manifest's declared order.
-
-Completed ranges are encoded before admission, and the actor retains parsed
-pages until the parent completes. For large rasters, reduce the page budget or
-use a smaller raster cap to stay within the actor's 256 MiB held-result limit.
-The benchmark reports pipeline throughput for the overlapped path. The
-overlapped stage timer includes rendering as well as inference. With streaming,
-rendering performed during the preceding task counts toward pipeline wall time.
+Overlap encodes ranges before admission and retains parsed pages until the parent task completes.
+Reduce the raster cap or page budget to fit the 256 MiB held-result limit. Use pipeline throughput
+because this mode’s stage clock includes rendering. With [streaming](#stream-page-tasks), the pipeline
+clock also covers rendering during the preceding task.
 
 ## Benchmarking
 
