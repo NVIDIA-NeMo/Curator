@@ -419,8 +419,11 @@ class TestChatterboxTTSStage:
     def test_exaggeration_range_stays_in_pipeline_identity(self, output_dir: str, ref_dataset: str) -> None:
         narrow = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.6])
         wide = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.9])
-        assert narrow.exaggeration == (0.3, 0.6)
+        rebuilt = _build_stage(output_dir, ref_dataset, exaggeration=0.3, exaggeration_range=(0.3, 0.6))
+        assert narrow.exaggeration == 0.3
+        assert narrow.exaggeration_range == (0.3, 0.6)
         assert pipeline_identity([narrow]) != pipeline_identity([wide])
+        assert pipeline_identity([rebuilt]) == pipeline_identity([narrow])
 
     def test_init_repetition_penalty_defaults(self, output_dir: str, ref_dataset: str) -> None:
         english = _build_stage(output_dir, ref_dataset)

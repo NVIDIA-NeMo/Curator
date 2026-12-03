@@ -215,6 +215,9 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         drop_unsynthesized: Drop turns without a generated or cached WAV (no text,
             failed reference selection, or failed generation) instead of passing
             them through, so every emitted turn carries ``audio_filepath_key``.
+        exaggeration_range: ``(min, max)`` used per conversation; filled from a list
+            ``exaggeration``, which then holds the minimum. Pass it directly only to
+            rebuild a stage from its own params; it wins over ``exaggeration``.
     """
 
     output_audio_dir: str
@@ -242,6 +245,8 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
     drop_unsynthesized: bool = False
+    # A field (last, so positional args keep main's order) so pipeline_identity sees the range.
+    exaggeration_range: tuple[float, float] | None = None
 
     # Class attributes, not fields, so a subclass can override them.
     name = "ChatterboxTTSStage"
@@ -272,10 +277,11 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         _exag_range_len = 2
         exaggeration = self.exaggeration
         if isinstance(exaggeration, (list, tuple, ListConfig)) and len(exaggeration) == _exag_range_len:
-            self.exaggeration_range: tuple[float, float] | None = (float(exaggeration[0]), float(exaggeration[1]))
-            self.exaggeration = self.exaggeration_range
+            self.exaggeration_range = exaggeration
+        if self.exaggeration_range is not None:
+            self.exaggeration_range = (float(self.exaggeration_range[0]), float(self.exaggeration_range[1]))
+            self.exaggeration = self.exaggeration_range[0]
         else:
-            self.exaggeration_range = None
             self.exaggeration = float(exaggeration)
 
         self.model = None

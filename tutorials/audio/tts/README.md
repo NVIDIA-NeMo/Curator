@@ -134,6 +134,7 @@ Results are written to `/data/tts_output/result.jsonl`.
 | `normalize_audio` | `true` | Whether to normalise output volume |
 | `normalize_level` | `-20.0` | Target loudness in dB |
 | `max_reference_duration` | `60.0` | Max seconds of reference speech to use |
+| `drop_unsynthesized` | `false` | Drop turns with no synthesized WAV (empty text, failed reference selection or failed synthesis) instead of passing them through |
 | `backend` | `ray_data` | Execution backend: `xenna` or `ray_data` |
 | `execution_mode` | `streaming` | Xenna only: `streaming` or `batch` |
 
