@@ -6,7 +6,7 @@ import os
 import shutil
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -220,12 +220,9 @@ def test_faults_keep_the_error_of_the_dataset_reader_loop(
 @pytest.fixture
 def ready_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
-
-    def completed_share(reference: validation.ray.ObjectRef | None) -> list[validation._LocalReceipt | None] | None:
-        # Materialize the real worker result before exercising the ready-share branch.
-        return None if reference is None else validation.ray.get(reference, timeout=60)
-
-    monkeypatch.setattr(validation, "_ready_share", completed_share)
+    get = validation.ray.get
+    # Wait for the real worker result before exercising ready receipt handling.
+    monkeypatch.setattr(validation.ray, "get", lambda reference, **_: get(reference, timeout=60))
 
 
 @pytest.fixture
@@ -289,10 +286,13 @@ def test_unavailable_ray_read_uses_driver_files(
         validation.ray.available_resources.side_effect = validation.RayError("unavailable")
     elif failed_step == "submission":
         worker_share.remote.side_effect = validation.RayError("unavailable")
+        driver_reads.attach_mock(validation.ray.kill, "kill")
 
     assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
     assert driver_reads.call_args_list == list(map(call, pdfs.paths))
     assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
+    if failed_step == "submission":
+        assert driver_reads.mock_calls == [call.kill(ANY), *map(call, pdfs.paths)]
 
 
 @pytest.mark.parametrize("change", ["removed", "replaced", "mtime"])
