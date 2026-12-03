@@ -20,7 +20,7 @@ import time
 import weakref
 from collections.abc import Callable
 from functools import partial
-from importlib.metadata import PackageNotFoundError, distribution, version
+from importlib.metadata import PackageNotFoundError, distribution
 from typing import NotRequired, TypedDict
 
 from loguru import logger
@@ -176,26 +176,19 @@ def pdf_page_count(pdf: bytes) -> int:
         return len(document)
 
 
-def _wrapper_version() -> str | None:
-    # Read package metadata without importing PDFium in the owning process.
+def _renderer_versions() -> tuple[str | None, str | None]:
+    """Read the installed wrapper and native build without loading PDFium in the stage owner."""
     try:
-        return version("pypdfium2")
+        wheel = distribution("pypdfium2")
+        wrapper = wheel.version
     except PackageNotFoundError:
-        return None
-
-
-def _supports_pdfium_reset() -> bool:
-    # The native reset and handle check depend on private wrapper internals.
-    return _wrapper_version() in _PDFIUM_RESET_VERSIONS
-
-
-def _native_pdfium_version() -> str | None:
-    # The wheel records its PDFium build beside the bindings, whose import would load PDFium.
+        return None, None
     try:
-        build = json.loads(distribution("pypdfium2").locate_file("pypdfium2_raw/version.json").read_text())
-        return ".".join(str(build[field]) for field in ("major", "minor", "build", "patch"))
-    except (PackageNotFoundError, OSError, ValueError, KeyError, TypeError):
-        return None
+        build = json.loads(wheel.locate_file("pypdfium2_raw/version.json").read_text())
+        native = ".".join(str(build[field]) for field in ("major", "minor", "build", "patch"))
+    except (OSError, ValueError, KeyError, TypeError):
+        native = None
+    return wrapper, native
 
 
 def _has_live_pdfium_handles() -> bool:
@@ -272,10 +265,10 @@ class PersistentPdfRenderer:
         self._worker: tuple[subprocess.Popen[bytes], socket.socket] | None = None
         self._lock = threading.Lock()
         self._failed_reap = False
-        self._supports_reset = _supports_pdfium_reset()
         # A stage is built on the driver, so only its worker knows which renderer it gets.
         report = "PDF rendering: requested=persistent effective={} pypdfium2={} pdfium={}"
-        versions = _wrapper_version(), _native_pdfium_version()
+        versions = _renderer_versions()
+        self._supports_reset = versions[0] in _PDFIUM_RESET_VERSIONS
         if self._supports_reset:
             logger.info(report, "persistent", *versions)
         else:
