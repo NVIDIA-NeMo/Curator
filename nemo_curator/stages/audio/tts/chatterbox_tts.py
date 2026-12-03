@@ -212,6 +212,9 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         reference_voice_key: Output key for the id of the reference voice used.
         waveform_key: Resident waveform key removed from synthesised turns.
         sample_rate_key: Resident sample-rate key removed from synthesised turns.
+        drop_unsynthesized: Drop turns without a generated or cached WAV (no text,
+            failed reference selection, or failed generation) instead of passing
+            them through, so every emitted turn carries ``audio_filepath_key``.
     """
 
     output_audio_dir: str
@@ -238,6 +241,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     reference_voice_key: str = "reference_voice"
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
+    drop_unsynthesized: bool = False
 
     # Class attributes, not fields, so a subclass can override them.
     name = "ChatterboxTTSStage"
@@ -269,7 +273,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         exaggeration = self.exaggeration
         if isinstance(exaggeration, (list, tuple, ListConfig)) and len(exaggeration) == _exag_range_len:
             self.exaggeration_range: tuple[float, float] | None = (float(exaggeration[0]), float(exaggeration[1]))
-            self.exaggeration = self.exaggeration_range[0]
+            self.exaggeration = self.exaggeration_range
         else:
             self.exaggeration_range = None
             self.exaggeration = float(exaggeration)
@@ -306,17 +310,23 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return [], [self.audio_filepath_key, self.duration_key, self.reference_voice_key]
 
     def describe(self) -> StageContract:
+        writes = IOSpec(data_keys=self.outputs()[1], produces=["disk"])
+        drop = self.drop_unsynthesized
         return StageContract(
-            reads=IOSpec(data_keys=self.inputs()[1]),
-            optional_reads=IOSpec(data_keys=[self.text_key]),
-            conditional_writes=[
+            reads=IOSpec(data_keys=[self.conversation_id_key, self.speaker_key]),
+            reads_one_of=[IOSpec(data_keys=[self.utterance_key]), IOSpec(data_keys=[self.text_key])],
+            writes=writes if drop else IOSpec(),
+            conditional_writes=[]
+            if drop
+            else [
                 ConditionalWrite(
-                    writes=IOSpec(data_keys=self.outputs()[1], produces=["disk"]),
+                    writes=writes,
                     condition="the turn has non-empty text and reference selection succeeds, which also "
                     "drops its resident waveform and sample rate; otherwise the task passes through unchanged",
                 ),
             ],
-            cardinality="1:1",
+            removes_keys=[self.waveform_key, self.sample_rate_key] if drop else [],
+            cardinality="filter" if drop else "1:1",
             gates=Gates(
                 writes_to_disk=True,
                 output_path_params=["output_audio_dir"],
@@ -943,24 +953,28 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         msg = f"[{self.name}] is a GPU/batched inference stage. Use process_batch() instead."
         raise NotImplementedError(msg)
 
-    def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
+    def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask | None]:
         """Generate audio for a batch of conversation turns.
 
         Each turn is synthesised independently (TTS is autoregressive and
         not easily vectorised), but batching allows the model to stay warm
         across turns and avoids repeated setup overhead.
+
+        With ``drop_unsynthesized``, a turn without a WAV returns ``None`` in
+        its slot, which the executor drops while keeping the other task ids.
         """
         if len(tasks) == 0:
             return []
 
-        output_tasks: list[AudioTask] = []
+        output_tasks: list[AudioTask | None] = []
         for task in tasks:
             data = task.data
+            unsynthesized = None if self.drop_unsynthesized else task
 
             text = data.get(self.utterance_key) or data.get(self.text_key, "")
             if not text or not text.strip():
                 logger.warning(f"Skipping task {task.task_id}: no text")
-                output_tasks.append(task)
+                output_tasks.append(unsynthesized)
                 continue
 
             text = text.strip()
@@ -992,6 +1006,9 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                         audio_data, audio_sr = cached
                     else:
                         audio_data = self._generate_turn_audio(text, reference_wav, conversation_id)
+                        if audio_data is None and self.drop_unsynthesized:
+                            output_tasks.append(None)
+                            continue
                         if audio_data is None:
                             # Keep failed outputs immutable without caching a transient failure.
                             stem = os.path.splitext(audio_path)[0]
@@ -1003,7 +1020,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                         audio_data, audio_sr = sf.read(audio_path)
             except Exception as e:  # noqa: BLE001 -- isolate a bad reference/record to one task
                 logger.error(f"TTS processing failed for task {task.task_id}: {e}")
-                output_tasks.append(task)
+                output_tasks.append(unsynthesized)
                 continue
 
             duration = len(audio_data) / audio_sr

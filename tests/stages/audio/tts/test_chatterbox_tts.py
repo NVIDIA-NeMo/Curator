@@ -32,7 +32,8 @@ import torch
 from filelock import FileLock, Timeout
 
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
-from nemo_curator.stages.audio._agent._agent_registry import static_contract
+from nemo_curator.stages.audio import audio_agent as aa
+from nemo_curator.stages.audio._agent._agent_registry import pipeline_identity, static_contract
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.common import ManifestWriterStage
@@ -349,16 +350,77 @@ class TestChatterboxTTSStage:
         assert (stage.name, stage.resources.gpus, stage.batch_size) == ("small_tts", 0.5, 4)
         assert static_contract(ChatterboxTTSStage).gates.requires_gpu is True
 
-    def test_is_agent_ready(self, output_dir: str, ref_dataset: str) -> None:
+    @pytest.mark.parametrize(("drop", "cardinality"), [(False, "1:1"), (True, "filter")])
+    def test_is_agent_ready(self, output_dir: str, ref_dataset: str, drop: bool, cardinality: str) -> None:
         with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
-            stage = _build_stage(output_dir, ref_dataset)
+            stage = _build_stage(output_dir, ref_dataset, drop_unsynthesized=drop)
             stage.setup()
             assert_agent_ready(
                 stage,
                 _make_task,
-                expected_cardinality="1:1",
+                expected_cardinality=cardinality,
                 available_keys={"utterance", "speaker", "conversation_id"},
             )
+
+    def test_drop_unsynthesized_returns_none_for_turns_without_wav(self, output_dir: str, ref_dataset: str) -> None:
+        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+            stage = _build_stage(output_dir, ref_dataset, drop_unsynthesized=True)
+            stage.setup()
+        synthesize = stage.model.generate.side_effect
+
+        def generate(text: str, **kwargs: object) -> torch.Tensor:
+            if text == "Fails":
+                msg = "GPU OOM"
+                raise RuntimeError(msg)
+            return synthesize(text, **kwargs)
+
+        stage.model.generate.side_effect = generate
+        tasks = [_make_task("Valid", task_id="t1"), _make_task("", task_id="t2"), _make_task("Fails", task_id="t3")]
+        results = stage.process_batch(tasks)
+
+        assert results[0] is tasks[0]
+        assert "audio_filepath" in results[0].data
+        assert results[1:] == [None, None]
+        assert not [name for name in os.listdir(output_dir) if ".failed-" in name]
+
+    @pytest.mark.parametrize("drop", [False, True])
+    def test_agent_recipe_feeds_mfa_only_with_drop_unsynthesized(self, tmp_path: Path, drop: bool) -> None:
+        manifest = tmp_path / "turns.jsonl"
+        manifest.write_text(json.dumps({"conversation_id": "c1", "speaker": "A", "utterance": "Hello"}) + "\n")
+        recipe = {
+            "stages": [
+                {"ref": "ManifestReader", "params": {"manifest_path": str(manifest)}},
+                {
+                    "ref": "ChatterboxTTSStage",
+                    "params": {
+                        "output_audio_dir": str(tmp_path / "wavs"),
+                        "reference_voices_dataset": str(tmp_path),
+                        "audio_filepath_key": "synthetic_wav",
+                        "drop_unsynthesized": drop,
+                    },
+                },
+                {
+                    "ref": "MFAAlignmentStage",
+                    "params": {
+                        "output_dir": str(tmp_path / "mfa"),
+                        "audio_filepath_key": "synthetic_wav",
+                        "text_key": "utterance",
+                    },
+                },
+            ]
+        }
+        assert aa.validate(recipe)["runnable"] is drop
+
+    def test_text_only_manifest_satisfies_transcript_read(self, output_dir: str, ref_dataset: str) -> None:
+        stage = _build_stage(output_dir, ref_dataset)
+        assert validate_pipeline([stage], initial_keys={"conversation_id", "speaker", "text"}).ok
+        assert not validate_pipeline([stage], initial_keys={"conversation_id", "speaker"}).ok
+
+    def test_exaggeration_range_stays_in_pipeline_identity(self, output_dir: str, ref_dataset: str) -> None:
+        narrow = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.6])
+        wide = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.9])
+        assert narrow.exaggeration == (0.3, 0.6)
+        assert pipeline_identity([narrow]) != pipeline_identity([wide])
 
     def test_init_repetition_penalty_defaults(self, output_dir: str, ref_dataset: str) -> None:
         english = _build_stage(output_dir, ref_dataset)

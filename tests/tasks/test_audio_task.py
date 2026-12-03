@@ -15,8 +15,8 @@
 # limitations under the License.
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
-import fsspec
 import pytest
 
 from nemo_curator.tasks import AudioTask
@@ -54,13 +54,6 @@ def test_audio_task_validation_no_filepath_key() -> None:
     assert entry.validate() is True
 
 
-def test_audio_task_validation_uses_fsspec() -> None:
-    fs = fsspec.filesystem("memory")
-    fs.pipe("memory://audio/ok.wav", b"fake")
-    assert AudioTask(data={"audio_filepath": "memory://audio/ok.wav"}, filepath_key="audio_filepath").validate()
-    assert not AudioTask(data={"audio_filepath": "memory://audio/no.wav"}, filepath_key="audio_filepath").validate()
-
-
 def test_audio_task_validates_on_creation(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
     monkeypatch.setattr(AudioTask, "validate", lambda self: calls.append(self) or True)
@@ -73,11 +66,9 @@ def test_audio_task_validation_rejects_non_path_value(value: object) -> None:
     assert AudioTask(data={"audio_filepath": value}, filepath_key="audio_filepath").validate() is False
 
 
-def test_audio_task_check_error_warns_instead_of_raising(monkeypatch: pytest.MonkeyPatch) -> None:
-    def unavailable(_path: str) -> None:
-        msg = "s3fs is not installed"
-        raise ImportError(msg)
-
-    monkeypatch.setattr("nemo_curator.tasks.audio_task.get_fs", unavailable)
-    task = AudioTask(data={"audio_filepath": "s3://bucket/a.wav"}, filepath_key="audio_filepath")
-    assert task.validate() is False
+def test_audio_task_leaves_remote_urls_unchecked_and_unlogged(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = MagicMock()
+    monkeypatch.setattr("nemo_curator.tasks.audio_task.logger", logger)
+    signed = "https://bucket.example/a.wav?X-Amz-Signature=secret"
+    assert AudioTask(data={"audio_filepath": signed}, filepath_key="audio_filepath").validate() is True
+    logger.warning.assert_not_called()

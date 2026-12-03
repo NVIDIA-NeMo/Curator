@@ -48,6 +48,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 MODULE = "nemo_curator.stages.audio.alignment.mfa_alignment"
+_REAL_CHECK_RUNTIME = MFAAlignmentStage._check_runtime
+
+
+@pytest.fixture(autouse=True)
+def _mfa_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests mock the mfa subprocess; test_setup_checks_mfa_runtime covers the real check."""
+    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", lambda _self: None)
 
 
 def _populate_models(root: Path) -> None:
@@ -166,6 +173,16 @@ def test_mfa_alignment_is_agent_ready(tmp_path: Path) -> None:
             expected_cardinality="1:1",
             available_keys={"audio_filepath", "text", "speaker", "duration"},
         )
+
+
+def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", _REAL_CHECK_RUNTIME)
+    with pytest.raises(FileNotFoundError, match="MFA executable"):
+        _make_stage(tmp_path, mfa_command=str(tmp_path / "no-mfa")).setup()
+    with pytest.raises(FileNotFoundError, match="models are missing"):
+        _make_stage(tmp_path, mfa_command=sys.executable).setup()
+    _populate_models(tmp_path / "mfa_root")
+    _make_stage(tmp_path, mfa_command=sys.executable).setup()
 
 
 class TestMFAAlignmentStage:

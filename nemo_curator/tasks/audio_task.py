@@ -17,8 +17,6 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-from nemo_curator.utils.file_utils import get_fs
-
 from .tasks import Task
 
 
@@ -52,9 +50,10 @@ class AudioTask(Task[dict]):
 
     Args:
         data: Manifest entry dict (e.g. ``{"audio_filepath": "...", "text": "..."}``).
-        filepath_key: Optional key whose value must be an existing path (local or
-            any fsspec URL such as ``s3://``). :meth:`validate` runs on creation and
-            logs a warning when the path is missing.
+        filepath_key: Optional key whose value must be an existing local path.
+            :meth:`validate` runs on creation and logs a warning when the path is
+            missing. Remote URLs are not checked here: the stage that opens them
+            has the storage options, and tasks are rebuilt per segment.
     """
 
     task_id: str = ""
@@ -75,17 +74,10 @@ class AudioTask(Task[dict]):
         """Validate the task data."""
         if self.filepath_key and self.filepath_key in self.data:
             path = self.data[self.filepath_key]
-            # fsspec resolves "" to the working directory, so reject empty values first.
-            try:
-                missing = (
-                    not path
-                    or not isinstance(path, (str, os.PathLike))
-                    or not get_fs(os.fspath(path)).exists(os.fspath(path))
-                )
-            except Exception as e:  # noqa: BLE001 -- a failed check (e.g. s3:// without s3fs) must not fail task creation
-                logger.warning(f"Could not check that {path} exists: {e}")
-                return False
-            if missing:
+            # A URL needs the reader's storage options, and a remote check would repeat per rebuilt task.
+            if isinstance(path, str) and "://" in path:
+                return True
+            if not isinstance(path, (str, os.PathLike)) or not os.path.exists(path):
                 logger.warning(f"File {path} does not exist")
                 return False
         return True

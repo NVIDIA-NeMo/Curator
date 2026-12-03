@@ -266,7 +266,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         self,
         worker_metadata: Any = None,  # noqa: ARG002, ANN401
     ) -> None:
-        """Resolve the MFA root and create output directories."""
+        """Resolve the MFA root, check MFA can run from it, and create output directories."""
         if not self._mfa_root:
             if self.copy_models_to_local:
                 local_candidate = self._local_cache_dir()
@@ -278,12 +278,21 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     logger.info(f"[setup] Valid local MFA cache not found; using shared MFA root: {self._mfa_root}")
             else:
                 self._mfa_root = self._effective_mfa_root
+        self._check_runtime()
 
         self._textgrid_dir.mkdir(parents=True, exist_ok=True)
         if self.create_rttm:
             self._rttm_dir.mkdir(parents=True, exist_ok=True)
         if self.create_ctm:
             self._ctm_dir.mkdir(parents=True, exist_ok=True)
+
+    def _check_runtime(self) -> None:
+        """Fail at worker setup, not mid-batch, when the mfa executable or its models are missing."""
+        executable = next(iter(shlex.split(self.mfa_command)), "")
+        if shutil.which(executable) is None:
+            msg = f"MFA executable {executable!r} not found on this worker; install montreal-forced-aligner"
+            raise FileNotFoundError(msg)
+        self._validate_models(Path(self._mfa_root))
 
     def process(self, task: AudioTask) -> AudioTask:
         msg = "MFAAlignmentStage only supports process_batch"

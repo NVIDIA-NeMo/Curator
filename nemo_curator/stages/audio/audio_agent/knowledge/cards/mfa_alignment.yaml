@@ -31,7 +31,8 @@ params_of_note:
   create_rttm: "write an RTTM file per row (default True)"
   create_ctm: "write a CTM file per row (default True)"
 notes:
-  - "Needs the mfa binary (montreal-forced-aligner) and its models on every node; it is not a Python dependency of Curator."
+  - "Needs the mfa binary (montreal-forced-aligner) and its models on every node; it is not a Python dependency of Curator. Worker setup fails when the executable, acoustic model or dictionary is missing."
+  - "Input must be a .wav file at a local path every worker can read (a shared filesystem works). A remote URL, another format or a missing file is not aligned: the row gets mfa_skipped=True."
   - "Only process_batch is supported. One mfa align run aligns the whole batch, so rows are not independent."
   - "A row MFA cannot align gets full-span fallback annotations and mfa_skipped=True instead of being dropped."
 verified: {params: mechanical, tags: best_guess, resource: best_guess, use_cases: best_guess, domain: best_guess}
