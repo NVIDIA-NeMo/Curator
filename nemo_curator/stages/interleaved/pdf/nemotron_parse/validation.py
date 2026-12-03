@@ -138,8 +138,11 @@ def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] 
     return None
 
 
-def _concurrent_receipts(output_paths: list[str]) -> Generator[dict[str, Any], None, None]:
+def _output_receipts(output_paths: list[str], *, stream_page_tasks: bool) -> Generator[dict[str, Any], None, None]:
     """Read in delivery order, accepting only worker results ready at the driver's turn."""
+    if not stream_page_tasks:
+        yield from (_file_receipt(path, direct_read=False) for path in output_paths)
+        return
     cpus = 0
     if (
         len(output_paths) > 1
@@ -192,20 +195,17 @@ def validate_page_budget_outputs(  # noqa: PLR0913
     """
     _check_output_version(expected_output_version)
     validate_boolean_flags(stream_page_tasks=stream_page_tasks)
-    expected = {
-        doc["document_id"]: {**doc, "pages": selected_pages(doc["entry"])}
-        for doc in iter_manifest_documents(manifest_path, max_pdfs, file_name_field)
-    }
+    expected = {}
+    for doc in iter_manifest_documents(manifest_path, max_pdfs, file_name_field):
+        doc["pages"] = selected_pages(doc["entry"])
+        doc["pdf_name"] = doc["entry"][file_name_field]
+        doc["url"] = doc.pop("entry").get(url_field, "")
+        expected[doc["document_id"]] = doc
     failed = pages = 0
     if len(output_paths) != len(set(output_paths)):
         msg = "Duplicate output paths in delivered inventory"
         raise ValueError(msg)
-    receipts = (
-        _concurrent_receipts(output_paths)
-        if stream_page_tasks
-        else (_file_receipt(path, direct_read=False) for path in output_paths)
-    )
-    with closing(receipts):
+    with closing(_output_receipts(output_paths, stream_page_tasks=stream_page_tasks)) as receipts:
         for receipt in receipts:
             info = receipt["info"]
             provenance = info["pdf_provenance"]
@@ -217,14 +217,13 @@ def validate_page_budget_outputs(  # noqa: PLR0913
             if wanted is None:
                 msg = f"Unexpected or duplicate delivered PDF: {key}"
                 raise ValueError(msg)
-            url = wanted["entry"].get(url_field, "")
             if (
                 any(provenance[field] != wanted[field] for field in ("source_locator", "source_version"))
                 or provenance["selection_sha256"] != identity_digest(wanted["pages"])
                 or receipt["pages"] != wanted["pages"]
                 or receipt["sample_id"] != wanted["sample"]
-                or receipt["pdf_name"] != wanted["entry"][file_name_field]
-                or info["url"] != url
+                or receipt["pdf_name"] != wanted["pdf_name"]
+                or info["url"] != wanted["url"]
                 or not receipt["consistent_urls"]
             ):
                 msg = f"Delivered PDF does not match original expected inventory: {key}"
