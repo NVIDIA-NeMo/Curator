@@ -133,18 +133,17 @@ class RayDataExecutor(BaseExecutor):
             logger.info(f"Setup on node complete for all stages. Starting Ray Data pipeline with {len(stages)} stages")
 
             # Process through each stage
-            index = first
-            while index < last:
-                stage = stages[index]
-                index += 1
+            stage_indices = iter(range(first, last))
+            for i in stage_indices:
+                stage = stages[i]
                 # TODO: add pipeline level config for verbosity
-                logger.info(f"Processing stage {index}/{len(stages)}: {stage}")
+                logger.info(f"Processing stage {i + 1}/{len(stages)}: {stage}")
                 logger.info(f"  CPU cores: {stage.resources.cpus}, GPU ratio: {stage.resources.gpus}")
 
                 # Create adapter for this stage
                 adapter = RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)
-                if index < last and adapter.fuse_next_stage(stages[index]):
-                    index += 1
+                if i + 1 < last and adapter.fuse_next_stage(stages[i + 1]):
+                    next(stage_indices)
 
                 # Apply stage transformation
                 current_dataset = adapter.process_dataset(current_dataset)
