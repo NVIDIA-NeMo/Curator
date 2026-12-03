@@ -197,7 +197,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             rendered.sort(key=lambda page: page["page_number"])
             metadata = build_metadata_row(sample_id, first.get("url"), first.get("pdf_name"), len(rendered))
             rows.append({**metadata, "materialize_error": None if rendered else first.get("materialize_error")})
-            content = [row for page in rendered for row in self._page_rows(page)]
+            content = (row for page in rendered for row in self._page_rows(page))
             rows.extend({**row, "position": position} for position, row in enumerate(content))
         if not rows:
             return None
