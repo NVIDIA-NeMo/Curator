@@ -78,10 +78,10 @@ def test_added_options_do_not_rebind_positional_client_arguments(tail: tuple):
 
 
 @pytest.fixture(autouse=True)
-def served_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(b'{"data": [{"id": "served"}]}')
-    )
+def discovery(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    get = Mock(side_effect=lambda *_a, **_k: io.BytesIO(b'{"data": [{"id": "served"}]}'))
+    monkeypatch.setattr(inference.urllib.request, "urlopen", get)
+    return get
 
 
 @dataclass(frozen=True)
@@ -311,19 +311,17 @@ def test_http_status_error_retains_failed_page_and_sibling():
     assert failed_sibling(stubbed_client(parse))["type"] == "APIStatusError"
 
 
-def test_endpoint_must_list_served_model(monkeypatch: pytest.MonkeyPatch):
+def test_endpoint_must_list_served_model(discovery: Mock):
     stage = served_client(endpoint="http://unused/v1/", max_retries=1, retry_base_delay_s=0)
     stage._require_served_model()
-    monkeypatch.setattr(
-        inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(b'{"data": [{"id": "other"}]}')
-    )
+    discovery.side_effect = [io.BytesIO(b'{"data": [{"id": "other"}]}')]
     with pytest.raises(RuntimeError, match=r"does not serve 'served'; it serves \['other'\]"):
         stage._require_served_model()
-    refuse = Mock(side_effect=urllib.error.URLError("refused"))
-    monkeypatch.setattr(inference.urllib.request, "urlopen", refuse)
+    discovery.reset_mock()
+    discovery.side_effect = urllib.error.URLError("refused")
     with pytest.raises(RuntimeError, match="Cannot list models at http://unused/v1/models"):
         stage._require_served_model()
-    assert [call.args[0] for call in refuse.call_args_list] == ["http://unused/v1/models"] * 2
+    assert [call.args[0] for call in discovery.call_args_list] == ["http://unused/v1/models"] * 2
 
 
 def test_malformed_output_keeps_raw_response_and_physical_error_row():
@@ -633,20 +631,16 @@ def guard_spec(field: object = None) -> dict:
         pytest.param(OSError("schema unavailable"), id="missing-schema"),
     ],
 )
-def test_repetition_detection_requires_the_chat_request_schema(monkeypatch: pytest.MonkeyPatch, schema: object):
-    get = Mock()
-    if isinstance(schema, OSError):
-        get.side_effect = schema
-    else:
-        get.return_value = io.BytesIO(schema if isinstance(schema, bytes) else json.dumps(schema).encode())
-    monkeypatch.setattr(inference.urllib.request, "urlopen", get)
+def test_repetition_detection_requires_the_chat_request_schema(discovery: Mock, schema: object):
+    if not isinstance(schema, OSError):
+        schema = io.BytesIO(schema if isinstance(schema, bytes) else json.dumps(schema).encode())
+    discovery.side_effect = [schema]
     with pytest.raises(RuntimeError, match="repetition_detection"):
         _http_stage("http://gateway/prefix/v1/", repetition_detection=(128, 200))._require_repetition_detection()
-    get.assert_called_once()
-    assert get.call_args.args == ("http://gateway/prefix/openapi.json",)
+    discovery.assert_called_once_with("http://gateway/prefix/openapi.json", timeout=5)
 
 
-def test_minimum_pattern_requires_the_nested_request_field(monkeypatch: pytest.MonkeyPatch):
+def test_minimum_pattern_requires_the_nested_request_field(discovery: Mock):
     old_params = {"properties": {"max_pattern_size": {}, "min_count": {}}}
     reference = {"$ref": "#/components/schemas/Params"}
     spec = chat_request_spec(
@@ -654,7 +648,7 @@ def test_minimum_pattern_requires_the_nested_request_field(monkeypatch: pytest.M
         {"repetition_detection": {"anyOf": [reference, {"type": "null"}]}},
         Params=old_params,
     )
-    monkeypatch.setattr(inference.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(json.dumps(spec).encode()))
+    discovery.side_effect = lambda *_a, **_k: io.BytesIO(json.dumps(spec).encode())
     _http_stage(repetition_detection=(128, 200))._require_repetition_detection()
     stage = _http_stage(repetition_detection=(128, 200, 8))
     with pytest.raises(RuntimeError, match=r"does not declare repetition_detection with .*min_pattern_size"):
