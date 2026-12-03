@@ -339,6 +339,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             with contextlib.suppress(Exception):
                 inference_server.stop()
 
+    served = server_type is not None or external_endpoint is not None
     return {
         "params": {
             "executor": args.executor,
@@ -356,9 +357,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "num_replicas": num_replicas,
             "num_inference_gpus": num_inference_gpus,
             "inference_server_client_workers_per_replica": (
-                args.inference_server_client_workers_per_replica
-                if server_type is not None or external_endpoint is not None
-                else None
+                args.inference_server_client_workers_per_replica if served else None
             ),
             "pdfs_per_task": args.pdfs_per_task,
             "max_pdfs": args.max_pdfs,
@@ -370,11 +369,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "repetition_detection": getattr(args, "repetition_detection", None),
             "max_pages": args.max_pages,
             "inference_batch_size": args.inference_batch_size,
-            "max_num_seqs": (
-                args.max_num_seqs
-                if server_type is None and external_endpoint is None
-                else (server_engine_kwargs or {}).get("max_num_seqs")
-            ),
+            "max_num_seqs": (server_engine_kwargs or {}).get("max_num_seqs") if served else args.max_num_seqs,
             "max_tokens": args.max_tokens,
             "enforce_eager": args.enforce_eager,
             "server_engine_kwargs": server_engine_kwargs,
