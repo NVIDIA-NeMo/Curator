@@ -188,7 +188,11 @@ def _log_inference_stage_rates(metrics: dict[str, float]) -> None:
         )
 
 
-def _benchmark_server_type(args: argparse.Namespace) -> InferenceServerBackend | None:
+def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> InferenceServerBackend | None:
+    """Check inputs and resolve the serving mode before probing or starting the server."""
+    validate_manifest_path(args.manifest)
+    if args.pages_per_task is not None:
+        validate_output_directory(output_dir, require_fresh=True)
     server_type = args.inference_server_type
     if getattr(args, "repetition_detection", None) is not None and args.inference_server_endpoint is None:
         msg = "--repetition-detection requires an external vLLM --inference-server-endpoint"
@@ -202,11 +206,6 @@ def _benchmark_server_type(args: argparse.Namespace) -> InferenceServerBackend |
             raise ValueError(msg)
         return server_type or "dynamo"
     return server_type
-
-
-def _validate_page_budget_output(output_dir: Path, pages_per_task: int | None) -> None:
-    if pages_per_task is not None:
-        validate_output_directory(output_dir, require_fresh=True)
 
 
 def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]:
@@ -239,9 +238,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     output_tasks: list = []
 
     try:
-        validate_manifest_path(args.manifest)
-        _validate_page_budget_output(output_dir, args.pages_per_task)
-        server_type = _benchmark_server_type(args)
+        server_type = _validate_benchmark_inputs(args, output_dir)
         if server_type is not None:
             if args.backend != "vllm":
                 msg = f"--inference-server-type requires --backend=vllm, got {args.backend!r}."
