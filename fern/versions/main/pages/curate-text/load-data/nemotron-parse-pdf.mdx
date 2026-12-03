@@ -694,7 +694,7 @@ rendering performed during the preceding task counts toward pipeline wall time.
 ## Benchmarking
 
 The generic benchmark uses the tutorial's model and parser defaults. Pass a local `--nemotron-parse-path` for managed Dynamo or reuse an external endpoint.
-The pinned v1.2 regression configs explicitly pass `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
+The pinned v1.2 regression configurations pass `--legacy-parse` and resolve `--model-path` to the local v1.2 checkpoint.
 
 For external serving, declare the actual positive replica and GPU counts.
 The benchmark sizes the client pool from `--num-replicas × --inference-server-client-workers-per-replica` and uses `--inference-server-num-gpus` to normalize throughput.

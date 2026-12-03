@@ -130,45 +130,14 @@ uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
 
 ## Reproducing the Parse 3.5 serving benchmarks
 
-For the generic benchmark, declare remote replicas and physical GPUs separately.
-The [benchmark reference](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking) explains client sizing and throughput normalization.
-The launchers below reproduce fixed eight-B200 CUDA 13 experiments in fresh result directories. On other hardware use `main.py` and validate capacity and page coverage.
+These recipes use eight B200s on CUDA 13. For other hardware, start with `main.py` or the [generic benchmark](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking), which accepts independent remote replica and physical GPU counts.
 
 ### Prerequisites
 
-- Use a checkout with the Parse 3.5 and CUDA 13 Dynamo changes. Install Curator’s PDF dependencies, the model's Python dependencies, vLLM, Dynamo, Ray and `aiohttp` in a CUDA 13 environment.
-- Provide a local Parse 3.5 model directory, the JSONL manifest and its PDF root. Linux launchers require Bash, `setsid`, `nvidia-smi` and `curl`. Managed serving also needs `etcd` and `nats-server` on `PATH`.
-- Assign eight physical GPUs for the 16 replicas. Direct launchers honor eight distinct indexes or full UUIDs in `CUDA_VISIBLE_DEVICES`, in order. An explicitly empty, partial or invalid list fails. An unset variable selects indexes 0–7 on a dedicated eight-GPU node.
+Install Curator’s PDF dependencies, the model package, vLLM, Dynamo, Ray and `aiohttp` in the CUDA 13 environment. The Linux launchers use Bash, `setsid`, `nvidia-smi` and `curl`. Managed Dynamo also needs `etcd` and `nats-server` on `PATH`.
+The direct launchers accept eight distinct indexes or eight full UUIDs in `CUDA_VISIBLE_DEVICES`, in order. An unset variable selects 0–7 on a dedicated eight-GPU node. Empty, partial and invalid assignments fail.
 
-The shell launchers derive `CURATOR_ROOT` from their location. Override `PYTHON` if the CUDA 13 environment is outside `${CURATOR_ROOT}/.venv-parse35-cuda13/bin/python`.
-
-### Managed Dynamo: uncapped DC10K
-
-Run both graph mode and eager mode in separate processes:
-
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/run_dynamo_uncapped.py \
-  --eager-mode both \
-  --curator-root /path/to/Curator \
-  --python /path/to/cuda13-env/bin/python \
-  --manifest /path/to/dc10k-manifest.jsonl \
-  --pdf-dir /path/to/dc10k-pdfs \
-  --model-path /path/to/Nemotron-3.5-Parse \
-  --output-root /path/to/results \
-  --run-name dc10k-reproduction-01
-```
-
-Use `--eager-mode off` or `--eager-mode on` for one mode. The runner sets
-`NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130`, starts 16 half-GPU replicas, excludes
-server startup from pipeline throughput, and samples all eight GPUs once per
-second. It uses the experimental `DynamoVLLMModelConfig.gpu_fraction=0.5`
-reservation with normal GPU capacity checks; the Ray fraction does not reserve
-VRAM. The B200 profile uses 16 HTTP workers, four concurrent requests per worker,
-16 PDFs per task, and an effectively uncapped page limit. It sets
-`gpu_memory_utilization=0.45` and an 8-GiB KV cache per replica. A unique
-`--run-name` without path separators is required for every repeat.
-
-### Direct vLLM: eight-GPU corpus
+Set the input and output paths once for the recipes below:
 
 ```bash
 export CURATOR_ROOT=/path/to/Curator
@@ -177,42 +146,41 @@ export ROOT=/path/to/results
 export MODEL=/path/to/Nemotron-3.5-Parse
 export MANIFEST=/path/to/manifest.jsonl
 export PDF_DIR=/path/to/pdfs
-
-tutorials/interleaved/nemotron_parse_pdf/run_8gpu.sh
+cd "$CURATOR_ROOT"
 ```
 
-This starts two vLLM replicas per GPU in two waves, then the round-robin proxy
-on port 8000. The profile uses 36 HTTP workers, concurrency 64, 16 PDFs per
-task, 300 DPI and a 50-page cap.
+The shell launchers default to the checkout containing them and its `.venv-parse35-cuda13/bin/python`.
+
+### Managed Dynamo: uncapped DC10K
+
+```bash
+"$PYTHON" tutorials/interleaved/nemotron_parse_pdf/run_dynamo_uncapped.py \
+  --curator-root "$CURATOR_ROOT" --python "$PYTHON" \
+  --manifest "$MANIFEST" --pdf-dir "$PDF_DIR" --model-path "$MODEL" \
+  --output-root "$ROOT" --run-name dc10k-reproduction-01 --eager-mode both
+```
+
+`both` launches separate processes for graph (`off`) and eager (`on`) mode. Choose a fresh run name without path separators for each repeat.
+The default is `cu130`, with 16 half-GPU replicas, 16 HTTP workers, four concurrent requests per worker, 16 PDFs per task and an effectively uncapped page limit. Ray checks fractional GPU capacity. vLLM controls memory separately with `gpu_memory_utilization=0.45` and an 8-GiB KV cache per replica.
+
+### Direct vLLM: eight-GPU corpus
+
+Run `tutorials/interleaved/nemotron_parse_pdf/run_8gpu.sh` for two vLLM replicas per GPU, started in two waves behind a round-robin proxy on port 8000. It uses 36 HTTP workers, concurrency 64, 16 PDFs per task, 300 DPI and a 50-page cap.
 
 ### Direct vLLM: capped and uncapped DC10K
 
-With the same environment, place `manifest-capped50.jsonl` and
-`manifest-uncapped-window50.jsonl` under `ROOT`. Run
-`tutorials/interleaved/nemotron_parse_pdf/run_extractions.sh both`, or select
-`capped50` or `uncapped`.
+Place `manifest-capped50.jsonl` and `manifest-uncapped-window50.jsonl` under `ROOT`. Run `tutorials/interleaved/nemotron_parse_pdf/run_extractions.sh both`, or select `capped50` or `uncapped`.
 
 ### Creating and running the 100x corpus
 
 ```bash
-tutorials/interleaved/nemotron_parse_pdf/create_x100_dataset.sh \
-  /path/to/source-corpus \
-  /path/to/repeated-corpus
+tutorials/interleaved/nemotron_parse_pdf/create_x100_dataset.sh /path/to/source-corpus /path/to/repeated-corpus
 ```
 
-The builder makes independent physical copies and checks PDF and manifest counts.
-Point `PDF_DIR` and `MANIFEST` at the repeated corpus, set a fresh `ROOT` and
-run `tutorials/interleaved/nemotron_parse_pdf/run_8gpu_x100_direct.sh`.
+The builder creates independent physical copies and checks PDF and manifest counts. Point `PDF_DIR` and `MANIFEST` at the repeated corpus, set a fresh `ROOT` and run `tutorials/interleaved/nemotron_parse_pdf/run_8gpu_x100_direct.sh`.
 
 ### Outputs and timing boundaries
 
-The launchers save Parquet output, the command log, 1 Hz per-GPU samples and a
-JSON summary. The Dynamo runner also saves `topology.json` and reports startup
-time separately. Both measure rendering through output writing. Direct vLLM
-starts before the timer. Dynamo checks the model list for readiness, so check
-each worker's log when comparing warm runs.
+Both recipes save Parquet, command logs, 1 Hz per-GPU samples and a JSON summary. Direct vLLM times the tutorial command after its endpoints are ready. Dynamo times the pipeline call and records server startup separately with `topology.json`. Both windows include rendering and writing. Dynamo checks readiness by served model name. Check each worker’s log when comparing warmed runs.
 
-Sampling failures, command failures and zero successful pages produce a failed
-run. Check retained page errors and inventory even on a successful run. After an
-interrupted managed run, check for remaining experiment-owned Dynamo, vLLM, etcd
-and NATS processes before restarting.
+Sampling failures, command failures and zero successful pages fail the run. Check retained page errors and inventory before using the results. After an interrupted managed run, check for surviving experiment-owned Dynamo, vLLM, etcd and NATS processes before restarting.
