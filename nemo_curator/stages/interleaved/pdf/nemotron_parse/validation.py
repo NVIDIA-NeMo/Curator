@@ -127,17 +127,15 @@ class _ReceiptReader:
         return receipts
 
 
-def _stop_reader(reader: ray.actor.ActorHandle) -> None:
-    with suppress(RayError):
-        ray.kill(reader)
-
-
-def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] | None:
-    if reference is None:
+def _retire_reader(actor: ray.actor.ActorHandle, reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] | None:
+    """Take a ready result when requested and release the reader's CPU on every exit."""
+    try:
+        return ray.get(reference, timeout=0) if reference is not None else None
+    except RayError:
         return None
-    with suppress(RayError):
-        return ray.get(reference, timeout=0)
-    return None
+    finally:
+        with suppress(RayError):
+            ray.kill(actor)
 
 
 def _output_receipts(output_paths: list[str], *, stream_page_tasks: bool) -> Generator[dict[str, Any], None, None]:
@@ -161,27 +159,28 @@ def _output_receipts(output_paths: list[str], *, stream_page_tasks: bool) -> Gen
     size = math.ceil(len(output_paths) / cpus)
     shares = [output_paths[start : start + size] for start in range(0, len(output_paths), size)]
     pending = {}
-    workers = {}
     try:
         # Output paths are interpreted on the driver's filesystem, including paths on local disks.
         with suppress(RayError):
             local = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
             reader = _ReceiptReader.options(scheduling_strategy=local)
             for index, share in enumerate(shares[1:], start=1):
-                workers[index] = reader.remote()
-                pending[index] = workers[index].read.remote(share)
+                worker = reader.remote()
+                try:
+                    pending[index] = worker, worker.read.remote(share)
+                except BaseException:
+                    _retire_reader(worker, None)
+                    raise
 
         for index, share in enumerate(shares):
-            receipts = _ready_share(pending.pop(index, None))
-            if index in workers:
-                _stop_reader(workers.pop(index))
+            receipts = _retire_reader(*pending.pop(index)) if index in pending else None
             if receipts is None:
                 yield from map(_file_receipt, share)
             else:
                 yield from (_driver_receipt(path, receipt) for path, receipt in zip(share, receipts, strict=True))
     finally:
-        for worker in workers.values():
-            _stop_reader(worker)
+        for worker, _ in pending.values():
+            _retire_reader(worker, None)
 
 
 def validate_page_budget_outputs(  # noqa: PLR0913
