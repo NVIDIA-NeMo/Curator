@@ -44,7 +44,7 @@ from nemo_curator.tasks import FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, manifest_task, partition
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def three_page_pdf() -> bytes:
     return blank_pdf([(220, 170)] * 3)
 
