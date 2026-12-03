@@ -114,16 +114,22 @@ def _driver_receipt(path: str, worker_result: _LocalReceipt | None) -> dict[str,
     return _file_receipt(path)
 
 
-@ray.remote
-def _share_receipts(paths: list[str]) -> list[_LocalReceipt | None]:
-    """Read an ordered share. The driver retries any unreadable file on its own filesystem."""
-    receipts: list[_LocalReceipt | None] = []
-    for path in paths:
-        try:
-            receipts.append(_local_receipt(path))
-        except Exception:  # noqa: BLE001 - Reproduce any file error in the calling process.
-            receipts.append(None)
-    return receipts
+@ray.remote(num_cpus=1)
+class _ReceiptReader:
+    def read(self, paths: list[str]) -> list[_LocalReceipt | None]:
+        """Read an ordered share. The driver retries any unreadable file on its own filesystem."""
+        receipts: list[_LocalReceipt | None] = []
+        for path in paths:
+            try:
+                receipts.append(_local_receipt(path))
+            except Exception:  # noqa: BLE001 - Reproduce any file error in the calling process.
+                receipts.append(None)
+        return receipts
+
+
+def _stop_reader(reader: ray.actor.ActorHandle) -> None:
+    with suppress(RayError):
+        ray.kill(reader)
 
 
 def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] | None:
@@ -131,8 +137,6 @@ def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] 
         return None
     with suppress(RayError):
         return ray.get(reference, timeout=0)
-    with suppress(RayError):
-        ray.cancel(reference)
     return None
 
 
@@ -157,24 +161,27 @@ def _output_receipts(output_paths: list[str], *, stream_page_tasks: bool) -> Gen
     size = math.ceil(len(output_paths) / cpus)
     shares = [output_paths[start : start + size] for start in range(0, len(output_paths), size)]
     pending = {}
+    workers = {}
     try:
         # Output paths are interpreted on the driver's filesystem, including paths on local disks.
         with suppress(RayError):
             local = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
-            reader = _share_receipts.options(scheduling_strategy=local)
+            reader = _ReceiptReader.options(scheduling_strategy=local)
             for index, share in enumerate(shares[1:], start=1):
-                pending[index] = reader.remote(share)
+                workers[index] = reader.remote()
+                pending[index] = workers[index].read.remote(share)
 
         for index, share in enumerate(shares):
             receipts = _ready_share(pending.pop(index, None))
+            if index in workers:
+                _stop_reader(workers.pop(index))
             if receipts is None:
                 yield from map(_file_receipt, share)
             else:
                 yield from (_driver_receipt(path, receipt) for path, receipt in zip(share, receipts, strict=True))
     finally:
-        for reference in pending.values():
-            with suppress(RayError):
-                ray.cancel(reference)
+        for worker in workers.values():
+            _stop_reader(worker)
 
 
 def validate_page_budget_outputs(  # noqa: PLR0913
