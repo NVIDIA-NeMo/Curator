@@ -41,13 +41,13 @@ select_direct_gpus() {
     direct_gpu_selectors=({0..7})
   fi
 
-  direct_gpu_indexes=()
+  direct_gpu_args=()
   for selector in "${direct_gpu_selectors[@]}"; do
     if [[ ! -v 'available[$selector]' ]]; then
       echo "Expected distinct, available GPU selectors for the B200 reproduction profile: ${selector}" >&2
       return 1
     fi
-    direct_gpu_indexes+=("${available[${selector}]}")
+    direct_gpu_args+=(--gpu-index "${available[${selector}]}")
     unset 'available[$selector]'
   done
 }
@@ -150,16 +150,11 @@ start_direct_servers() {
 
 record_direct_benchmark() {
   local run_dir=$1 manifest=$2 dataset_name=$3 max_pages=$4
-  local gpu
-  local -a gpu_args=()
-  for gpu in "${direct_gpu_indexes[@]}"; do
-    gpu_args+=(--gpu-index "${gpu}")
-  done
 
   cd "${CURATOR_ROOT}"
   "${PYTHON}" tutorials/interleaved/nemotron_parse_pdf/benchmark_run.py \
     --run-dir "${run_dir}" \
-    "${gpu_args[@]}" \
+    "${direct_gpu_args[@]}" \
     -- \
     "${PYTHON}" tutorials/interleaved/nemotron_parse_pdf/main.py \
       --manifest "${manifest}" \
