@@ -615,22 +615,10 @@ def test_failed_dynamo_deploy_stops_children_before_removing_pg(
 
 
 @pytest.mark.usefixtures("shared_ray_client")
-def test_dynamo_preserves_callers_ray_session() -> None:
-    backend = _backend_with_external_infra()
-    job = ray.get_runtime_context().get_job_id()
-    with (
-        mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
-        mock.patch.object(backend, "_deploy_and_healthcheck"),
-    ):
-        for operation in (backend.start, backend.stop):
-            operation()
-            assert ray.is_initialized()
-            assert ray.get_runtime_context().get_job_id() == job
-
-
-@pytest.mark.usefixtures("shared_ray_client")
-def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
+@pytest.mark.parametrize("interrupted", [False, True], ids=["single-deployment", "interrupted-second-deployment"])
+def test_dynamo_deployments_preserve_the_caller_session_and_isolate_cleanup(interrupted: bool) -> None:
     first, second = _backend_with_external_infra(), _backend_with_external_infra()
+    driver_job = ray.get_runtime_context().get_job_id()
     resources = {"actors": set(), "pgs": set()}
     cleanup: list[tuple[str, str]] = []
 
@@ -650,22 +638,26 @@ def test_same_name_dynamo_deployments_keep_independent_lifecycles() -> None:
         mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
         mock.patch.object(dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=partial(release, "actors")),
         mock.patch.object(dynamo_backend, "remove_named_pgs_with_prefix", side_effect=partial(release, "pgs")),
-        mock.patch.object(first, "_deploy_and_healthcheck", side_effect=partial(create, first)),
-        mock.patch.object(second, "_deploy_and_healthcheck", side_effect=partial(create, second)),
+        mock.patch.object(DynamoBackend, "_deploy_and_healthcheck", create),
     ):
         first.start()
         assert not cleanup
-        with pytest.raises(KeyboardInterrupt, match="second deployment interrupted"):
-            second.start()
+        assert ray.is_initialized()
+        assert ray.get_runtime_context().get_job_id() == driver_job
         first_prefix = f"{first._actor_name_prefix}_"
-        second_prefix = f"{second._actor_name_prefix}_"
-        assert first_prefix != second_prefix
-        for prefix in (first_prefix, second_prefix):
-            assert prefix.endswith("_default_")
-            assert len(prefix.split("_")[1]) == 32
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt, match="second deployment interrupted"):
+                second.start()
+            second_prefix = f"{second._actor_name_prefix}_"
+            assert first_prefix != second_prefix
+            for prefix in (first_prefix, second_prefix):
+                assert prefix.endswith("_default_")
+                assert len(prefix.split("_")[1]) == 32
+            assert cleanup == [("actors", second_prefix), ("pgs", second_prefix)]
         assert resources == {"actors": {f"{first_prefix}Dynamo_Frontend"}, "pgs": {f"{first_prefix}pg_infra"}}
-        assert cleanup == [("actors", second_prefix), ("pgs", second_prefix)]
         first.stop()
+        assert ray.is_initialized()
+        assert ray.get_runtime_context().get_job_id() == driver_job
         assert resources == {"actors": set(), "pgs": set()}
         assert cleanup[-2:] == [("actors", first_prefix), ("pgs", first_prefix)]
 
