@@ -50,14 +50,19 @@ def ensure_cuda13_python(args: argparse.Namespace) -> None:
         )
 
 
+def _new_run_path(args: argparse.Namespace, mode: str) -> Path:
+    path = args.output_root / f"{args.run_name}-eager-{mode}"
+    if path.exists():
+        msg = f"Refusing to overwrite existing run: {path}"
+        raise FileExistsError(msg)
+    return path
+
+
 def run_both(args: argparse.Namespace) -> None:
     """Run off and on in isolated processes, matching the former wrapper."""
     args.output_root.mkdir(parents=True, exist_ok=True)
     for mode in ("off", "on"):
-        run_dir = args.output_root / f"{args.run_name}-eager-{mode}"
-        if run_dir.exists():
-            msg = f"Refusing to overwrite existing run: {run_dir}"
-            raise FileExistsError(msg)
+        run_dir = _new_run_path(args, mode)
         log_path = run_dir.with_name(run_dir.name + ".command.log")
         print(f"Running eager mode {mode}; log: {log_path}", flush=True)
         with log_path.open("x", encoding="utf-8") as log:
@@ -161,10 +166,8 @@ def main() -> None:
     cli.add_argument("--curator-root", type=Path, default=CURATOR_ROOT)
     cli.add_argument("--python", type=Path)
     cli.add_argument("--cuda-tag", choices=("cu129", "cu130"), default="cu130")
-    cli.add_argument("--manifest", type=Path, required=True)
-    cli.add_argument("--pdf-dir", type=Path, required=True)
-    cli.add_argument("--model-path", type=Path, required=True)
-    cli.add_argument("--output-root", type=Path, required=True)
+    for option in ("--manifest", "--pdf-dir", "--model-path", "--output-root"):
+        cli.add_argument(option, type=Path, required=True)
     cli.add_argument(
         "--run-name",
         default="uncapped-dynamo",
@@ -182,11 +185,8 @@ def main() -> None:
         return
 
     eager_mode = cli_args.eager_mode == "on"
-    run_dir = cli_args.output_root / f"{cli_args.run_name}-eager-{cli_args.eager_mode}"
+    run_dir = _new_run_path(cli_args, cli_args.eager_mode)
     output_dir = run_dir / "output"
-    if run_dir.exists():
-        msg = f"Refusing to overwrite existing run: {run_dir}"
-        raise FileExistsError(msg)
     run_dir.mkdir(parents=True)
     output_dir.mkdir()
 

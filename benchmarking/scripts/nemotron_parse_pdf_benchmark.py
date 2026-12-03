@@ -178,11 +178,7 @@ def _compute_pdf_parse_metrics(
     return metrics
 
 
-def _log_benchmark_result(duration: float, num_pdfs: int, metrics: dict[str, float]) -> None:
-    logger.success(f"Benchmark completed in {duration:.2f}s")
-    logger.success(f"Processed {num_pdfs} PDFs")
-    logger.success(f"Page throughput: {metrics['throughput_pages_per_sec']:.2f} pages/s")
-    logger.success(f"Output token throughput: {metrics['throughput_output_tokens_per_sec']:.2f} tokens/s")
+def _log_inference_stage_rates(metrics: dict[str, float]) -> None:
     if "inference_stage_pages_per_sec_per_gpu" in metrics:
         logger.success(
             "Inference-stage per-GPU throughput: "
@@ -318,7 +314,13 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             overlap_rendering=overlap_rendering,
         )
 
-        _log_benchmark_result(run_time_taken, num_pdfs_processed, pdf_parse_metrics)
+        logger.success(f"Benchmark completed in {run_time_taken:.2f}s")
+        logger.success(f"Processed {num_pdfs_processed} PDFs")
+        logger.success(f"Page throughput: {pdf_parse_metrics['throughput_pages_per_sec']:.2f} pages/s")
+        logger.success(
+            f"Output token throughput: {pdf_parse_metrics['throughput_output_tokens_per_sec']:.2f} tokens/s"
+        )
+        _log_inference_stage_rates(pdf_parse_metrics)
         if not num_pdfs_processed or not pdf_parse_metrics["num_pages_processed"]:
             logger.error("Benchmark produced no PDFs or pages")
         else:
