@@ -71,18 +71,13 @@ def _receipt(table: pa.Table) -> dict[str, Any]:
     rows = table.to_pylist()
     info, _ = validate_document_rows(rows)
     outcomes = info.pop("page_outcomes")
-    urls: list[Any] = []
-    for row in rows:
-        if row["url"] not in urls:
-            urls.append(row["url"])
     return {
         "info": info,
         "pages": [outcome["page_number"] for outcome in outcomes],
         "failed": sum(outcome["status"] == "failed" for outcome in outcomes),
-        "successful": sum(outcome["status"] == "success" for outcome in outcomes),
         "sample_id": rows[0]["sample_id"],
         "pdf_name": rows[0]["pdf_name"],
-        "urls": urls,
+        "consistent_urls": all(row["url"] == info.get("url") for row in rows),
     }
 
 
@@ -230,7 +225,7 @@ def validate_page_budget_outputs(  # noqa: PLR0913
                 or receipt["sample_id"] != wanted["sample"]
                 or receipt["pdf_name"] != wanted["entry"][file_name_field]
                 or info["url"] != url
-                or any(observed != url for observed in receipt["urls"])
+                or not receipt["consistent_urls"]
             ):
                 msg = f"Delivered PDF does not match original expected inventory: {key}"
                 raise ValueError(msg)
