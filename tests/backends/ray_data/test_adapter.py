@@ -107,6 +107,7 @@ class TestRayDataStageAdapter:
         task_kwargs = _map_batches_kwargs(ConfigurableTaskStage())
 
         assert fixed_actor_kwargs["compute"] == ActorPoolStrategy(size=3)
+        assert "max_concurrency" not in fixed_actor_kwargs
         assert autoscaling_actor_kwargs["compute"] == ActorPoolStrategy(min_size=2, max_size=8, initial_size=4)
         assert "compute" not in task_kwargs
         for kwargs in (fixed_actor_kwargs, autoscaling_actor_kwargs, task_kwargs):
@@ -116,15 +117,12 @@ class TestRayDataStageAdapter:
         lookahead = {RayStageSpecKeys.TASK_LOOKAHEAD: True}
         fixed = _map_batches_kwargs(LookaheadActorStage(lookahead, num_workers=3))
         autoscaling = _map_batches_kwargs(LookaheadActorStage({**lookahead, RayStageSpecKeys.MAX_WORKERS: 8}))
-        without = _map_batches_kwargs(ConfigurableActorStage(num_workers=3))
 
         assert fixed["max_concurrency"] == autoscaling["max_concurrency"] == 2
         assert fixed["compute"] == ActorPoolStrategy(
             size=3, max_tasks_in_flight_per_actor=2, enable_true_multi_threading=True
         )
         assert autoscaling["compute"] == ActorPoolStrategy(min_size=1, max_size=8, enable_true_multi_threading=True)
-        assert "max_concurrency" not in without
-        assert without["compute"] == ActorPoolStrategy(size=3)
 
     def test_task_lookahead_requires_a_callable_actor_hook_before_planning(self):
         with pytest.raises(ValueError, match="callable lookahead"):
