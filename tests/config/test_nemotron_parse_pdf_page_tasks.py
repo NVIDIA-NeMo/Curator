@@ -13,14 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from nemo_curator.pipeline import Pipeline
-from tests.config._parse_pdf_cli import (
-    completed_pdf,
-    deny_output_write,
-    invoke_pdf,
-    load_benchmark,
-    load_tutorial,
-    page_task_options,
-)
+from tests.config._parse_pdf_cli import completed_pdf, invoke_pdf, load_benchmark, load_tutorial, page_task_options
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import write_manifest
 
 
@@ -102,7 +95,8 @@ def test_invalid_input_fails_before_managed_serving(
         entry_point.output.mkdir()
     else:
         error, message = PermissionError, "output denied"
-        deny_output_write(monkeypatch)
+        probe = Mock(side_effect=PermissionError("output denied"))
+        monkeypatch.setattr("pipeline_utils.make_named_temporary_file", probe)
 
     invoke = partial(entry_point.invoke, page_mode=page_mode, **settings)
     if entry_point.tutorial or (not page_mode and fault == "unwritable-output"):
