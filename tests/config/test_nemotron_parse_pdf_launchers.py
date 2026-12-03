@@ -199,13 +199,13 @@ def test_direct_launchers_preserve_the_recipe_and_sample_the_assigned_devices(
                 served_model_name="nemotron-parse",
                 host="127.0.0.1",
                 port=port,
-                trust_remote_code=None,
+                trust_remote_code=True,
                 gpu_memory_utilization="0.45",
                 max_model_len=16384,
                 max_num_seqs=96,
                 max_num_batched_tokens=8192,
                 attention_config='{"flash_attn_version":3}',
-                no_enable_log_requests=None,
+                enable_log_requests=False,
             ),
         ]
     (proxy,) = [item for item in records if item["role"] == "proxy"]
