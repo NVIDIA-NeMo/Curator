@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -440,8 +441,8 @@ class TestEnsureActorOverridesOnAllNodes:
             cu130 = dynamo_vllm._actor_overrides("cu130", ray.__version__)
             other_ray = dynamo_vllm._actor_overrides("cu129", "2.0.0")
         assert len({cu129[0], cu130[0], other_ray[0]}) == 3
-        assert cu129[1] == f"ray=={ray.__version__}\n{dynamo_vllm._ACTOR_VENV_NIXL_CU13_EXCLUSION}\n"
-        assert cu130[1] == f"ray=={ray.__version__}\n"
+        assert cu129[1] == f"ray=={ray.__version__}\nnixl-cu13 ; sys_platform == 'never'\n"
+        assert cu130[1] == f"ray=={ray.__version__}\nnixl-cu12 ; sys_platform == 'never'\n"
         ray.get(
             [
                 dynamo_vllm._write_actor_overrides_file.remote(str(path), body)
@@ -475,6 +476,16 @@ def test_dynamo_runtime_env_matches_base_environment() -> None:
     assert dynamo_vllm.DYNAMO_VLLM_RUNTIME_ENV["uv"]["packages"] == expected_packages
     assert "https://pypi.nvidia.com" not in dynamo_vllm._ACTOR_VENV_UV_OPTIONS
     assert "--prerelease" not in dynamo_vllm._ACTOR_VENV_UV_OPTIONS
+
+
+def test_dynamo_actor_install_uses_selected_cuda_wheels() -> None:
+    cuda_tag = os.environ.get("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu130")
+    options = dynamo_vllm.DYNAMO_VLLM_RUNTIME_ENV["uv"]["uv_pip_install_options"]
+    assert options[options.index("--torch-backend") + 1] == cuda_tag
+    vllm_index = dynamo_vllm._vllm_index_url()
+    if vllm_index is not None:
+        assert vllm_index.endswith(f"/{cuda_tag}")
+        assert options[options.index("--extra-index-url") + 1] == vllm_index
 
 
 @pytest.mark.parametrize(

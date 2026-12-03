@@ -117,7 +117,7 @@ For served v1.2, use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v
 For local v1.2 inference:
 
 ```bash
-uv sync --extra interleaved_cuda12 --extra inference_server --extra cv2
+uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
 uv pip install albumentations==2.0.8  # required by the model's remote processor code
 uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
     --manifest manifest.jsonl \

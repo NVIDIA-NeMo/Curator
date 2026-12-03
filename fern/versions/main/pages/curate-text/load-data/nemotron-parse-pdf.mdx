@@ -36,7 +36,7 @@ The output is interleaved Parquet ready to be filtered with [Interleaved Filters
 ## Before You Start
 
 - **GPU**: The server needs a GPU. Clients can use a remote endpoint from a CPU-only machine. For v1.2 debugging, use in-process vLLM or `backend="hf"`.
-- **`pypdfium2`**: Required Python dependency for PDF rendering. Installed automatically with the `interleaved_cpu` or `interleaved_cuda12` extras (e.g., `uv sync --extra interleaved_cuda12`).
+- **`pypdfium2`**: Required Python dependency for PDF rendering. Installed automatically with the `interleaved_cpu` or `interleaved_cuda13` extras (e.g., `uv sync --extra interleaved_cuda13`).
 - **OpenCV**: Required for PDF rendering plus the postprocessing color conversion and resizing paths. Install the optional extra with `uv pip install "nemo-curator[cv2]"` (or add `--extra cv2` to a source checkout).
 - **Manifest**: A JSONL file listing the PDFs to process. Each line should specify the PDF location relative to the source directory you choose.
 
@@ -456,7 +456,7 @@ Pass `nemotron_parse_path` to `create_nemotron_parse_inference_server`, or `--ne
 
 Install [etcd and NATS](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh) when running outside the repository container.
 The driver needs `ai-dynamo==1.4.2` for vLLM 0.26 because Curator's locked vLLM release predates Parse 3.5 support. A CPU driver may keep CPU PyTorch.
-The workers install the CUDA build selected by `NEMO_CURATOR_DYNAMO_CUDA_TAG` (`cu129` by default, `cu130` for CUDA 13).
+Workers install the CUDA 13 build (`cu130`) by default. To select the CUDA 12.9 build, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` before importing Curator and use a compatible Dynamo release.
 
 ```bash
 hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
