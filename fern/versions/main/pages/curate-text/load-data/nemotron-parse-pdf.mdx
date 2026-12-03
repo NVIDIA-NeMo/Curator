@@ -23,13 +23,8 @@ The tutorial and benchmark default to served **Nemotron Parse 3.5** in `single` 
 3. **`NemotronParseHTTPClientStage`** (recommended) or **`NemotronParseInferenceStage`** — calls an OpenAI-compatible `InferenceServer`, or runs vLLM/Hugging Face Transformers in process.
 4. **`NemotronParsePostprocessStage`** — parses model output, aligns images and captions, crops images, and emits the final interleaved rows.
 
-With optional [page-based tasking](#page-based-tasking), the reader also regroups
-extracted ranges into complete documents. The tutorial then writes those documents
-and validates the complete manifest inventory on the driver.
-
-Prefer `NemotronParsePDFReader` to compose served Parse 3.5 stages. Manual
-composition must use `PDFPreprocessStage(retain_failures=True)` to preserve
-physical `page_number` values; the HTTP stage rejects input without that column.
+With [page-based tasking](#page-based-tasking), the reader regroups ranges by document and the tutorial validates every manifest entry after writing.
+When composing served Parse 3.5 stages manually, use `PDFPreprocessStage(retain_failures=True)`. The HTTP stage requires the physical `page_number` column it produces.
 
 The output is interleaved Parquet ready to be filtered with [Interleaved Filters](/curate-text/process-data/interleaved/filters) and written to MINT-1T-style WebDataset shards.
 
