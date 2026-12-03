@@ -336,21 +336,15 @@ def test_malformed_output_keeps_raw_response_and_physical_error_row():
     assert stage._custom_metrics["num_error_pages"] == 1
 
 
-def request_metrics(
-    mode: str, stages: tuple[str, ...], response: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> tuple[InterleavedBatch, dict]:
-    mock_transport(monkeypatch, response)
-    client = transport_client(parse_mode=mode, stages=stages)
+def request_metrics(client: inference.NemotronParseHTTPClientStage) -> tuple[InterleavedBatch, dict]:
     with stage_lifecycle(client):
         return client.process(task()), client._custom_metrics
 
 
 @pytest.mark.parametrize(("mode", "stages"), MODE_STAGES)
-def test_served_metrics_count_every_stage_response(
-    monkeypatch: pytest.MonkeyPatch, mode: str, stages: tuple[str, ...]
-):
-    response = AsyncMock(return_value=table_completion())
-    result, metrics = request_metrics(mode, stages, response, monkeypatch)
+def test_served_metrics_count_every_stage_response(http_endpoint: SimpleNamespace, mode: str, stages: tuple[str, ...]):
+    result, metrics = request_metrics(transport_client(http_endpoint.endpoint, parse_mode=mode, stages=stages))
+    assert len(http_endpoint.requests) == len(stages)
     assert "_parse_metrics" not in result.to_pyarrow().column_names
     assert metrics["num_valid_pages"] == 1
     assert metrics["num_requests"] == len(stages)
@@ -360,7 +354,8 @@ def test_served_metrics_count_every_stage_response(
 
 def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pytest.MonkeyPatch):
     response = AsyncMock(side_effect=[table_completion(), RuntimeError("crop connection failed")])
-    result, metrics = request_metrics("double", ("fullpage", "crop"), response, monkeypatch)
+    mock_transport(monkeypatch, response)
+    result, metrics = request_metrics(transport_client(parse_mode="double", stages=("fullpage", "crop")))
     error = json.loads(result.to_pyarrow().to_pylist()[0]["materialize_error"])
     assert error["requests"][0]["raw_out"] == TABLE
     assert metrics["num_requests"] == 2
@@ -551,14 +546,14 @@ def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoin
 )
 def test_repetition_detection_rejects_settings_a_server_would_ignore_or_refuse(value: object):
     with pytest.raises(ValueError, match="repetition_detection must be"):
-        _http_stage(repetition_detection=value)
+        served_client(repetition_detection=value)
 
 
 @pytest.mark.parametrize(
     "limits", [(1, 8744), (8744, 2), (128, 8744, 0), (10**30, 10**30), (128, 200, 44), (4371, 3, 2915)]
 )
 def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, ...]):
-    client = _http_stage(repetition_detection=limits)
+    client = served_client(repetition_detection=limits)
     with pytest.raises(ValueError, match="parser limit of 8744 tokens"):
         client._parse_generation_config(Settings(), "p", "fullpage")
 
@@ -567,7 +562,7 @@ def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, .
     "limits", [(1, 8743), (8743, 2), (128, 200), (128, 200, 0), (128, 200, 43), (43, 200, 43), (4371, 3, 2914)]
 )
 def test_repetition_detection_accepts_reachable_limits(limits: tuple[int, ...]):
-    client = _http_stage(repetition_detection=limits)
+    client = served_client(repetition_detection=limits)
     generation = client._parse_generation_config(Settings(), "p", "fullpage")
     expected = {"max_pattern_size": limits[0], "min_count": limits[1]}
     if len(limits) == 3:
@@ -635,8 +630,9 @@ def test_repetition_detection_requires_the_chat_request_schema(discovery: Mock, 
     if not isinstance(schema, OSError):
         schema = io.BytesIO(schema if isinstance(schema, bytes) else json.dumps(schema).encode())
     discovery.side_effect = [schema]
+    client = served_client(endpoint="http://gateway/prefix/v1/", repetition_detection=(128, 200))
     with pytest.raises(RuntimeError, match="repetition_detection"):
-        _http_stage("http://gateway/prefix/v1/", repetition_detection=(128, 200))._require_repetition_detection()
+        client._require_repetition_detection()
     discovery.assert_called_once_with("http://gateway/prefix/openapi.json", timeout=5)
 
 
@@ -649,8 +645,8 @@ def test_minimum_pattern_requires_the_nested_request_field(discovery: Mock):
         Params=old_params,
     )
     discovery.side_effect = lambda *_a, **_k: io.BytesIO(json.dumps(spec).encode())
-    _http_stage(repetition_detection=(128, 200))._require_repetition_detection()
-    stage = _http_stage(repetition_detection=(128, 200, 8))
+    served_client(repetition_detection=(128, 200))._require_repetition_detection()
+    stage = served_client(repetition_detection=(128, 200, 8))
     with pytest.raises(RuntimeError, match=r"does not declare repetition_detection with .*min_pattern_size"):
         stage._require_repetition_detection()
     old_params["properties"]["min_pattern_size"] = {"type": "integer"}
