@@ -11,7 +11,7 @@ select_direct_gpus() {
   local inventory index uuid selector
   local ordinal='(0|[1-9][0-9]*)'
   local gpu_uuid='GPU-[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}'
-  local -A available=() seen=()
+  local -A available=()
 
   if ! inventory=$(nvidia-smi --query-gpu=index,uuid --format=csv,noheader); then
     echo "Cannot enumerate the devices for the B200 reproduction profile" >&2
@@ -43,12 +43,12 @@ select_direct_gpus() {
 
   direct_gpu_indexes=()
   for selector in "${direct_gpu_selectors[@]}"; do
-    if [[ ! -v 'available[$selector]' || -v 'seen[$selector]' ]]; then
+    if [[ ! -v 'available[$selector]' ]]; then
       echo "Expected distinct, available GPU selectors for the B200 reproduction profile: ${selector}" >&2
       return 1
     fi
-    seen["${selector}"]=1
     direct_gpu_indexes+=("${available[${selector}]}")
+    unset 'available[$selector]'
   done
 }
 
@@ -73,19 +73,14 @@ CHECK_PORTS
 
 declare -A server_pids=()
 cleanup() {
-  for pid in "${server_pids[@]}"; do
-    kill -- "-${pid}" 2>/dev/null || true
-  done
+  # Negative PIDs target the owned process groups. Bash kill succeeds if any group is alive.
+  local -a groups=("${server_pids[@]/#/-}")
+  kill -- "${groups[@]}" 2>/dev/null || true
   local deadline=$((SECONDS + 10))
-  while (( SECONDS < deadline )); do
-    local running=0
-    for pid in "${server_pids[@]}"; do
-      if kill -0 -- "-${pid}" 2>/dev/null; then running=1; fi
-    done
-    if (( running == 0 )); then break; fi
+  while (( SECONDS < deadline )) && kill -0 -- "${groups[@]}" 2>/dev/null; do
     sleep 0.1
   done
-  for pid in "${server_pids[@]}"; do kill -KILL -- "-${pid}" 2>/dev/null || true; done
+  kill -KILL -- "${groups[@]}" 2>/dev/null || true
   wait 2>/dev/null || true
 }
 launch_replica() {

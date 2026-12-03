@@ -24,9 +24,8 @@ with (source / "manifest.jsonl").open() as stream:
         name = record.get("file_name")
         if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
             raise SystemExit(f"Invalid file_name at line {line_number}")
-        path = (pdf_root / name).resolve()
-        if name.startswith("pdfs/"):
-            path = (source / name).resolve()
+        base = source if name.startswith("pdfs/") else pdf_root
+        path = (base / name).resolve()
         if not path.is_relative_to(pdf_root) or not path.is_file():
             raise SystemExit(f"Missing source PDF at line {line_number}: {name}")
         records.append((record, path.relative_to(pdf_root)))
@@ -55,8 +54,8 @@ with (destination / "manifest.jsonl").open("x") as stream:
 copied_pdfs = [path for path in destination.rglob("*") if path.suffix.lower() == ".pdf"]
 if len(copied_pdfs) != len(source_pdfs) * 100:
     raise SystemExit("Copied PDF count does not match source count times 100")
-source_inodes = {(path.stat().st_dev, path.stat().st_ino) for path in source_pdfs}
-copied_inodes = {(path.stat().st_dev, path.stat().st_ino) for path in copied_pdfs}
+source_inodes = {(stat.st_dev, stat.st_ino) for stat in map(Path.stat, source_pdfs)}
+copied_inodes = {(stat.st_dev, stat.st_ino) for stat in map(Path.stat, copied_pdfs)}
 if source_inodes & copied_inodes or len(copied_inodes) != len(copied_pdfs):
     raise SystemExit("PDF copies must use independent physical files")
 print(f"Validated {len(copied_pdfs)} PDFs and {len(records) * 100} manifest rows")

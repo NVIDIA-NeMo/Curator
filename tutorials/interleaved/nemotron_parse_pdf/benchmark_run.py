@@ -26,15 +26,14 @@ def _sample(stop: threading.Event, destination: Path, gpu_indexes: set[int]) -> 
         writer.writerow(FIELDS)
         while True:
             sampled_at = datetime.now(UTC).isoformat()
-            result = subprocess.run(  # noqa: S603
+            inventory = subprocess.check_output(  # noqa: S603
                 ["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"],  # noqa: S607
-                check=True,
-                capture_output=True,
+                stderr=subprocess.PIPE,
                 text=True,
                 timeout=5,
             )
             observed = set()
-            for line in result.stdout.splitlines():
+            for line in inventory.splitlines():
                 index, uuid, utilization, memory, power = (value.strip() for value in line.split(","))
                 if int(index) not in gpu_indexes:
                     continue
