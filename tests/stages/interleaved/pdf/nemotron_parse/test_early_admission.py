@@ -260,7 +260,7 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
     assert fused._custom_metrics["num_error_pages"] == 1
     assert fused._custom_metrics["image_reuse_count"] == 2
     assert "render_ahead_pages" not in fused._custom_metrics
-    assert fused._last is None
+    assert not fused._renders
 
 
 def test_cancelling_active_http_closes_worker_even_if_source_read_is_stuck(run: AdmissionRun) -> None:
@@ -400,13 +400,12 @@ def test_lookahead_start_failure_rolls_back_only_its_own_renders(run: AdmissionR
 
     with ThreadPoolExecutor(max_workers=1) as pool, stage_lifecycle(fused, setup=True):
         fused.lookahead(parents[:1])
-        previous = fused._last
+        (previous,) = fused._renders
         with run.patch.context() as patch:
             patch.setattr(threading.Thread, "start", fail_start)
             with pytest.raises(RuntimeError, match="Unable to start render thread"):
                 fused.lookahead(parents[1:])
-        assert list(fused._ahead) == [previous]
-        assert fused._last is previous
+        assert list(fused._renders) == [previous]
         fused.lookahead(parents[1:])
         for parent in parents:
             assert pool.submit(fused.process, parent).result(timeout=10).to_pyarrow().num_rows == 4
@@ -572,7 +571,7 @@ def test_render_left_by_a_call_that_never_ran_is_discarded(run: AdmissionRun) ->
         with run.patch.context() as patch:
             patch.setattr(fused, "_start", lambda *_: pytest.fail("Previously queued parent was rendered twice"))
             after = fused.process(parents[2])
-        assert fused._last is None
+        assert not fused._renders
         assert not _render_threads()
         assert fused._credit.input_bytes == 0
 
