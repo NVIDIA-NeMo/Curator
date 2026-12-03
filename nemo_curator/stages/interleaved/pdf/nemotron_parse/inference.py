@@ -102,8 +102,9 @@ class _ActiveParseRequests:
             raise
 
 
-_PARSE_ACTIVE_REQUESTS: ContextVar[_ActiveParseRequests | None] = ContextVar("active_parse_requests", default=None)
-_PARSE_TRANSPORT: ContextVar[tuple[AsyncOpenAIClient, asyncio.AbstractEventLoop]] = ContextVar("parse_transport")
+_PARSE_TRANSPORT: ContextVar[tuple[AsyncOpenAIClient, asyncio.AbstractEventLoop, _ActiveParseRequests | None]] = (
+    ContextVar("parse_transport")
+)
 _PARSE_TRACE: ContextVar[tuple[list[dict[str, Any]], Counter[str]]] = ContextVar("parse_trace")
 _PARSE_ENCODED_IMAGE: ContextVar[tuple[bytes, tuple[int, int], bytes] | None] = ContextVar(
     "parse_encoded_image", default=None
@@ -706,7 +707,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             self._parser = None
 
     def _parse_backend(self, image: Image.Image, *, prompt: str, stage: str, settings: Any) -> dict:  # noqa: ANN401
-        client, loop = _PARSE_TRANSPORT.get()
+        client, loop, active = _PARSE_TRANSPORT.get()
         prepared = _PARSE_ENCODED_IMAGE.get()
         reused = (
             self.reuse_encoded_images
@@ -717,49 +718,39 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             and _rgb_digest(image) == prepared[2]
         )
         image_bytes = prepared[0] if reused else image_to_bytes(image)
-        _, metrics = _PARSE_TRACE.get()
+        requests, metrics = _PARSE_TRACE.get()
         metrics["image_reuse_count" if reused else "image_encode_count"] += 1
         if self.reuse_encoded_images and not reused:
             metrics["image_reuse_fallback_count"] += 1
         generation = self._parse_generation_config(settings)
         self._check_extraction_request(prompt, stage, generation)
-        return asyncio.run_coroutine_threadsafe(
-            self._query_parse_page(client, image_bytes, prompt=prompt, generation=generation, stage=stage), loop
-        ).result()
 
-    async def _query_parse_page(
-        self,
-        client: AsyncOpenAIClient,
-        image_bytes: bytes,
-        *,
-        prompt: str,
-        generation: GenerationConfig,
-        stage: str,
-    ) -> dict[str, Any]:
-        record: dict[str, Any] = {"stage": stage}
-        requests, _ = _PARSE_TRACE.get()
-        requests.append(record)
-        active = _PARSE_ACTIVE_REQUESTS.get()
-        task = asyncio.current_task()
-        if active is not None:
-            if active.closed:
-                raise asyncio.CancelledError
-            if task is not None:
-                active.tasks.add(task)
-        try:
-            response = await self._query_page(
-                client, image_bytes, "image/png", prompt=prompt, generation_config=generation
-            )
-        except Exception as exc:
-            record["error"] = type(exc).__name__
-            raise
-        finally:
-            if active is not None and task is not None:
-                active.tasks.discard(task)
-        output = {"raw_out": response.text, "finish_reason": response.finish_reason}
-        usage = {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.output_tokens}
-        record.update(output, **usage)
-        return {**output, "usage": usage}
+        # The synchronous parser waits on its worker thread; the event loop owns each live HTTP task.
+        async def query() -> dict[str, Any]:
+            record: dict[str, Any] = {"stage": stage}
+            requests.append(record)
+            task = asyncio.current_task()
+            if active is not None:
+                if active.closed:
+                    raise asyncio.CancelledError
+                if task is not None:
+                    active.tasks.add(task)
+            try:
+                response = await self._query_page(
+                    client, image_bytes, "image/png", prompt=prompt, generation_config=generation
+                )
+            except Exception as exc:
+                record["error"] = type(exc).__name__
+                raise
+            finally:
+                if active is not None and task is not None:
+                    active.tasks.discard(task)
+            output = {"raw_out": response.text, "finish_reason": response.finish_reason}
+            usage = {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.output_tokens}
+            record.update(output, **usage)
+            return {**output, "usage": usage}
+
+        return asyncio.run_coroutine_threadsafe(query(), loop).result()
 
     async def _parse_pages(
         self, pages: list[dict[str, Any]], *, reuse_encoded_images: bool = False
@@ -776,7 +767,6 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             loop = asyncio.get_running_loop()
             # Not the default executor: the OpenAI client needs that pool while parser threads wait on requests.
             parser_pool = ThreadPoolExecutor(max_workers=self.inference_batch_size)
-            token = _PARSE_TRANSPORT.set((client, loop))
             semaphore = asyncio.Semaphore(self.inference_batch_size)
 
             running: dict[asyncio.Future, _ActiveParseRequests] = {}
@@ -790,7 +780,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                         raise asyncio.CancelledError
                     context = copy_context()
                     active = _ActiveParseRequests() if settle_on_cancel else None
-                    context.run(_PARSE_ACTIVE_REQUESTS.set, active)
+                    context.run(_PARSE_TRANSPORT.set, (client, loop, active))
                     work = loop.run_in_executor(parser_pool, context.run, self._parse_page, row, reuse_encoded_images)
                     if active is None:
                         return await work
@@ -810,7 +800,6 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                     await asyncio.to_thread(parser_pool.shutdown, wait=True, cancel_futures=True)
                 else:
                     parser_pool.shutdown(wait=False, cancel_futures=True)
-                _PARSE_TRANSPORT.reset(token)
 
     def _parse_page(self, row: dict[str, Any], reuse_encoded_images: bool) -> dict[str, Any]:
         requests: list[dict[str, Any]] = []
