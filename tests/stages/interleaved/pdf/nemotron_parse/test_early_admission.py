@@ -22,11 +22,11 @@ from PIL import Image
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    page_reader,
     request_colour,
     serve_colours,
     served_extraction_config,
@@ -59,10 +59,9 @@ class AdmissionRun:
         manifest = write_manifest(
             self.directory, [{"file_name": f"{name}.pdf", "num_pages": count} for name, count in pages.items()]
         )
-        reader = NemotronParsePDFReader(
+        reader = page_reader(
             manifest_path=str(manifest),
             pdf_dir=str(self.directory),
-            parse_mode="single",
             pages_per_task=size,
             page_budget_extraction_config=served_extraction_config(package),
             inference_server_endpoint=self.http.endpoint,

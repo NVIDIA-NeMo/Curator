@@ -23,24 +23,17 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch, Task
 from tests.backends.utils import PassThroughStage, capture_logs
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
-    TEST_EXTRACTION_CONFIG,
-    TEST_OUTPUT_VERSION,
     page_output_writer,
+    page_reader,
+    page_validator,
     pdf,
     projected_ranges,
     write_manifest,
 )
-
-
-def _validation(manifest: Path, **options) -> PDFPageBudgetValidationStage:
-    return PDFPageBudgetValidationStage(
-        manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION, **options
-    )
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -49,13 +42,13 @@ def test_driver_validation_observes_empty_distributed_output(tmp_path: Path, mon
     runner = RayDataExecutor()
     monkeypatch.setattr(runner, "_tasks_to_dataset", lambda _tasks: ray.data.from_items([]))
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        runner.execute([_validation(manifest)])
+        runner.execute([page_validator(manifest)])
 
 
 def test_driver_validation_must_follow_distributed_stages(tmp_path: Path):
     manifest = write_manifest(tmp_path, [pdf("a.pdf")])
     with pytest.raises(ValueError, match="must follow"):
-        RayDataExecutor().execute([_validation(manifest), PDFDocumentMergeStage()])
+        RayDataExecutor().execute([page_validator(manifest), PDFDocumentMergeStage()])
 
 
 def test_page_merge_cannot_execute_without_final_validation():
@@ -64,7 +57,7 @@ def test_page_merge_cannot_execute_without_final_validation():
 
 
 def test_page_budget_stages_require_ray_data(tmp_path: Path):
-    stages = [PDFDocumentMergeStage(), _validation(tmp_path / "manifest.jsonl")]
+    stages = [PDFDocumentMergeStage(), page_validator(tmp_path / "manifest.jsonl")]
     for stage in stages:
         with pytest.raises(ValueError, match=rf"{stage.name}.*require RayDataExecutor"):
             Pipeline(name="test", stages=[stage]).run(XennaExecutor())
@@ -102,15 +95,7 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
 
 
 def _page_reader(manifest: Path) -> NemotronParsePDFReader:
-    return NemotronParsePDFReader(
-        manifest_path=str(manifest),
-        pages_per_task=4,
-        overlap_rendering=True,
-        stream_page_tasks=True,
-        parse_mode="single",
-        inference_server_endpoint="http://unused/v1",
-        page_budget_extraction_config=TEST_EXTRACTION_CONFIG,
-    )
+    return page_reader(manifest_path=str(manifest), pages_per_task=4, overlap_rendering=True, stream_page_tasks=True)
 
 
 def test_page_reader_after_another_stage_keeps_its_distributed_partitioner(tmp_path: Path):
@@ -290,7 +275,7 @@ def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]
     return [
         PDFDocumentMergeStage(manifest_path=str(manifest)),
         page_output_writer(tmp_path / "out"),
-        _validation(manifest),
+        page_validator(manifest),
     ]
 
 
@@ -337,7 +322,7 @@ def test_real_ray_incomplete_unlisted_document_fails_even_when_expected_outputs_
 def test_streaming_merge_requires_final_validation_of_the_same_manifest_selection(tmp_path: Path):
     manifest = write_manifest(tmp_path, [pdf("expected.pdf", 2)])
     merge, writer, _ = _page_output_stages(tmp_path, manifest)
-    shorter = _validation(manifest, max_pdfs=1)
+    shorter = page_validator(manifest, max_pdfs=1)
     with pytest.raises(ValueError, match="Required final driver validation is missing"):
         RayDataExecutor().execute([merge, writer, shorter])
 
@@ -425,4 +410,4 @@ class _LostOutputStage(ProcessingStage[InterleavedBatch, InterleavedBatch]):
 def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path):
     manifest, chunks = projected_ranges(tmp_path, [pdf("lost.pdf", 2)])
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        RayDataExecutor().execute([_LostOutputStage(), _validation(manifest)], initial_tasks=chunks)
+        RayDataExecutor().execute([_LostOutputStage(), page_validator(manifest)], initial_tasks=chunks)

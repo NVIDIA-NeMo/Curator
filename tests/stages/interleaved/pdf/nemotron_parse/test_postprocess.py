@@ -28,14 +28,13 @@ from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import build_interleaved_rows, image_to_bytes
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils
 from nemo_curator.utils.performance_utils import StagePerfStats
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
-    TEST_OUTPUT_VERSION,
     page_output_writer,
+    page_validator,
     parsed_pages,
     partition,
     warn_writer,
@@ -222,7 +221,7 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
             NemotronParsePostprocessStage(),
             PDFDocumentMergeStage(),
             page_output_writer(tmp_path / "out"),
-            PDFPageBudgetValidationStage(manifest_path=str(manifest), expected_output_version=TEST_OUTPUT_VERSION),
+            page_validator(manifest),
         ],
         initial_tasks=initial,
     )

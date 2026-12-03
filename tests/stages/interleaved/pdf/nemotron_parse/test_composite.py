@@ -18,7 +18,6 @@ import json
 import os
 import time
 from collections import Counter
-from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -32,20 +31,20 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks.utils import TaskPerfUtils
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     page_output_writer,
+    page_reader,
+    page_validator,
+    reader_with_manifest,
     serve_colours,
     served_extraction_config,
+    served_reader,
     write_manifest,
 )
 
-reader_with_manifest = partial(NemotronParsePDFReader, manifest_path="input.jsonl")
-served_reader = partial(reader_with_manifest, parse_mode="single", inference_server_endpoint="http://unused/v1")
-page_reader = partial(served_reader, pages_per_task=64, page_budget_extraction_config=TEST_EXTRACTION_CONFIG)
 PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
 
 
@@ -280,8 +279,8 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
             stages=[
                 reader,
                 page_output_writer(tmp_path / arm),
-                PDFPageBudgetValidationStage(
-                    manifest_path=str(manifest),
+                page_validator(
+                    manifest,
                     expected_output_version=output_version({"pdf_extraction_config": config}),
                     stream_page_tasks=reader.stream_page_tasks,
                 ),
