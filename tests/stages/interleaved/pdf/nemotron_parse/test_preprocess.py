@@ -26,7 +26,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cloudpickle
 import pyarrow as pa
@@ -253,23 +253,17 @@ def test_result_of_a_child_that_exits_between_parent_checks_is_kept(
 def test_real_render_child_returns_promptly_and_is_reaped(
     monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes, crash: bool, exit_code: int
 ):
-    fork = multiprocessing.get_context("fork")
-    children = []
-
-    class TrackedChild(fork.Process):
-        def start(self) -> None:
-            children.append(self)
-            super().start()
-
-    monkeypatch.setattr(fork, "Process", TrackedChild)
+    process = multiprocessing.get_context("fork").Process
     render = partial(os._exit, 2) if crash else partial(time.sleep, 60)
     monkeypatch.setattr(preprocess, "render_pdf_pages", lambda *_a, **_k: render())
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    started = time.monotonic()
-    result = stage._render_once(three_page_pdf, [2], timeout_s=stage._RENDER_TIMEOUT_S if crash else 0.3)
-    assert result == ([], not crash, None)
-    assert time.monotonic() - started < 5
-    (child,) = children
+    with patch.object(process, "start", autospec=True, side_effect=process.start) as start:
+        started = time.monotonic()
+        result = stage._render_once(three_page_pdf, [2], timeout_s=stage._RENDER_TIMEOUT_S if crash else 0.3)
+        assert result == ([], not crash, None)
+        assert time.monotonic() - started < 5
+    start.assert_called_once()
+    (child,) = start.call_args.args
     assert child.exitcode == exit_code
 
 
