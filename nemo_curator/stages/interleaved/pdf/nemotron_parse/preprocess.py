@@ -42,7 +42,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
-    output_version,
+    check_task_extraction_identity,
     valid_page_indices,
     validate_boolean_flags,
 )
@@ -450,11 +450,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         """Optionally deliver each finished range and keep only its row metadata."""
         check_cancel(cancel_event)
         self._check_extraction_settings()
-        if self._extraction_config is not None and output_version(task._metadata) != output_version(
-            {"pdf_extraction_config": self._extraction_config}
-        ):
-            msg = "Page task does not match this renderer's admitted extraction identity"
-            raise ExtractionConfigMismatchError(msg)
+        if self._extraction_config is not None:
+            check_task_extraction_identity(task._metadata, self._extraction_config, "renderer")
         rows: list[dict[str, Any]] = []
         cancel_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
 

@@ -184,3 +184,9 @@ def output_version(metadata: dict[str, Any]) -> str:
     """Identify effective served semantics, independent of ignored/layout knobs."""
     config = validate_extraction_config(metadata.get("pdf_extraction_config"))
     return identity_digest({"schema": PAGE_BUDGET_SCHEMA, "extraction": config})
+
+
+def check_task_extraction_identity(metadata: dict[str, Any], admitted: dict[str, Any] | None, role: str) -> None:
+    if admitted is None or output_version(metadata) != output_version({"pdf_extraction_config": admitted}):
+        msg = f"Page task does not match this {role}'s admitted extraction identity"
+        raise ExtractionConfigMismatchError(msg)
