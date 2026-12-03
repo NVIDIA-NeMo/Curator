@@ -20,7 +20,6 @@ from unittest import mock
 import pytest
 from ray.data import ActorPoolStrategy, DataContext, TaskPoolStrategy
 
-from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.utils import RayStageSpecKeys
@@ -134,9 +133,9 @@ class TestRayDataStageAdapter:
         with pytest.raises(ValueError, match="actor stage"):
             _map_batches_kwargs(stage)
 
+    @pytest.mark.usefixtures("shared_ray_client")
     def test_actor_with_a_lookahead_hook_uses_normal_processing_by_default(self, monkeypatch: pytest.MonkeyPatch):
         stage = LookaheadActorStage()
-        monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
         monkeypatch.setattr(stage, "lookahead", lambda *_: pytest.fail("Unexpected lookahead"))
         actor = adapter.create_actor_from_stage(stage)()
         task = FileGroupTask(dataset_name="d", data=["page"])
@@ -151,9 +150,8 @@ class TestRayDataStageAdapter:
         with pytest.raises(ValueError, match="max_concurrency"):
             _map_batches_kwargs(stage)
 
-    def test_task_lookahead_shows_a_call_to_the_stage_on_arrival_and_runs_calls_in_turn(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
+    @pytest.mark.usefixtures("shared_ray_client")
+    def test_task_lookahead_shows_a_call_to_the_stage_on_arrival_and_runs_calls_in_turn(self):
         events: list[tuple[str, str]] = []
         reached, release = threading.Event(), threading.Event()
 
@@ -171,7 +169,6 @@ class TestRayDataStageAdapter:
                 events.append(("end", task.data[0]))
                 return task
 
-        monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
         actor = adapter.create_actor_from_stage(LookaheadStage({RayStageSpecKeys.TASK_LOOKAHEAD: True}))()
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = []
@@ -337,13 +334,13 @@ class TestRayDataStageAdapter:
 
         assert not RayDataStageAdapter(merge).fuse_next_stage(writer)
 
-    def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self, monkeypatch: pytest.MonkeyPatch):
+    @pytest.mark.usefixtures("shared_ray_client")
+    def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self):
         class SingleTaskFollower(PassThroughStage):
             def process_batch(self, tasks: list[Task]) -> list[Task]:
                 assert len(tasks) == 1
                 return tasks
 
-        monkeypatch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
         actor = adapter.create_actor_from_stage(
             PassThroughStage().with_(batch_size=2), SingleTaskFollower(name="single")
         )()
