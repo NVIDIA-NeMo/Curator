@@ -252,7 +252,7 @@ def test_files_ineligible_for_ray_are_read_by_the_driver(
         paths = [str(Path(path).relative_to(tmp_path)) for path in paths]
     else:
         monkeypatch.setattr(validation.ray, "available_resources", dict)
-    monkeypatch.setattr(validation._share_receipts, "options", Mock(side_effect=AssertionError("task submitted")))
+    monkeypatch.setattr(validation._ReceiptReader, "options", Mock(side_effect=AssertionError("task submitted")))
     assert pdfs.validate(paths, stream_page_tasks=True) == ACCEPTED
 
 
@@ -273,7 +273,10 @@ def worker_share(shared_ray_client: None, monkeypatch: pytest.MonkeyPatch) -> Mo
     monkeypatch.setattr(validation.ray, "available_resources", Mock(return_value={"CPU": 2}))
     worker = Mock()
     worker.remote.return_value = validation.ray.put([None])
-    monkeypatch.setattr(validation._share_receipts, "options", Mock(return_value=worker))
+    factory = Mock()
+    factory.remote.return_value.read = worker
+    monkeypatch.setattr(validation._ReceiptReader, "options", Mock(return_value=factory))
+    monkeypatch.setattr(validation.ray, "kill", Mock())
     monkeypatch.setattr(validation.ray, "get", Mock(wraps=validation.ray.get))
     return worker
 
