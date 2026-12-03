@@ -239,29 +239,24 @@ def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_served_single_mod
         pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint=endpoint)
 
 
-def test_legacy_inprocess_entry_point_keeps_its_model_and_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    module = load_tutorial(monkeypatch, "inprocess")
-    client = Mock()
-    build = Mock(return_value=Mock(**{"run.return_value": []}))
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
-    monkeypatch.setattr(module, "RayClient", Mock(return_value=client))
-    monkeypatch.setattr(module, "XennaExecutor", Mock())
-    monkeypatch.setattr(module, "create_nemotron_parse_pdf_pipeline", build)
-    invoke_pdf(module, monkeypatch, tmp_path)
-    args = build.call_args.args[0]
-    assert args.parse_mode is None
-    assert args.model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
-    client.start.assert_called_once()
-    client.stop.assert_called_once()
-
-
-def test_inprocess_rejects_served_mode_before_ray_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_inprocess_rejects_served_mode_before_ray_and_runs_legacy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     module = load_tutorial(monkeypatch, "inprocess")
     client = Mock()
     monkeypatch.setattr(module, "RayClient", client)
     with pytest.raises(SystemExit, match="2"):
         invoke_pdf(module, monkeypatch, tmp_path, parse_mode="single")
     client.assert_not_called()
+
+    build = Mock(return_value=Mock(**{"run.return_value": []}))
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.setattr(module, "XennaExecutor", Mock())
+    monkeypatch.setattr(module, "create_nemotron_parse_pdf_pipeline", build)
+    invoke_pdf(module, monkeypatch, tmp_path)
+    args = build.call_args.args[0]
+    assert args.parse_mode is None
+    assert args.model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
+    client.return_value.start.assert_called_once()
+    client.return_value.stop.assert_called_once()
 
 
 def test_output_write_probe_preserves_existing_files(pipeline_utils: ModuleType, tmp_path: Path):

@@ -10,7 +10,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     output_version,
     selected_pages,
 )
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
+from tests.stages.interleaved.pdf.nemotron_parse import _page_budget_helpers as page_fixtures
 
 
 def test_document_identity_is_independent_of_task_layout_and_manifest_metadata():
@@ -64,22 +64,19 @@ def test_page_mode_selects_the_full_document_or_explicit_selection():
     ],
 )
 def test_effective_extraction_changes_change_output_identity(section: str, key: str, value: str | dict):
-    config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
-    previous = output_version({"pdf_extraction_config": config})
+    config = copy.deepcopy(page_fixtures.TEST_EXTRACTION_CONFIG)
     config[section][key] = value
-    assert output_version({"pdf_extraction_config": config}) != previous
+    assert output_version({"pdf_extraction_config": config}) != page_fixtures.TEST_OUTPUT_VERSION
 
 
 def test_ignored_arguments_and_task_layout_do_not_change_extraction_identity():
-    metadata = {"pdf_extraction_config": TEST_EXTRACTION_CONFIG}
-    assert output_version(metadata) == output_version(
-        {
-            **metadata,
-            "pages_per_task": 128,
-            "model_path": "ignored alias",
-            "pdf_parser_config": {"max_tokens": 100, "text_in_pic": True, "max_pages": 1},
-        }
-    )
+    metadata = {
+        "pdf_extraction_config": page_fixtures.TEST_EXTRACTION_CONFIG,
+        "pages_per_task": 128,
+        "model_path": "ignored alias",
+        "pdf_parser_config": {"max_tokens": 100, "text_in_pic": True, "max_pages": 1},
+    }
+    assert output_version(metadata) == page_fixtures.TEST_OUTPUT_VERSION
 
 
 def test_unresolved_extraction_identity_fails_closed():

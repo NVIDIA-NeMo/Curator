@@ -47,12 +47,6 @@ def contracted_client(monkeypatch: pytest.MonkeyPatch) -> inference.NemotronPars
     )
 
 
-def test_contract_uses_served_alias_and_actual_parser_settings(
-    contracted_client: inference.NemotronParseHTTPClientStage,
-):
-    contracted_client.setup()
-
-
 @pytest.mark.parametrize("change", ["parser", "request", "transport"])
 def test_changed_effective_settings_fail_before_requests(
     contracted_client: inference.NemotronParseHTTPClientStage, change: str
@@ -107,6 +101,7 @@ def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
     monkeypatch: pytest.MonkeyPatch, contracted_client: inference.NemotronParseHTTPClientStage
 ):
     contracted_client.setup()
+    assert contracted_client._parser.model == "served-alias"
 
     fail = Mock(side_effect=ExtractionConfigMismatchError("runtime request differs"))
     monkeypatch.setattr(contracted_client, "_parse_image", fail)
