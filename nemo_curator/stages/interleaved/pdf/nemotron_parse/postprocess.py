@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -187,9 +188,9 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
         return results
 
     def _process_parse(self, task: InterleavedBatch) -> InterleavedBatch | None:
-        documents: dict[str, list[dict[str, Any]]] = {}
+        documents: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for page in task.to_pyarrow().to_pylist():
-            documents.setdefault(page["sample_id"], []).append(page)
+            documents[page["sample_id"]].append(page)
         rows = []
         for sample_id, pages in documents.items():
             first = pages[0]
@@ -216,18 +217,16 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
     def _page_rows(self, page: dict[str, Any], document: dict | None = None) -> list[dict[str, Any]]:
         common = {key: page.get(key) for key in ("sample_id", "url", "pdf_name", "page_number")}
         if page.get("materialize_error"):
-            return [
-                {
-                    **common,
-                    "modality": "text",
-                    "content_type": None,
-                    "text_content": None,
-                    "binary_content": None,
-                    "source_ref": json.dumps({"page": page["page_number"]}),
-                    "element_class": None,
-                    "materialize_error": page["materialize_error"],
-                }
-            ]
+            common.update(
+                modality="text",
+                content_type=None,
+                text_content=None,
+                binary_content=None,
+                source_ref=json.dumps({"page": page["page_number"]}),
+                element_class=None,
+                materialize_error=page["materialize_error"],
+            )
+            return [common]
         blocks = (document if document is not None else json.loads(page["parse_document"]))["blocks"]
         with Image.open(io.BytesIO(page["binary_content"])) as image:
             rows = build_interleaved_rows(
