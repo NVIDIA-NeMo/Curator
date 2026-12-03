@@ -14,7 +14,6 @@ from unittest.mock import Mock
 import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import extraction, inference
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
@@ -22,7 +21,11 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse import _parser_stand_in
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG, fullpage_request
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    TEST_EXTRACTION_CONFIG,
+    fullpage_request,
+    page_reader,
+)
 
 
 @pytest.fixture
@@ -117,13 +120,7 @@ def test_render_contract_checks_final_harness_settings_before_work():
 
     config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
     config["render"]["timeout_s"] = 600
-    reader = NemotronParsePDFReader(
-        manifest_path="unused.jsonl",
-        pages_per_task=64,
-        parse_mode="single",
-        inference_server_endpoint="http://unused/v1",
-        page_budget_extraction_config=config,
-    )
+    reader = page_reader(manifest_path="unused.jsonl", page_budget_extraction_config=config)
     renderer = reader._preprocessor
     assert not is_actor_stage(renderer)
     with pytest.raises(ExtractionConfigMismatchError, match="rendering"):

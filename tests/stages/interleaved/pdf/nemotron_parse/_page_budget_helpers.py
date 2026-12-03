@@ -9,6 +9,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -18,12 +19,14 @@ from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
 
 TABLE = r"<x_0.1><y_0.1>\begin{tabular}{cc}A & B\\1 & 2\end{tabular}<x_0.9><y_0.9><class_Table>"
@@ -50,6 +53,11 @@ TEST_EXTRACTION_CONFIG = {
     "projection": {"schema": "pdf-page-budget.v1", "min_crop_px": 10},
 }
 TEST_OUTPUT_VERSION = output_version({"pdf_extraction_config": TEST_EXTRACTION_CONFIG})
+
+
+reader_with_manifest = partial(NemotronParsePDFReader, manifest_path="input.jsonl")
+served_reader = partial(reader_with_manifest, parse_mode="single", inference_server_endpoint="http://unused/v1")
+page_reader = partial(served_reader, pages_per_task=64, page_budget_extraction_config=TEST_EXTRACTION_CONFIG)
 
 
 def fullpage_request(model: str, prompt: str, settings: dict) -> dict:
@@ -131,6 +139,12 @@ def page_output_writer(path: Path, *, use_output_file_id: bool = True) -> Interl
         use_output_file_id=use_output_file_id,
         mode="error",
     )
+
+
+def page_validator(
+    manifest: Path, *, expected_output_version: str = TEST_OUTPUT_VERSION, **options
+) -> PDFPageBudgetValidationStage:
+    return PDFPageBudgetValidationStage(str(manifest), expected_output_version, **options)
 
 
 def manifest_task(*records: dict, metadata: dict | None = None) -> FileGroupTask:
@@ -235,10 +249,13 @@ def projected_ranges(
 
 
 @contextmanager
-def edit_page_rows(batch: InterleavedBatch) -> Iterator[tuple[dict, list[dict]]]:
-    """Edit one projected header and its content while retaining the original Arrow schema."""
+def edit_page_rows(batch: InterleavedBatch, *, renumber: bool = False) -> Iterator[tuple[dict, list[dict]]]:
+    """Edit projected rows, optionally restoring contiguous positions before rebuilding the Arrow table."""
     rows = batch.data.to_pylist()
     info = json.loads(rows[0]["text_content"])
     yield info, rows
+    if renumber:
+        for position, row in enumerate(rows[1:]):
+            row["position"] = position
     rows[0]["text_content"] = json.dumps(info)
     batch.data = pa.Table.from_pylist(rows, schema=batch.data.schema)

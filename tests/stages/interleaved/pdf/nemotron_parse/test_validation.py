@@ -21,6 +21,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import (
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_OUTPUT_VERSION,
     edit_page_rows,
+    page_validator,
     pdf,
     projected_ranges,
     warn_writer,
@@ -44,7 +45,7 @@ class WrittenPDFs:
         )
 
     def stage(self, **options) -> PDFPageBudgetValidationStage:
-        return PDFPageBudgetValidationStage(str(self.manifest), TEST_OUTPUT_VERSION, **options)
+        return page_validator(self.manifest, **options)
 
 
 @pytest.fixture
@@ -113,10 +114,8 @@ def test_readback_resolves_configured_columns_from_the_original_record(pdfs: Wri
 
 def test_persisted_page_omission_is_rejected_independently(pdfs: WrittenPDFs):
     document = pdfs.documents[0]
-    with edit_page_rows(document) as (_, rows):
+    with edit_page_rows(document, renumber=True) as (_, rows):
         rows[:] = [row for row in rows if row.get("page_number") != 1]
-        for i, row in enumerate(rows[1:]):
-            row["position"] = i
     pdfs.writer.process(document)
     with pytest.raises(ValueError, match="outcome"):
         pdfs.validate()

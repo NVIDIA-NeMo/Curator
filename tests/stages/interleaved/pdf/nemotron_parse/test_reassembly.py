@@ -57,13 +57,11 @@ def test_declared_chunk_counts_do_not_hide_corruption(tmp_path: Path, mutation: 
     elif mutation == "wrong_version":
         chunk._metadata["pdf_chunk"]["source_version"] = "wrong-version"
     else:
-        with edit_page_rows(chunk) as (info, rows):
+        with edit_page_rows(chunk, renumber=mutation == "missing_content") as (info, rows):
             if mutation == "wrong_page":
                 rows[1]["page_number"] = 500
             elif mutation == "missing_content":
                 rows.pop(1)
-                for position, row in enumerate(rows[1:]):
-                    row["position"] = position
             elif mutation == "mixed_samples":
                 for row in rows:
                     row["sample_id"] = "different_sample"
@@ -217,10 +215,8 @@ def test_merge_accepts_ray_numpy_groups(tmp_path: Path, length: int):
 
 def test_contiguous_positions_do_not_hide_reversed_physical_pages(tmp_path: Path):
     _, (chunk,) = projected_ranges(tmp_path, [{"file_name": "a.pdf", "selected_page_indices": [19, 2, 7, 0]}], 4)
-    with edit_page_rows(chunk) as (_, rows):
+    with edit_page_rows(chunk, renumber=True) as (_, rows):
         rows[1:] = reversed(rows[1:])
-        for position, row in enumerate(rows[1:]):
-            row["position"] = position
     with pytest.raises(ValueError, match="selection order"):
         PDFDocumentMergeStage().process_batch([chunk])
 

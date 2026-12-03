@@ -283,17 +283,15 @@ def test_real_render_child_returns_promptly_and_is_reaped(
 
 @pytest.mark.parametrize("failure", ["start", "join", "kill", "surviving_child"])
 def test_render_queues_close_even_when_process_cleanup_fails(monkeypatch: pytest.MonkeyPatch, failure: str):
-    queues = [SimpleNamespace(get=Mock(return_value=[]), close=Mock()) for _ in range(2)]
-    process = SimpleNamespace(
-        pid=None if failure == "start" else 42,
-        start=Mock(side_effect=RuntimeError("start failed") if failure == "start" else None),
-        join=Mock(side_effect=RuntimeError("join failed") if failure == "join" else None),
-        kill=Mock(side_effect=RuntimeError("kill failed") if failure == "kill" else None),
-        is_alive=Mock(return_value=True),
-    )
+    queues = [Mock(spec=["get", "close"], **{"get.return_value": []}) for _ in range(2)]
+    process = Mock(spec=multiprocessing.Process, pid=None if failure == "start" else 42)
+    process.is_alive.return_value = True
+    if failure != "surviving_child":
+        getattr(process, failure).side_effect = RuntimeError(f"{failure} failed")
     context = SimpleNamespace(Queue=Mock(side_effect=queues), Process=lambda **_kwargs: process)
     monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
-    with pytest.raises(RuntimeError):
+    expected = "did not exit after being killed" if failure == "surviving_child" else f"{failure} failed"
+    with pytest.raises(RuntimeError, match=expected):
         preprocess.PDFPreprocessStage(retain_failures=True)._render_once(b"pdf", [2])
     assert context.Queue.call_count == 2
     for result in queues:
