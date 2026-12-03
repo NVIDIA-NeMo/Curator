@@ -202,10 +202,9 @@ def test_held_ranges_are_released_when_their_document_is_merged(tmp_path: Path):
 
 @pytest.mark.parametrize("length", [0, 1, 3])
 def test_merge_accepts_ray_numpy_groups(tmp_path: Path, length: int):
-    _, projected = projected_ranges(tmp_path, [pdf("a.pdf", max(length, 1))], 1)
-    group = np.empty(length, dtype=object)
-    group[:] = projected[:length]
-    result = PDFDocumentMergeStage().process_batch(group)
+    entries = [pdf("a.pdf", length)] if length else []
+    _, projected = projected_ranges(tmp_path, entries, 1)
+    result = PDFDocumentMergeStage().process_batch(np.array(projected, dtype=object))
     if length:
         assert json.loads(result[0].data["text_content"][0].as_py())["num_pages"] == length
     else:

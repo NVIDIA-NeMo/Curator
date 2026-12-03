@@ -218,24 +218,20 @@ def project(
     no_elements: set[int] | None = None,
     text_only: set[int] | None = None,
 ) -> list[InterleavedBatch]:
-    failed, no_elements = failed or set(), no_elements or set()
-
     def content(page: int) -> dict:
-        blocks = [
-            {"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"},
-            {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
-            {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
-        ]
-        if text_only is not None and page in text_only:
-            blocks = blocks[:1]
-        if page in no_elements:
+        image = image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0)))
+        if failed and page in failed:
+            error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
+            return {"binary_content": image, "parse_document": None, "materialize_error": error}
+        blocks = [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"}]
+        if no_elements and page in no_elements:
             blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
-        error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
-        return {
-            "binary_content": image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0))),
-            "parse_document": None if page in failed else json.dumps({"blocks": blocks}),
-            "materialize_error": error if page in failed else None,
-        }
+        elif not text_only or page not in text_only:
+            blocks += [
+                {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
+                {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
+            ]
+        return {"binary_content": image, "parse_document": json.dumps({"blocks": blocks}), "materialize_error": None}
 
     return NemotronParsePostprocessStage().process(parsed_pages(task, content, model_path="model@immutable"))
 

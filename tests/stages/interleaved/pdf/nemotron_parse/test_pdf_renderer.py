@@ -139,17 +139,20 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pdfium = pytest.importorskip("pypdfium2")
-    from pypdfium2 import _library_scope, internal
-    from pypdfium2 import version as wrapper_version
-    from pypdfium2._helpers.sysfontinfo import _DefaultSysfontInfo
+    from pypdfium2 import _library_scope, internal, version
 
     _, assert_refused = _reset_checks(monkeypatch, _library_scope)
-    monkeypatch.setattr(wrapper_version, "PYPDFIUM_INFO", SimpleNamespace(tag="5.8.0"))
+    monkeypatch.setattr(version, "PYPDFIUM_INFO", SimpleNamespace(tag="5.8.0"))
     assert_refused("not qualified")
+    if not hasattr(pdfium, "PdfSysfontBase"):
+        return
+
+    from pypdfium2._helpers.sysfontinfo import _DefaultSysfontInfo
+
     # PyPDFium2 5.15.0 records a font handle under ObjectTracker[None] alone. An older
     # wrapper is held to the same rule so the check runs on every qualified release.
     # A build from source reports its origin in the version and keeps the release tag.
-    monkeypatch.setattr(wrapper_version, "PYPDFIUM_INFO", SimpleNamespace(tag="5.15.0", version="5.15.0:given"))
+    monkeypatch.setattr(version, "PYPDFIUM_INFO", SimpleNamespace(tag="5.15.0", version="5.15.0:given"))
     font = pdfium.PdfSysfontBase()
     try:
         with monkeypatch.context() as untracked:

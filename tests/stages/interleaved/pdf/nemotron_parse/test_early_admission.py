@@ -52,18 +52,18 @@ class AdmissionRun:
     directory: Path
     patch: pytest.MonkeyPatch
     http: SimpleNamespace
+    extraction_config: dict
 
     def stages(
         self, *, pages: dict[str, int] | None = None, size: int = 64
     ) -> tuple[PDFPreprocessStage, inference.NemotronParseHTTPClientStage, list[FileGroupTask]]:
-        package = pytest.importorskip("nemotron_parse.inference")
         pages = pages or {"red": 1, "blue": 1, "missing": 1}
         manifest = write_manifest(self.directory, [pdf(f"{name}.pdf", count) for name, count in pages.items()])
         reader = page_reader(
             manifest_path=str(manifest),
             pdf_dir=str(self.directory),
             pages_per_task=size,
-            page_budget_extraction_config=served_extraction_config(package),
+            page_budget_extraction_config=self.extraction_config,
             inference_server_endpoint=self.http.endpoint,
             inference_server_model_name="served",
             inference_server_reuse_encoded_images=True,
@@ -198,11 +198,12 @@ class AdmissionRun:
 
 
 @pytest.fixture
-def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_endpoint: SimpleNamespace) -> AdmissionRun:
+def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> AdmissionRun:
+    config = served_extraction_config(pytest.importorskip("nemotron_parse.inference"))
     for name in ("red", "blue"):
         with Image.new("RGB", (40, 25), name) as image:
             image.save(tmp_path / f"{name}.pdf")
-    return AdmissionRun(tmp_path, monkeypatch, http_endpoint)
+    return AdmissionRun(tmp_path, monkeypatch, request.getfixturevalue("http_endpoint"), config)
 
 
 def _render_threads() -> list[threading.Thread]:
