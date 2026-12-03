@@ -21,6 +21,7 @@ from functools import partial
 from pathlib import Path
 from threading import Barrier
 from typing import Any
+from unittest.mock import patch
 
 import pandas as pd
 import pyarrow as pa
@@ -30,7 +31,7 @@ import pytest
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.io.writers.base import BaseInterleavedWriter
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
-from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
+from nemo_curator.tasks import EmptyTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 _BASE_ROW: dict[str, Any] = {
@@ -65,8 +66,9 @@ def _writer(tmp_path: Path, on_error: str = "error") -> InterleavedParquetWriter
     )
 
 
-def _partition_parquet(directory: Path) -> list[FileGroupTask]:
-    return FilePartitioningStage(file_paths=str(directory), file_extensions=[".parquet"]).process(EmptyTask())
+def _partitioned_paths(directory: Path) -> list[list[str]]:
+    partitioner = FilePartitioningStage(file_paths=str(directory), file_extensions=[".parquet"])
+    return [task.data for task in partitioner.process(EmptyTask())]
 
 
 @pytest.mark.parametrize(
@@ -75,7 +77,7 @@ def _partition_parquet(directory: Path) -> list[FileGroupTask]:
     ids=["first-write", "truncated-replacement", "complete-unpublished"],
 )
 def test_interrupted_atomic_write_exposes_only_previously_published_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior: bool, completed: bool
+    tmp_path: Path, prior: bool, completed: bool
 ):
     output = tmp_path / "out"
     writer = _unmaterialized_writer(path=str(output), mode="error", atomic_local_write=True)
@@ -92,8 +94,7 @@ def test_interrupted_atomic_write_exposes_only_previously_published_output(
         msg = "simulated interrupted write"
         raise OSError(msg)
 
-    monkeypatch.setattr(writer, "write_data", interrupted_write)
-    with pytest.raises(OSError, match="interrupted"):
+    with patch.object(writer, "write_data", interrupted_write), pytest.raises(OSError, match="interrupted"):
         writer.process(task)
     (partial,) = (path for path in output.iterdir() if path != final)
     assert partial.name.startswith(".")
@@ -101,16 +102,14 @@ def test_interrupted_atomic_write_exposes_only_previously_published_output(
         assert pq.read_table(partial).column("text_content").to_pylist() == ["hello"]
     else:
         assert partial.read_bytes() == b"incomplete parquet"
-    listed = _partition_parquet(output)
+    groups = _partitioned_paths(output)
     if final is None:
-        assert listed == []
+        assert groups == []
         return
 
     assert final.read_bytes() == before
-    paths = [path for task in listed for path in task.data]
-    assert paths == [str(final)]
-    assert pq.read_table(paths).num_rows == pq.read_table(final.parent).num_rows == 1
-    monkeypatch.setattr(writer, "write_data", original_write)
+    assert groups == [[str(final)]]
+    assert pq.read_table(groups[0]).num_rows == pq.read_table(final.parent).num_rows == 1
     assert writer.process(task).data == [str(final)]
     assert pq.read_table(final)["text_content"].to_pylist() == ["hello"]
     assert partial.exists()
@@ -337,7 +336,7 @@ def test_explicit_output_file_id_is_independent_of_retried_task(tmp_path: Path, 
     assert pq.read_table(first.data[0]).column("text_content").to_pylist() == [expected]
 
 
-def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path):
     writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=True, use_output_file_id=True)
     tasks = [
         _make_task([{**_BASE_ROW, "position": n, "text_content": text} for n in range(3)])
@@ -352,15 +351,13 @@ def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path, 
         original_write(task, path)
         barrier.wait(timeout=10)
 
-    monkeypatch.setattr(writer, "write_data", write_then_publish)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with patch.object(writer, "write_data", write_then_publish), ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(writer.process, tasks))
     assert results[0].data == results[1].data
     rows = pq.read_table(results[0].data[0]).to_pylist()
     assert [row["position"] for row in rows] == [0, 1, 2]
     assert {row["text_content"] for row in rows} in ({"first"}, {"second"})
     assert len(list(tmp_path.glob("*.parquet"))) == 1
-    listed = _partition_parquet(tmp_path)
-    paths = [path for task in listed for path in task.data]
+    (paths,) = _partitioned_paths(tmp_path)
     assert paths == results[0].data
     assert pq.read_table(paths).to_pylist() == pq.read_table(tmp_path).to_pylist() == rows
