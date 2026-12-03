@@ -55,25 +55,21 @@ def page_mode(tmp_path: Path) -> list[str]:
 
 
 @pytest.fixture
-def served_main(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+def served_main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[ModuleType, Callable]:
     main = load_tutorial(monkeypatch, "main")
     server = MagicMock(endpoint="http://managed/v1")
     monkeypatch.setattr(main, "get_available_cpu_gpu_resources", Mock(return_value=(14, 2)))
     monkeypatch.setattr(main, "create_nemotron_parse_inference_server", Mock(return_value=server))
     monkeypatch.setattr(main, "_run_pipeline", Mock())
-    return main
-
-
-def test_external_endpoint_does_not_start_managed_serving(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served_main: ModuleType
-):
     manifest = tmp_path / "input.jsonl"
     manifest.touch()
-    invoke_pdf(
-        served_main,
-        monkeypatch,
+    return main, partial(invoke_pdf, main, monkeypatch, manifest=manifest)
+
+
+def test_external_endpoint_does_not_start_managed_serving(tmp_path: Path, served_main: tuple):
+    main, invoke = served_main
+    invoke(
         tmp_path,
-        manifest=manifest,
         parse_mode="triple",
         triple_regions="detector",
         inference_server_endpoint="http://served/v1",
@@ -82,9 +78,9 @@ def test_external_endpoint_does_not_start_managed_serving(
         client_num_workers=8,
         executor="xenna",
     )
-    served_main.get_available_cpu_gpu_resources.assert_not_called()
-    served_main.create_nemotron_parse_inference_server.assert_not_called()
-    args, endpoint, model, workers = served_main._run_pipeline.call_args.args
+    main.get_available_cpu_gpu_resources.assert_not_called()
+    main.create_nemotron_parse_inference_server.assert_not_called()
+    args, endpoint, model, workers = main._run_pipeline.call_args.args
     assert (endpoint, model, workers) == ("http://served/v1", "served-name", 8)
     assert (args.parse_mode, args.triple_regions) == ("triple", "detector")
     assert args.executor == "xenna"
@@ -166,39 +162,30 @@ def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
     ],
 )
 def test_invalid_serving_config_fails_before_gpu_discovery(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    served_main: ModuleType,
-    case: tuple[list[str], str],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], served_main: tuple, case: tuple[list[str], str]
 ):
+    main, invoke = served_main
     flags, message = case
     with pytest.raises(SystemExit, match="2"):
-        invoke_pdf(served_main, monkeypatch, tmp_path / "out", *flags, manifest="missing.jsonl")
+        invoke(tmp_path / "out", *flags, manifest="missing.jsonl")
     assert message in capsys.readouterr().err
-    served_main.get_available_cpu_gpu_resources.assert_not_called()
+    main.get_available_cpu_gpu_resources.assert_not_called()
     if "--repetition-detection" in flags:
         assert not (tmp_path / "out").exists()
 
 
-def test_managed_parse_mode_starts_model_server(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served_main: ModuleType
-):
-    manifest = tmp_path / "input.jsonl"
-    manifest.touch()
+def test_managed_parse_mode_starts_model_server(tmp_path: Path, served_main: tuple):
+    main, invoke = served_main
     model_path = str(tmp_path / "parse35")
-    invoke_pdf(
-        served_main,
-        monkeypatch,
+    invoke(
         tmp_path,
-        manifest=manifest,
         parse_mode="single",
         model_path=model_path,
         nemotron_parse_path=model_path,
         max_num_seqs=128,
     )
 
-    served_main.create_nemotron_parse_inference_server.assert_called_once_with(
+    main.create_nemotron_parse_inference_server.assert_called_once_with(
         model_path=model_path,
         model_name=model_path,
         backend="dynamo",
@@ -206,7 +193,7 @@ def test_managed_parse_mode_starts_model_server(
         engine_kwargs={"max_num_seqs": 128},
         nemotron_parse_path=model_path,
     )
-    _, endpoint, model, workers = served_main._run_pipeline.call_args.args
+    _, endpoint, model, workers = main._run_pipeline.call_args.args
     assert (endpoint, model, workers) == ("http://managed/v1", model_path, 8)
 
 

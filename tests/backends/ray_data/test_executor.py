@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock
@@ -66,9 +67,7 @@ def test_page_budget_stages_require_ray_data(tmp_path: Path):
 
 @pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize(("driver_index", "workers"), [(0, 1), (1, 2), (1, 1)], ids=["first", "middle", "last"])
-def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
-    monkeypatch: pytest.MonkeyPatch, driver_index: int, workers: int
-):
+def test_driver_stages_use_identity_when_equal_stages_have_different_placement(driver_index: int, workers: int):
     stages = [PassThroughStage() for _ in range(workers)]
     distributed = stages[0]
     driver = PassThroughStage().with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
@@ -81,18 +80,16 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(
             runner.execute(stages)
         return
 
-    distributed_adapter, driver_adapter = Mock(), Mock()
-    distributed_adapter.return_value.process_dataset.side_effect = lambda dataset: dataset
-    driver_adapter.return_value.process_batch.return_value = [EmptyTask()]
-    monkeypatch.setattr(executor_module, "RayDataStageAdapter", distributed_adapter)
-    monkeypatch.setattr(executor_module, "BaseStageAdapter", driver_adapter)
+    driver_pid = os.getpid()
 
-    runner.execute(stages)
+    def record_location(label: str, task: Task) -> Task:
+        task._metadata.setdefault("visits", []).append((label, os.getpid() == driver_pid))
+        return task
 
-    assert distributed_adapter.call_args.args[0] is distributed
-    assert driver_adapter.call_args.args[0] is driver
-    distributed_adapter.return_value.process_dataset.assert_called_once()
-    driver_adapter.return_value.process_batch.assert_called_once()
+    distributed.process = partial(record_location, "distributed")
+    driver.process = partial(record_location, "driver")
+    (result,) = runner.execute(stages)
+    assert result._metadata["visits"] == [("distributed", False), ("driver", True)]
 
 
 def _page_reader(manifest: Path) -> NemotronParsePDFReader:
@@ -247,22 +244,29 @@ def test_real_ray_fanout_without_tasks_yields_no_results_on_either_placement(tmp
 
 
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_fanin_and_validation_for_large_document(tmp_path: Path):
-    manifest, chunks = projected_ranges(
-        tmp_path,
-        [
+@pytest.mark.parametrize("large", [True, False], ids=["2227-page-document", "five-single-range-documents"])
+def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, large: bool):
+    if large:
+        entries = [
             pdf("largest.pdf", 2227),
             pdf("tail.pdf", 3),
             pdf("failed.pdf"),
             {**pdf("empty.pdf", 2), "selected_page_indices": [1]},
-        ],
-        failed={0},
-        no_elements={1},
-        text_only=set(range(2, 64)),
-    )
-    results = RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=list(reversed(chunks)))
-    assert len(results) == 4
-    assert all(task._metadata["pdf_page_budget_validation"]["pages"] == 2232 for task in results)
+        ]
+        manifest, chunks = projected_ranges(
+            tmp_path, entries, failed={0}, no_elements={1}, text_only=set(range(2, 64))
+        )
+        chunks.reverse()
+        expected_documents, expected_pages = 4, 2232
+    else:
+        entries = [pdf(f"{index}.pdf", 2) for index in range(5)]
+        manifest, chunks = projected_ranges(tmp_path, entries)
+        assert len(chunks) == 5
+        expected_documents, expected_pages = 5, 10
+
+    results = RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
+    assert len(results) == len({path for task in results for path in task.data}) == expected_documents
+    assert all(task._metadata["pdf_page_budget_validation"]["pages"] == expected_pages for task in results)
     # The writer runs inside the merge actor and still reports its own timing after the merge's.
     for task in results:
         assert [stats.stage_name for stats in task._stage_perf] == [
@@ -278,15 +282,6 @@ def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]
         page_output_writer(tmp_path / "out"),
         page_validator(manifest),
     ]
-
-
-@pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_run_of_single_range_documents_publishes_each_one(tmp_path: Path):
-    manifest, chunks = projected_ranges(tmp_path, [pdf(f"{index}.pdf", 2) for index in range(5)])
-    assert len(chunks) == 5
-    results = RayDataExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
-    assert len({path for task in results for path in task.data}) == 5
-    assert all(task._metadata["pdf_page_budget_validation"]["pages"] == 10 for task in results)
 
 
 @pytest.mark.usefixtures("shared_ray_client")

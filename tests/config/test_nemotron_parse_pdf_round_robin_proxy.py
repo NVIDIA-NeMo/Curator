@@ -11,10 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from tutorials.interleaved.nemotron_parse_pdf.round_robin_proxy import create_app
 
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
+pytestmark = pytest.mark.asyncio
 
 
 @asynccontextmanager
@@ -31,7 +28,6 @@ async def proxy_client(method: str, path: str, *handlers, **options):
             yield client
 
 
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("disconnect", "expected_status"), [(False, 503), (True, 502)], ids=["busy", "connection-lost"]
 )
@@ -58,7 +54,6 @@ async def test_proxy_does_not_replay_failed_post(disconnect: bool, expected_stat
         assert calls == [("first", b"page"), ("second", b"next")]
 
 
-@pytest.mark.anyio
 async def test_proxy_preserves_encoded_response():
     async def encoded(_request: web.Request) -> web.Response:
         return web.Response(body=gzip.compress(b"original response"), headers={"Content-Encoding": "gzip"})
@@ -68,7 +63,6 @@ async def test_proxy_preserves_encoded_response():
         assert await response.read() == b"original response"
 
 
-@pytest.mark.anyio
 async def test_proxy_timeout_is_bounded():
     async def slow(_request: web.Request) -> web.Response:
         await asyncio.sleep(0.1)
