@@ -27,6 +27,7 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+from nemo_curator.core.serve import subprocess_mgr
 from nemo_curator.core.serve.constants import PLACEMENT_GROUP_READY_TIMEOUT_S
 from nemo_curator.core.serve.placement import (
     build_pg,
@@ -56,7 +57,7 @@ def test_sweep_matches_owner_and_namespace_on_connected_cluster() -> None:
     with (
         mock.patch("ray.util.list_named_actors", return_value=entries) as discover,
         mock.patch("ray.get_actor", side_effect=[actor, ValueError("already exited")]) as lookup,
-        mock.patch("nemo_curator.core.serve.subprocess_mgr.graceful_stop_actors") as stop,
+        mock.patch.object(subprocess_mgr, "graceful_stop_actors") as stop,
     ):
         assert sweep_orphan_actors_by_prefix(prefix="owner_", namespace="managed") == 1
     discover.assert_called_once_with(all_namespaces=True)
@@ -379,20 +380,14 @@ class TestSubprocessUtils:
 
 
 def test_spawn_initialization_failure_reaps_unreturned_actor() -> None:
-    import ray
-
-    from nemo_curator.core.serve import subprocess_mgr
-
-    factory = mock.Mock()
-    actor = factory.options.return_value.remote.return_value
-
     with (
-        mock.patch.object(subprocess_mgr, "_define_subprocess_actor", return_value=factory),
-        mock.patch.object(ray, "get", side_effect=RuntimeError("original-init-failure")) as initialize,
+        mock.patch.object(subprocess_mgr, "_define_subprocess_actor") as define_actor,
+        mock.patch("ray.get", side_effect=RuntimeError("original-init-failure")) as initialize,
         mock.patch.object(subprocess_mgr, "graceful_stop_actors") as stop,
         pytest.raises(RuntimeError, match="original-init-failure"),
     ):
-        subprocess_mgr.ManagedSubprocess.spawn("fixture", mock.Mock(), 0, num_gpus=0, command=["placeholder"])
+        ManagedSubprocess.spawn("fixture", mock.Mock(), 0, num_gpus=0, command=["placeholder"])
+    actor = define_actor.return_value.options.return_value.remote.return_value
     initialize.assert_called_once_with(actor.initialize.remote.return_value)
     actor.run.remote.assert_not_called()
     stop.assert_called_once_with([("fixture", actor)])
