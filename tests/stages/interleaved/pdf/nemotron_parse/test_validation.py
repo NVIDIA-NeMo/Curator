@@ -46,6 +46,12 @@ def pdfs(tmp_path: Path) -> WrittenPDFs:
     return WrittenPDFs(tmp_path)
 
 
+@pytest.fixture(scope="module")
+def published(tmp_path_factory: pytest.TempPathFactory) -> WrittenPDFs:
+    """Read-only Parquet and manifest outputs shared by the reader scenarios."""
+    return WrittenPDFs(tmp_path_factory.mktemp("published-pdfs"))
+
+
 ACCEPTED = {
     "coverage_passed": True,
     "documents": 2,
@@ -71,9 +77,9 @@ def reread(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_completely_missing_documents_are_rejected(pdfs: WrittenPDFs, empty: bool):
+def test_completely_missing_documents_are_rejected(published: WrittenPDFs, empty: bool):
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        pdfs.validate([] if empty else pdfs.paths[:1])
+        published.validate([] if empty else published.paths[:1])
 
 
 def test_replayed_writer_uses_same_filename_after_fanin_task_id_changes(pdfs: WrittenPDFs, tmp_path: Path):
@@ -90,9 +96,9 @@ def test_swapped_source_version_is_not_accepted_as_same_document(pdfs: WrittenPD
         pdfs.validate()
 
 
-def test_duplicate_delivered_documents_fail(pdfs: WrittenPDFs):
+def test_duplicate_delivered_documents_fail(published: WrittenPDFs):
     with pytest.raises(ValueError, match="Duplicate output paths"):
-        pdfs.validate(pdfs.paths[:1] * 2)
+        published.validate(published.paths[:1] * 2)
 
 
 def test_readback_resolves_configured_columns_from_the_original_record(pdfs: WrittenPDFs):
@@ -118,10 +124,10 @@ def test_persisted_page_omission_is_rejected_independently(pdfs: WrittenPDFs):
     [(False, ValueError, "Missing whole PDFs"), (True, TypeError, "FileGroupTask outputs from a writer")],
 )
 def test_driver_finalizer_requires_complete_writer_results(
-    pdfs: WrittenPDFs, use_documents: bool, error: type, message: str
+    published: WrittenPDFs, use_documents: bool, error: type, message: str
 ):
     with pytest.raises(error, match=message):
-        page_validator(pdfs.manifest).process_batch(pdfs.documents if use_documents else [])
+        page_validator(published.manifest).process_batch(published.documents if use_documents else [])
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -152,9 +158,9 @@ def test_writer_and_reader_roundtrip_preserves_lineage_failures_and_reader_choic
 
 @pytest.mark.parametrize("layout", ["file_uri", "hive_segment", "directory"])
 def test_other_layouts_stay_with_the_dataset_reader(
-    pdfs: WrittenPDFs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    published: WrittenPDFs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
 ):
-    paths = pdfs.paths
+    paths = published.paths
     if layout == "file_uri":
         paths = [Path(path).as_uri() for path in paths]
     elif layout == "hive_segment":
@@ -164,7 +170,7 @@ def test_other_layouts_stay_with_the_dataset_reader(
             str(Path(copy(path, tmp_path / str(index) / "part.parquet")).parent) for index, path in enumerate(paths)
         ]
     monkeypatch.setattr(validation.pq, "ParquetFile", Mock(side_effect=AssertionError("direct reader used")))
-    assert pdfs.validate(paths, stream_page_tasks=True) == ACCEPTED
+    assert published.validate(paths, stream_page_tasks=True) == ACCEPTED
 
 
 FAULTS = {
@@ -173,6 +179,8 @@ FAULTS = {
     "repeated page outcome": (ValueError, "Invalid page outcomes"),
     "file absent from disk": (FileNotFoundError, r"absent\.parquet"),
     "truncated file": (pa.ArrowInvalid, r"truncated\.parquet.*Parquet magic bytes not found"),
+    "truncated before unexpected": (pa.ArrowInvalid, "Parquet magic bytes not found"),
+    "unexpected before truncated": (ValueError, "Unexpected or duplicate delivered PDF"),
     "missing required column": (pa.ArrowInvalid, r"No match for FieldRef\.Name\(materialize_error\)"),
     "hive segment named like a file column": (pa.ArrowTypeError, "sample_id"),
 }
@@ -181,8 +189,10 @@ FAULTS = {
 @pytest.mark.parametrize("fault", FAULTS)
 @pytest.mark.parametrize("stream_page_tasks", [False, True])
 def test_faults_keep_the_error_of_the_dataset_reader_loop(
-    pdfs: WrittenPDFs, tmp_path: Path, fault: str, stream_page_tasks: bool
+    published: WrittenPDFs, tmp_path: Path, fault: str, stream_page_tasks: bool
 ):
+    # Only this fault rewrites a document in the original writer output.
+    pdfs = WrittenPDFs(tmp_path) if fault == "repeated page outcome" else published
     first, second = pdfs.paths
     paths, max_pdfs = [first, second], None
     if fault == "extra document":
@@ -195,9 +205,13 @@ def test_faults_keep_the_error_of_the_dataset_reader_loop(
         pdfs.writer.process(pdfs.documents[0])
     elif fault == "file absent from disk":
         paths[1] = str(tmp_path / "absent.parquet")
-    elif fault == "truncated file":
-        paths[1] = str(tmp_path / "truncated.parquet")
-        Path(paths[1]).write_bytes(b"PAR1truncated")
+    elif fault in {"truncated file", "truncated before unexpected", "unexpected before truncated"}:
+        truncated = tmp_path / "truncated.parquet"
+        truncated.write_bytes(b"PAR1truncated")
+        paths[1] = str(truncated)
+        if fault != "truncated file":
+            max_pdfs = 1
+            paths = [str(truncated), second] if fault == "truncated before unexpected" else [second, str(truncated)]
     elif fault == "missing required column":
         paths[0] = str(tmp_path / "narrow.parquet")
         pq.write_table(pq.read_table(first).drop(["materialize_error"]), paths[0])
@@ -224,34 +238,34 @@ def driver_reads():
 
 
 @pytest.mark.usefixtures("ready_workers")
-def test_ray_tasks_reread_ready_shares(pdfs: WrittenPDFs, driver_reads: Mock, reread: str):
-    assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
-    expected = pdfs.paths[:1] if reread == "ray_tasks" else pdfs.paths
+def test_ray_tasks_reread_ready_shares(published: WrittenPDFs, driver_reads: Mock, reread: str):
+    assert published.validate(stream_page_tasks=True) == ACCEPTED
+    expected = published.paths[:1] if reread == "ray_tasks" else published.paths
     assert driver_reads.call_args_list == list(map(call, expected))
 
 
 @pytest.mark.parametrize("relative_paths", [False, True], ids=["no-cpus", "relative-paths"])
 def test_files_ineligible_for_ray_are_read_by_the_driver(
-    pdfs: WrittenPDFs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative_paths: bool
+    published: WrittenPDFs, monkeypatch: pytest.MonkeyPatch, relative_paths: bool
 ):
-    paths = pdfs.paths
+    paths = published.paths
     monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
     if relative_paths:
-        monkeypatch.chdir(tmp_path)
-        paths = [str(Path(path).relative_to(tmp_path)) for path in paths]
+        monkeypatch.chdir(published.manifest.parent)
+        paths = [str(Path(path).relative_to(published.manifest.parent)) for path in paths]
     else:
         monkeypatch.setattr(validation.ray, "available_resources", dict)
     monkeypatch.setattr(validation._ReceiptReader, "options", Mock(side_effect=AssertionError("task submitted")))
-    assert pdfs.validate(paths, stream_page_tasks=True) == ACCEPTED
+    assert published.validate(paths, stream_page_tasks=True) == ACCEPTED
 
 
 def test_driver_takes_over_a_pending_share(
-    pdfs: WrittenPDFs, driver_reads: Mock, monkeypatch: pytest.MonkeyPatch, reread: str
+    published: WrittenPDFs, driver_reads: Mock, monkeypatch: pytest.MonkeyPatch, reread: str
 ):
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
     monkeypatch.setattr(validation.ray, "get", Mock(side_effect=validation.ray.exceptions.GetTimeoutError()))
-    assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
-    assert driver_reads.call_args_list == list(map(call, pdfs.paths))
+    assert published.validate(stream_page_tasks=True) == ACCEPTED
+    assert driver_reads.call_args_list == list(map(call, published.paths))
     if reread == "ray_tasks":
         validation.ray.get.assert_called_once()
         assert validation.ray.get.call_args.kwargs["timeout"] == 0
@@ -272,7 +286,7 @@ def worker_share(shared_ray_client: None, monkeypatch: pytest.MonkeyPatch) -> Mo
 
 @pytest.mark.parametrize("failed_step", ["resources", "submission", "worker_read"])
 def test_unavailable_ray_read_uses_driver_files(
-    pdfs: WrittenPDFs, driver_reads: Mock, failed_step: str, worker_share: Mock
+    published: WrittenPDFs, driver_reads: Mock, failed_step: str, worker_share: Mock
 ):
     if failed_step == "resources":
         validation.ray.available_resources.side_effect = validation.RayError("unavailable")
@@ -280,11 +294,11 @@ def test_unavailable_ray_read_uses_driver_files(
         worker_share.remote.side_effect = validation.RayError("unavailable")
         driver_reads.attach_mock(validation.ray.kill, "kill")
 
-    assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
-    assert driver_reads.call_args_list == list(map(call, pdfs.paths))
+    assert published.validate(stream_page_tasks=True) == ACCEPTED
+    assert driver_reads.call_args_list == list(map(call, published.paths))
     assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
     if failed_step == "submission":
-        assert driver_reads.mock_calls == [call.kill(ANY), *map(call, pdfs.paths)]
+        assert driver_reads.mock_calls == [call.kill(ANY), *map(call, published.paths)]
 
 
 @pytest.mark.parametrize("change", ["removed", "replaced", "mtime"])
@@ -314,33 +328,14 @@ def test_driver_rechecks_ready_worker_file_identity(
 
 
 @pytest.mark.usefixtures("shared_ray_client", "ready_workers")
-def test_multi_file_share_keeps_the_first_file_error(pdfs: WrittenPDFs, tmp_path: Path):
+def test_multi_file_share_keeps_the_first_file_error(published: WrittenPDFs, tmp_path: Path):
     missing = tmp_path / "missing.parquet"
     truncated = tmp_path / "truncated.parquet"
     truncated.write_bytes(b"PAR1truncated")
-    paths = [*pdfs.paths, str(missing), str(truncated)]
+    paths = [*published.paths, str(missing), str(truncated)]
     with pytest.raises(FileNotFoundError, match=r"missing\.parquet") as error:
-        pdfs.validate(paths, stream_page_tasks=True)
+        published.validate(paths, stream_page_tasks=True)
     assert type(error.value) is FileNotFoundError
-
-
-@pytest.mark.parametrize("unreadable_first", [True, False])
-@pytest.mark.parametrize("stream_page_tasks", [False, True])
-def test_first_failure_in_delivery_order_is_raised(
-    pdfs: WrittenPDFs, tmp_path: Path, unreadable_first: bool, stream_page_tasks: bool
-):
-    unexpected = pdfs.paths[1]
-    unreadable = str(tmp_path / "truncated.parquet")
-    Path(unreadable).write_bytes(b"PAR1truncated")
-    paths = [unreadable, unexpected] if unreadable_first else [unexpected, unreadable]
-    error_type, message = (
-        (pa.ArrowInvalid, "Parquet magic bytes not found")
-        if unreadable_first
-        else (ValueError, "Unexpected or duplicate delivered PDF")
-    )
-    with pytest.raises(error_type, match=message) as raised:
-        pdfs.validate(paths, max_pdfs=1, stream_page_tasks=stream_page_tasks)
-    assert type(raised.value) is error_type
 
 
 def test_stream_page_tasks_requires_a_boolean():
