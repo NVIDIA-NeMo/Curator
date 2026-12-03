@@ -119,21 +119,28 @@ def test_merge_requires_streaming_fan_in_execution():
         PDFDocumentMergeStage().process(None)
 
 
-def _mixed_ranges(tmp_path: Path, size: int) -> tuple[Path, list[InterleavedBatch]]:
-    """Four documents that produce both single- and multi-range inputs with a page budget of four."""
-    entries = [pdf("short.pdf", 3), pdf("long.pdf", 11), pdf("tail.pdf", 2), pdf("wide.pdf", 7)]
-    return projected_ranges(tmp_path, entries, size, failed={2}, no_elements={5})
-
-
 @pytest.mark.parametrize("order", ["task_order", "reversed", "interleaved"])
 def test_ranges_arriving_one_at_a_time_in_any_order_match_whole_documents(tmp_path: Path, order: str):
-    manifest, ranges = _mixed_ranges(tmp_path, 4)
-    _, unsplit = _mixed_ranges(tmp_path, 64)
+    entries = [pdf("short.pdf", 3), pdf("long.pdf", 11), pdf("tail.pdf", 2), pdf("wide.pdf", 7)]
+    outcomes = {"failed": {2}, "no_elements": {5}}
+    manifest, ranges = projected_ranges(tmp_path, entries, 4, **outcomes)
+    _, unsplit = projected_ranges(tmp_path, entries, 64, **outcomes)
+    held_range = weakref.ref(ranges[1])
     documents = [PDFDocumentMergeStage().process_batch([chunk])[0] for chunk in unsplit]
     whole = {doc._metadata["output_file_id"]: doc for doc in documents}
     arrivals = {"task_order": ranges, "reversed": ranges[::-1], "interleaved": ranges[1::2] + ranges[-2::-2]}[order]
     assert len({id(arrival) for arrival in arrivals}) == len(ranges) > len(whole)
     stage = PDFDocumentMergeStage(manifest_path=str(manifest))
+    assert_streamed_documents(stage, arrivals, whole)
+    del ranges, arrivals
+    if held_range() is not None:
+        gc.collect()
+    assert held_range() is None
+
+
+def assert_streamed_documents(
+    stage: PDFDocumentMergeStage, arrivals: list[InterleavedBatch], whole: dict[str, InterleavedBatch]
+) -> None:
     remaining = Counter(arrival._metadata["pdf_document_id"] for arrival in arrivals)
     merged, waiting_pages = {}, Counter()
     for arrival in arrivals:
@@ -181,17 +188,6 @@ def test_single_range_documents_pass_straight_through(tmp_path: Path):
         (document,) = stage.process_batch([arrival])
         assert json.loads(document.data["text_content"][0].as_py())["num_pages"] == 2
         assert not stage._held
-
-
-def test_held_ranges_are_released_when_their_document_is_merged(tmp_path: Path):
-    manifest, ranges = _mixed_ranges(tmp_path, 4)
-    first = weakref.ref(ranges[1])
-    stage = PDFDocumentMergeStage(manifest_path=str(manifest))
-    for arrival in ranges:
-        stage.process_batch([arrival])
-    del ranges, arrival
-    gc.collect()
-    assert first() is None
 
 
 @pytest.mark.parametrize("length", [0, 1, 3])
