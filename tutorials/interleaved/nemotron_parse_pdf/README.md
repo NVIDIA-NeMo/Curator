@@ -6,41 +6,12 @@ single-pass mode. The reader API and `inprocess.py` retain their v1.2 defaults.
 
 ## Setup
 
-Install the checkout's CPU dependencies, including `cv2` even in the Curator container. Install the client parser from the revision served by your endpoint:
-
-```bash
-uv pip install -e ".[interleaved_cpu,text_cpu,cv2]"
-hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
-    --exclude "*.safetensors" --local-dir nemotron-parse
-uv pip install --no-deps ./nemotron-parse
-```
+From the checkout, use `uv pip install -e ".[interleaved_cpu,text_cpu,cv2]"`, including inside the Curator container. Then follow the [client parser installation](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35) for your server's model revision.
 
 ## Run the tutorial
 
-Create a JSONL manifest with one record per PDF. Filenames are relative to
-`--pdf-dir`. For example:
-
-```json
-{"file_name": "report.pdf"}
-```
-
-With an existing OpenAI-compatible model server:
-
-```bash
-python tutorials/interleaved/nemotron_parse_pdf/main.py \
-    --manifest manifest.jsonl \
-    --pdf-dir /path/to/pdfs \
-    --output-dir /path/to/output \
-    --inference-server-endpoint http://localhost:8000/v1 \
-    --model-path nvidia/Nemotron-3.5-Parse \
-    --inference-server-model-name nemotron-parse \
-    --inference-batch-size 32
-```
-
-The external client defaults to four workers and 32 concurrent pages per worker.
-For managed Dynamo, pass the complete local model repository with both `--model-path` and `--nemotron-parse-path`.
-It starts one replica and four HTTP workers per Ray-visible GPU.
-[Managed setup and tuning](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo)
+For an existing endpoint, follow the [manifest and runnable `main.py` example](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#usage). Filenames are relative to `--pdf-dir`. The client starts four workers with 32 concurrent pages each.
+For [managed Dynamo](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo), give both `--model-path` and `--nemotron-parse-path` the complete local model directory. It starts one replica and four HTTP workers per Ray-visible GPU.
 
 For served v1.2, use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
 For local v1.2 inference:
@@ -63,7 +34,7 @@ For external vLLM, optional DFlash2, or the matching Dynamo chat processor and t
 
 ### Optional page-based tasking
 
-To pack up to 64 selected pages per task, add `--parse-mode single --executor ray-data --pages-per-task 64 --page-budget-extraction-config extraction.json` to the external endpoint command above.
+To pack up to 64 selected pages per task, add `--parse-mode single --executor ray-data --pages-per-task 64 --page-budget-extraction-config extraction.json` to the [endpoint command](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#usage).
 Use a counted, versioned manifest and a fresh output directory shared by all writers and the validating driver. Record the effective parser, model, request, rendering and output settings in the config.
 Add `--overlap-rendering --stream-page-tasks` to publish documents as their ranges complete.
 [Manifest and extraction config](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking) · [Streaming](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks)
@@ -126,6 +97,18 @@ Use `main.py --help` for all CLI flags. The reference covers
 [rendering and timeout recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#render-timeout),
 [repetition detection](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stop-repeated-output) and
 [partial-page recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#recover-partial-pages).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--backend` | `vllm` | In-process engine (`inprocess.py` only); also supports `hf`. |
+| `--enforce-eager` | off | Disable vLLM CUDA graph capture |
+| `--max-num-seqs` | 64 | Max concurrent sequences for vLLM |
+| `--inference-batch-size` | 32 (`main.py`), 4 (`inprocess.py`) | Concurrent requests per HTTP worker, or pages per in-process HF pass |
+| `--pdfs-per-task` | 10 | PDFs batched per processing task |
+| `--max-pdfs` | — | Cap total PDFs (for testing) |
+| `--dpi` | 300 | PDF rendering resolution |
+| `--max-pages` | 50 | Max pages per PDF |
+| `--text-in-pic` | off | Predict text inside images on v1.2 |
 
 ## Reproducing the Parse 3.5 serving benchmarks
 
