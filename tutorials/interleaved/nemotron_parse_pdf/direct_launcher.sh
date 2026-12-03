@@ -26,20 +26,17 @@ select_direct_gpus() {
     available["${uuid}"]=${index}
   done <<< "${inventory}"
 
-  if [[ -v CUDA_VISIBLE_DEVICES ]]; then
-    if [[ ! "${CUDA_VISIBLE_DEVICES}" =~ ^${ordinal}(,${ordinal}){7}$ &&
-          ! "${CUDA_VISIBLE_DEVICES}" =~ ^${gpu_uuid}(,${gpu_uuid}){7}$ ]]; then
-      echo "CUDA_VISIBLE_DEVICES must name eight assigned GPU indexes or eight full GPU UUIDs" >&2
-      return 1
-    fi
-    IFS=, read -r -a direct_gpu_selectors <<< "${CUDA_VISIBLE_DEVICES}"
-  else
-    if (( ${#available[@]} != 16 )); then
-      echo "This B200 reproduction profile requires eight assigned GPUs" >&2
-      return 1
-    fi
-    direct_gpu_selectors=({0..7})
+  if [[ ! -v CUDA_VISIBLE_DEVICES ]] && (( ${#available[@]} != 16 )); then
+    echo "This B200 reproduction profile requires eight assigned GPUs" >&2
+    return 1
   fi
+  local selection=${CUDA_VISIBLE_DEVICES-0,1,2,3,4,5,6,7}
+  if [[ ! "${selection}" =~ ^${ordinal}(,${ordinal}){7}$ &&
+        ! "${selection}" =~ ^${gpu_uuid}(,${gpu_uuid}){7}$ ]]; then
+    echo "CUDA_VISIBLE_DEVICES must name eight assigned GPU indexes or eight full GPU UUIDs" >&2
+    return 1
+  fi
+  IFS=, read -r -a direct_gpu_selectors <<< "${selection}"
 
   direct_gpu_args=()
   for selector in "${direct_gpu_selectors[@]}"; do
