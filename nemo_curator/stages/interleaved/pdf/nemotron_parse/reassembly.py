@@ -88,9 +88,8 @@ class PDFDocumentMergeStage(ProcessingStage[InterleavedBatch, InterleavedBatch])
     manifest_path: str | None = field(default=None, kw_only=True)
     max_pdfs: int | None = field(default=None, kw_only=True)
     file_name_field: str = field(default="file_name", kw_only=True)
-    _admitted: frozenset[str] | None = field(default=None, init=False, repr=False)
+    _completed_by_id: dict[str, bool] | None = field(default=None, init=False, repr=False)
     _held: dict[str, tuple[int, dict[int, InterleavedBatch]]] = field(default_factory=dict, init=False, repr=False)
-    _merged: set[str] = field(default_factory=set, init=False, repr=False)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
@@ -118,21 +117,21 @@ class PDFDocumentMergeStage(ProcessingStage[InterleavedBatch, InterleavedBatch])
             return []
         if self.manifest_path is None:
             return [self._merge(tasks)]
-        if self._admitted is None:
-            self._admitted = frozenset(
-                doc["document_id"]
+        if self._completed_by_id is None:
+            self._completed_by_id = {
+                doc["document_id"]: False
                 for doc in iter_manifest_documents(self.manifest_path, self.max_pdfs, self.file_name_field)
-            )
+            }
         documents = []
         for task in tasks:
             chunk = task._metadata["pdf_chunk"]
             document_id = chunk["document_id"]
-            if document_id not in self._admitted:
+            completed = self._completed_by_id.get(document_id)
+            if completed is None:
                 msg = f"Unexpected PDF range outside the admitted manifest: {document_id}"
                 raise ValueError(msg)
-            # Remembering merged documents keeps a range that arrives again from starting its document over.
             pages, ranges = self._held.get(document_id, (0, {}))
-            if document_id in self._merged or chunk["offset"] in ranges:
+            if completed or chunk["offset"] in ranges:
                 msg = "PDF chunks must cover consecutive, nonoverlapping ranges of one versioned document"
                 raise ValueError(msg)
             ranges[chunk["offset"]] = task
@@ -142,7 +141,7 @@ class PDFDocumentMergeStage(ProcessingStage[InterleavedBatch, InterleavedBatch])
             else:
                 documents.append(self._merge(list(ranges.values())))
                 self._held.pop(document_id, None)
-                self._merged.add(document_id)
+                self._completed_by_id[document_id] = True
         return documents
 
     def _merge(self, tasks: list[InterleavedBatch]) -> InterleavedBatch:
