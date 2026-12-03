@@ -37,14 +37,15 @@ top of the clone, keeping it pinned to the driver instead of drifting. A
 model needing more (a newer `transformers`, an extra loader package) adds it
 through the same `runtime_env`, merged via `merge_runtime_envs()`.
 
-For CPU drivers, follow the [Parse 3.5 setup](../../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo).
-The driver’s Dynamo release sets the actor’s vLLM requirement.
-The default `cu130` actor uses CUDA 13 wheels and excludes `nixl-cu12`.
-For a compatible driver Dynamo release, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` before importing serving to select CUDA 12.9 Torch and vLLM wheels and exclude `nixl-cu13`.
-With a `+cpu` driver, the actor reinstalls Torch and torchvision.
+The driver’s Dynamo release sets the actor’s vLLM requirement. The default `cu130` actor uses CUDA 13 wheels and excludes `nixl-cu12`.
+For a compatible Dynamo release, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` on the driver before importing serving to select CUDA 12.9 Torch and vLLM wheels and exclude `nixl-cu13`.
+With a `+cpu` driver, the actor reinstalls Torch and torchvision. Follow the [Parse 3.5 setup](../../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo).
 
-Check the actor's resolved Torch, vLLM, NIXL and model-package versions against the qualified recipe before changing installed environments.
-CUTLASS/QuACK must also support the GPU architecture.
+Check resolved Torch, vLLM, NIXL and model-package versions against the qualified recipe before modifying installed environments. A mismatched wheel is one
+checkable cause of a startup/kernel-warmup failure — check the CUDA tag on
+any newly-resolved wheel before assuming a model/prompt/config issue. If
+tags check out, the installed CUTLASS/QuACK build may just be too old for
+the GPU architecture, independent of CUDA tagging.
 
 ## Two separate environments, two separate mechanisms
 
@@ -65,7 +66,11 @@ whether a package is involved: `runtime_env["env_vars"]` on one model
 doesn't reach other models' workers (right for a model-specific flag);
 `subprocess_env` is server-wide, so a model-specific flag there leaks onto
 every other model's worker. This isolation isn't absolute — see the
-frontend note below. Set worker installer/import variables in their runtime or subprocess environment. The driver reads `NEMO_CURATOR_DYNAMO_CUDA_TAG` as described above.
+frontend note below. Avoid exporting a worker-only installer/import variable in the
+driver shell: it won't propagate into the actor's isolated venv, and if it
+reaches Ray itself (not just the worker subprocess) it can make Ray import
+something unexpected and stall startup — scope it to
+`runtime_env`/`subprocess_env` instead.
 
 ### Minimal `runtime_env` example
 
@@ -151,8 +156,8 @@ and error:
 2. **Check CUDA wheel tags** against the selected [actor backend](#base-venv-vs-actor-venv). A CPU driver’s Torch build has a different target.
 3. **The additive `runtime_env` install can disturb a pin already cloned
    into the actor venv** (silently upgrade `ray` or introduce an incompatible NIXL wheel)
-   unless something pins or excludes the incompatible dependency.
-   `_ACTOR_VENV_OVERRIDES_PATH` is the existing guard: `ensure_actor_overrides_on_all_nodes()` writes a
+   unless something pins or excludes it. `_ACTOR_VENV_OVERRIDES_PATH` is
+   the existing guard: `ensure_actor_overrides_on_all_nodes()` writes a
    `--override` file to a private, content-addressed node-local path before any actor using
    `DYNAMO_VLLM_RUNTIME_ENV` lands, pinning `ray==<driver version>` and
    excluding the NIXL package for the other CUDA version. Reuse this via `_ACTOR_VENV_UV_OPTIONS`, the
