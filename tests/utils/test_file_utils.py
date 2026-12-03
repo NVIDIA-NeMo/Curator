@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import io
+import tarfile
 from typing import TYPE_CHECKING
 
 import fsspec
@@ -26,6 +28,7 @@ from nemo_curator.utils.file_utils import (
     infer_dataset_name_from_path,
     parse_bytes_string_to_int,
     read_json_file,
+    tar_safe_extract,
     write_json_file,
 )
 
@@ -358,3 +361,99 @@ class TestFilePartitioningStageGetters:
         assert parse_bytes_string_to_int("2TB") == 2 * 1000 * 1000 * 1000 * 1000
         assert parse_bytes_string_to_int("2TiB") == 2 * 1024 * 1024 * 1024 * 1024
         assert parse_bytes_string_to_int("100") == 100  # No unit defaults to bytes
+
+
+class TestTarSafeExtract:
+    @staticmethod
+    def extract(tmp_path: Path, members: list[tarfile.TarInfo], errorlevel: int = 1) -> None:
+        archive = tmp_path / "input.tar"
+        with tarfile.open(archive, "w") as tar:
+            for member in members:
+                tar.addfile(member, io.BytesIO(b"x") if member.isfile() else None)
+        with tarfile.open(archive, errorlevel=errorlevel) as tar:
+            tar_safe_extract(tar, str(tmp_path / "root"))
+
+    @staticmethod
+    def member(name: str, kind: bytes = tarfile.REGTYPE, target: str = "") -> tarfile.TarInfo:
+        member = tarfile.TarInfo(name)
+        member.type = kind
+        member.linkname = target
+        member.size = 1 if member.isfile() else 0
+        return member
+
+    @pytest.mark.parametrize("errorlevel", [0, 1, 2])
+    def test_chained_symlinks(self, tmp_path: Path, errorlevel: int) -> None:
+        members = [self.member("a", tarfile.SYMTYPE, "."), self.member("a/b", tarfile.SYMTYPE, ".")]
+        members.append(self.member("a/b/../outside"))
+        # Patched tarfile versions may normalize the path instead of rejecting it.
+        try:
+            self.extract(tmp_path, members, errorlevel)
+        except ValueError as exc:
+            assert "outside" in str(exc)  # noqa: PT017
+        else:
+            assert (tmp_path / "root/outside").read_bytes() == b"x"
+        assert not (tmp_path / "outside").exists()
+
+    @pytest.mark.parametrize("directory_link", [True, False])
+    def test_preexisting_symlink(self, tmp_path: Path, directory_link: bool) -> None:
+        root = tmp_path / "root"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        if directory_link:
+            outside.mkdir()
+            (root / "link").symlink_to(outside, target_is_directory=True)
+            name = "link/file"
+        else:
+            outside.write_text("unchanged")
+            (root / "link").symlink_to(outside)
+            name = "link"
+        with pytest.raises(ValueError, match="outside"):
+            self.extract(tmp_path, [self.member(name)])
+        if directory_link:
+            assert list(outside.iterdir()) == []
+        else:
+            assert outside.read_text() == "unchanged"
+
+    @pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE])
+    def test_link_escape(self, tmp_path: Path, kind: bytes) -> None:
+        with pytest.raises(ValueError, match=r"outside|Symlink"):
+            self.extract(tmp_path, [self.member("nested/link", kind, "../../outside")])
+        assert not (tmp_path / "outside").exists()
+
+    @pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE])
+    def test_special_member(self, tmp_path: Path, kind: bytes) -> None:
+        with pytest.raises(ValueError, match="Device"):
+            self.extract(tmp_path, [self.member("special", kind)])
+        assert not (tmp_path / "root/special").exists()
+
+    def test_safe_files_and_links(self, tmp_path: Path) -> None:
+        self.extract(
+            tmp_path,
+            [
+                self.member("nested/file"),
+                self.member("nested/link", tarfile.SYMTYPE, "file"),
+                self.member("hardlink", tarfile.LNKTYPE, "nested/file"),
+            ],
+        )
+        for name in ["nested/file", "nested/link", "hardlink"]:
+            assert (tmp_path / "root" / name).read_bytes() == b"x"
+
+    @pytest.mark.parametrize("capability", ["data_filter", "LinkFallbackError"])
+    def test_missing_filter_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capability: str
+    ) -> None:
+        monkeypatch.delattr(tarfile, capability)
+        with pytest.raises(RuntimeError, match=r"requires.*data_filter"):
+            self.extract(tmp_path, [self.member("file")])
+        assert not (tmp_path / "root").exists()
+
+    def test_link_fallback_is_filtered(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def unavailable_symlink(*_args: object) -> None:
+            raise OSError
+
+        monkeypatch.setattr("os.symlink", unavailable_symlink)
+        members = [self.member("link", tarfile.SYMTYPE, "target"), self.member("target", tarfile.FIFOTYPE)]
+        with pytest.raises(ValueError, match="special file"):
+            self.extract(tmp_path, members, errorlevel=0)
+        assert not (tmp_path / "root/link").exists()
+        assert not (tmp_path / "root/target").exists()
