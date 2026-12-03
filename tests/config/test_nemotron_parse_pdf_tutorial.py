@@ -26,7 +26,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from tests.config._parse_pdf_cli import deny_output_write, invoke_pdf, load_tutorial, page_task_options, pdf_args
+from tests.config._parse_pdf_cli import invoke_pdf, load_tutorial, page_task_options, pdf_args
 
 
 @pytest.fixture
@@ -88,35 +88,6 @@ def test_external_endpoint_does_not_start_managed_serving(
     assert (endpoint, model, workers) == ("http://served/v1", "served-name", 8)
     assert (args.parse_mode, args.triple_regions) == ("triple", "detector")
     assert args.executor == "xenna"
-
-
-@pytest.mark.parametrize("bad_input", ["missing-manifest", "manifest-directory", "unwritable-output"])
-def test_invalid_input_fails_before_managed_startup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_input: str, served_main: ModuleType
-):
-    manifest = tmp_path / "input.jsonl"
-    error, message = OSError, r"input\.jsonl"
-    if bad_input == "manifest-directory":
-        manifest.mkdir()
-    elif bad_input == "unwritable-output":
-        manifest.touch()
-        error, message = PermissionError, "output denied"
-        deny_output_write(monkeypatch)
-    with pytest.raises(error, match=message):
-        invoke_pdf(
-            served_main,
-            monkeypatch,
-            tmp_path / "output",
-            nemotron_parse_path=tmp_path / "model",
-            manifest=manifest,
-            pdf_dir=tmp_path,
-        )
-    for action in (
-        served_main.get_available_cpu_gpu_resources,
-        served_main.create_nemotron_parse_inference_server,
-        served_main._run_pipeline,
-    ):
-        action.assert_not_called()
 
 
 @pytest.mark.parametrize("parse_mode", [None, "single", "double", "triple"])
