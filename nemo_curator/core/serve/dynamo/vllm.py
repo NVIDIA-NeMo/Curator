@@ -60,8 +60,6 @@ if TYPE_CHECKING:
 
 # Ray creates the actor venv outside the project directory, so reapply the
 # driver Ray pin and CUDA-backend-specific constraints through an override file.
-_ACTOR_VENV_NIXL_CU13_EXCLUSION = "nixl-cu13 ; sys_platform == 'never'"
-_ACTOR_VENV_NIXL_CU12_EXCLUSION = "nixl-cu12 ; sys_platform == 'never'"
 _ACTOR_VENV_CUDA_TAG = os.environ.get("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu130")
 if _ACTOR_VENV_CUDA_TAG not in {"cu129", "cu130"}:
     msg = "NEMO_CURATOR_DYNAMO_CUDA_TAG must be 'cu129' or 'cu130'"
@@ -69,8 +67,8 @@ if _ACTOR_VENV_CUDA_TAG not in {"cu129", "cu130"}:
 
 
 def _actor_overrides(cuda_tag: str, ray_version: str) -> tuple[Path, str]:
-    excluded_nixl = _ACTOR_VENV_NIXL_CU13_EXCLUSION if cuda_tag == "cu129" else _ACTOR_VENV_NIXL_CU12_EXCLUSION
-    body = f"ray=={ray_version}\n{excluded_nixl}\n"
+    excluded_nixl = "nixl-cu13" if cuda_tag == "cu129" else "nixl-cu12"
+    body = f"ray=={ray_version}\n{excluded_nixl} ; sys_platform == 'never'\n"
     owner = os.getuid() if os.name == "posix" else "user"
     directory = Path(tempfile.gettempdir()) / f"nemo_curator_dynamo_{owner}"
     return directory / f"{hashlib.sha256(body.encode()).hexdigest()}.txt", body
@@ -109,12 +107,9 @@ def _vllm_index_url() -> str | None:
 
 def _cpu_torch_reinstall_options() -> list[str]:
     """Replace CPU wheels inherited from a CPU-only driver in the CUDA actor."""
-    try:
-        torch_version = importlib.metadata.version("torch")
-    except importlib.metadata.PackageNotFoundError:
-        return []
-    if torch_version.endswith("+cpu"):
-        return ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
+    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+        if importlib.metadata.version("torch").endswith("+cpu"):
+            return ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
     return []
 
 
