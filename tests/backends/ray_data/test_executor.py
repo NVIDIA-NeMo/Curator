@@ -6,7 +6,6 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock
@@ -22,12 +21,13 @@ from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch, Task
-from tests.backends.utils import PassThroughStage, capture_logs
+from tests.backends.utils import PassThroughStage, capture_logs, create_test_data
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     page_output_writer,
     page_reader,
@@ -68,9 +68,9 @@ def test_page_budget_stages_require_ray_data(tmp_path: Path):
 @pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize(("driver_index", "workers"), [(0, 1), (1, 2), (1, 1)], ids=["first", "middle", "last"])
 def test_driver_stages_use_identity_when_equal_stages_have_different_placement(driver_index: int, workers: int):
-    stages = [PassThroughStage() for _ in range(workers)]
+    stages = [_ProcessMarkStage(mark="distributed") for _ in range(workers)]
     distributed = stages[0]
-    driver = PassThroughStage().with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
+    driver = _ProcessMarkStage(mark="driver").with_(ray_stage_spec={RayStageSpecKeys.RUN_ON_DRIVER: True})
     assert distributed == driver
     assert distributed is not driver
     stages.insert(driver_index, driver)
@@ -80,16 +80,9 @@ def test_driver_stages_use_identity_when_equal_stages_have_different_placement(d
             runner.execute(stages)
         return
 
-    driver_pid = os.getpid()
-
-    def record_location(label: str, task: Task) -> Task:
-        task._metadata.setdefault("visits", []).append((label, os.getpid() == driver_pid))
-        return task
-
-    distributed.process = partial(record_location, "distributed")
-    driver.process = partial(record_location, "driver")
     (result,) = runner.execute(stages)
-    assert result._metadata["visits"] == [("distributed", False), ("driver", True)]
+    visits = [(mark, pid == os.getpid()) for mark, pid in result._metadata["visits"]]
+    assert visits == [("distributed", False), ("driver", True)]
 
 
 def _page_reader(manifest: Path) -> NemotronParsePDFReader:
@@ -213,23 +206,17 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
     assert [index for index, *_ in delivered["driver"]] == list(range(8))
 
 
-@dataclass
-class _FanOutStage(ProcessingStage[Task, FileGroupTask]):
-    name: str = "fan_out"
-
-    def process(self, _task: Task) -> list[FileGroupTask]:
-        return [FileGroupTask(dataset_name="fan_out", data=[str(index)]) for index in range(3)]
-
-
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_fanout_source_without_driver_placement_keeps_its_repartition():
+def test_real_ray_fanout_source_without_driver_placement_keeps_its_repartition(tmp_path: Path):
+    create_test_data(tmp_path, num_files=3)
+    source = FilePartitioningStage(file_paths=str(tmp_path))
     with capture_logs() as logs:
-        tasks = RayDataExecutor().execute([_FanOutStage(), PassThroughStage()])
+        tasks = RayDataExecutor().execute([source, PassThroughStage()])
     plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
     # Ray Data may fuse the repartition into the stage's own operator.
-    assert "MapBatches(_FanOutStageTask)" in plan
+    assert "MapBatches(FilePartitioningStageTask)" in plan
     assert "StreamingRepartition[num_rows_per_block=1,strict=False]" in plan
-    assert sorted(task.data[0] for task in tasks) == ["0", "1", "2"]
+    assert sorted(task.data for task in tasks) == [[str(tmp_path / f"test_data_{i}.jsonl")] for i in range(3)]
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -327,12 +314,13 @@ def test_streaming_merge_requires_final_validation_of_the_same_manifest_selectio
 class _ProcessMarkStage(ProcessingStage[Task, Task]):
     """Record which worker process handled a task."""
 
-    mark: str = "process"
+    # Labels identify visits without changing the stage equality used by the placement regression.
+    mark: str = field(default="process", compare=False)
     name: str = "mark_process"
     _supports_fan_in_fusion: ClassVar[bool] = True
 
     def process(self, task: Task) -> Task:
-        task._metadata.setdefault(self.mark, []).append(os.getpid())
+        task._metadata.setdefault("visits", []).append((self.mark, os.getpid()))
         return task
 
 
@@ -375,10 +363,12 @@ def test_real_ray_streaming_fan_in_fuses_only_one_occurrence_of_the_following_st
     assert sorted(task._metadata["pair"] for task in results) == [0, 1, 2, 3]
     (actor,) = {task._metadata["paired_by"] for task in results}
     for task in results:
-        fused, separate = task._metadata["after"]
+        visits = task._metadata["visits"]
+        assert [label for label, _ in visits] == ["before", "after", "after"]
+        before, fused, separate = [pid for _, pid in visits]
         assert task._metadata["first_seen_by"] == fused == actor
         assert separate != actor
-        assert task._metadata["before"][0] != actor
+        assert before != actor
 
 
 @pytest.mark.usefixtures("shared_ray_client")
