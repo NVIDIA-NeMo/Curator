@@ -31,7 +31,7 @@ ActiveRenderer = tuple[Callable[..., RasterSignature], RasterSignature, _pdf_ren
 
 @pytest.fixture
 def _reusable_pdfium() -> None:
-    if not _pdf_renderer._supports_pdfium_reset():
+    if pytest.importorskip("pypdfium2").PYPDFIUM_INFO.tag not in _pdf_renderer._PDFIUM_RESET_VERSIONS:
         pytest.skip("Same-process PDFium reset is unavailable")
 
 
@@ -177,11 +177,13 @@ def test_worker_reports_its_own_renderer_choice_once(
     expected = render(PDFPreprocessStage(**options))
     built_on_driver = cloudpickle.dumps(PDFPreprocessStage(**options, persistent_rendering=True))
     if worker_release is not None:
-        monkeypatch.setattr(_pdf_renderer, "version", lambda _distribution: worker_release)
+        wheel = _pdf_renderer.distribution("pypdfium2")
+        override = SimpleNamespace(version=worker_release, locate_file=wheel.locate_file)
+        monkeypatch.setattr(_pdf_renderer, "distribution", lambda _name: override)
         monkeypatch.setattr(
             _pdf_renderer.PersistentPdfRenderer, "_start", lambda _self: pytest.fail("Unqualified helper started")
         )
-    reused = worker_release is None and _pdf_renderer._supports_pdfium_reset()
+    reused = worker_release is None and pdfium.PYPDFIUM_INFO.tag in _pdf_renderer._PDFIUM_RESET_VERSIONS
     stage = cloudpickle.loads(built_on_driver)
     caplog.clear()
     with stage_lifecycle(stage):

@@ -225,9 +225,9 @@ def test_actor_lookahead_requires_stream_page_tasks() -> None:
 def test_completed_range_starts_http_before_sibling_and_retains_parent(
     run: AdmissionRun, disable_pdfium_reuse: bool
 ) -> None:
-    pytest.importorskip("pypdfium2")
+    pdfium = pytest.importorskip("pypdfium2")
     if disable_pdfium_reuse:
-        run.patch.setattr(_pdf_renderer, "_supports_pdfium_reset", lambda: False)
+        run.patch.setattr(_pdf_renderer, "_PDFIUM_RESET_VERSIONS", {})
     renderer, parser, (parent,) = run.stages()
     standard_render = renderer._render_with_timeout
     overlap = False
@@ -248,7 +248,8 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
     with stage_lifecycle(fused, setup=True):
         actual = fused.process(parent)
         if renderer.persistent_rendering:
-            assert (renderer._persistent_renderer.worker_pid is not None) == _pdf_renderer._supports_pdfium_reset()
+            reuse = pdfium.PYPDFIUM_INFO.tag in _pdf_renderer._PDFIUM_RESET_VERSIONS
+            assert (renderer._persistent_renderer.worker_pid is not None) == reuse
 
     assert actual.to_pyarrow().equals(baseline.to_pyarrow())
     assert actual._metadata == baseline._metadata
