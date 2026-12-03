@@ -1,7 +1,6 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 """Check interpreter identity and managed benchmark cleanup without serving."""
 
-import importlib
 import json
 import os
 import sys
@@ -12,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.config._parse_pdf_cli import TUTORIAL, cli_options, completed_pdf, invoke_cli, load_benchmark, load_tutorial
+from tests.config._parse_pdf_cli import TUTORIAL, completed_pdf, invoke_cli, load_benchmark, load_tutorial
 
 
 @pytest.fixture
@@ -87,8 +86,7 @@ def test_managed_success_requires_valid_pages(
 def test_managed_runner_builds_parse35_with_validated_fractional_capacity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: ModuleType
 ):
-    ray_data = importlib.import_module("nemo_curator.backends.ray_data")
-    monkeypatch.setattr(ray_data.RayDataExecutor, "__init__", lambda _self: None)
+    monkeypatch.setattr("nemo_curator.backends.ray_data.RayDataExecutor.__init__", lambda _self: None)
     execute = Mock()
     monkeypatch.setattr(runner, "execute_run", execute)
     monkeypatch.setattr(runner, "ensure_cuda13_python", Mock())
@@ -99,14 +97,12 @@ def test_managed_runner_builds_parse35_with_validated_fractional_capacity(
     invoke_cli(
         runner,
         monkeypatch,
-        cli_options(
-            eager_mode="off",
-            curator_root=TUTORIAL.parents[2],
-            manifest=manifest,
-            pdf_dir=tmp_path,
-            model_path=model,
-            output_root=tmp_path / "results",
-        ),
+        eager_mode="off",
+        curator_root=TUTORIAL.parents[2],
+        manifest=manifest,
+        pdf_dir=tmp_path,
+        model_path=model,
+        output_root=tmp_path / "results",
     )
     server = execute.call_args.args[0]
     assert server.models[0].gpu_fraction == 0.5

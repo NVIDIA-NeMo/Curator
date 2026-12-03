@@ -10,6 +10,7 @@ from types import ModuleType
 
 import pytest
 
+from nemo_curator.core.serve.dynamo.infra import engine_kwargs_to_cli_flags
 from nemo_curator.tasks.file_group import FileGroupTask
 from nemo_curator.utils.performance_utils import StagePerfStats
 
@@ -42,14 +43,8 @@ def load_tutorial(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
     return module
 
 
-def cli_options(**named_options: str | Path | int | None) -> list[str]:
-    """Build ordered CLI arguments. A value of None represents a flag without a value."""
-    args = []
-    for name, value in named_options.items():
-        args.append("--" + name.replace("_", "-"))
-        if value is not None:
-            args.append(str(value))
-    return args
+def cli_options(**options: str | Path | int | bool) -> list[str]:
+    return engine_kwargs_to_cli_flags(options)
 
 
 def pdf_args(
@@ -66,15 +61,15 @@ def pdf_args(
     ]
 
 
-def invoke_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, args: list[str]) -> int | None:
-    monkeypatch.setattr(sys, "argv", [module.__file__, *args])
+def invoke_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, *args: str, **options) -> int | None:
+    monkeypatch.setattr(sys, "argv", [module.__file__, *args, *cli_options(**options)])
     return module.main()
 
 
 def invoke_pdf(
     module: ModuleType, monkeypatch: pytest.MonkeyPatch, output: Path, *options: str, **settings
 ) -> int | None:
-    return invoke_cli(module, monkeypatch, pdf_args(output, *options, **settings))
+    return invoke_cli(module, monkeypatch, *pdf_args(output, *options, **settings))
 
 
 def page_task_options(config: Path) -> list[str]:
