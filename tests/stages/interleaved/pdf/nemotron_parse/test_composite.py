@@ -18,6 +18,7 @@ import json
 import os
 import time
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -45,17 +46,12 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     write_manifest,
 )
 
+_legacy_reader = partial(NemotronParsePDFReader, "input.jsonl", None, "pdfs", None, "legacy-model", "vllm")
 PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
 
 
 def test_served_options_do_not_rebind_existing_positional_endpoint():
-    reader = NemotronParsePDFReader(
-        "input.jsonl",
-        None,
-        "pdfs",
-        None,
-        "legacy-model",
-        "vllm",
+    reader = _legacy_reader(
         10,
         None,
         300,
@@ -161,7 +157,7 @@ def test_page_budget_rejects_other_executors_before_processing():
 
 
 def test_page_budget_does_not_rebind_legacy_positional_reader_arguments():
-    reader = NemotronParsePDFReader("input.jsonl", None, "pdfs", None, "legacy-model", "vllm", 8, 17)
+    reader = _legacy_reader(8, 17)
     assert reader.max_pdfs == reader._partitioner.max_pdfs == 17
     assert reader.pdfs_per_task == 8
     assert reader.pages_per_task is None
