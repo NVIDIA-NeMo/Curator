@@ -42,16 +42,6 @@ _DEFAULT_ENGINE_KWARGS: dict[str, Any] = {
     "disable_hybrid_kv_cache_manager": False,
 }
 
-_PARSE35_ENGINE_KWARGS: dict[str, Any] = {
-    "tensor_parallel_size": 1,
-    "distributed_executor_backend": "uni",
-    "max_model_len": 16384,
-    "max_num_batched_tokens": 16384,
-}
-# Serving workers start from a clone of the driver environment, whose openai
-# client can predate the response types vLLM's tool parsers import.
-_PARSE35_WORKER_PACKAGES = ["openai>=3.37,<4"]
-
 
 def _dynamo_options(
     model_path: str, model_name: str | None, nemotron_parse_path: str | None, chat_processor: str
@@ -112,13 +102,18 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
         msg = f"nemotron_parse_path requires the dynamo backend, got {backend}"
         raise ValueError(msg)
 
-    default_engine_kwargs = _DEFAULT_ENGINE_KWARGS
+    resolved_engine_kwargs = _DEFAULT_ENGINE_KWARGS.copy()
     packages = ["albumentations==2.0.8"]
     if nemotron_parse_path is not None:
-        default_engine_kwargs = {**_DEFAULT_ENGINE_KWARGS, **_PARSE35_ENGINE_KWARGS}
-        packages = [*packages, *_PARSE35_WORKER_PACKAGES, nemotron_parse_path]
-
-    resolved_engine_kwargs = {**default_engine_kwargs, **(engine_kwargs or {})}
+        resolved_engine_kwargs.update(
+            tensor_parallel_size=1,
+            distributed_executor_backend="uni",
+            max_model_len=16384,
+            max_num_batched_tokens=16384,
+        )
+        # The driver's OpenAI client can predate the response types vLLM's tool parsers import.
+        packages.extend(("openai>=3.37,<4", nemotron_parse_path))
+    resolved_engine_kwargs.update(engine_kwargs or {})
     model_kwargs = {
         "model_identifier": model_path,
         "model_name": model_name,
