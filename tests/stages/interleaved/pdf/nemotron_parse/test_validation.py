@@ -272,9 +272,9 @@ def test_driver_takes_over_a_pending_share(
 def worker_share(shared_ray_client: None, monkeypatch: pytest.MonkeyPatch) -> Mock:  # noqa: ARG001
     monkeypatch.setattr(validation.ray, "available_resources", Mock(return_value={"CPU": 2}))
     worker = Mock()
+    worker.remote.return_value = validation.ray.put([None])
     monkeypatch.setattr(validation._share_receipts, "options", Mock(return_value=worker))
-    monkeypatch.setattr(validation.ray, "wait", lambda refs, *, timeout: (refs, []))  # noqa: ARG005
-    monkeypatch.setattr(validation.ray, "get", Mock(return_value=[None]))
+    monkeypatch.setattr(validation.ray, "get", Mock(wraps=validation.ray.get))
     return worker
 
 
@@ -292,15 +292,14 @@ def test_unavailable_ray_read_uses_driver_files(
     assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
 
 
-@pytest.mark.usefixtures("worker_share")
 @pytest.mark.parametrize("change", ["removed", "replaced", "mtime"])
 def test_driver_rechecks_ready_worker_file_identity(
-    pdfs: WrittenPDFs, tmp_path: Path, driver_reads: Mock, change: str
+    pdfs: WrittenPDFs, tmp_path: Path, driver_reads: Mock, change: str, worker_share: Mock
 ):
     first, second = map(Path, pdfs.paths)
     receipt = validation._local_receipt(str(second))
     assert receipt is not None
-    validation.ray.get.return_value = [receipt]
+    worker_share.remote.return_value = validation.ray.put([receipt])
     if change == "removed":
         second.unlink()
         expectation = pytest.raises(FileNotFoundError, match=second.stem)

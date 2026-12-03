@@ -22,6 +22,7 @@ import queue
 import signal
 import threading
 import time
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -304,11 +305,9 @@ def test_encoded_png_reuse_rejects_nonboolean_options(value: object):
         preprocess.PDFPreprocessStage(reuse_encoded_images=value)
 
 
-def test_encoded_png_provenance_binds_actual_producer_and_survives_serialization(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True, reuse_encoded_images=True)
+def test_encoded_png_provenance_binds_actual_producer_and_survives_serialization(rendered_pdfs: Callable):
     images = [Image.new("RGB", (13, 9), "red"), None, Image.new("RGB", (7, 11), "blue")]
-    monkeypatch.setattr(stage, "_get_pdf_bytes", lambda *_args, **_kwargs: b"pdf")
-    monkeypatch.setattr(stage, "_render_with_timeout", lambda *_args, **_kwargs: images)
+    stage = rendered_pdfs({"three.pdf": images}, retain_failures=True, reuse_encoded_images=True)
     metadata = {"source": {"name": "test"}, PNG_METADATA_KEY: {"stale": "marker"}}
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [5, 1, 9]}, metadata=metadata)
 
@@ -330,13 +329,9 @@ def test_encoded_png_provenance_binds_actual_producer_and_survives_serialization
 
 
 @pytest.mark.parametrize("stale_marker", [False, True])
-def test_disabled_png_reuse_preserves_content_and_drops_stale_provenance(
-    monkeypatch: pytest.MonkeyPatch, stale_marker: bool
-):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True)
+def test_disabled_png_reuse_preserves_content_and_drops_stale_provenance(rendered_pdfs: Callable, stale_marker: bool):
     image = Image.new("RGB", (5, 3), "green")
-    monkeypatch.setattr(stage, "_get_pdf_bytes", lambda *_args, **_kwargs: b"pdf")
-    monkeypatch.setattr(stage, "_render_with_timeout", lambda *_args, **_kwargs: [image])
+    stage = rendered_pdfs({"one.pdf": [image]}, retain_failures=True)
     metadata = {"source": "test"}
     if stale_marker:
         metadata[PNG_METADATA_KEY] = png_batch_provenance([b"old payload"])
@@ -357,18 +352,10 @@ def test_disabled_png_reuse_preserves_content_and_drops_stale_provenance(
 )
 @pytest.mark.parametrize("retain_failures", [False, True])
 def test_unreadable_and_unrenderable_documents_respect_failure_and_png_options(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    retain_failures: bool,
-    rendered: list[None] | None,
-    reuse: bool,
+    rendered_pdfs: Callable, retain_failures: bool, rendered: list[None] | None, reuse: bool
 ):
-    stage = preprocess.PDFPreprocessStage(
-        pdf_dir=str(tmp_path), retain_failures=retain_failures, reuse_encoded_images=reuse
-    )
-    if rendered is not None:
-        (tmp_path / "doc.pdf").write_bytes(b"pdf")
-        monkeypatch.setattr(stage, "_render_with_timeout", lambda *_args, **_kwargs: rendered)
+    documents = {} if rendered is None else {"doc.pdf": rendered}
+    stage = rendered_pdfs(documents, retain_failures=retain_failures, reuse_encoded_images=reuse)
     task = manifest_task({"file_name": "doc.pdf"})
 
     result = stage.process(task)

@@ -13,7 +13,6 @@ from unittest.mock import Mock
 import pytest
 
 from nemo_curator.pipeline import Pipeline
-from tests.backends.utils import capture_logs
 from tests.config._parse_pdf_cli import (
     completed_pdf,
     deny_output_write,
@@ -84,12 +83,13 @@ def test_page_task_entry_points_require_fresh_output(entry_point: SimpleNamespac
 )
 def test_invalid_input_fails_before_managed_serving(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
     entry_point: SimpleNamespace,
     mode: str,
     fault: str,
 ):
     page_mode = mode == "page"
+    tmp_path = entry_point.output.parent
     settings = {"nemotron_parse_path": tmp_path / "model"}
     if fault in {"missing-manifest", "manifest-directory"}:
         error, message = OSError, r"input\.jsonl"
@@ -109,9 +109,8 @@ def test_invalid_input_fails_before_managed_serving(
         with pytest.raises(error, match=message):
             invoke()
     else:
-        with capture_logs() as logs:
-            assert invoke() == 1
-        assert re.search(message, logs.getvalue())
+        assert invoke() == 1
+        assert re.search(message, caplog.text)
     if not entry_point.tutorial:
         results = entry_point.report.call_args.args[0]
         assert not results["metrics"]["is_success"]
