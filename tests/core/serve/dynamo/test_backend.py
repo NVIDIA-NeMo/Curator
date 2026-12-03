@@ -241,9 +241,20 @@ class TestResolveEffectiveRouter:
         assert kv_events is False
 
 
+# ---------------------------------------------------------------------------
+# Backend startup and teardown ordering (locked in by eb6416d8 — the
+# killpg-only subprocess_mgr rewrite depends on this order).
+# ---------------------------------------------------------------------------
+
+
 class TestDynamoBackendStart:
-    def test_installs_runtime_overrides_before_deploying_workers(self) -> None:
-        """Actor environment setup reads the override file from the worker node."""
+    def test_sweeps_orphan_actors_before_removing_placement_groups(self) -> None:
+        """``remove_named_pgs_with_prefix`` force-kills actors scheduled into
+        the reaped PGs; sweeping named actors first lets ``graceful_stop_actors``
+        ``killpg`` each process group cleanly. Also asserts the override
+        fan-out runs *before* any worker-spawning step — the actor venv
+        install on each worker reads the file from the local filesystem,
+        so it must exist by the time the first actor lands."""
         server = InferenceServer(
             models=[DynamoVLLMModelConfig(model_identifier="m")],
             backend=DynamoServerConfig(
@@ -267,11 +278,21 @@ class TestDynamoBackendStart:
                 "ensure_actor_overrides_on_all_nodes",
                 side_effect=lambda **_kw: order.append("overrides"),
             ),
+            mock.patch.object(
+                dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=lambda **_: order.append("actors")
+            ),
+            mock.patch.object(
+                dynamo_backend,
+                "remove_named_pgs_with_prefix",
+                side_effect=lambda _prefix: order.append("pgs"),
+            ),
             mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=lambda *_a: order.append("deploy")),
         ):
             backend.start()
+            assert order == ["overrides", "deploy"]
+            backend.stop()
 
-        assert order == ["overrides", "deploy"]
+        assert order == ["overrides", "deploy", "actors", "pgs"]
 
 
 class TestDynamoBackendDeploy:
