@@ -17,11 +17,10 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import Nemot
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
-    TEST_EXTRACTION_CONFIG,
     edit_page_rows,
+    parsed_pages,
     partition,
     pdf,
-    physical_pages,
     projected_ranges,
 )
 
@@ -98,9 +97,8 @@ def test_failures_and_zero_extracted_elements_remain_accounted(tmp_path: Path):
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "wrong", "wrong_document"])
 def test_postprocessing_verifies_actual_physical_identity(tmp_path: Path, mutation: str):
     _, (source,) = partition(tmp_path, [pdf("a.pdf", 3)])
-    rows = list(physical_pages(source))
-    for row in rows:
-        del row["url"]
+    batch = parsed_pages(source, lambda _page: {})
+    rows = batch.data.drop(["url"]).to_pylist()
     if mutation == "missing":
         rows.pop()
     elif mutation == "duplicate":
@@ -109,11 +107,7 @@ def test_postprocessing_verifies_actual_physical_identity(tmp_path: Path, mutati
         rows[-1]["page_number"] = 99
     else:
         rows[-1]["document_id"] = "another-document"
-    batch = InterleavedBatch(
-        dataset_name="test",
-        data=pa.Table.from_pylist(rows),
-        _metadata={**source._metadata, "parse_mode": "single", "pdf_extraction_config": TEST_EXTRACTION_CONFIG},
-    )
+    batch.data = pa.Table.from_pylist(rows)
     with pytest.raises(ValueError, match=r"Missing|physical"):
         NemotronParsePostprocessStage().process(batch)
 

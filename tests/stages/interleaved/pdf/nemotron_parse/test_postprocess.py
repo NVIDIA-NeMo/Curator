@@ -75,34 +75,27 @@ def test_landscape_picture_crops_original_content_not_center_padding():
     assert row["page_number"] == 4
 
 
-def legacy_batch(sample_id: str, url: str, image: Image.Image, positions: list[int]) -> InterleavedBatch:
+@pytest.mark.parametrize(
+    ("sample_id", "url", "positions"), [("legacy", "source", [0]), ("s", "u", [2, 0])], ids=["whole", "selected"]
+)
+def test_legacy_projection_preserves_rows_and_physical_pages(sample_id: str, url: str, positions: list[int]):
+    image = Image.new("RGB", (220, 170), "red")
     png = image_to_bytes(image)
-    return page_batch(
+    batch = page_batch(
         sample_id,
         [{"position": position, "binary_content": png, "text_content": LEGACY_TEXT} for position in positions],
         model_path="nvidia/NVIDIA-Nemotron-Parse-v1.2",
         url=url,
     )
-
-
-def test_legacy_projection_remains_unchanged():
-    image = Image.new("RGB", (220, 170), "red")
-    batch = legacy_batch("legacy", "source", image, [0])
-    actual = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
-    expected = build_interleaved_rows("legacy", "source", "legacy.pdf", [image], [LEGACY_TEXT], reorder_floaters=False)
-    expected = [{**row, "materialize_error": None} for row in expected]
-    assert actual == expected
-
-
-def test_legacy_selected_pages_keep_pdf_page_numbers():
-    batch = legacy_batch("s", "u", Image.new("RGB", (220, 170), "red"), [2, 0])
-    rows = [
-        row
-        for row in NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
-        if row["modality"] == "text"
-    ]
-    assert [row["page_number"] for row in rows] == [0, 2]
-    assert [json.loads(row["source_ref"])["page"] for row in rows] == [0, 2]
+    rows = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
+    if positions == [0]:
+        expected = build_interleaved_rows(
+            sample_id, url, f"{sample_id}.pdf", [image], [LEGACY_TEXT], reorder_floaters=False
+        )
+        assert rows == [{**row, "materialize_error": None} for row in expected]
+    text = [row for row in rows if row["modality"] == "text"]
+    assert [row["page_number"] for row in text] == sorted(positions)
+    assert [json.loads(row["source_ref"])["page"] for row in text] == sorted(positions)
 
 
 @pytest.mark.parametrize("parse_mode", ["single", "double", "triple"])
