@@ -14,10 +14,6 @@ import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import validation
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import (
-    PDFPageBudgetValidationStage,
-    validate_page_budget_outputs,
-)
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_OUTPUT_VERSION,
     edit_page_rows,
@@ -40,12 +36,9 @@ class WrittenPDFs:
 
     def validate(self, paths: list[str] | None = None, **options) -> dict:
         paths = self.paths if paths is None else paths
-        return validate_page_budget_outputs(
+        return validation.validate_page_budget_outputs(
             str(self.manifest), paths, expected_output_version=TEST_OUTPUT_VERSION, **options
         )
-
-    def stage(self, **options) -> PDFPageBudgetValidationStage:
-        return page_validator(self.manifest, **options)
 
 
 @pytest.fixture
@@ -67,8 +60,7 @@ ACCEPTED = {
 
 def copy(source: str, target: Path) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-    return str(target)
+    return str(shutil.copyfile(source, target))
 
 
 @pytest.fixture(params=["calling_process", "ray_tasks"])
@@ -129,7 +121,7 @@ def test_driver_finalizer_requires_complete_writer_results(
     pdfs: WrittenPDFs, use_documents: bool, error: type, message: str
 ):
     with pytest.raises(error, match=message):
-        pdfs.stage().process_batch(pdfs.documents if use_documents else [])
+        page_validator(pdfs.manifest).process_batch(pdfs.documents if use_documents else [])
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -152,7 +144,7 @@ def test_writer_and_reader_roundtrip_preserves_lineage_failures_and_reader_choic
         monkeypatch.setattr(validation.ray, "is_initialized", Mock(side_effect=AssertionError("Ray queried")))
         assert pdfs.validate() == ACCEPTED
     else:
-        stage = pdfs.stage(stream_page_tasks=entry == "streaming-stage")
+        stage = page_validator(pdfs.manifest, stream_page_tasks=entry == "streaming-stage")
         result = stage.process_batch(pdfs.files)
         assert all(task._metadata["pdf_page_budget_validation"] == ACCEPTED for task in result)
     assert [call.args[0] for call in reader.call_args_list] == ([] if entry == "streaming-stage" else pdfs.paths)
@@ -353,6 +345,6 @@ def test_first_failure_in_delivery_order_is_raised(
 
 def test_stream_page_tasks_requires_a_boolean():
     with pytest.raises(TypeError, match="stream_page_tasks must be a boolean"):
-        validate_page_budget_outputs(
+        validation.validate_page_budget_outputs(
             "unused.jsonl", [], expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks="false"
         )
