@@ -42,6 +42,20 @@ For managed Dynamo, pass the complete local model repository with both `--model-
 It starts one replica and four HTTP workers per Ray-visible GPU.
 [Managed setup and tuning](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo)
 
+For served v1.2, use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
+For local v1.2 inference:
+
+```bash
+uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
+uv pip install albumentations==2.0.8  # required by the model's remote processor code
+uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
+    --manifest manifest.jsonl \
+    --pdf-dir /path/to/pdfs \
+    --output-dir /path/to/output \
+    --backend vllm \
+    --enforce-eager
+```
+
 ## Served Nemotron Parse 3.5
 
 For a packaged client, use `uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"` in place of the editable install in [Setup](#setup).
@@ -112,21 +126,6 @@ Use `main.py --help` for all CLI flags. The reference covers
 [rendering and timeout recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#render-timeout),
 [repetition detection](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stop-repeated-output) and
 [partial-page recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#recover-partial-pages).
-
-For served v1.2, use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
-For local v1.2 inference:
-
-```bash
-uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
-uv pip install albumentations==2.0.8  # required by the model's remote processor code
-uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
-    --manifest manifest.jsonl \
-    --pdf-dir /path/to/pdfs \
-    --output-dir /path/to/output \
-    --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2 \
-    --backend vllm \
-    --enforce-eager
-```
 
 ## Reproducing the Parse 3.5 serving benchmarks
 

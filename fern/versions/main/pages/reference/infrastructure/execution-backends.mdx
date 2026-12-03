@@ -42,10 +42,7 @@ pipeline.add_stage(...)
 results = pipeline.run(executor)
 ```
 
-**Key points:**
-- Most pipeline definitions can run with multiple executors.
-- Backend-specific stages can require a particular executor.
-- Check stage requirements before switching executors.
+Most pipelines can switch executors. Check whether a stage requires a particular backend, as [grouped tasks and driver finalizers](#grouped-tasks-and-driver-finalizers) do.
 
 ## Available Backends
 
