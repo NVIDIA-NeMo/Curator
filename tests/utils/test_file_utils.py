@@ -385,8 +385,13 @@ class TestTarSafeExtract:
     def test_chained_symlinks(self, tmp_path: Path, errorlevel: int) -> None:
         members = [self.member("a", tarfile.SYMTYPE, "."), self.member("a/b", tarfile.SYMTYPE, ".")]
         members.append(self.member("a/b/../outside"))
-        with pytest.raises(ValueError, match="outside"):
+        # Patched tarfile versions may normalize the path instead of rejecting it.
+        try:
             self.extract(tmp_path, members, errorlevel)
+        except ValueError as exc:
+            assert "outside" in str(exc)  # noqa: PT017
+        else:
+            assert (tmp_path / "root/outside").read_bytes() == b"x"
         assert not (tmp_path / "outside").exists()
 
     @pytest.mark.parametrize("directory_link", [True, False])
