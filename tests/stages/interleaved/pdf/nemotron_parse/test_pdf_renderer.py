@@ -14,7 +14,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from functools import partial
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import cloudpickle
 import pytest
@@ -35,8 +35,8 @@ def _reusable_pdfium() -> None:
         pytest.skip("Same-process PDFium reset is unavailable")
 
 
-def _signature(result: _pdf_renderer.RenderResult) -> RasterSignature:
-    pages, timed_out, page_count = result
+def _render(stage: PDFPreprocessStage, pdf: bytes, indexes: list[int] | None, **options) -> RasterSignature:
+    pages, timed_out, page_count = stage._render_once(pdf, indexes, **options)
     return [None if page is None else image_to_bytes(page) for page in pages], timed_out, page_count
 
 
@@ -45,15 +45,24 @@ def _assert_reaped(pid: int) -> None:
         os.kill(pid, 0)
 
 
+def _reset_checks(monkeypatch: pytest.MonkeyPatch, scope: ModuleType) -> tuple[list[str], Callable[[str], None]]:
+    calls = []
+    monkeypatch.setattr(scope, "destroy_lib", lambda: calls.append("destroy"))
+    monkeypatch.setattr(scope, "init_lib", lambda: calls.append("init"))
+
+    def assert_refused(reason: str) -> None:
+        with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match=reason):
+            _pdf_renderer._reset_pdfium_library()
+        assert not calls
+
+    return calls, assert_refused
+
+
 @pytest.fixture
 def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
     """A known-good one-page render and its live worker for exercising process failures."""
     stage = PDFPreprocessStage(persistent_rendering=True, retain_failures=True, raster_max_size=(64, 64))
-    pdf = blank_pdf([(240, 330)])
-
-    def render(**kwargs) -> RasterSignature:
-        return _signature(stage._render_once(pdf, [0], **kwargs))
-
+    render = partial(_render, stage, blank_pdf([(240, 330)]), [0])
     with stage_lifecycle(stage):
         before = render()
         assert before[0][0] is not None
@@ -62,8 +71,7 @@ def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
 
 @pytest.mark.usefixtures("_reusable_pdfium")
 def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() -> None:
-    sizes = (160, 192)
-    options = {"retain_failures": True, "raster_max_size": sizes}
+    options = {"retain_failures": True, "raster_max_size": (160, 192)}
     fresh = PDFPreprocessStage(**options)
     persistent = PDFPreprocessStage(**options, persistent_rendering=True)
     wide = blank_pdf([(800, 200), (400, 800)])
@@ -72,7 +80,7 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
     with stage_lifecycle(persistent):
         pids = set()
         for pdf, indexes in inputs:
-            assert _signature(persistent._render_once(pdf, indexes)) == _signature(fresh._render_once(pdf, indexes))
+            assert _render(persistent, pdf, indexes) == _render(fresh, pdf, indexes)
             pids.add(persistent._persistent_renderer.worker_pid)
         (worker_pid,) = pids
         assert worker_pid is not None
@@ -116,18 +124,12 @@ def test_reusable_worker_recovers_after_death_and_releases_oversized_fallback(
 def test_reset_requires_supported_hooks_and_closed_pdfium_handles(monkeypatch: pytest.MonkeyPatch) -> None:
     from pypdfium2 import PdfDocument, _library_scope
 
-    calls = []
-    monkeypatch.setattr(_library_scope, "destroy_lib", lambda: calls.append("destroy"))
-    monkeypatch.setattr(_library_scope, "init_lib", None)
-    with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="reset hooks are unavailable"):
-        _pdf_renderer._reset_pdfium_library()
-    assert not calls
-
-    monkeypatch.setattr(_library_scope, "init_lib", lambda: calls.append("init"))
+    calls, assert_refused = _reset_checks(monkeypatch, _library_scope)
+    with monkeypatch.context() as missing:
+        missing.setattr(_library_scope, "init_lib", None)
+        assert_refused("reset hooks are unavailable")
     with closing(PdfDocument.new()):
-        with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="Live PDFium handles"):
-            _pdf_renderer._reset_pdfium_library()
-        assert not calls
+        assert_refused("Live PDFium handles")
 
     _pdf_renderer._reset_pdfium_library()
     assert calls == ["destroy", "init"]
@@ -141,12 +143,9 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
     from pypdfium2 import version as wrapper_version
     from pypdfium2._helpers.sysfontinfo import _DefaultSysfontInfo
 
-    calls = []
-    monkeypatch.setattr(_library_scope, "destroy_lib", lambda: calls.append("destroy"))
-    monkeypatch.setattr(_library_scope, "init_lib", lambda: calls.append("init"))
+    _, assert_refused = _reset_checks(monkeypatch, _library_scope)
     monkeypatch.setattr(wrapper_version, "PYPDFIUM_INFO", SimpleNamespace(tag="5.8.0"))
-    with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="not qualified"):
-        _pdf_renderer._reset_pdfium_library()
+    assert_refused("not qualified")
     # PyPDFium2 5.15.0 records a font handle under ObjectTracker[None] alone. An older
     # wrapper is held to the same rule so the check runs on every qualified release.
     # A build from source reports its origin in the version and keeps the release tag.
@@ -155,13 +154,10 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
     try:
         with monkeypatch.context() as untracked:
             untracked.delattr(internal, "ObjectTracker", raising=False)
-            with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="object tracker is unavailable"):
-                _pdf_renderer._reset_pdfium_library()
+            assert_refused("object tracker is unavailable")
         if not hasattr(internal, "ObjectTracker"):
             monkeypatch.setattr(internal, "ObjectTracker", {None: {weakref.ref(font)}}, raising=False)
-        with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="Live PDFium handles"):
-            _pdf_renderer._reset_pdfium_library()
-        assert not calls
+        assert_refused("Live PDFium handles")
         assert _DefaultSysfontInfo._is_loaded
     finally:
         _DefaultSysfontInfo.close()
@@ -174,7 +170,8 @@ def test_worker_reports_its_own_renderer_choice_once(
     pdfium = pytest.importorskip("pypdfium2")
     pdf = blank_pdf([(240, 330)])
     options = {"retain_failures": True, "raster_max_size": (64, 64)}
-    expected = _signature(PDFPreprocessStage(**options)._render_once(pdf, [0]))
+    render = partial(_render, pdf=pdf, indexes=[0])
+    expected = render(PDFPreprocessStage(**options))
     built_on_driver = cloudpickle.dumps(PDFPreprocessStage(**options, persistent_rendering=True))
     if worker_release is not None:
         monkeypatch.setattr(_pdf_renderer, "version", lambda _distribution: worker_release)
@@ -186,7 +183,7 @@ def test_worker_reports_its_own_renderer_choice_once(
     caplog.clear()
     with stage_lifecycle(stage):
         for _ in range(2):
-            assert _signature(stage._render_once(pdf, [0])) == expected
+            assert render(stage) == expected
             assert (stage._persistent_renderer.worker_pid is not None) == reused
         (report,) = (record for record in caplog.records if record.getMessage().startswith("PDF rendering:"))
     message = report.getMessage()

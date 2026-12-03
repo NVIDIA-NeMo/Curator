@@ -40,6 +40,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
     png_batch_provenance,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import RenderCancelledError
+from nemo_curator.tasks import FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, manifest_task, partition
 
 
@@ -49,9 +50,13 @@ def three_page_pdf() -> bytes:
 
 
 @pytest.fixture
-def pdf_dir(tmp_path: Path, three_page_pdf: bytes) -> Path:
+def pdf_stage(tmp_path: Path, three_page_pdf: bytes) -> Callable:
     (tmp_path / "three.pdf").write_bytes(three_page_pdf)
-    return tmp_path
+    return partial(preprocess.PDFPreprocessStage, pdf_dir=str(tmp_path), retain_failures=True)
+
+
+def render_rows(stage: preprocess.PDFPreprocessStage, *tasks: FileGroupTask) -> list[dict]:
+    return [row for task in tasks for row in stage.process(task).to_pyarrow().to_pylist()]
 
 
 def test_failure_retention_does_not_rebind_existing_positional_stage_name():
@@ -60,10 +65,9 @@ def test_failure_retention_does_not_rebind_existing_positional_stage_name():
     assert not stage.retain_failures
 
 
-def test_unopened_document_keeps_integer_page_numbers(pdf_dir: Path):
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
+def test_unopened_document_keeps_integer_page_numbers(pdf_stage: Callable):
     task = manifest_task({"file_name": "missing.pdf"}, {"file_name": "three.pdf"})
-    table = stage.process(task).to_pyarrow()
+    table = pdf_stage().process(task).to_pyarrow()
     assert table.schema.field("page_number").type == pa.int64()
     assert table.column("page_number").to_pylist() == [None, 0, 1, 2]
 
@@ -74,7 +78,11 @@ def test_unopened_document_keeps_integer_page_numbers(pdf_dir: Path):
     ids=["whole-retained", "selected-retained", "selected-skipped"],
 )
 def test_render_failure_preserves_sibling_page_positions(
-    monkeypatch: pytest.MonkeyPatch, pdf_dir: Path, selection: list[int] | None, retain: bool, expected: list[int]
+    monkeypatch: pytest.MonkeyPatch,
+    pdf_stage: Callable,
+    selection: list[int] | None,
+    retain: bool,
+    expected: list[int],
 ):
     def render(_document: object, index: int, scale: float, max_size: tuple[int, int]) -> Image.Image | None:
         assert scale == 300 / 72.0
@@ -85,8 +93,7 @@ def test_render_failure_preserves_sibling_page_positions(
     entry = {"file_name": "three.pdf"}
     if selection is not None:
         entry["selected_page_indices"] = selection
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=retain)
-    rows = stage.process(manifest_task(entry)).to_pyarrow().to_pylist()
+    rows = render_rows(pdf_stage(retain_failures=retain), manifest_task(entry))
     assert [row["position"] for row in rows] == expected
     assert all(row["binary_content"] for row in rows if row["position"] != 1)
     if retain:
@@ -95,10 +102,9 @@ def test_render_failure_preserves_sibling_page_positions(
         assert json.loads(rows[1]["materialize_error"])["stage"] == "render_pdf"
 
 
-def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_dir: Path):
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
+def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_stage: Callable):
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]})
-    rows = stage.process(task).to_pyarrow().to_pylist()
+    rows = render_rows(pdf_stage(), task)
     assert [(row["position"], row["page_number"]) for row in rows] == [(2, 2), (0, 0)]
 
 
@@ -154,12 +160,10 @@ def test_render_recovery_keeps_each_physical_page(
 
 
 @pytest.mark.parametrize("indexes", [[], [-1], [1, 1], [True]])
-def test_invalid_manifest_selected_pages_are_retained_as_failures(pdf_dir: Path, indexes: list[int]):
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
+def test_invalid_manifest_selected_pages_are_retained_as_failures(pdf_stage: Callable, indexes: list[int]):
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": indexes})
-    rows = stage.process(task).to_pyarrow().to_pylist()
-    assert len(rows) == 1
-    assert json.loads(rows[0]["materialize_error"])["stage"] == "manifest"
+    (row,) = render_rows(pdf_stage(), task)
+    assert json.loads(row["materialize_error"])["stage"] == "manifest"
 
 
 @pytest.mark.parametrize("bad_result", [[], [None], [None] * 3, ["not an image"] * 2])
@@ -169,34 +173,27 @@ def test_malformed_render_window_never_reassigns_page_identity(monkeypatch: pyte
     assert stage._render_with_timeout(b"pdf", "bad.pdf", [5, 2]) == [None, None]
 
 
-def test_recovery_attempt_budget_is_shared_across_siblings(monkeypatch: pytest.MonkeyPatch):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True)
-    render_once = Mock(return_value=([], True, 20))
-    monkeypatch.setattr(stage, "_render_once", render_once)
-    pages = stage._render_with_timeout(b"pdf", "slow.pdf")
-    assert pages == [None] * 20
-    assert render_once.call_count == stage._RENDER_MAX_ATTEMPTS
-    assert all(0 < call.kwargs["timeout_s"] <= 60 for call in render_once.call_args_list[1:])
-
-
 @pytest.mark.parametrize(
-    ("retain", "count", "expected"),
-    [(True, 4, [None] * 4), (False, 4, []), (True, None, [])],
-    ids=["deadline-exhausted", "recovery-disabled", "unknown-page-count"],
+    ("retain", "count", "expired", "expected"),
+    [
+        (True, 20, False, ([None] * 20, preprocess.PDFPreprocessStage._RENDER_MAX_ATTEMPTS)),
+        (True, 4, True, ([None] * 4, 1)),
+        (False, 4, False, ([], 1)),
+        (True, None, False, ([], 1)),
+    ],
+    ids=["shared-across-siblings", "deadline-exhausted", "recovery-disabled", "unknown-page-count"],
 )
-def test_unrecoverable_timeout_makes_only_one_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-    retain: bool,
-    count: int | None,
-    expected: list,
+def test_render_timeout_obeys_recovery_limits(
+    monkeypatch: pytest.MonkeyPatch, retain: bool, count: int | None, expired: bool, expected: tuple[list, int]
 ):
     stage = preprocess.PDFPreprocessStage(retain_failures=retain)
     render_once = Mock(return_value=([], True, count))
     monkeypatch.setattr(stage, "_render_once", render_once)
-    if retain and count is not None:
+    if expired:
         monkeypatch.setattr(preprocess.time, "monotonic", iter([0, 121, 122]).__next__)
-    assert stage._render_with_timeout(b"pdf", "slow.pdf") == expected
-    render_once.assert_called_once()
+    pages = stage._render_with_timeout(b"pdf", "slow.pdf")
+    assert (pages, render_once.call_count) == expected
+    assert all(0 < call.kwargs["timeout_s"] <= 60 for call in render_once.call_args_list[1:])
 
 
 @pytest.mark.parametrize(
@@ -234,23 +231,17 @@ def test_result_of_a_child_that_exits_between_parent_checks_is_kept(
             observed.empty_poll = True
             raise
 
-    def process(**kwargs: object) -> multiprocessing.Process:
-        observed.child = fork.Process(**kwargs)
-        is_alive = observed.child.is_alive
-
-        def stale_liveness() -> bool:
-            alive = is_alive()
+    class WatchedChild(fork.Process):
+        def is_alive(self) -> bool:
+            observed.child = self
+            alive = super().is_alive()
             if resumes_after == "liveness_check" and observed.empty_poll and not release.is_set():
                 child_delivers_and_exits()
             return alive
 
-        observed.child.is_alive = stale_liveness
-        return observed.child
-
     result.get = poll
-    queues = iter([result, fork.Queue()])
-    context = SimpleNamespace(Queue=queues.__next__, Process=process)
-    monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
+    monkeypatch.setattr(fork, "Queue", iter([result, fork.Queue()]).__next__)
+    monkeypatch.setattr(fork, "Process", WatchedChild)
     monkeypatch.setattr(preprocess, "render_pdf_pages", render_when_released)
     observed.resume_at = time.monotonic() + 1.05 if past_deadline else 0.0
     pages, timed_out, _ = stage._render_once(three_page_pdf, [0], timeout_s=1)
@@ -265,12 +256,12 @@ def test_real_render_child_returns_promptly_and_is_reaped(
     fork = multiprocessing.get_context("fork")
     children = []
 
-    def process(**kwargs: object) -> multiprocessing.Process:
-        children.append(fork.Process(**kwargs))
-        return children[-1]
+    class TrackedChild(fork.Process):
+        def start(self) -> None:
+            children.append(self)
+            super().start()
 
-    context = SimpleNamespace(Queue=fork.Queue, Process=process)
-    monkeypatch.setattr(preprocess.multiprocessing, "get_context", lambda *_args: context)
+    monkeypatch.setattr(fork, "Process", TrackedChild)
     render = partial(os._exit, 2) if crash else partial(time.sleep, 60)
     monkeypatch.setattr(preprocess, "render_pdf_pages", lambda *_a, **_k: render())
     stage = preprocess.PDFPreprocessStage(retain_failures=True)
@@ -373,8 +364,7 @@ def test_unreadable_and_unrenderable_documents_respect_failure_and_png_options(
 
 def test_page_budget_unreadable_source_retains_each_expected_physical_page(tmp_path: Path):
     _, tasks = partition(tmp_path, [{"file_name": "missing.pdf", "num_pages": 3}], 2)
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True)
-    rows = [row for task in tasks for row in stage.process(task).to_pyarrow().to_pylist()]
+    rows = render_rows(preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True), *tasks)
     assert [row["page_number"] for row in rows] == [0, 1, 2]
     assert all(row["document_id"] for row in rows)
     assert all(json.loads(row["materialize_error"])["stage"] == "read_pdf" for row in rows)
@@ -387,22 +377,17 @@ def test_page_budget_stale_count_fails_before_inference(monkeypatch: pytest.Monk
         stage._render_with_timeout(b"pdf", "three.pdf", [0, 1], expected_page_count=4)
 
 
-def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(pdf_dir: Path):
-    _, tasks = partition(pdf_dir, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=1)
-    split_rows = [row for task in tasks for row in stage.process(task).to_pyarrow().to_pylist()]
+def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path: Path, pdf_stage: Callable):
+    _, tasks = partition(tmp_path, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
+    split_rows = render_rows(pdf_stage(max_pages=1), *tasks)
     # Legacy max_pages=1 must not truncate explicit page-mode ranges.
     assert [row["page_number"] for row in split_rows] == [0, 1, 2]
-    whole = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True, max_pages=3)
-    task = manifest_task({"file_name": "three.pdf"})
-    whole_rows = whole.process(task).to_pyarrow().to_pylist()
+    whole_rows = render_rows(pdf_stage(max_pages=3), manifest_task({"file_name": "three.pdf"}))
     assert [row["binary_content"] for row in split_rows] == [row["binary_content"] for row in whole_rows]
 
 
-def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(pdf_dir: Path) -> None:
-    stage = preprocess.PDFPreprocessStage(
-        pdf_dir=str(pdf_dir), retain_failures=True, reuse_encoded_images=True, raster_max_size=(110, 110)
-    )
+def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(pdf_stage: Callable) -> None:
+    stage = pdf_stage(reuse_encoded_images=True, raster_max_size=(110, 110))
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]}, {"file_name": "missing.pdf"})
     delivered = []
     rendered = stage._process(task, range_sink=delivered.append)
@@ -418,8 +403,7 @@ def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_co
     assert PNG_METADATA_KEY not in rendered._metadata
 
 
-def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_dir: Path) -> None:
-    stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir), retain_failures=True)
+def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_stage: Callable) -> None:
     task = manifest_task({"file_name": "three.pdf"}, {"file_name": "missing.pdf"})
     cancel_event = threading.Event()
     batches = []
@@ -429,5 +413,5 @@ def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_dir: Path)
         cancel_event.set()
 
     with pytest.raises(RenderCancelledError, match="cancelled"):
-        stage._process(task, range_sink=cancel_after_delivery, cancel_event=cancel_event)
+        pdf_stage()._process(task, range_sink=cancel_after_delivery, cancel_event=cancel_event)
     assert [row["page_number"] for batch in batches for row in batch] == [0, 1, 2]
