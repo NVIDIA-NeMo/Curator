@@ -13,6 +13,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from functools import partial
 from types import SimpleNamespace
 
 import cloudpickle
@@ -225,8 +226,9 @@ def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> Non
     receiver, sender = socket.socketpair()
     with receiver, sender:
         sender.sendall(_pdf_renderer._COUNT.pack(1) + _pdf_renderer._DIMENSIONS.pack(0, 1, False))
+        read = partial(_pdf_renderer._read_exact, receiver, deadline=time.monotonic() + 1)
         with pytest.raises(_pdf_renderer.RenderWorkerUnavailableError, match="invalid dimensions"):
-            _pdf_renderer._read_pages(receiver, time.monotonic() + 1, None, 1, (64, 64))
+            _pdf_renderer._read_pages(read, 1, (64, 64))
 
 
 @pytest.mark.parametrize("persistent", [False, True])

@@ -18,6 +18,8 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
+from functools import partial
 from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import NotRequired, TypedDict
 
@@ -50,6 +52,7 @@ class RenderOptions(TypedDict):
 
 
 RenderResult = tuple[list[Image.Image | None], bool, int | None]
+_ReadBytes = Callable[[int], bytearray]
 
 
 class RenderCancelledError(RuntimeError):
@@ -92,45 +95,39 @@ def _transfer(
             offset += count
 
 
+def _read_exact(
+    sock: socket.socket, size: int, deadline: float | None = None, cancel_event: threading.Event | None = None
+) -> bytearray:
+    data = bytearray(size)
+    _transfer(sock, data, deadline=deadline, cancel_event=cancel_event)
+    return data
+
+
 def _read_frame(sock: socket.socket) -> bytearray:
-    header = bytearray(_FRAME.size)
-    _transfer(sock, header)
-    (size,) = _FRAME.unpack(header)
+    (size,) = _FRAME.unpack(_read_exact(sock, _FRAME.size))
     if size > _MAX_FRAME_BYTES:
         msg = "PDF renderer frame exceeds the transport limit"
         raise RenderWorkerUnavailableError(msg)
-    body = bytearray(size)
-    _transfer(sock, body)
-    return body
+    return _read_exact(sock, size)
 
 
-def _read_count(sock: socket.socket, deadline: float, cancel_event: threading.Event | None) -> int:
-    header = bytearray(_COUNT.size)
-    _transfer(sock, header, deadline=deadline, cancel_event=cancel_event)
-    (count,) = _COUNT.unpack(header)
+def _read_count(read: _ReadBytes) -> int:
+    (count,) = _COUNT.unpack(read(_COUNT.size))
     if count < -1:
         msg = "Invalid PDF renderer count"
         raise RenderWorkerUnavailableError(msg)
     return count
 
 
-def _read_pages(
-    sock: socket.socket,
-    deadline: float,
-    cancel_event: threading.Event | None,
-    max_pages: int,
-    max_size: tuple[int, int],
-) -> list[Image.Image | None]:
-    count = _read_count(sock, deadline, cancel_event)
+def _read_pages(read: _ReadBytes, max_pages: int, max_size: tuple[int, int]) -> list[Image.Image | None]:
+    count = _read_count(read)
     if not 0 <= count <= max_pages:
         msg = "PDF renderer page count exceeds the requested range or response limit"
         raise RenderWorkerUnavailableError(msg)
     pages: list[Image.Image | None] = []
     remaining = _MAX_FRAME_BYTES
-    header = bytearray(_DIMENSIONS.size)
     for _ in range(count):
-        _transfer(sock, header, deadline=deadline, cancel_event=cancel_event)
-        width, height, verified_blank = _DIMENSIONS.unpack(header)
+        width, height, verified_blank = _DIMENSIONS.unpack(read(_DIMENSIONS.size))
         if not width and not height:
             pages.append(None)
             continue
@@ -139,9 +136,7 @@ def _read_pages(
         if not (0 < width <= max_size[0] + 1 and 0 < height <= max_size[1] + 1 and size <= remaining):
             msg = "PDF renderer returned invalid dimensions or exceeded the response limit"
             raise RenderWorkerUnavailableError(msg)
-        pixels = bytearray(size)
-        _transfer(sock, pixels, deadline=deadline, cancel_event=cancel_event)
-        image = Image.frombytes("RGB", (width, height), bytes(pixels))
+        image = Image.frombytes("RGB", (width, height), bytes(read(size)))
         if verified_blank:
             image.info["verified_blank"] = True
         pages.append(image)
@@ -160,20 +155,17 @@ def _send_pages(sock: socket.socket, pages: list[Image.Image | None]) -> None:
         return
     sock.sendall(_COUNT.pack(len(pages)))
     for page in pages:
-        sock.sendall(
-            _DIMENSIONS.pack(*page.size, bool(page.info.get("verified_blank")))
-            if page is not None
-            else _DIMENSIONS.pack(0, 0, False)
-        )
-        if page is not None:
+        if page is None:
+            sock.sendall(_DIMENSIONS.pack(0, 0, False))
+        else:
+            sock.sendall(_DIMENSIONS.pack(*page.size, bool(page.info.get("verified_blank"))))
             sock.sendall(page.tobytes())
 
 
-def _owner_watch(read_fd: int) -> None:
-    with os.fdopen(read_fd, "rb", buffering=0) as owner:
-        # Only the parent holds the write end. EOF also detects abrupt actor exit
-        # while the renderer is inside a native call, without a Linux PID API.
-        owner.read(1)
+def _owner_watch() -> None:
+    # Only the owner holds the write end of stdin. EOF detects its death even
+    # while the rendering thread is inside a native call.
+    os.read(0, 1)
     os._exit(0)
 
 
@@ -252,8 +244,8 @@ def _reset_pdfium_library() -> None:
     init_lib()
 
 
-def _serve(sock_fd: int, owner_fd: int) -> None:
-    threading.Thread(target=_owner_watch, args=(owner_fd,), daemon=True).start()
+def _serve(sock_fd: int) -> None:
+    threading.Thread(target=_owner_watch, daemon=True).start()
     with socket.socket(fileno=sock_fd) as sock:
         served = False
         while payload := _read_frame(sock):
@@ -261,18 +253,15 @@ def _serve(sock_fd: int, owner_fd: int) -> None:
                 _reset_pdfium_library()
             # The socket is inherited directly from our owner.
             pdf, options, count_pages = pickle.loads(payload)  # noqa: S301
-            count = None
-            pages: list[Image.Image | None] = []
             try:
-                if count_pages:
-                    count = pdf_page_count(pdf)
+                count = pdf_page_count(pdf) if count_pages else -1
             except Exception:  # noqa: BLE001
                 sock.sendall(_COUNT.pack(-1))
+                _send_pages(sock, [])
             else:
-                sock.sendall(_COUNT.pack(-1 if count is None else count))
-                pages = render_pdf_pages(pdf, **options)
-            _send_pages(sock, pages)
-            del payload, pdf, pages
+                sock.sendall(_COUNT.pack(count))
+                _send_pages(sock, render_pdf_pages(pdf, **options))
+            del payload, pdf
             served = True
 
 
@@ -280,7 +269,7 @@ class PersistentPdfRenderer:
     """Own one rendering subprocess for a stage and discard interrupted connections."""
 
     def __init__(self) -> None:
-        self._worker: tuple[subprocess.Popen[bytes], socket.socket, int] | None = None
+        self._worker: tuple[subprocess.Popen[bytes], socket.socket] | None = None
         self._lock = threading.Lock()
         self._failed_reap = False
         self._supports_reset = _supports_pdfium_reset()
@@ -302,24 +291,18 @@ class PersistentPdfRenderer:
             parent, child = socket.socketpair()
             rollback.callback(parent.close)
             with child:
-                read_fd, write_fd = os.pipe()
-                rollback.callback(os.close, write_fd)
-                try:
-                    process = subprocess.Popen(  # noqa: S603
-                        [
-                            sys.executable,
-                            "-c",
-                            "from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import _main; _main()",
-                            str(child.fileno()),
-                            str(read_fd),
-                        ],
-                        pass_fds=(child.fileno(), read_fd),
-                        stdin=subprocess.DEVNULL,
-                    )
-                finally:
-                    os.close(read_fd)
-            rollback.pop_all()  # The stage owns the parent socket and liveness pipe after startup.
-        self._worker = process, parent, write_fd
+                process = subprocess.Popen(  # noqa: S603
+                    [
+                        sys.executable,
+                        "-c",
+                        "from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import _main; _main()",
+                        str(child.fileno()),
+                    ],
+                    pass_fds=(child.fileno(),),
+                    stdin=subprocess.PIPE,
+                )
+            rollback.pop_all()  # The stage owns the parent socket after startup.
+        self._worker = process, parent
         atexit.register(self.close)
         return parent
 
@@ -330,13 +313,14 @@ class PersistentPdfRenderer:
     def _close(self) -> None:
         if self._worker is None:
             return
-        process, sock, write_fd = self._worker
+        process, sock = self._worker
         self._worker = None
         atexit.unregister(self.close)
         with contextlib.suppress(OSError):
             sock.close()
         with contextlib.suppress(OSError):
-            os.close(write_fd)
+            if process.stdin is not None:
+                process.stdin.close()
         try:
             process.wait(timeout=0.25)
         except subprocess.TimeoutExpired:
@@ -381,11 +365,12 @@ class PersistentPdfRenderer:
                 sock = self._start() if self._worker is None else self._worker[1]
                 _transfer(sock, _FRAME.pack(len(request)), send=True, deadline=deadline, cancel_event=cancel_event)
                 _transfer(sock, request, send=True, deadline=deadline, cancel_event=cancel_event)
-                reported = _read_count(sock, deadline, cancel_event)
+                read = partial(_read_exact, sock, deadline=deadline, cancel_event=cancel_event)
+                reported = _read_count(read)
                 count = None if reported == -1 else reported
                 indexes = options["page_indices"]
                 max_pages = max(0, options["max_pages"]) if indexes is None else len(indexes)
-                pages = _read_pages(sock, deadline, cancel_event, max_pages, options["max_size"])
+                pages = _read_pages(read, max_pages, options["max_size"])
                 check_cancel(cancel_event)
             except TimeoutError:
                 self._close()
@@ -402,4 +387,4 @@ class PersistentPdfRenderer:
 
 def _main() -> None:
     with contextlib.suppress(EOFError, BrokenPipeError, ConnectionResetError):
-        _serve(int(sys.argv[1]), int(sys.argv[2]))
+        _serve(int(sys.argv[1]))
