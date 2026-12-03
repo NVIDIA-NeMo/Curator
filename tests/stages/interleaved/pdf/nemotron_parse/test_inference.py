@@ -366,14 +366,13 @@ def test_failed_page_keeps_prior_request_usage_and_raw_response(monkeypatch: pyt
 
 def compare_reuse_modes(endpoint: SimpleNamespace, ingest: Callable[[bool], pa.Table]) -> pa.Table:
     """Keep SDK requests (including duplicates) and complete Parquet output identical with reuse enabled."""
-    tables, requests = [], []
-    for enabled in (False, True):
-        start = len(endpoint.requests)
-        tables.append(ingest(enabled))
-        requests.append(sorted(endpoint.requests[start:], key=lambda request: json.dumps(request, sort_keys=True)))
-    assert requests[0] == requests[1]
-    assert tables[0].equals(tables[1])
-    return tables[1]
+    start = len(endpoint.raw)
+    original = ingest(False)
+    split = len(endpoint.raw)
+    reused = ingest(True)
+    assert sorted(endpoint.raw[start:split]) == sorted(endpoint.raw[split:])
+    assert original.equals(reused)
+    return reused
 
 
 def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
