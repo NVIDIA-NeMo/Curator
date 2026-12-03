@@ -623,8 +623,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 }:
                     msg = "Admitted HTTP timeout/retry settings differ from this worker"
                     raise ExtractionConfigMismatchError(msg)
-                generation = self._parse_generation_config(self._parser.settings["fullpage"])
-                self._check_extraction_request(PROMPT, "fullpage", generation)
+                self._parse_generation_config(self._parser.settings["fullpage"], PROMPT, "fullpage")
                 if self.repetition_detection is not None:
                     self._require_repetition_detection()
                 policy = self.extraction_config["projection"].get("page_recovery")
@@ -638,7 +637,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
 
                     self._recovery_tokenizer = Tokenizer.from_file(str(Path(self.model_path) / "tokenizer.json"))
 
-    def _parse_generation_config(self, settings: Any) -> GenerationConfig:  # noqa: ANN401
+    def _parse_generation_config(self, settings: Any, prompt: str, stage: str) -> GenerationConfig:  # noqa: ANN401
         sampling = {**asdict(settings), "skip_special_tokens": False}
         if self.repetition_detection is not None:
             limits = dict(zip(_REPETITION_FIELDS, self.repetition_detection, strict=False))
@@ -651,14 +650,13 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 )
                 raise ValueError(msg)
             sampling["repetition_detection"] = limits
-        return _server_generation_config(sampling)
-
-    def _check_extraction_request(self, prompt: str, stage: str, generation: GenerationConfig) -> None:
+        generation = _server_generation_config(sampling)
         if self.extraction_config is not None:
-            request = {"model": self.model_name, "stage": stage, "prompt": prompt, "generation": asdict(generation)}
+            request = {"model": self.model_name, "stage": stage, "prompt": prompt, "generation": vars(generation)}
             if request != self.extraction_config["request"]:
                 msg = "Effective served request differs from admitted extraction configuration"
                 raise ExtractionConfigMismatchError(msg)
+        return generation
 
     def _require_repetition_detection(self) -> None:
         # A vLLM build without the field accepts and ignores it, so only its schema shows the guard is missing.
@@ -722,8 +720,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         metrics["image_reuse_count" if reused else "image_encode_count"] += 1
         if self.reuse_encoded_images and not reused:
             metrics["image_reuse_fallback_count"] += 1
-        generation = self._parse_generation_config(settings)
-        self._check_extraction_request(prompt, stage, generation)
+        generation = self._parse_generation_config(settings, prompt, stage)
 
         # The synchronous parser waits on its worker thread; the event loop owns each live HTTP task.
         async def query() -> dict[str, Any]:

@@ -562,7 +562,7 @@ def test_repetition_detection_rejects_settings_a_server_would_ignore_or_refuse(v
 def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, ...]):
     client = _http_stage(repetition_detection=limits)
     with pytest.raises(ValueError, match="parser limit of 8744 tokens"):
-        client._parse_generation_config(Settings())
+        client._parse_generation_config(Settings(), "p", "fullpage")
 
 
 @pytest.mark.parametrize(
@@ -570,7 +570,7 @@ def test_repetition_detection_respects_parser_output_budget(limits: tuple[int, .
 )
 def test_repetition_detection_accepts_reachable_limits(limits: tuple[int, ...]):
     client = _http_stage(repetition_detection=limits)
-    generation = client._parse_generation_config(Settings())
+    generation = client._parse_generation_config(Settings(), "p", "fullpage")
     expected = {"max_pattern_size": limits[0], "min_count": limits[1]}
     if len(limits) == 3:
         expected["min_pattern_size"] = limits[2]
