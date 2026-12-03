@@ -44,7 +44,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
-    output_version,
+    check_task_extraction_identity,
     validate_boolean_flags,
     validate_extraction_config,
 )
@@ -878,12 +878,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         if getattr(self, "_parser", None) is None:
             msg = "Call setup() before processing served Parse 3.5 pages"
             raise RuntimeError(msg)
-        if "pdf_page_chunks" in metadata and (
-            self.extraction_config is None
-            or output_version(metadata) != output_version({"pdf_extraction_config": self.extraction_config})
-        ):
-            msg = "Page task does not match this worker's admitted extraction identity"
-            raise ExtractionConfigMismatchError(msg)
+        if "pdf_page_chunks" in metadata:
+            check_task_extraction_identity(metadata, self.extraction_config, "worker")
 
     def _process_parse(self, task: InterleavedBatch) -> InterleavedBatch:
         self._check_parse_task(task._metadata)
