@@ -4,7 +4,6 @@
 """Exercise early render admission through the same served Parse HTTP path."""
 
 import base64
-import io
 import json
 import os
 import threading
@@ -28,33 +27,20 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPre
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+    request_colour,
+    serve_colours,
     served_extraction_config,
-    teardown_after,
+    stage_lifecycle,
     write_manifest,
 )
 
-
-@pytest.fixture
-def colour_pdfs(tmp_path: Path) -> Callable:
-    for name in ("red", "blue"):
-        with Image.new("RGB", (40, 25), name) as image:
-            image.save(tmp_path / f"{name}.pdf")
-    return lambda name, **_: None if name == "missing.pdf" else (tmp_path / name).read_bytes()
-
-
 # Three four-page parents holding a document that cannot be read, a render that always times out and a refused page.
 _BOOK = {"a": 5, "missing": 2, "slow": 2, "b": 3}
-_ANSWER = "<x_0.1><y_0.1>CELL-{}-{}-{}<x_0.9><y_0.9><class_Text>"
 _Page = tuple[int, int, int]
 
 
 def _colour(name: str, page: int) -> _Page:
     return ord(name[0]), 40 * (page + 1), 0
-
-
-def _served_page(image_url: str) -> _Page:
-    with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as image:
-        return image.convert("RGB").getpixel((0, 0))
 
 
 @dataclass
@@ -75,6 +61,7 @@ class AdmissionRun:
         )
         reader = NemotronParsePDFReader(
             manifest_path=str(manifest),
+            pdf_dir=str(self.directory),
             parse_mode="single",
             pages_per_task=size,
             page_budget_extraction_config=served_extraction_config(package),
@@ -83,16 +70,18 @@ class AdmissionRun:
             inference_server_reuse_encoded_images=True,
             inference_batch_size=2,
         )
-        self.patch.setattr(
-            reader._preprocessor, "_get_pdf_bytes", lambda name, **_: None if name == "missing.pdf" else name.encode()
-        )
         return reader._preprocessor, reader._inference, reader._partitioner.process(EmptyTask())
 
     def parents(
         self, pages: dict[str, int] | None = None
     ) -> tuple[_early_admission.EarlyAdmissionStage, list[FileGroupTask], dict[_Page, int]]:
         """Pack solid pages into four-page parents; the map names the parent that owns each page colour."""
-        renderer, parser, parents = self.stages(pages=pages or _BOOK, size=4)
+        pages = pages or _BOOK
+        for name in pages:
+            if name != "missing":
+                path = self.directory / f"{name}.pdf"
+                path.write_bytes(path.name.encode())
+        renderer, parser, parents = self.stages(pages=pages, size=4)
 
         def render_once(
             data: bytes, indexes: list[int], *, expected_page_count: int | None = None, **_: object
@@ -112,21 +101,8 @@ class AdmissionRun:
         }
         return _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True), parents, owner
 
-    def serve_pages(
-        self, before_reply: Callable[[_Page], None] | None = None, *, refused: _Page | None = None
-    ) -> None:
-        """Return the colour-coded response after a test has observed or held this request."""
-
-        def respond(image_url: str) -> tuple[int, str]:
-            page = _served_page(image_url)
-            if before_reply is not None:
-                before_reply(page)
-            return (400 if page == refused else 200), _ANSWER.format(*page)
-
-        self.http.respond = respond
-
     def requested_pages(self) -> list[_Page]:
-        return [_served_page(body["messages"][0]["content"][1]["image_url"]["url"]) for body in self.http.requests]
+        return [request_colour(body["messages"][0]["content"][1]["image_url"]["url"]) for body in self.http.requests]
 
     def request_counts(self, *, reset: bool = False) -> Counter:
         requests = Counter(json.dumps(body, sort_keys=True) for body in self.http.requests)
@@ -144,7 +120,7 @@ class AdmissionRun:
     ) -> list[Future]:
         """Run the actor with two calls in flight, each arriving while the call before it is being served."""
         actor = self.actor(fused)
-        with teardown_after(fused), ThreadPoolExecutor(max_workers=2) as pool:
+        with stage_lifecycle(fused), ThreadPoolExecutor(max_workers=2) as pool:
             calls = [pool.submit(actor, {"item": [parents[0]]})]
             assert self.http.entered.wait(10)
             calls += [pool.submit(actor, {"item": [parent]}) for parent in parents[1:]]
@@ -170,7 +146,7 @@ class AdmissionRun:
             if parent < len(rendered) and not rendered[parent].wait(10):
                 late.append(page)
 
-        self.serve_pages(respond, refused=refused)
+        serve_colours(self.http, respond, refused=refused)
         calls = self.call_as_ray_data(fused, parents)
         assert not late
         return calls
@@ -204,7 +180,7 @@ class AdmissionRun:
     ) -> Iterator[Callable[[], None]]:
         """Hold the first request open while the actor receives its next parent."""
         actor = self.actor(fused)
-        self.http.release = threading.Event()
+        self.http.release.clear()
         with ThreadPoolExecutor(max_workers=3) as pool:
             current = pool.submit(actor, {"item": [parents[0]]})
             try:
@@ -226,6 +202,9 @@ class AdmissionRun:
 
 @pytest.fixture
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_endpoint: SimpleNamespace) -> AdmissionRun:
+    for name in ("red", "blue"):
+        with Image.new("RGB", (40, 25), name) as image:
+            image.save(tmp_path / f"{name}.pdf")
     return AdmissionRun(tmp_path, monkeypatch, http_endpoint)
 
 
@@ -246,14 +225,13 @@ def test_actor_lookahead_requires_stream_page_tasks() -> None:
 
 @pytest.mark.parametrize("disable_pdfium_reuse", [False, True])
 def test_completed_range_starts_http_before_sibling_and_retains_parent(
-    run: AdmissionRun, colour_pdfs: Callable, disable_pdfium_reuse: bool
+    run: AdmissionRun, disable_pdfium_reuse: bool
 ) -> None:
     pytest.importorskip("pypdfium2")
     if disable_pdfium_reuse:
         run.patch.setattr(_pdf_renderer, "_supports_pdfium_reset", lambda: False)
     renderer, parser, parents = run.stages()
     (parent,) = parents
-    run.patch.setattr(renderer, "_get_pdf_bytes", colour_pdfs)
     standard_render = renderer._render_with_timeout
     overlap = False
 
@@ -263,16 +241,14 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
         return standard_render(data, name, *args, **kwargs)
 
     run.patch.setattr(renderer, "_render_with_timeout", render)
-    parser.setup()
-    with teardown_after(parser):
+    with stage_lifecycle(parser, setup=True):
         baseline = parser.process(renderer.process(parent))
     requests = run.request_counts(reset=True)
 
     overlap = True
     renderer.persistent_rendering = os.name == "posix"
     fused = _early_admission.EarlyAdmissionStage(renderer, parser)
-    fused.setup()
-    with teardown_after(fused):
+    with stage_lifecycle(fused, setup=True):
         actual = fused.process(parent)
         if renderer.persistent_rendering:
             assert (renderer._persistent_renderer.worker_pid is not None) == _pdf_renderer._supports_pdfium_reset()
@@ -293,7 +269,7 @@ def test_cancelling_active_http_closes_worker_even_if_source_read_is_stuck(run: 
     (parent,) = parents
     allow_read = threading.Event()
     waiting = threading.Event()
-    run.http.release = threading.Event()
+    run.http.release.clear()
 
     def render(_data: bytes, name: str, *_args: object, **_kwargs: object) -> list[Image.Image]:
         if name == "blue.pdf":
@@ -335,11 +311,10 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
             events.append(("closed", next(index for index, parent in enumerate(parents) if parent is task)))
 
     refused = _colour("b", 1)
-    run.serve_pages(refused=refused)
+    serve_colours(run.http, refused=refused)
     run.patch.setattr(fused, "process", serve_parent)
     serial, ahead_pages = [], []
-    fused.setup()
-    with teardown_after(fused):
+    with stage_lifecycle(fused, setup=True):
         for parent in parents:
             serial.append(fused.process(parent))
             ahead_pages.append(fused._consume_custom_metrics()["render_ahead_pages"])
@@ -395,7 +370,7 @@ def test_two_parents_share_one_input_credit(run: AdmissionRun) -> None:
         if page in (_colour("c", 0), _colour("d", 0)):
             held.append(fused._credit.input_bytes if ahead.wait(10) else -1)
 
-    run.serve_pages(before_reply)
+    serve_colours(run.http, before_reply)
     run.intercept_ranges(fused.renderer, intercept)
     results = [call.result()["item"][0] for call in run.call_as_ray_data(fused, parents)]
 
@@ -424,8 +399,7 @@ def test_lookahead_start_failure_rolls_back_only_its_own_renders(run: AdmissionR
                 raise RuntimeError(msg)
         start(thread)
 
-    fused.setup()
-    with ThreadPoolExecutor(max_workers=1) as pool, teardown_after(fused):
+    with ThreadPoolExecutor(max_workers=1) as pool, stage_lifecycle(fused, setup=True):
         fused.lookahead(parents[:1])
         previous = fused._last
         with run.patch.context() as patch:
@@ -445,7 +419,7 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(run: Admiss
     fused, parents, owner = run.parents(dict.fromkeys("abcdefgh", 1))
     sizes = [len(image_to_bytes(Image.new("RGB", (40, 25), page))) for page in owner]
     run.patch.setattr(_early_admission, "_INPUT_BYTES", 2 * max(sizes))
-    run.http.release = threading.Event()
+    run.http.release.clear()
     settled, following_admitted = threading.Event(), threading.Event()
     released_after_settlement = []
     release = _early_admission._RangeBuffer.release
@@ -493,12 +467,9 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(run: Admiss
     assert not _render_threads()
 
 
-def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_process(
-    run: AdmissionRun, colour_pdfs: Callable
-) -> None:
+def test_shutdown_while_rendering_ahead_leaves_no_request_thread_or_renderer_process(run: AdmissionRun) -> None:
     pytest.importorskip("pypdfium2")
     renderer, parser, parents = run.stages(pages={"red": 1, "blue": 1}, size=1)
-    run.patch.setattr(renderer, "_get_pdf_bytes", colour_pdfs)
     renderer.persistent_rendering = os.name == "posix"
     (rendered,) = run.render_events(renderer, parents[1:2])
     fused = _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True)
@@ -554,10 +525,9 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(run: AdmissionRun)
         if duplicate and task is parents[0]:
             range_sink(rows[:1])
 
-    run.serve_pages()
+    serve_colours(run.http)
     run.intercept_ranges(fused.renderer, intercept)
-    fused.setup()
-    with teardown_after(fused):
+    with stage_lifecycle(fused, setup=True):
         whole = fused.process(parents[1])
     run.request_counts(reset=True)
 
@@ -576,9 +546,8 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(run: AdmissionRun)
 
 def test_render_error_ahead_fails_its_own_parent_only(run: AdmissionRun) -> None:
     fused, parents, owner = run.parents({"a": 4, "stale": 4, "b": 4})
-    run.serve_pages()
-    fused.setup()
-    with teardown_after(fused):
+    serve_colours(run.http)
+    with stage_lifecycle(fused, setup=True):
         first = fused.process(parents[0])
         with pytest.raises(ValueError, match="Stale num_pages for stale"):
             fused.process(parents[1])
@@ -596,9 +565,8 @@ def test_render_error_ahead_fails_its_own_parent_only(run: AdmissionRun) -> None
 
 def test_render_left_by_a_call_that_never_ran_is_discarded(run: AdmissionRun) -> None:
     fused, parents, owner = run.parents()
-    run.serve_pages()
-    fused.setup()
-    with teardown_after(fused):
+    serve_colours(run.http)
+    with stage_lifecycle(fused, setup=True):
         whole = fused.process(parents[2])
         run.http.requests.clear()
         fused.lookahead(parents[1:])
@@ -628,8 +596,7 @@ def test_page_the_server_stops_for_repetition_is_a_counted_failure_beside_its_ta
     run.http.outputs["data:image/png;base64," + blue] = ("<x_0.1><y_0.1>" + "0 " * 50, "repetition")
 
     fused = _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True)
-    fused.setup()
-    with teardown_after(fused):
+    with stage_lifecycle(fused, setup=True):
         rows = {row["pdf_name"]: row for row in fused.process(parent).to_pyarrow().to_pylist()}
         metrics = dict(fused._custom_metrics)
 

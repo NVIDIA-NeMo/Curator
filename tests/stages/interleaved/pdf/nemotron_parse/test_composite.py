@@ -14,8 +14,6 @@
 
 """Validate opt-in served reader configuration."""
 
-import base64
-import io
 import json
 import os
 import time
@@ -40,6 +38,7 @@ from nemo_curator.tasks.utils import TaskPerfUtils
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     page_output_writer,
+    serve_colours,
     served_extraction_config,
     write_manifest,
 )
@@ -236,16 +235,12 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
     }
     served = []
 
-    def respond(image_url: str) -> tuple[int, str]:
-        with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as image:
-            cell = tuple(round(value / 32) for value in image.convert("RGB").getpixel((0, 0)))
+    def before_reply(cell: tuple[int, int, int]) -> None:
         served.append(cell)
         # A parent stays open long enough for the actor to render the task after it.
         time.sleep(0.3)
-        status = 400 if cell == cells["refused.pdf", 2] else 200
-        return status, "<x_0.1><y_0.1>CELL-{}-{}-{}<x_0.9><y_0.9><class_Text>".format(*cell)
 
-    http_endpoint.respond = respond
+    serve_colours(http_endpoint, before_reply, refused=cells["refused.pdf", 2], step=32)
     for name, count in pages.items():
         if name != "absent.pdf":
             images = [

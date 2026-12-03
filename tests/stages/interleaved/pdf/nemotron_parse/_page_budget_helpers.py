@@ -3,13 +3,14 @@
 
 """Shared PDF, served-parser and page-budget test fixtures."""
 
+import base64
 import io
 import json
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pyarrow as pa
 import pytest
@@ -75,9 +76,31 @@ def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:
     }
 
 
+def request_colour(image_url: str) -> tuple[int, int, int]:
+    with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as image:
+        return image.convert("RGB").getpixel((0, 0))
+
+
+def serve_colours(
+    endpoint: SimpleNamespace, before_reply: Callable | None = None, *, refused: tuple | None = None, step: int = 1
+) -> None:
+    """Answer with the page's colour so requests and retained output can be matched independently."""
+
+    def respond(image_url: str) -> tuple[int, str]:
+        colour = tuple(round(channel / step) for channel in request_colour(image_url))
+        if before_reply is not None:
+            before_reply(colour)
+        answer = "<x_0.1><y_0.1>CELL-{}-{}-{}<x_0.9><y_0.9><class_Text>".format(*colour)
+        return (400 if colour == refused else 200), answer
+
+    endpoint.respond = respond
+
+
 @contextmanager
-def teardown_after(stage: ProcessingStage) -> Iterator[None]:
-    """Keep shutdown at the point the test exercises it, including on assertion failures."""
+def stage_lifecycle(stage: ProcessingStage, *, setup: bool = False) -> Iterator[None]:
+    """Set up the stage when requested and tear it down even if a test assertion fails."""
+    if setup:
+        stage.setup()
     try:
         yield
     finally:

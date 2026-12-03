@@ -17,7 +17,7 @@
 from pathlib import Path
 
 import pytest
-from jinja2 import Environment, StrictUndefined, TemplateError
+from jinja2 import Environment, StrictUndefined, Template, TemplateError
 
 from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, RayServeModelConfig
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.server import create_nemotron_parse_inference_server
@@ -114,30 +114,30 @@ def test_python_frontend_uses_model_template_without_native_override(tmp_path: P
     assert server.models[0].dynamo_kwargs == {"enable_multimodal": True}
 
 
-@pytest.mark.parametrize("image_type", ["image", "image_url"])
-def test_native_template_preserves_image_placeholders_and_prompt(image_type: str, tmp_path: Path) -> None:
+@pytest.fixture
+def native_template(tmp_path: Path) -> Template:
     server = create_nemotron_parse_inference_server(nemotron_parse_path=str(tmp_path))
-    template_path = Path(server.models[0].dynamo_kwargs["custom_jinja_template"])
-    template = Environment(undefined=StrictUndefined, autoescape=False).from_string(template_path.read_text())  # noqa: S701
+    path = Path(server.models[0].dynamo_kwargs["custom_jinja_template"])
+    return Environment(undefined=StrictUndefined, autoescape=False).from_string(path.read_text())  # noqa: S701
+
+
+@pytest.mark.parametrize("image_type", ["image", "image_url"])
+def test_native_template_preserves_image_placeholders_and_prompt(image_type: str, native_template: Template) -> None:
     # Native content arrays carry image URLs separately. The placeholder must
     # match the model's processor while the parser's prompt remains untouched.
     messages = [
         {"content": [{"type": "text", "text": "system\n"}]},
         {"content": [{"type": "text", "text": "extract <table>\n"}, {"type": image_type, image_type: "page.png"}]},
     ]
-    assert template.render(messages=messages) == "system\n<pad>\nextract <table>\n"
+    assert native_template.render(messages=messages) == "system\n<pad>\nextract <table>\n"
 
 
-def test_native_template_rejects_unexpanded_string_content(tmp_path: Path) -> None:
-    server = create_nemotron_parse_inference_server(nemotron_parse_path=str(tmp_path))
-    template_path = Path(server.models[0].dynamo_kwargs["custom_jinja_template"])
-
+def test_native_template_rejects_unexpanded_string_content(native_template: Template) -> None:
     def raise_exception(message: str) -> None:
         raise TemplateError(message)
 
-    template = Environment(undefined=StrictUndefined, autoescape=False).from_string(template_path.read_text())  # noqa: S701
     with pytest.raises(TemplateError, match="requires content arrays"):
-        template.render(messages=[{"content": "not a multimodal array"}], raise_exception=raise_exception)
+        native_template.render(messages=[{"content": "not a multimodal array"}], raise_exception=raise_exception)
 
 
 def test_rejects_unknown_dynamo_chat_processor() -> None:

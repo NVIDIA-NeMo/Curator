@@ -43,7 +43,7 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TABLE,
     chat_request_spec,
     manifest_task,
-    teardown_after,
+    stage_lifecycle,
     warn_writer,
 )
 
@@ -175,7 +175,7 @@ def test_real_parser_modes(mode: str, expected: tuple[str, ...]):
         return {"raw_out": TABLE, "finish_reason": "stop", "usage": {"completion_tokens": 7}}
 
     stage = real_parser(backend, mode)
-    with teardown_after(stage):
+    with stage_lifecycle(stage):
         result = stage.process(task())
         document = json.loads(result.to_pyarrow().to_pylist()[0]["parse_document"])
         assert tuple(entry[0] for entry in calls) == expected
@@ -204,7 +204,7 @@ def real_parser(backend: Callable, mode: str = "single") -> inference.NemotronPa
 
 
 def projected_rows(client: inference.NemotronParseHTTPClientStage, batch: InterleavedBatch) -> list[dict]:
-    with teardown_after(client):
+    with stage_lifecycle(client):
         return NemotronParsePostprocessStage().process(client.process(batch)).to_pyarrow().to_pylist()
 
 
@@ -249,8 +249,7 @@ def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyP
 
     transport = mock_transport(monkeypatch, query)
     stage = served_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
-    stage.setup()
-    with teardown_after(stage):
+    with stage_lifecycle(stage, setup=True):
         result = stage.process(task(("red", "blue", "green", "yellow")))
         assert result.to_pyarrow().num_rows == 4
         assert peak == 2
@@ -268,7 +267,7 @@ def test_full_parser_pool_does_not_starve_client_threads(monkeypatch: pytest.Mon
 
     mock_transport(monkeypatch, query)
     stage = transport_client(inference_batch_size=32)
-    with teardown_after(stage):
+    with stage_lifecycle(stage):
         pages = task(("red",) * 32).to_pyarrow().to_pylist()
         rows = asyncio.run(asyncio.wait_for(stage._parse_pages(pages), timeout=30))
     assert len(rows) == 32
@@ -346,7 +345,7 @@ def request_metrics(
 ) -> tuple[InterleavedBatch, dict]:
     mock_transport(monkeypatch, response)
     client = transport_client(parse_mode=mode, stages=stages)
-    with teardown_after(client):
+    with stage_lifecycle(client):
         return client.process(task()), client._custom_metrics
 
 
@@ -410,8 +409,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
             image_url = "data:image/png;base64," + base64.b64encode(row["binary_content"]).decode("ascii")
             http_endpoint.outputs[image_url] = response
         client = served_client(endpoint=http_endpoint.endpoint, inference_batch_size=3, reuse_encoded_images=enabled)
-        client.setup()
-        with teardown_after(client):
+        with stage_lifecycle(client, setup=True):
             with count_image_saves() as encoded:
                 inferred = client.process(batch)
             encode_counts.append(encoded.call_count)
@@ -472,7 +470,7 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_end
 
     client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
     client._parser.parse = parse
-    with count_image_saves() as encodes, teardown_after(client):
+    with count_image_saves() as encodes, stage_lifecycle(client):
         result = client.process(batch)
         assert not result.to_pyarrow().to_pylist()[0]["materialize_error"]
     assert encodes.call_count == (0 if case == "eligible" else 1)
@@ -510,7 +508,7 @@ def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: 
     marked = task(("red", "blue"), marked=True)
     client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
     unmarked = task(("red", "blue"))
-    with count_image_saves() as encoded, teardown_after(client):
+    with count_image_saves() as encoded, stage_lifecycle(client):
         for batch, count in [(marked, 0), (unmarked, 2), (marked, 2)]:
             assert client.process(batch).to_pyarrow().num_rows == 2
             assert encoded.call_count == count
@@ -526,7 +524,7 @@ def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoin
         max_retries=1,
         retry_base_delay_s=0,
     )
-    with teardown_after(client):
+    with stage_lifecycle(client):
         rows = client.process(batch).to_pyarrow().to_pylist()
         assert bool(rows[0]["materialize_error"]) is (status == 400)
         if status == 429:
@@ -598,14 +596,14 @@ def test_repetition_detection_adds_one_field_to_the_request_body_and_nothing_whe
 ):
     for setting in (None, (128, 200), (128, 200, 1), (128, 200, 8)):
         client = _http_stage(http_endpoint.endpoint, repetition_detection=setting)
-        with teardown_after(client):
+        with stage_lifecycle(client):
             client.process(task())
         assert client._custom_metrics["repetition_stops"] == 0
 
     plain, guarded, explicit_one, explicit_eight = http_endpoint.raw
     image_url = http_endpoint.requests[-1]["messages"][0]["content"][1]["image_url"]["url"]
     client = _http_stage(http_endpoint.endpoint, repetition_detection=(128, 200))
-    with teardown_after(client):
+    with stage_lifecycle(client):
         for reason, stops in (("length", 0), ("repetition", 1)):
             http_endpoint.outputs[image_url] = (TABLE, reason)
             client.process(task())
