@@ -29,30 +29,28 @@ if args[0] in ("-c", "-"):
     sys.exit(0)
 root = Path(os.environ["MOCK_ROOT"])
 selector = os.environ.get("CUDA_VISIBLE_DEVICES")
-if args[0] == "-m":
-    with Path(os.environ["STARTED"]).open("a") as started:
-        started.write(f"{selector}\\n")
-    if not os.environ.get("MOCK_READY"):
-        sys.exit(7)
-    role = "replica"
-    port = int(args[args.index("--port") + 1])
-    if port % 2 == 0:
-        first_wave = set(range(8101, 8117, 2))
-        if not first_wave <= set(map(int, (root / "health").read_text().splitlines())):
-            sys.exit(8)
-elif Path(args[0]).name == "round_robin_proxy.py":
-    role = "proxy"
-    port = int(args[args.index("--listen-port") + 1])
-else:
-    role = "recorder"
-    port = None
-
 with (root / "records.jsonl").open("a") as out:
+    if args[0] == "-m":
+        role = "replica"
+        port = int(args[args.index("--port") + 1]) if os.environ.get("MOCK_READY") else None
+    elif Path(args[0]).name == "round_robin_proxy.py":
+        role = "proxy"
+        port = int(args[args.index("--listen-port") + 1])
+    else:
+        role = "recorder"
+        port = None
     record = dict(
         role=role, port=port, args=args, selector=selector, pid=os.getpid(), cwd=os.getcwd(),
         start_method=os.environ.get("VLLM_WORKER_MULTIPROC_METHOD"),
     )
     out.write(json.dumps(record) + "\\n")
+if role == "replica":
+    if port is None:
+        sys.exit(7)
+    if port % 2 == 0:
+        first_wave = set(range(8101, 8117, 2))
+        if not first_wave <= set(map(int, (root / "health").read_text().splitlines())):
+            sys.exit(8)
 if port is not None:
     (root / f"ready-{port}").touch()
     time.sleep(120)
@@ -74,14 +72,14 @@ def test_preflight_and_replica_failures_from_outside_checkout_are_bounded(
     results = Path(launcher_env["ROOT"])
     (results / uncapped_manifest).write_text("{}\n")
     result = _run_launcher(script, launcher_env)
-    started = Path(launcher_env["STARTED"])
+    records = Path(launcher_env["MOCK_ROOT"]) / "records.jsonl"
     assert result.returncode != 0
     if script == "run_extractions.sh" and uncapped_manifest == "manifest-uncapped.jsonl":
-        assert not started.exists()
+        assert not records.exists()
         assert "manifest-uncapped-window50.jsonl" in result.stderr
     else:
         assert "exited before readiness" in result.stderr
-        assert started.is_file()
+        assert {json.loads(line)["role"] for line in records.read_text().splitlines()} == {"replica"}
     assert not list(results.glob("*/run-summary.json"))
 
 
@@ -122,7 +120,6 @@ def launcher_env(tmp_path: Path) -> dict[str, str]:
         "MANIFEST": str(results / "manifest.jsonl"),
         "PROXY": str(TUTORIAL / "round_robin_proxy.py"),
         "PYTHON": str(commands / "python"),
-        "STARTED": str(tmp_path / "started"),
         "MOCK_ROOT": str(tmp_path),
         "LAST_GPU_INDEX": "7",
     }
@@ -151,7 +148,7 @@ def test_direct_launchers_refuse_insufficient_or_invalid_assignments(
     result = _run_launcher(script, {**launcher_env, "CUDA_VISIBLE_DEVICES": selection})
     assert result.returncode == 1
     assert "assigned GPU" in result.stderr or "distinct, available GPU" in result.stderr
-    assert not Path(launcher_env["STARTED"]).exists()
+    assert not (Path(launcher_env["MOCK_ROOT"]) / "records.jsonl").exists()
 
 
 @pytest.mark.parametrize(

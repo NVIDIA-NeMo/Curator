@@ -7,7 +7,6 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import Mock
 
 import pytest
 
@@ -83,8 +82,3 @@ def page_task_options(config: Path) -> list[str]:
 
     config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
     return cli_options(pages_per_task=64, page_budget_extraction_config=config)
-
-
-def deny_output_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = Mock(side_effect=PermissionError("output denied"))
-    monkeypatch.setattr("pipeline_utils.make_named_temporary_file", probe)
