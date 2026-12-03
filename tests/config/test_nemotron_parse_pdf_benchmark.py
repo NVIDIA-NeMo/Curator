@@ -106,7 +106,7 @@ def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple
     vars(args).update(settings)
     if args.repetition_detection:
         with pytest.raises(ValueError, match="external vLLM --inference-server-endpoint"):
-            module._benchmark_server_type(args)
+            module._validate_benchmark_inputs(args, Path(args.output_dir))
     assert not module.run_nemotron_parse_pdf_benchmark(args)["metrics"]["is_success"]
     for action in (probe, factory, server.start, build, pipeline.run):
         action.assert_not_called()
