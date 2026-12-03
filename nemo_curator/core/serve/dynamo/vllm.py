@@ -60,16 +60,16 @@ if TYPE_CHECKING:
 # Ray creates the actor venv outside the project directory, so reapply the
 # driver Ray pin and CUDA-backend-specific constraints through an override file.
 _ACTOR_VENV_NIXL_CU13_EXCLUSION = "nixl-cu13 ; sys_platform == 'never'"
-_ACTOR_VENV_CUDA_TAG = os.environ.get("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu129")
+_ACTOR_VENV_NIXL_CU12_EXCLUSION = "nixl-cu12 ; sys_platform == 'never'"
+_ACTOR_VENV_CUDA_TAG = os.environ.get("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu130")
 if _ACTOR_VENV_CUDA_TAG not in {"cu129", "cu130"}:
     msg = "NEMO_CURATOR_DYNAMO_CUDA_TAG must be 'cu129' or 'cu130'"
     raise ValueError(msg)
 
 
 def _actor_overrides(cuda_tag: str, ray_version: str) -> tuple[Path, str]:
-    body = f"ray=={ray_version}\n"
-    if cuda_tag == "cu129":
-        body += f"{_ACTOR_VENV_NIXL_CU13_EXCLUSION}\n"
+    excluded_nixl = _ACTOR_VENV_NIXL_CU13_EXCLUSION if cuda_tag == "cu129" else _ACTOR_VENV_NIXL_CU12_EXCLUSION
+    body = f"ray=={ray_version}\n{excluded_nixl}\n"
     owner = os.getuid() if os.name == "posix" else "user"
     directory = Path(tempfile.gettempdir()) / f"nemo_curator_dynamo_{owner}"
     return directory / f"{hashlib.sha256(body.encode()).hexdigest()}.txt", body
@@ -163,8 +163,8 @@ def ensure_actor_overrides_on_all_nodes(*, ignore_head_node: bool = False) -> No
     """Publish the actor-venv ``--override`` file at its content-addressed path on every alive node.
 
     The file pins ``ray=={ray.__version__}`` (read from the driver) so the
-    actor venv keeps the same ray patch as the cluster head — Ray rejects any
-    mismatch. For the default cu129 backend it also drops ``nixl-cu13``; the cu130 backend retains that package.
+    actor venv keeps the same Ray patch as the cluster head. It also excludes
+    ``nixl-cu12`` for the default cu130 backend or ``nixl-cu13`` for cu129.
 
     Must run inside an active Ray context, before any worker spawned with
     :data:`DYNAMO_VLLM_RUNTIME_ENV` lands. The runtime_env_agent on each

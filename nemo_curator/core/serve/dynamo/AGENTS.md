@@ -18,10 +18,10 @@ configuration.
 
 ## Base venv vs. actor venv
 
-Curator's `pyproject.toml` pins `vllm[flashinfer,runai,otel]==0.22.0+cu129`
+Curator's `pyproject.toml` pins `vllm[flashinfer,runai,otel]==0.22.0`
 (the `vllm` extra) and constrains `transformers>=4.56.0,<5.0`. `ai-dynamo>=1.3.1`
 is a separate optional dependency via `inference_server` (pulled in by
-`sdg_cuda12`, not `text_cuda12`) — so the driver/base venv can already have
+`sdg_cuda13`, not `text_cuda13`) — so the driver/base venv can already have
 both Dynamo and vLLM installed, but never as `ai-dynamo[vllm]`:
 `inference_server` lists plain `ai-dynamo` and Curator's own `vllm` extra
 independently, and `ai-dynamo`'s own `vllm` requirement sits behind its
@@ -39,7 +39,8 @@ through the same `runtime_env`, merged via `merge_runtime_envs()`.
 
 For CPU drivers, follow the [Parse 3.5 setup](../../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo).
 The driver’s Dynamo release sets the actor’s vLLM requirement.
-Set `NEMO_CURATOR_DYNAMO_CUDA_TAG` before importing serving to choose the actor’s Torch backend and vLLM wheel index: `cu129` (default) excludes `nixl-cu13`, while `cu130` retains it.
+The default `cu130` actor uses CUDA 13 wheels and excludes `nixl-cu12`.
+For a compatible driver Dynamo release, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` before importing serving to select CUDA 12.9 Torch and vLLM wheels and exclude `nixl-cu13`.
 With a `+cpu` driver, the actor reinstalls Torch and torchvision.
 
 Check the actor's resolved Torch, vLLM, NIXL and model-package versions against the qualified recipe before changing installed environments.
@@ -149,14 +150,14 @@ and error:
    exists) is a `subprocess_env`/installed-package problem.
 2. **Check CUDA wheel tags** against the selected [actor backend](#base-venv-vs-actor-venv). A CPU driver’s Torch build has a different target.
 3. **The additive `runtime_env` install can disturb a pin already cloned
-   into the actor venv** (silently upgrade `ray`, or introduce `nixl-cu13`)
+   into the actor venv** (silently upgrade `ray` or introduce an incompatible NIXL wheel)
    unless something pins or excludes the incompatible dependency.
    `_ACTOR_VENV_OVERRIDES_PATH` is the existing guard: `ensure_actor_overrides_on_all_nodes()` writes a
    `--override` file to a private, content-addressed node-local path before any actor using
    `DYNAMO_VLLM_RUNTIME_ENV` lands, pinning `ray==<driver version>` and
-   excluding `nixl-cu13` only for `cu129`. Reuse this — via `_ACTOR_VENV_UV_OPTIONS`, the
+   excluding the NIXL package for the other CUDA version. Reuse this via `_ACTOR_VENV_UV_OPTIONS`, the
    override file, or a per-model `runtime_env["uv"]["uv_pip_install_options"]`
-   — rather than patching an already-built venv.
+   when installing the actor environment.
    The driver’s absolute temporary-directory path must exist on each eligible node and be
    private or protected by the sticky bit if shared between users. The node’s Ray worker and
    runtime-environment installer must see the same staged file at that path.
