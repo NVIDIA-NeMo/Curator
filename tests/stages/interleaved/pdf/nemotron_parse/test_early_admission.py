@@ -103,12 +103,13 @@ class AdmissionRun:
     def requested_pages(self) -> list[_Page]:
         return [request_colour(body["messages"][0]["content"][1]["image_url"]["url"]) for body in self.http.requests]
 
-    def request_counts(self, *, reset: bool = False) -> Counter:
-        requests = Counter(json.dumps(body, sort_keys=True) for body in self.http.requests)
-        if reset:
-            self.http.requests.clear()
-            self.http.entered.clear()
-        return requests
+    @contextmanager
+    def replay_requests(self, expected: int) -> Iterator[None]:
+        """Check both arms sent the same wire payloads, including repeated requests."""
+        assert len(self.http.raw) == expected
+        self.http.entered.clear()
+        yield
+        assert Counter(self.http.raw[:expected]) == Counter(self.http.raw[expected:])
 
     def actor(self, fused: _early_admission.EarlyAdmissionStage) -> Callable:
         self.patch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
@@ -240,12 +241,11 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
     run.patch.setattr(renderer, "_render_with_timeout", render)
     with stage_lifecycle(parser, setup=True):
         baseline = parser.process(renderer.process(parent))
-    requests = run.request_counts(reset=True)
 
     overlap = True
     renderer.persistent_rendering = os.name == "posix"
     fused = _early_admission.EarlyAdmissionStage(renderer, parser)
-    with stage_lifecycle(fused, setup=True):
+    with run.replay_requests(2), stage_lifecycle(fused, setup=True):
         actual = fused.process(parent)
         if renderer.persistent_rendering:
             reuse = pdfium.PYPDFIUM_INFO.tag in _pdf_renderer._PDFIUM_RESET_VERSIONS
@@ -253,8 +253,6 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
 
     assert actual.to_pyarrow().equals(baseline.to_pyarrow())
     assert actual._metadata == baseline._metadata
-    assert requests.total() == 2
-    assert requests == run.request_counts()
     assert fused._custom_metrics["num_valid_pages"] == 2
     assert fused._custom_metrics["num_error_pages"] == 1
     assert fused._custom_metrics["image_reuse_count"] == 2
@@ -313,14 +311,12 @@ def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_paren
         for parent in parents:
             serial.append(fused.process(parent))
             ahead_pages.append(fused._consume_custom_metrics()["render_ahead_pages"])
-    requests = run.request_counts(reset=True)
     events.clear()
-    calls = run.call_after_next_render(
-        fused, parents, owner, lambda p: events.append(("request", owner[p])), refused=refused
-    )
+    with run.replay_requests(8):
+        calls = run.call_after_next_render(
+            fused, parents, owner, lambda p: events.append(("request", owner[p])), refused=refused
+        )
     ahead = [call.result()["item"][0] for call in calls]
-    assert sum(requests.values()) == 8
-    assert run.request_counts() == requests
     for before, after in zip(serial, ahead, strict=True):
         assert after.to_pyarrow().equals(before.to_pyarrow())
         assert after._metadata == before._metadata
@@ -515,7 +511,8 @@ def test_failed_parent_leaves_the_parent_rendered_ahead_whole(run: AdmissionRun)
     run.intercept_ranges(fused.renderer, intercept)
     with stage_lifecycle(fused, setup=True):
         whole = fused.process(parents[1])
-    run.request_counts(reset=True)
+    run.http.requests.clear()
+    run.http.entered.clear()
 
     duplicate = True
     failed, following = run.call_after_next_render(fused, parents[:2], owner)
@@ -538,15 +535,13 @@ def test_render_error_ahead_fails_its_own_parent_only(run: AdmissionRun) -> None
         with pytest.raises(ValueError, match="Stale num_pages for stale"):
             fused.process(parents[1])
         last = fused.process(parents[2])
-    requests = run.request_counts(reset=True)
-    calls = run.call_after_next_render(fused, parents, owner)
+    with run.replay_requests(8):
+        calls = run.call_after_next_render(fused, parents, owner)
 
     assert calls[0].result()["item"][0].to_pyarrow().equals(first.to_pyarrow())
     with pytest.raises(ValueError, match="Stale num_pages for stale"):
         calls[1].result()
     assert calls[2].result()["item"][0].to_pyarrow().equals(last.to_pyarrow())
-    assert run.request_counts() == requests
-    assert sum(requests.values()) == 8
 
 
 def test_render_left_by_a_call_that_never_ran_is_discarded(run: AdmissionRun) -> None:

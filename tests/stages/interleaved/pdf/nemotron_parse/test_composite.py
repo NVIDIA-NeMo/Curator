@@ -296,7 +296,7 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
                 assert not row["materialize_error"]
                 assert "CELL-{}-{}-{}".format(*cells[page]) in row["text_content"]
         assert Counter(served[start:]) == Counter(cell for page, cell in cells.items() if page[0] != "absent.pdf")
-        requests[arm] = Counter(json.dumps(body, sort_keys=True) for body in http_endpoint.requests[start:])
+        requests[arm] = Counter(http_endpoint.raw[start:])
         published[arm] = sorted(rows, key=lambda row: (row["pdf_name"], row["position"]))
         rendered_ahead[arm] = TaskPerfUtils.aggregate_task_metrics(tasks).get(
             f"{reader._inference.name}_custom.render_ahead_pages_sum"
