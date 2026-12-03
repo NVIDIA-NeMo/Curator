@@ -49,6 +49,7 @@ from nemo_curator.core.serve.subprocess_mgr import ManagedSubprocess
 from nemo_curator.utils.ray_utils import run_on_each_node
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from typing import Literal
 
     from ray.util.placement_group import PlacementGroup
@@ -300,13 +301,18 @@ def build_worker_kv_events_config(
     return json.dumps(template)
 
 
-def _cleanup_failed_launch(pgs: list[PlacementGroup], actors: list[ManagedSubprocess]) -> None:
-    """Roll back owned resources before a launch can return them to its caller."""
-    with contextlib.suppress(Exception):
-        ManagedSubprocess.stop_many(actors)
-    for pg in pgs:
+@contextlib.contextmanager
+def _rollback_on_launch_failure(pgs: list[PlacementGroup], actors: list[ManagedSubprocess]) -> Iterator[None]:
+    """Stop actors before releasing their placement groups if a launch raises."""
+    try:
+        yield
+    except Exception:
         with contextlib.suppress(Exception):
-            ray.util.remove_placement_group(pg)
+            ManagedSubprocess.stop_many(actors)
+        for pg in pgs:
+            with contextlib.suppress(Exception):
+                ray.util.remove_placement_group(pg)
+        raise
 
 
 def launch_replicas(  # noqa: PLR0913
@@ -385,12 +391,9 @@ def launch_replicas(  # noqa: PLR0913
             }
         )
 
-    try:
+    with _rollback_on_launch_failure(replica_pgs, worker_actors):
         for replica_index in range(model_config.num_replicas):
             launch_replica(replica_index)
-    except Exception:
-        _cleanup_failed_launch(replica_pgs, worker_actors)
-        raise
 
     return replica_pgs, worker_actors, entries
 
@@ -531,35 +534,32 @@ def launch_disagg_replicas(  # noqa: PLR0913
     prefill_tp = prefill_ek.get("tensor_parallel_size", 1)
     decode_tp = decode_ek.get("tensor_parallel_size", 1)
 
+    def launch_role(role: Literal["prefill", "decode"], num_workers: int, role_ek: dict[str, Any]) -> None:
+        _launch_disagg_role(
+            model_config,
+            base_env=base_env,
+            role=role,
+            num_workers=num_workers,
+            engine_kwargs=role_ek,
+            publishes_kv_events=role == "prefill",
+            namespace=namespace,
+            request_plane=request_plane,
+            event_plane=event_plane,
+            component=component,
+            kv_transfer_config=kv_transfer_config,
+            worker_index_start=worker_index_offset + len(entries),
+            replica_pgs=replica_pgs,
+            worker_actors=worker_actors,
+            entries=entries,
+            runtime_dir=runtime_dir,
+            actor_name_prefix=actor_name_prefix,
+            topology=topology,
+        )
+
     # Decode first (Dynamo example convention). Only prefill publishes KV events.
-    try:
-        for role, num_workers, role_ek, publishes_kv_events in (
-            ("decode", num_decode, decode_ek, False),
-            ("prefill", num_prefill, prefill_ek, True),
-        ):
-            _launch_disagg_role(
-                model_config,
-                base_env=base_env,
-                role=role,
-                num_workers=num_workers,
-                engine_kwargs=role_ek,
-                publishes_kv_events=publishes_kv_events,
-                namespace=namespace,
-                request_plane=request_plane,
-                event_plane=event_plane,
-                component=component,
-                kv_transfer_config=kv_transfer_config,
-                worker_index_start=worker_index_offset + len(entries),
-                replica_pgs=replica_pgs,
-                worker_actors=worker_actors,
-                entries=entries,
-                runtime_dir=runtime_dir,
-                actor_name_prefix=actor_name_prefix,
-                topology=topology,
-            )
-    except Exception:
-        _cleanup_failed_launch(replica_pgs, worker_actors)
-        raise
+    with _rollback_on_launch_failure(replica_pgs, worker_actors):
+        launch_role("decode", num_decode, decode_ek)
+        launch_role("prefill", num_prefill, prefill_ek)
 
     total_gpus = num_decode * decode_tp + num_prefill * prefill_tp
     tp_desc = f"TP={decode_tp}" if decode_tp == prefill_tp else f"prefill_TP={prefill_tp}, decode_TP={decode_tp}"
