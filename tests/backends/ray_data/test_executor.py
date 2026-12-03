@@ -22,6 +22,7 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch, Task
@@ -392,22 +393,14 @@ def test_real_ray_losing_the_streaming_fan_in_actor_fails_the_run():
         RayDataExecutor().execute([_PairStage(exit_after_first=True)], initial_tasks=tasks)
 
 
-@dataclass
-class _LostOutputStage(ProcessingStage[InterleavedBatch, InterleavedBatch]):
-    name: str = "simulate_lost_distributed_output"
-
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], []
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], []
-
-    def process(self, _task: InterleavedBatch) -> None:
-        return None
-
-
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path):
+def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manifest, chunks = projected_ranges(tmp_path, [pdf("lost.pdf", 2)])
+
+    def lose_output(task: InterleavedBatch) -> None:
+        assert task.data.num_rows > 0
+
+    stage = NemotronParsePostprocessStage(resources=Resources(cpus=1))
+    monkeypatch.setattr(stage, "process", lose_output)
     with pytest.raises(ValueError, match="Missing whole PDFs"):
-        RayDataExecutor().execute([_LostOutputStage(), page_validator(manifest)], initial_tasks=chunks)
+        RayDataExecutor().execute([stage, page_validator(manifest)], initial_tasks=chunks)
