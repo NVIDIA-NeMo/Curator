@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -493,33 +494,22 @@ def test_dynamo_actor_install_uses_selected_cuda_wheels() -> None:
 )
 @pytest.mark.parametrize("cleanup_raises", [False, True])
 def test_unreturned_worker_and_pg_cleanup(mode: str, fail_at: int, cleanup_raises: bool) -> None:
-    model = (
-        DynamoVLLMModelConfig(model_identifier="fixture", num_replicas=3)
-        if mode == "aggregate"
-        else DynamoVLLMModelConfig(
+    if mode == "aggregate":
+        model = DynamoVLLMModelConfig(model_identifier="fixture", num_replicas=3)
+        launch = partial(dynamo_vllm.launch_replicas, router_mode="round_robin", router_kv_events=False)
+    else:
+        launch = dynamo_vllm.launch_disagg_replicas
+        model = DynamoVLLMModelConfig(
             model_identifier="fixture",
             mode="disagg",
             decode=DynamoRoleConfig(num_replicas=2),
             prefill=DynamoRoleConfig(num_replicas=2),
         )
-    )
     pgs = [object() for _ in range(fail_at)]
     workers = [mock.Mock() for _ in pgs[:-1]]
     cleanup = mock.Mock()
     if cleanup_raises:
         cleanup.stop.side_effect = cleanup.remove.side_effect = RuntimeError("cleanup failure")
-    arguments = {
-        "base_env": {},
-        "namespace": "discovery",
-        "request_plane": "tcp",
-        "event_plane": "nats",
-        "runtime_dir": "/unused",
-        "actor_name_prefix": "unique",
-        "topology": [{"node_id": "node", "num_gpus": 8, "is_head": False}],
-    }
-    if mode == "aggregate":
-        arguments.update(router_mode="round_robin", router_kv_events=False)
-    function = dynamo_vllm.launch_replicas if mode == "aggregate" else dynamo_vllm.launch_disagg_replicas
     with (
         mock.patch.object(dynamo_vllm, "build_replica_pg", side_effect=pgs),
         mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=12345),
@@ -530,7 +520,16 @@ def test_unreturned_worker_and_pg_cleanup(mode: str, fail_at: int, cleanup_raise
         mock.patch.object(dynamo_vllm.ray.util, "remove_placement_group", cleanup.remove),
         pytest.raises(TypeError, match="original-launch-failure"),
     ):
-        function(model, **arguments)
+        launch(
+            model,
+            base_env={},
+            namespace="discovery",
+            request_plane="tcp",
+            event_plane="nats",
+            runtime_dir="/unused",
+            actor_name_prefix="unique",
+            topology=[{"node_id": "node", "num_gpus": 8, "is_head": False}],
+        )
     assert [call.args[1] for call in spawn.call_args_list] == pgs
     pending = dict(zip(workers, pgs[:-1], strict=True))
     for action, (target,), _ in cleanup.mock_calls:
