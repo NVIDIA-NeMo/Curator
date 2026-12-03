@@ -260,12 +260,12 @@ def test_driver_takes_over_a_pending_share(
     pdfs: WrittenPDFs, driver_reads: Mock, monkeypatch: pytest.MonkeyPatch, reread: str
 ):
     monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
-    monkeypatch.setattr(validation.ray, "wait", Mock(return_value=([], [])))
+    monkeypatch.setattr(validation.ray, "get", Mock(side_effect=validation.ray.exceptions.GetTimeoutError()))
     assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
     assert driver_reads.call_args_list == list(map(call, pdfs.paths))
     if reread == "ray_tasks":
-        validation.ray.wait.assert_called_once()
-        assert validation.ray.wait.call_args.kwargs["timeout"] == 0
+        validation.ray.get.assert_called_once()
+        assert validation.ray.get.call_args.kwargs["timeout"] == 0
 
 
 @pytest.fixture
