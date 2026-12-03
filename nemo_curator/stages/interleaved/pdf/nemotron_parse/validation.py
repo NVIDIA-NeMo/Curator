@@ -130,9 +130,7 @@ def _ready_share(reference: ray.ObjectRef | None) -> list[_LocalReceipt | None] 
     if reference is None:
         return None
     with suppress(RayError):
-        ready, _ = ray.wait([reference], timeout=0)
-        if ready:
-            return ray.get(reference, timeout=0)
+        return ray.get(reference, timeout=0)
     with suppress(RayError):
         ray.cancel(reference)
     return None
