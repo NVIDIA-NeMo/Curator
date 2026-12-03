@@ -41,12 +41,11 @@ def _suspect_output(raw: str) -> bool:
     for block, run in groupby(filter(None, blocks)):
         if len(block) >= _MIN_BLOCK_CHARS and sum(1 for _ in run) >= _MIN_IDENTICAL_BLOCKS:
             return True
-    # A run of N equal characters at offset P spans N + P characters.
+    # A repeated span of length N matches its shifted copy for N - period consecutive characters.
     chars = np.frombuffer(_CLASS.sub("", text).encode("utf-32-le"), dtype="<u4")
     for period in range(1, min(400, len(chars) // 20) + 1):
-        different = np.flatnonzero(chars[period:] != chars[:-period])
-        longest = np.diff(different, prepend=-1, append=len(chars) - period).max() - 1
-        if longest + period >= max(400, 20 * period):
+        mismatches = (chars[period:] != chars[:-period]).tobytes()
+        if bytes(max(400, 20 * period) - period) in mismatches:
             return True
     return False
 
