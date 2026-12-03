@@ -178,9 +178,7 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         self._parent_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._credit = _InputCredit()
-        self._ahead: deque[_RangeBuffer] = deque()
-        self._last: _RangeBuffer | None = None
-        self._buffer: _RangeBuffer | None = None
+        self._renders: deque[_RangeBuffer] = deque()
         self._closed = False
         self.renderer.setup(worker_metadata)
         try:
@@ -192,15 +190,12 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     def teardown(self) -> None:
         with self._state_lock:
             self._closed = True
-            if self._buffer is not None:
-                self._buffer.cancel()
-            ahead = list(self._ahead)
-            self._ahead.clear()
-            for buffer in ahead:
+            for buffer in self._renders:
                 buffer.cancel()
         with self._parent_lock:
-            for buffer in ahead:
-                self._stop(buffer)
+            # The active call has retired its buffer; only renders queued ahead remain.
+            while self._renders:
+                self._stop(self._renders[0])
             try:
                 self.inference.teardown()
             finally:
@@ -211,18 +206,16 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         with self._state_lock:
             if self._closed:
                 return
-            previous = self._last
             started = []
             try:
                 for task in tasks:
                     started.append(self._start(task))
             except BaseException:
-                # This call will never reach process(). Retire its renders before unblocking the next call.
+                # This call will never reach process(). Retire only the renders it started.
                 for buffer in started:
                     self._closed |= buffer.stop()
-                self._last = previous
+                    self._renders.remove(buffer)
                 raise
-            self._ahead.extend(started)
 
     def process(self, task: FileGroupTask) -> InterleavedBatch:
         with self._parent_lock:
@@ -230,18 +223,16 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     def _start(self, task: FileGroupTask) -> _RangeBuffer:
         """Render a parent once the render queued before it has finished. Call with the state lock held."""
-        buffer = _RangeBuffer(self._credit, task, self.renderer, self._last)
-        self._last = buffer
+        previous = self._renders[-1] if self._renders else None
+        buffer = _RangeBuffer(self._credit, task, self.renderer, previous)
+        self._renders.append(buffer)
         return buffer
 
     def _stop(self, buffer: _RangeBuffer) -> None:
         stuck = buffer.stop()
         with self._state_lock:
             self._closed |= stuck
-            if self._buffer is buffer:
-                self._buffer = None
-            if self._last is buffer:
-                self._last = None
+            self._renders.remove(buffer)
 
     async def _process_parent(self, task: FileGroupTask) -> InterleavedBatch:
         chunks = task._metadata.get("pdf_page_chunks", {})
@@ -249,13 +240,14 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             (chunk["document_id"], name, page) for name, chunk in chunks.items() for page in chunk["page_indices"]
         }
         with self._state_lock:
-            # A failed call can leave queued renders before this task. Keep the task and its successors.
-            abandoned = []
-            while self._ahead and self._ahead[0].task is not task:
-                abandoned.append(self._ahead.popleft())
-            buffer = self._ahead.popleft() if self._ahead else None
-        for ahead in abandoned:
-            self._stop(ahead)
+            queued = list(self._renders)
+        # A skipped call can leave older renders. Hold their place in the queue until each retires.
+        for buffer in queued:
+            if buffer.task is task:
+                break
+            self._stop(buffer)
+        else:
+            buffer = None
         try:
             if not expected:
                 msg = "Overlapped rendering requires a page-budgeted PDF parent"
@@ -268,7 +260,6 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 ahead_pages = 0 if buffer is None else len(buffer.pending)
                 buffer = buffer or self._start(task)
                 buffer.loop = asyncio.get_running_loop()
-                self._buffer = buffer
             started = time.perf_counter()
             parsed = await self._parse_available(buffer, expected)
         finally:
