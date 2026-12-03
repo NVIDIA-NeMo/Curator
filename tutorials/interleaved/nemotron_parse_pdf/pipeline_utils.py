@@ -91,21 +91,18 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         default=DEFAULT_RASTER_MAX_SIZE,
         help="Cap the rendered page dimensions in pixels while preserving its aspect ratio",
     )
-    parser.add_argument(
-        "--persistent-rendering",
-        action="store_true",
-        help="Reuse an isolated PDFium process across render ranges",
-    )
-    parser.add_argument(
-        "--overlap-rendering",
-        action="store_true",
-        help="Submit completed render ranges while rendering continues in served page mode (up to 64 pages per task)",
-    )
-    parser.add_argument(
-        "--stream-page-tasks",
-        action="store_true",
-        help="Stream page tasks through document publication and validation (requires --overlap-rendering)",
-    )
+    for flag, help_text in (
+        ("--persistent-rendering", "Reuse an isolated PDFium process across render ranges"),
+        (
+            "--overlap-rendering",
+            "Submit completed render ranges while rendering continues in served page mode (up to 64 pages per task)",
+        ),
+        (
+            "--stream-page-tasks",
+            "Stream page tasks through document publication and validation (requires --overlap-rendering)",
+        ),
+    ):
+        parser.add_argument(flag, action="store_true", help=help_text)
     parser.add_argument(
         "--max-pages",
         type=int,
