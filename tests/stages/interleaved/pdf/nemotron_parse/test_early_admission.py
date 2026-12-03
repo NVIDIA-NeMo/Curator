@@ -10,9 +10,10 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +28,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_by
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     page_reader,
+    pdf,
     request_colour,
     serve_colours,
     served_extraction_config,
@@ -56,9 +58,7 @@ class AdmissionRun:
     ) -> tuple[PDFPreprocessStage, inference.NemotronParseHTTPClientStage, list[FileGroupTask]]:
         package = pytest.importorskip("nemotron_parse.inference")
         pages = pages or {"red": 1, "blue": 1, "missing": 1}
-        manifest = write_manifest(
-            self.directory, [{"file_name": f"{name}.pdf", "num_pages": count} for name, count in pages.items()]
-        )
+        manifest = write_manifest(self.directory, [pdf(f"{name}.pdf", count) for name, count in pages.items()])
         reader = page_reader(
             manifest_path=str(manifest),
             pdf_dir=str(self.directory),
@@ -180,23 +180,21 @@ class AdmissionRun:
         """Hold the first request open while the actor receives its next parent."""
         actor = self.actor(fused)
         self.http.release.clear()
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool, ExitStack() as cleanup:
             current = pool.submit(actor, {"item": [parents[0]]})
-            try:
-                assert self.http.entered.wait(10)
-                following = pool.submit(actor, {"item": [parents[1]]})
+            cleanup.callback(self.http.release.set)
+            assert self.http.entered.wait(10)
+            following = pool.submit(actor, {"item": [parents[1]]})
 
-                def shutdown() -> None:
-                    stopping = pool.submit(fused.teardown)
-                    with pytest.raises(RuntimeError, match="worker cancelled"):
-                        current.result(timeout=10)
-                    with pytest.raises(RuntimeError, match="worker is closed"):
-                        following.result(timeout=10)
-                    stopping.result(timeout=10)
+            def shutdown() -> None:
+                stopping = pool.submit(fused.teardown)
+                with pytest.raises(RuntimeError, match="worker cancelled"):
+                    current.result(timeout=10)
+                with pytest.raises(RuntimeError, match="worker is closed"):
+                    following.result(timeout=10)
+                stopping.result(timeout=10)
 
-                yield shutdown
-            finally:
-                self.http.release.set()
+            yield shutdown
 
 
 @pytest.fixture
@@ -229,8 +227,7 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
     pytest.importorskip("pypdfium2")
     if disable_pdfium_reuse:
         run.patch.setattr(_pdf_renderer, "_supports_pdfium_reset", lambda: False)
-    renderer, parser, parents = run.stages()
-    (parent,) = parents
+    renderer, parser, (parent,) = run.stages()
     standard_render = renderer._render_with_timeout
     overlap = False
 
@@ -264,8 +261,7 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
 
 
 def test_cancelling_active_http_closes_worker_even_if_source_read_is_stuck(run: AdmissionRun) -> None:
-    renderer, parser, parents = run.stages()
-    (parent,) = parents
+    renderer, parser, (parent,) = run.stages()
     allow_read = threading.Event()
     waiting = threading.Event()
     run.http.release.clear()
@@ -280,21 +276,19 @@ def test_cancelling_active_http_closes_worker_even_if_source_read_is_stuck(run: 
     run.patch.setattr(_early_admission, "_RENDER_JOIN_SECONDS", 0.01)
     fused = _early_admission.EarlyAdmissionStage(renderer, parser)
     fused.setup()
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool, ExitStack() as cleanup:
         processing = pool.submit(fused.process, parent)
-        try:
-            assert run.http.entered.wait(3)
-            assert waiting.wait(3)
-            stopping = pool.submit(fused.teardown)
-            with pytest.raises(RuntimeError, match="worker cancelled"):
-                processing.result(timeout=3)
-            stopping.result(timeout=3)
-            assert len(run.http.requests) == 1
-            with pytest.raises(RuntimeError, match="worker is closed"):
-                fused.process(parent)
-        finally:
-            allow_read.set()
-            run.http.release.set()
+        cleanup.callback(run.http.release.set)
+        cleanup.callback(allow_read.set)
+        assert run.http.entered.wait(3)
+        assert waiting.wait(3)
+        stopping = pool.submit(fused.teardown)
+        with pytest.raises(RuntimeError, match="worker cancelled"):
+            processing.result(timeout=3)
+        stopping.result(timeout=3)
+        assert len(run.http.requests) == 1
+        with pytest.raises(RuntimeError, match="worker is closed"):
+            fused.process(parent)
 
 
 def test_next_parent_renders_ahead_while_its_requests_wait_for_the_current_parent(run: AdmissionRun) -> None:
@@ -387,15 +381,12 @@ def test_two_parents_share_one_input_credit(run: AdmissionRun) -> None:
 def test_lookahead_start_failure_rolls_back_only_its_own_renders(run: AdmissionRun, fail_at: int) -> None:
     fused, parents, _ = run.parents()
     start = threading.Thread.start
-    attempts = 0
+    render_starts = count(1)
 
     def fail_start(thread: threading.Thread) -> None:
-        nonlocal attempts
-        if thread.name == "curator-pdf-render":
-            attempts += 1
-            if attempts == fail_at:
-                msg = "Unable to start render thread"
-                raise RuntimeError(msg)
+        if thread.name == "curator-pdf-render" and next(render_starts) == fail_at:
+            msg = "Unable to start render thread"
+            raise RuntimeError(msg)
         start(thread)
 
     with ThreadPoolExecutor(max_workers=1) as pool, stage_lifecycle(fused, setup=True):
@@ -450,17 +441,14 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(run: Admiss
     run.patch.setattr(_early_admission._RangeBuffer, "release", observe_release)
     run.intercept_ranges(fused.renderer, intercept)
     run.patch.setattr(fused.inference, "_parse_page", delayed_parse)
-    fused.setup()
-    try:
+    with stage_lifecycle(fused, setup=True), ExitStack() as cleanup:
+        cleanup.callback(run.http.release.set)
         fused.lookahead(parents)
         with pytest.raises(ValueError, match="duplicate"):
             fused.process(parents[0])
         assert released_after_settlement == [True]
         run.http.release.set()
         assert fused.process(parents[1]).to_pyarrow().num_rows == 4
-    finally:
-        run.http.release.set()
-        fused.teardown()
     assert fused._credit.input_bytes == 0
     assert not _render_threads()
 
@@ -498,13 +486,11 @@ def test_shutdown_does_not_wait_for_a_source_read_stuck_while_rendering_ahead(ru
 
     run.patch.setattr(fused.renderer, "_get_pdf_bytes", stuck_read)
     run.patch.setattr(_early_admission, "_RENDER_JOIN_SECONDS", 0.01)
-    with run.actor_shutdown(fused, parents) as shutdown:
-        try:
-            assert reading.wait(4)
-            shutdown()
-            (stuck,) = _render_threads()
-        finally:
-            allow_read.set()
+    with run.actor_shutdown(fused, parents) as shutdown, ExitStack() as cleanup:
+        cleanup.callback(allow_read.set)
+        assert reading.wait(4)
+        shutdown()
+        (stuck,) = _render_threads()
 
     stuck.join(10)
     assert not _render_threads()
