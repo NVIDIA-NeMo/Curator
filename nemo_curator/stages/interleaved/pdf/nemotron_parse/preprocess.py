@@ -457,11 +457,10 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         if task._metadata.get("pdf_page_chunks") and not self.retain_failures:
             msg = "Page budgeting requires retain_failures=True"
             raise ValueError(msg)
-        metrics = (
-            {"pdf_read_s": 0.0, "pdf_render_s": 0.0, "pdf_source_bytes": 0.0, "pdf_source_reads": float(len(parsed))}
-            if task._metadata.get("pdf_page_chunks")
-            else None
-        )
+        metrics = None
+        if task._metadata.get("pdf_page_chunks"):
+            metrics = {"pdf_read_s": 0.0, "pdf_render_s": 0.0, "pdf_source_bytes": 0.0}
+            metrics["pdf_source_reads"] = float(len(parsed))
 
         def emit_rows(range_rows: list[dict[str, Any]]) -> None:
             check_cancel(cancel_event)
