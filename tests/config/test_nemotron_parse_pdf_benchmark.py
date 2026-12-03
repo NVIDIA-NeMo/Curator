@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.config._parse_pdf_cli import completed_pdf, deny_output_write, load_benchmark, pdf_args
+from tests.config._parse_pdf_cli import completed_pdf, load_benchmark, pdf_args
 
 ROOT = Path(__file__).parents[2]
 
@@ -54,25 +54,6 @@ def test_default_benchmark_routes_parse35_to_managed_dynamo(benchmark: tuple, tm
     pipeline.run.assert_called_once()
     server.start.assert_called_once()
     server.stop.assert_called_once()
-
-
-@pytest.mark.parametrize("problem", ["missing-manifest", "manifest-directory", "unwritable-output"])
-def test_invalid_input_fails_before_managed_startup(
-    benchmark: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
-):
-    module, args, pipeline, build, server, factory, probe = benchmark
-    args.nemotron_parse_path = str(tmp_path / "parse35")
-    if problem == "unwritable-output":
-        deny_output_write(monkeypatch)
-        with pytest.raises(PermissionError, match="output denied"):
-            module.run_nemotron_parse_pdf_benchmark(args)
-    else:
-        args.manifest = str(tmp_path / "invalid.jsonl")
-        if problem == "manifest-directory":
-            Path(args.manifest).mkdir()
-        assert not module.run_nemotron_parse_pdf_benchmark(args)["metrics"]["is_success"]
-    for action in (probe, factory, server.start, build, pipeline.run):
-        action.assert_not_called()
 
 
 @pytest.mark.parametrize("limits", [None, [128, 200], [128, 200, 8]])
