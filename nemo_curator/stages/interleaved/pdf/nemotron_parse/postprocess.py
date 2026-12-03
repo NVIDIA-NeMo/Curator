@@ -197,7 +197,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             rendered.sort(key=lambda page: page["page_number"])
             metadata = build_metadata_row(sample_id, first.get("url"), first.get("pdf_name"), len(rendered))
             rows.append({**metadata, "materialize_error": None if rendered else first.get("materialize_error")})
-            content = [row for page in rendered for row in self._page_rows(page)]
+            content = (row for page in rendered for row in self._page_rows(page))
             rows.extend({**row, "position": position} for position, row in enumerate(content))
         if not rows:
             return None
@@ -230,7 +230,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             ]
         blocks = (document if document is not None else json.loads(page["parse_document"]))["blocks"]
         with Image.open(io.BytesIO(page["binary_content"])) as image:
-            rows = build_interleaved_rows(
+            return build_interleaved_rows(
                 common["sample_id"],
                 common["url"],
                 common["pdf_name"],
@@ -242,7 +242,3 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                 page_numbers=[page["page_number"]],
                 include_metadata=False,
             )
-        for row in rows:
-            del row["position"]
-            row["materialize_error"] = None
-        return rows
