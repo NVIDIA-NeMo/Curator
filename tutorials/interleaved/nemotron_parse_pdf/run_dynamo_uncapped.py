@@ -198,6 +198,7 @@ def main() -> None:
     from pipeline_utils import create_nemotron_parse_pdf_argparser, create_nemotron_parse_pdf_pipeline
 
     from nemo_curator.backends.ray_data import RayDataExecutor
+    from nemo_curator.core.serve.dynamo.infra import engine_kwargs_to_cli_flags
     from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
 
     engine_kwargs = {
@@ -233,16 +234,8 @@ def main() -> None:
         max_pages=1_000_000,
         **page_batch,
     )
-    args = parser.parse_args(
-        [
-            "--manifest",
-            str(cli_args.manifest.resolve()),
-            "--pdf-dir",
-            str(cli_args.pdf_dir.resolve()),
-            "--output-dir",
-            str(output_dir),
-        ]
-    )
+    inputs = {"manifest": cli_args.manifest.resolve(), "pdf_dir": cli_args.pdf_dir.resolve(), "output_dir": output_dir}
+    args = parser.parse_args(engine_kwargs_to_cli_flags(inputs))
 
     server = create_nemotron_parse_inference_server(
         model_path=args.model_path,
