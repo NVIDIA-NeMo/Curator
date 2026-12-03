@@ -17,7 +17,6 @@ from types import SimpleNamespace
 
 import cloudpickle
 import pytest
-from loguru import logger
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
@@ -169,7 +168,7 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
 
 @pytest.mark.parametrize("worker_release", [None, "5.8.0", "unqualified"])
 def test_worker_reports_its_own_renderer_choice_once(
-    monkeypatch: pytest.MonkeyPatch, worker_release: str | None
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, worker_release: str | None
 ) -> None:
     pdfium = pytest.importorskip("pypdfium2")
     pdf = blank_pdf([(240, 330)])
@@ -183,18 +182,14 @@ def test_worker_reports_its_own_renderer_choice_once(
         )
     reused = worker_release is None and _pdf_renderer._supports_pdfium_reset()
     stage = cloudpickle.loads(built_on_driver)
-    reports = []
-    sink = logger.add(reports.append, filter=lambda record: record["message"].startswith("PDF rendering:"))
-    try:
+    caplog.clear()
+    with stage_lifecycle(stage):
         for _ in range(2):
             assert _signature(stage._render_once(pdf, [0])) == expected
             assert (stage._persistent_renderer.worker_pid is not None) == reused
-    finally:
-        logger.remove(sink)
-        stage.teardown()
-    (report,) = reports
-    message = report.record["message"]
-    assert report.record["level"].name == ("INFO" if reused else "WARNING")
+        (report,) = (record for record in caplog.records if record.getMessage().startswith("PDF rendering:"))
+    message = report.getMessage()
+    assert report.levelname == ("INFO" if reused else "WARNING")
     assert f"requested=persistent effective={'persistent' if reused else 'fresh'} " in message
     assert f"pypdfium2={worker_release or pdfium.PYPDFIUM_INFO.version} pdfium={pdfium.PDFIUM_INFO.tag}" in message
     assert ("reason=" in message) == (not reused)

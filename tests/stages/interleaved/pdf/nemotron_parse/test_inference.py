@@ -146,11 +146,9 @@ def task(colors: tuple[str, ...] = ("red",), *, marked: bool = False):
 
 
 @pytest.mark.parametrize("retain_failures", [False, True])
-def test_served_composition_requires_physical_page_identity(monkeypatch: pytest.MonkeyPatch, retain_failures: bool):
-    producer = PDFPreprocessStage(retain_failures=retain_failures)
+def test_served_composition_requires_physical_page_identity(rendered_pdfs: Callable, retain_failures: bool):
     images = [Image.new("RGB", (37, 29), color) for color in ("red", "blue")]
-    monkeypatch.setattr(producer, "_get_pdf_bytes", lambda *_args, **_kwargs: b"pdf")
-    monkeypatch.setattr(producer, "_render_with_timeout", lambda *_args: images)
+    producer = rendered_pdfs({"pages.pdf": images}, retain_failures=retain_failures)
     batch = producer.process(manifest_task({"file_name": "pages.pdf", "url": "source"}))
     parse = Mock(return_value=PARSED_TABLE)
     client = stubbed_client(parse)
@@ -386,7 +384,7 @@ def compare_reuse_modes(endpoint: SimpleNamespace, ingest: Callable[[bool], pa.T
 
 
 def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
-    http_endpoint: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    http_endpoint: SimpleNamespace, rendered_pdfs: Callable, tmp_path: Path
 ):
     pytest.importorskip("nemotron_parse.inference")
     images = {
@@ -396,9 +394,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
     encode_counts = []
 
     def ingest(enabled: bool) -> pa.Table:
-        producer = PDFPreprocessStage(retain_failures=True, reuse_encoded_images=enabled)
-        monkeypatch.setattr(producer, "_get_pdf_bytes", lambda name, *_args, **_kwargs: name.encode())
-        monkeypatch.setattr(producer, "_render_with_timeout", lambda _data, name, *_args: images[name])
+        producer = rendered_pdfs(images, retain_failures=True, reuse_encoded_images=enabled)
         batch = producer.process(
             manifest_task(*({"file_name": name} for name in images), metadata={"source_files": list(images)})
         )

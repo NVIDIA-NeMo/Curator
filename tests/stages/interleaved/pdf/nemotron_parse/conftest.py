@@ -9,7 +9,7 @@ import os
 import shutil
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -36,6 +36,21 @@ def parse_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[M
     yield importlib.import_module("nemotron_parse.inference")
     if stand_in:
         del sys.modules["nemotron_parse.inference"], sys.modules["nemotron_parse"]
+
+
+@pytest.fixture
+def rendered_pdfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable:
+    """Read named source files normally and return the requested synthetic raster results."""
+    from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
+
+    def stage(documents: dict, **options) -> PDFPreprocessStage:
+        for name in documents:
+            (tmp_path / name).write_bytes(name.encode())
+        producer = PDFPreprocessStage(pdf_dir=str(tmp_path), **options)
+        monkeypatch.setattr(producer, "_render_with_timeout", lambda _data, name, *_args, **_kw: documents[name])
+        return producer
+
+    return stage
 
 
 @pytest.fixture
