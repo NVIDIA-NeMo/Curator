@@ -26,7 +26,7 @@ from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import ProcessingStage, Resources
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.tasks import EmptyTask, FileGroupTask, Task
+from nemo_curator.tasks import EmptyTask, FileGroupTask
 from tests.backends.utils import PassThroughStage
 
 
@@ -334,17 +334,13 @@ class TestRayDataStageAdapter:
 
     @pytest.mark.usefixtures("shared_ray_client")
     def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self):
-        class SingleTaskFollower(PassThroughStage):
-            def process_batch(self, tasks: list[Task]) -> list[Task]:
-                assert len(tasks) == 1
-                return tasks
-
-        actor = adapter.create_actor_from_stage(
-            PassThroughStage().with_(batch_size=2), SingleTaskFollower(name="single")
-        )()
+        follower = PassThroughStage(name="single")
+        follower.process_batch = mock.Mock(wraps=follower.process_batch)
+        actor = adapter.create_actor_from_stage(PassThroughStage().with_(batch_size=2), follower)()
         tasks = [FileGroupTask(dataset_name="d", data=[label]) for label in ("first", "second")]
 
         assert [task.data[0] for task in actor({"item": tasks})["item"]] == ["first", "second"]
+        assert [len(call.args[0]) for call in follower.process_batch.call_args_list] == [1, 1]
 
     @pytest.mark.parametrize("option", ["max_restarts", "max_task_retries"])
     def test_streaming_fan_in_rejects_restarting_or_retrying_stateful_work(self, option: str):
