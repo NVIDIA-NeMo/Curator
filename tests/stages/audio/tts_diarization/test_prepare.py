@@ -80,6 +80,30 @@ def test_target_selection_excludes_test_references_unless_requested(catalogs: tu
     assert {row["reference_split"] for row in read_rows(output)} == {"test"}
 
 
+@pytest.mark.parametrize("other_split", ["train", "dev"])
+def test_target_domain_excludes_test_speakers_across_splits_and_languages(
+    catalogs: tuple[Path, Path], tmp_path: Path, other_split: str
+):
+    texts, references = catalogs
+    train_clip, test_clip = read_rows(references)
+    mixed = tmp_path / "mixed.jsonl"
+    write_rows(mixed, [train_clip, {**train_clip, "speaker": test_clip["speaker"], "split": other_split}, test_clip])
+
+    # Only the German clip identifies speaker b as a test speaker.
+    for include_test, speakers in ((False, {"a"}), (True, {"a", "b"})):
+        output = tmp_path / f"jobs-{include_test}.jsonl"
+        prepare_jobs(
+            texts,
+            mixed,
+            output,
+            "target-domain",
+            utterances_per_speaker=1,
+            languages=["fr"],
+            include_test_references=include_test,
+        )
+        assert {row["speaker"] for row in read_rows(output)} == speakers
+
+
 @pytest.mark.parametrize("strategy", ["cross-lingual", "target-domain"])
 def test_sampling_requires_enough_distinct_texts(catalogs: tuple[Path, Path], tmp_path: Path, strategy: str):
     with pytest.raises(ValueError, match="text pool"):

@@ -18,7 +18,9 @@ Choose a strategy by deciding whose voices you want to hear. All three generate 
 | `cross-lingual` | Random English LibriSpeech utterances | Multilingual LibriSpeech or RuLS speakers | 125 per reference speaker |
 | `target-domain` | Random English LibriSpeech utterances | Non-overlapping, single-speaker regions from AMI or AliMeeting | 500 per reference speaker |
 
-For cross-lingual generation, **MLS3** uses 404 French, German and Spanish speakers. **CL8** uses 567 speakers across Dutch, Italian, French, German, Polish, Portuguese, Spanish and Russian. The Russian clips come from RuLS. For target-domain experiments, retain the reference split and microphone channel. Test speakers are excluded by default. Use `--include-test-references` only when you intend to evaluate a test-inclusive condition.
+For cross-lingual generation, **MLS3** uses 404 French, German and Spanish speakers. **CL8** uses 567 speakers across Dutch, Italian, French, German, Polish, Portuguese, Spanish and Russian. The Russian clips come from RuLS.
+
+For target-domain experiments, supply the full reference catalog with split and microphone channel. If a speaker has any test clip, the default job builder excludes all clips from that speaker, including train and dev clips. It checks speaker IDs before applying the language filter. Use `--include-test-references` to include those speakers in a test-inclusive experiment.
 
 ## Set up
 

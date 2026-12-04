@@ -72,15 +72,21 @@ def reference_pools(
     include_test_references: bool,
 ) -> dict[str, list[dict]]:
     """Select and validate the reference catalog before assigning any jobs."""
-    pools = defaultdict(list)
-    for ref in read_rows(references):
+    rows = read_rows(references)
+    test_speakers = set()
+    for ref in rows:
         if any(not isinstance(ref.get(key), str) or not ref[key].strip() for key in ("speaker", "reference_audio")):
             msg = "Reference rows require speaker and reference_audio"
             raise ValueError(msg)
         if strategy == "target-domain" and ref.get("split") not in {"train", "dev", "test"}:
             msg = "Target-domain references require an explicit train/dev/test split"
             raise ValueError(msg)
-        if ref.get("split") == "test" and not include_test_references:
+        if strategy == "target-domain" and ref["split"] == "test":
+            test_speakers.add(ref["speaker"])
+
+    pools = defaultdict(list)
+    for ref in rows:
+        if not include_test_references and (ref.get("split") == "test" or ref["speaker"] in test_speakers):
             continue
         if languages and ref.get("language") not in languages:
             continue
