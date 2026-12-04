@@ -338,6 +338,16 @@ class TestChatterboxTTSStage:
         with pytest.raises(ValueError, match="Unsupported language"):
             _build_stage(output_dir, ref_dataset, language="xx")
 
+    @pytest.mark.parametrize(
+        "keys",
+        [{"audio_filepath_key": "synthetic_wav", "waveform_key": "synthetic_wav"}, {"sample_rate_key": "duration"}],
+    )
+    def test_rejects_output_key_removed_with_waveform(
+        self, output_dir: str, ref_dataset: str, keys: dict[str, str]
+    ) -> None:
+        with pytest.raises(ValueError, match="would be removed with the resident waveform"):
+            _build_stage(output_dir, ref_dataset, **keys)
+
     def test_subclass_class_attributes_apply_and_static_contract_needs_gpu(
         self, output_dir: str, ref_dataset: str
     ) -> None:

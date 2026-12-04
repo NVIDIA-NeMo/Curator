@@ -149,6 +149,12 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
             "speaker_artifacts_key",
         }
     )
+    # Files named inside each turn; the source fingerprint does not cover them, so reuse never skips merging.
+    UNTRACKED_FILE_INPUTS: ClassVar[tuple[str, ...]] = (
+        "turns[].audio_filepath",
+        "turns[].rttm_filepath",
+        "turns[].ctm_filepath",
+    )
 
     def __post_init__(self) -> None:
         for key in ("max_pause_duration", "max_intra_turn_pause", "seglst_offset"):
@@ -191,6 +197,10 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
                 per_row_independent=not self.randomize_pauses,
             ),
         )
+
+    def validate_input_row(self, row: dict[str, Any]) -> None:
+        """Raise ``ValueError`` for a manifest row ``process`` would reject; reads no files."""
+        self._validate_conversation(row)
 
     def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
         conversation_id, entries = self._validate_conversation(task.data)

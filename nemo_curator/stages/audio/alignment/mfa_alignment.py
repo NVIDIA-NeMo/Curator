@@ -459,7 +459,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             self._create_duration_fallback_ctm(file_stem, text, duration, ctm_path)
             task.data[self.ctm_filepath_key] = str(ctm_path)
 
-    def _run_mfa_align(  # noqa: C901, PLR0912
+    def _run_mfa_align(  # noqa: C901
         self, corpus_dir: Path, textgrid_output_dir: Path
     ) -> None:
         env = os.environ.copy()
@@ -501,19 +501,15 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             cmd.append("--clean")
 
         if self.g2p_model:
-            g2p_path = Path(self._mfa_root) / "pretrained_models" / "g2p" / f"{self.g2p_model}.zip"
-            if g2p_path.exists():
+            g2p_path = self._g2p_model_path(Path(self._mfa_root))
+            if g2p_path is not None:
                 cmd.extend(["--g2p_model_path", str(g2p_path)])
             else:
-                g2p_alt = Path(self._mfa_root) / "pretrained_models" / "g2p" / self.g2p_model
-                if g2p_alt.exists():
-                    cmd.extend(["--g2p_model_path", str(g2p_alt)])
-                else:
-                    logger.warning(
-                        f"G2P model '{self.g2p_model}' not found at "
-                        f"{g2p_path} or {g2p_alt}. MFA will run without "
-                        f"G2P — OOV words may fail alignment."
-                    )
+                logger.warning(
+                    f"G2P model '{self.g2p_model}' not found under "
+                    f"{Path(self._mfa_root) / 'pretrained_models' / 'g2p'}. MFA will run without "
+                    f"G2P — OOV words may fail alignment."
+                )
 
         logger.info(f"Running MFA align: {' '.join(cmd)}")
 
@@ -712,27 +708,42 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     )
         return inventory
 
-    def _required_models_present(self, root: Path) -> bool:
-        for category, model, extension in (
-            ("acoustic", self.acoustic_model, "zip"),
-            ("dictionary", self.dictionary, "dict"),
-        ):
-            if not model:
-                continue
-            candidates = [
-                Path(model),
-                root / "pretrained_models" / category / model,
-                root / "pretrained_models" / category / f"{model}.{extension}",
-                root / "extracted_models" / category / model,
-                root / "extracted_models" / model,
-            ]
-            if not any(
-                (path.is_file() and path.stat().st_size > 0)
-                or (path.is_dir() and any(child.is_file() and child.stat().st_size > 0 for child in path.rglob("*")))
+    @staticmethod
+    def _resolve_model(root: Path, category: str, model: str, extension: str) -> Path | None:
+        """The first non-empty file or directory that a model name or path resolves to under ``root``."""
+        candidates = [
+            Path(model),
+            root / "pretrained_models" / category / model,
+            root / "pretrained_models" / category / f"{model}.{extension}",
+            root / "extracted_models" / category / model,
+            root / "extracted_models" / model,
+        ]
+        return next(
+            (
+                path
                 for path in candidates
-            ):
-                return False
-        return True
+                if (path.is_file() and path.stat().st_size > 0)
+                or (path.is_dir() and any(child.is_file() and child.stat().st_size > 0 for child in path.rglob("*")))
+            ),
+            None,
+        )
+
+    def _g2p_model_path(self, root: Path) -> Path | None:
+        """The G2P model passed to ``mfa align``; ``None`` means MFA runs without one."""
+        directory = root / "pretrained_models" / "g2p"
+        return next(
+            (path for path in (directory / f"{self.g2p_model}.zip", directory / self.g2p_model) if path.exists()),
+            None,
+        )
+
+    def _required_models_present(self, root: Path) -> bool:
+        return all(
+            not model or self._resolve_model(root, category, model, extension) is not None
+            for category, model, extension in (
+                ("acoustic", self.acoustic_model, "zip"),
+                ("dictionary", self.dictionary, "dict"),
+            )
+        )
 
     @staticmethod
     def _copy_matches_source(root: Path, inventory: list[dict[str, Any]]) -> bool:

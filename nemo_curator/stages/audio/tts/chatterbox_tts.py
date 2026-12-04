@@ -269,6 +269,10 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             raise ValueError(msg)
         if self.language is not None:
             self.language = self.language.lower()
+        overlap = {self.waveform_key, self.sample_rate_key} & set(self.outputs()[1])
+        if overlap:
+            msg = f"Output keys {sorted(overlap)} would be removed with the resident waveform; rename waveform_key or sample_rate_key"
+            raise ValueError(msg)
 
         _multilingual_default_penalty = 2.0
         if self.repetition_penalty is None:

@@ -175,6 +175,25 @@ def test_mfa_alignment_is_agent_ready(tmp_path: Path) -> None:
         )
 
 
+def test_reuse_key_tracks_resolved_model_files(tmp_path: Path) -> None:
+    from nemo_curator.stages.audio.audio_agent.artifacts import model_version
+
+    root = tmp_path / "mfa_root"
+    params = {"output_dir": str(tmp_path / "output"), "mfa_root_dir": str(root)}
+
+    def key() -> str:
+        return model_version(params, stage_ref="MFAAlignmentStage")
+
+    assert key() != key()  # unresolved models never match a stored result
+    _populate_models(root)
+    first = key()
+    assert first == key()
+    (root / "pretrained_models/acoustic/english_us_arpa.zip").write_bytes(b"retrained")
+    assert key() != first
+    (root / "pretrained_models/g2p/english_us_arpa.zip").unlink()
+    assert key() == key()  # running without G2P is a known input
+
+
 def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", _REAL_CHECK_RUNTIME)
     with pytest.raises(FileNotFoundError, match="MFA executable"):
