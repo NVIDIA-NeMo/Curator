@@ -70,7 +70,13 @@ def test_rejects_non_positive_replica_count(num_replicas: int) -> None:
         create_nemotron_parse_inference_server(num_replicas=num_replicas)
 
 
-def test_local_parse_model_configures_dynamo_workers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("driver_torch", ["2.10.0+cu130", "2.10.0+cpu"])
+def test_local_parse_model_configures_dynamo_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver_torch: str
+) -> None:
+    monkeypatch.setattr(
+        "nemo_curator.stages.interleaved.pdf.nemotron_parse.server.importlib.metadata.version", lambda _: driver_torch
+    )
     model_path = str(tmp_path)
     server = create_nemotron_parse_inference_server(
         model_path=model_path,
@@ -80,7 +86,11 @@ def test_local_parse_model_configures_dynamo_workers(tmp_path: Path) -> None:
     )
 
     model = server.models[0]
-    assert model.runtime_env == {"uv": {"packages": ["albumentations==2.0.8", "openai>=3.37,<4", model_path]}}
+    assert model.runtime_env["uv"]["packages"] == ["albumentations==2.0.8", "openai>=3.37,<4", model_path]
+    reinstall = ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
+    assert model.runtime_env["uv"].get("uv_pip_install_options") == (
+        reinstall if driver_torch.endswith("+cpu") else None
+    )
     assert model.engine_kwargs["tensor_parallel_size"] == 1
     assert model.engine_kwargs["distributed_executor_backend"] == "uni"
     assert model.engine_kwargs["max_model_len"] == 16384

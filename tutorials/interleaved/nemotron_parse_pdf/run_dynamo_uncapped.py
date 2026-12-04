@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
-"""Run the uncapped DC10K Parse 3.5 pipeline on the best warm Dynamo topology.
+"""Run the uncapped DC10K Parse 3.5 pipeline with one warm Dynamo replica per GPU.
 
 Model/Dynamo startup is measured separately.  The one-second GPU sampler and
 pages/second clock begin immediately before ``pipeline.run`` and stop when it
@@ -16,7 +16,6 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,12 +34,11 @@ GPU_INDEXES = tuple(range(8))
 
 
 def ensure_cuda13_python(args: argparse.Namespace) -> None:
-    """Select the CUDA 13 venv and actor image without a shell wrapper."""
+    """Select the CUDA 13 venv without a shell wrapper."""
     desired = Path(os.path.abspath(args.python or args.curator_root / ".venv-parse35-cuda13/bin/python"))
     if not desired.is_file():
         msg = f"Python interpreter not found: {desired}. Pass --python or create Curator's .venv-parse35-cuda13 environment."
         raise FileNotFoundError(msg)
-    os.environ["NEMO_CURATOR_DYNAMO_CUDA_TAG"] = args.cuda_tag
     os.environ["PATH"] = str(desired.parent) + os.pathsep + os.environ.get("PATH", "")
     if Path(os.path.abspath(sys.executable)) != desired:
         os.execve(  # noqa: S606
@@ -163,7 +161,6 @@ def main() -> None:
     cli.add_argument("--eager-mode", choices=("on", "off", "both"), default="both")
     cli.add_argument("--curator-root", type=Path, default=CURATOR_ROOT)
     cli.add_argument("--python", type=Path)
-    cli.add_argument("--cuda-tag", choices=("cu129", "cu130"), default="cu130")
     for option in ("--manifest", "--pdf-dir", "--model-path", "--output-root"):
         cli.add_argument(option, type=Path, required=True)
     cli.add_argument(
@@ -206,16 +203,15 @@ def main() -> None:
         "max_num_seqs": 96,
         "max_num_batched_tokens": 8192,
         "gpu_memory_utilization": 0.45,
-        # Fixed KV capacity leaves graph-capture headroom for two replicas/GPU.
         "kv_cache_memory_bytes": 8 * 1024**3,
         "attention_config": {"flash_attn_version": 3},
         "enforce_eager": eager_mode,
     }
     page_batch = {"inference_batch_size": 4, "pdfs_per_task": 16, "dpi": 300}
     topology = {
-        "physical_gpus": 8,
-        "replicas": 16,
-        "replicas_per_gpu": 2,
+        "physical_gpus": len(GPU_INDEXES),
+        "replicas": len(GPU_INDEXES),
+        "replicas_per_gpu": 1,
         "client_workers": 16,
         **page_batch,
         "eager_mode": eager_mode,
@@ -246,7 +242,6 @@ def main() -> None:
         nemotron_parse_path=args.model_path,
     )
 
-    server.models = [replace(model, gpu_fraction=0.5) for model in server.models]
     server.name = f"parse35-b200-{cli_args.run_name}-{cli_args.eager_mode}"
 
     def pipeline_factory() -> Pipeline:

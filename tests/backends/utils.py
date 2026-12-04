@@ -24,7 +24,6 @@ import logging
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -38,15 +37,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.text.io.reader import JsonlReader
 from nemo_curator.stages.text.io.writer import JsonlWriter
-from nemo_curator.tasks import DocumentBatch, Task
-
-
-@dataclass
-class PassThroughStage(ProcessingStage[Task, Task]):
-    name: str = "pass_through"
-
-    def process(self, task: Task) -> Task:
-        return task
+from nemo_curator.tasks import DocumentBatch
 
 
 @ray.remote(num_cpus=0.1)

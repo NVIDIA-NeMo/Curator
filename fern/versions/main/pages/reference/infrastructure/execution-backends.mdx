@@ -42,7 +42,7 @@ pipeline.add_stage(...)
 results = pipeline.run(executor)
 ```
 
-Most pipelines can switch executors. Check whether a stage requires a particular backend, as [grouped tasks and driver finalizers](#grouped-tasks-and-driver-finalizers) do.
+Most pipelines can switch executors. Some stages require a specialized executor, such as `PDFPageExecutor` for [page-based PDF processing](/main/curate-text/load-data/nemotron-parse-pdf#page-based-tasking).
 
 ## Available Backends
 
@@ -196,26 +196,6 @@ Ray Data uses `ActorPoolStrategy` for actor stages and `TaskPoolStrategy` for ta
 Ray Data may fuse adjacent operators when their compute and resource requirements are compatible. Matching resources enables the optimization but does not guarantee it; Ray Data makes the final optimizer decision. The [resource matching and fusion reference](/reference/infra/stage-worker-sizing#resource-matching-and-ray-data-fusion) explains the video-stage CPU reservation behavior.
 
 For scheduler diagnosis, refer to [Ray Data Scheduler Diagnostics](/reference/infra/monitoring#ray-data-scheduler-diagnostics).
-
-#### Grouped Tasks and Driver Finalizers
-
-Set these keys through `ray_stage_spec()` or `with_(ray_stage_spec=...)`.
-
-| `RayStageSpecKeys` member | Value | Behavior |
-| --- | --- | --- |
-| `GROUP_BY_METADATA` | `"group_by_metadata"` | Name a task metadata field containing a nonempty string. After upstream completion, Ray Data passes each complete group to `process_batch()`. |
-| `STREAMING_FAN_IN` | `"streaming_fan_in"` | Deliver incoming tasks to one stateful actor as they arrive. It can emit each completed result. Actor restarts and Ray task retries are disabled because incomplete groups live in memory. |
-| `TASK_LOOKAHEAD` | `"task_lookahead"` | Call an actor stage's `lookahead(tasks)` as work arrives. Calls to `process_batch()` run serially in arrival order. |
-| `RUN_ON_DRIVER` | `"run_on_driver"` | Set to `True` to execute `process_batch()` once on the collected final task list, including an empty list. |
-
-The [PDF streaming workflow](/main/curate-text/load-data/nemotron-parse-pdf#stream-page-tasks) describes when its standard writer can run in the merge actor.
-
-Driver stages run in order after distributed execution. Budget driver memory for the collected result list and finalizer inventories.
-Initialize driver state in the constructor or `process_batch()`. The driver uses its existing environment and skips `setup()` and `teardown()`. `setup_on_node()` still runs on Ray nodes.
-
-A stage’s `required_finalizer` must match a driver stage’s `finalizes` identifier. [Page-based PDF jobs](/main/curate-text/load-data/nemotron-parse-pdf#page-based-tasking) use this preflight check to require final inventory validation.
-`Pipeline.run()` checks executor compatibility for grouped, streaming fan-in and driver-only stages.
-Calling `execute()` directly bypasses this check and is unsupported on other backends.
 
 ## Per-Stage Runtime Environments
 

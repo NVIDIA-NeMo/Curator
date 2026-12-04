@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.metadata
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -104,6 +106,7 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
 
     resolved_engine_kwargs = _DEFAULT_ENGINE_KWARGS.copy()
     packages = ["albumentations==2.0.8"]
+    worker_install: dict[str, Any] = {"packages": packages}
     if nemotron_parse_path is not None:
         resolved_engine_kwargs.update(
             tensor_parallel_size=1,
@@ -113,12 +116,21 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
         )
         # The driver's OpenAI client can predate the response types vLLM's tool parsers import.
         packages.extend(("openai>=3.37,<4", nemotron_parse_path))
+        # A Ray actor cloned from a CPU driver needs CUDA wheels for Parse's vLLM worker.
+        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+            if importlib.metadata.version("torch").endswith("+cpu"):
+                worker_install["uv_pip_install_options"] = [
+                    "--reinstall-package",
+                    "torch",
+                    "--reinstall-package",
+                    "torchvision",
+                ]
     resolved_engine_kwargs.update(engine_kwargs or {})
     model_kwargs = {
         "model_identifier": model_path,
         "model_name": model_name,
         "engine_kwargs": resolved_engine_kwargs,
-        "runtime_env": {"uv": {"packages": packages}},
+        "runtime_env": {"uv": worker_install},
     }
 
     if backend == "dynamo":

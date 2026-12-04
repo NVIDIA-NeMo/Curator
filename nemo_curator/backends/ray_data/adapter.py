@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import copy
-import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -50,7 +49,6 @@ class RayDataStageAdapter(BaseStageAdapter):
     def __init__(self, stage: ProcessingStage, ignore_head_node: bool = False):
         super().__init__(stage)
         self.ignore_head_node = ignore_head_node
-        self._fused_stage: ProcessingStage | None = None
 
         self._batch_size = self.stage.batch_size
         if self._batch_size is None and self.stage.resources.gpus > 0:
@@ -68,7 +66,7 @@ class RayDataStageAdapter(BaseStageAdapter):
         """Get the batch size for this stage."""
         return self._batch_size
 
-    def _process_batch_internal(self, batch: dict[str, Any], fused: BaseStageAdapter | None = None) -> dict[str, Any]:
+    def _process_batch_internal(self, batch: dict[str, Any]) -> dict[str, Any]:
         """Internal method that handles the actual batch processing logic.
 
         Args:
@@ -79,9 +77,6 @@ class RayDataStageAdapter(BaseStageAdapter):
         """
         tasks = batch["item"]
         results = self.process_batch(tasks)
-        if fused is not None:
-            # Preserve the follower's one-task batches, including separate task IDs and metrics.
-            results = [out for task in results for out in fused.process_batch([task])]
         # Return the results as Ray Data expects them
         # For Task objects, we return them in the 'item' column
         return {"item": results}
@@ -115,20 +110,6 @@ class RayDataStageAdapter(BaseStageAdapter):
             raise ValueError(msg)
         return get_num_workers_for_nodes(num_workers_per_node, node_count, self.stage.name)
 
-    def fuse_next_stage(self, following: ProcessingStage) -> bool:
-        """Share the fan-in actor only when both stages declare support and keep default worker options."""
-        if (
-            _allows_fan_in_fusion(self.stage)
-            and _allows_fan_in_fusion(following)
-            and self.stage.ray_stage_spec() == {RayStageSpecKeys.STREAMING_FAN_IN: True}
-            and following.ray_stage_spec() == {RayStageSpecKeys.IS_FANOUT_STAGE: False}
-            and not is_actor_stage(following)
-        ):
-            logger.info(f"Stage {following.name} runs inside the {self.stage.name} actor")
-            self._fused_stage = following
-            return True
-        return False
-
     def process_dataset(self, dataset: Dataset) -> Dataset:
         """Process a Ray Data dataset through this stage.
 
@@ -139,13 +120,16 @@ class RayDataStageAdapter(BaseStageAdapter):
             Dataset: Processed Ray Data dataset
         """
         ray_stage_spec = self.stage.ray_stage_spec()
-        fan_in = ray_stage_spec.get(RayStageSpecKeys.STREAMING_FAN_IN)
-        stage_is_actor = fan_in or ray_stage_spec.get(RayStageSpecKeys.IS_ACTOR_STAGE, is_actor_stage(self.stage))
+        stage_is_actor = ray_stage_spec.get(RayStageSpecKeys.IS_ACTOR_STAGE, is_actor_stage(self.stage))
         total_pool_size = self._total_pool_size()
 
         if stage_is_actor:
-            map_batches_fn = create_actor_from_stage(self.stage, self._fused_stage)
-            compute = get_actor_compute_strategy_for_stage(self.stage, size=1 if fan_in else total_pool_size)
+            map_batches_fn = create_actor_from_stage(self.stage)
+            compute = (
+                ActorPoolStrategy(size=total_pool_size)
+                if total_pool_size is not None
+                else get_actor_compute_strategy_for_stage(self.stage)
+            )
             map_batches_kwargs = {"compute": compute}
         else:
             map_batches_fn = create_task_from_stage(self.stage)
@@ -166,8 +150,6 @@ class RayDataStageAdapter(BaseStageAdapter):
             max_calls = ray_stage_spec.get(RayStageSpecKeys.MAX_CALLS_PER_WORKER)
             if max_calls is not None:
                 map_batches_kwargs["max_calls"] = max_calls
-
-        _configure_actor_calls(self.stage, ray_stage_spec, dataset, map_batches_kwargs)
 
         map_batches_kwargs.update(self._build_resource_kwargs(ray_stage_spec))
 
@@ -194,82 +176,24 @@ class RayDataStageAdapter(BaseStageAdapter):
         # Let Ray Data apply the selected compute strategy and resource requirements.
         logger.info(f"{self.stage.__class__.__name__} stage_is_actor={stage_is_actor} with {map_batches_kwargs=}")
 
-        group_key = ray_stage_spec.get(RayStageSpecKeys.GROUP_BY_METADATA)
-        if group_key is None:
-            processed_dataset = dataset.map_batches(map_batches_fn, batch_size=self.batch_size, **map_batches_kwargs)  # type: ignore[reportArgumentType]
-        else:
-            processed_dataset = _process_metadata_groups(dataset, group_key, map_batches_fn, map_batches_kwargs)
+        processed_dataset = self._map_batches(dataset, map_batches_fn, map_batches_kwargs)
 
         if ray_stage_spec.get(RayStageSpecKeys.IS_FANOUT_STAGE, False):
             processed_dataset = processed_dataset.repartition(target_num_rows_per_block=1)
 
         return processed_dataset
 
-
-def _allows_fan_in_fusion(stage: ProcessingStage) -> bool:
-    # A subclass can change worker setup or side effects. Only its own declaration opts it in.
-    return (
-        vars(type(stage)).get("_supports_fan_in_fusion", False)
-        and not stage.runtime_env
-        and stage.resources == ProcessingStage.resources
-        and stage.batch_size == 1
-        and stage.num_workers() is None
-        and get_stage_num_workers_per_node(stage) is None
-    )
+    def _map_batches(
+        self,
+        dataset: Dataset,
+        fn: type["RayDataStageAdapter"] | Callable[[dict[str, Any]], dict[str, Any]],
+        kwargs: dict[str, Any],
+    ) -> Dataset:
+        return dataset.map_batches(fn, batch_size=self.batch_size, **kwargs)  # type: ignore[reportArgumentType]
 
 
-def _configure_actor_calls(stage: ProcessingStage, spec: dict, dataset: Dataset, kwargs: dict) -> None:
-    """Set replay and concurrency rules for actors that hold state between task batches."""
-    remote_args = spec.get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {}
-    if spec.get(RayStageSpecKeys.STREAMING_FAN_IN):
-        # All tasks share one actor's in-memory state; it cannot be restarted or replayed.
-        if any(remote_args.get(key, 0) != 0 for key in ("max_restarts", "max_task_retries")):
-            msg = f"Streaming fan-in stage {stage.name} requires max_restarts=0 and max_task_retries=0."
-            raise ValueError(msg)
-        kwargs.update(max_restarts=0, max_task_retries=0)
-    if not spec.get(RayStageSpecKeys.TASK_LOOKAHEAD):
-        return
-    compute = kwargs.get("compute")
-    supports_lookahead = isinstance(compute, ActorPoolStrategy) and callable(getattr(stage, "lookahead", None))
-    if not supports_lookahead:
-        msg = f"task_lookahead requires an actor stage with a callable lookahead method: {stage.name}."
-        raise ValueError(msg)
-    if "max_concurrency" in remote_args:
-        msg = f"ray_remote_args cannot override max_concurrency for task_lookahead stage {stage.name}."
-        raise ValueError(msg)
-    # Ray Data serializes an actor's calls by keeping the second task from the stage. The actor
-    # adapter serializes them itself, after showing the stage that task.
-    compute.enable_true_multi_threading = True
-    if compute.min_size == compute.max_size:
-        # A fixed pool keeps the default two tasks on each actor: the running one and the next.
-        # An autoscaling pool needs Ray Data's larger default to reach its scale-up threshold.
-        compute.max_tasks_in_flight_per_actor = dataset.context.max_tasks_in_flight_per_actor or 2
-    kwargs["max_concurrency"] = 2
-
-
-def _process_metadata_groups(dataset: Dataset, key: str, fn: Callable, kwargs: dict) -> Dataset:
-    if not isinstance(key, str) or not key:
-        msg = "group_by_metadata must be a nonempty metadata key"
-        raise ValueError(msg)
-    grouped = dataset.map_batches(_add_metadata_group_key, fn_kwargs={"key": key}, batch_format="numpy")
-    return grouped.groupby("_curator_group_key").map_groups(fn, batch_format="numpy", **kwargs)
-
-
-def _add_metadata_group_key(batch: dict[str, Any], *, key: str) -> dict[str, Any]:
-    keys = [task._metadata.get(key) for task in batch["item"]]
-    if any(not isinstance(value, str) or not value for value in keys):
-        msg = f"Every grouped task must have a nonempty string in metadata[{key!r}]"
-        raise ValueError(msg)
-    return {"item": batch["item"], "_curator_group_key": keys}
-
-
-def create_actor_from_stage(
-    stage: ProcessingStage, fused_stage: ProcessingStage | None = None
-) -> type[RayDataStageAdapter]:
-    """Create a StageProcessor class with the proper stage name for display.
-
-    A fused task stage processes this stage's results in the same actor, through its own adapter.
-    """
+def create_actor_from_stage(stage: ProcessingStage) -> type[RayDataStageAdapter]:
+    """Create a StageProcessor class with the proper stage name for display."""
 
     class RayDataStageActorAdapter(RayDataStageAdapter):
         """Simplified stateful processor that wraps a ProcessingStage for Ray Data."""
@@ -281,27 +205,9 @@ def create_actor_from_stage(
             node_info, worker_metadata = get_worker_metadata_and_node_id()
             self.setup_on_node(node_info, worker_metadata)
             self.setup(worker_metadata)
-            self._fused_adapter = None if fused_stage is None else BaseStageAdapter(fused_stage)
-            self._calls = None
-            if stage.ray_stage_spec().get(RayStageSpecKeys.TASK_LOOKAHEAD):
-                self._calls = threading.Condition()
-                self._arrived = self._served = 0
 
         def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
-            if self._calls is None:
-                return self._process_batch_internal(batch, self._fused_adapter)
-            # Accept the next task on arrival while keeping each processing call serialized.
-            with self._calls:
-                self.stage.lookahead(batch["item"])
-                turn = self._arrived
-                self._arrived += 1
-                self._calls.wait_for(lambda: self._served == turn)
-            try:
-                return self._process_batch_internal(batch, self._fused_adapter)
-            finally:
-                with self._calls:
-                    self._served += 1
-                    self._calls.notify_all()
+            return self._process_batch_internal(batch)
 
     # Set the class name to match the stage name
     stage_name = stage.__class__.__name__ + "Actor"

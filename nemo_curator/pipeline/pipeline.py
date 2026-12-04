@@ -12,26 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from nemo_curator.backends.base import BaseExecutor
-from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import CompositeStage, ProcessingStage, StageInputSpecs
 from nemo_curator.tasks import EmptyTask, Task
-
-
-def _requires_ray_data(stage: ProcessingStage) -> bool:
-    spec = stage.ray_stage_spec()
-    if not isinstance(spec, Mapping):
-        return False
-    group_key = spec.get(RayStageSpecKeys.GROUP_BY_METADATA)
-    return (isinstance(group_key, str) and bool(group_key)) or any(
-        spec.get(key) is True for key in (RayStageSpecKeys.STREAMING_FAN_IN, RayStageSpecKeys.RUN_ON_DRIVER)
-    )
 
 
 def _append_input_requirements(lines: list[str], input_specs: StageInputSpecs) -> None:
@@ -299,13 +287,8 @@ class Pipeline:
 
             executor = XennaExecutor()
 
-        from nemo_curator.backends.ray_data import RayDataExecutor
-
-        if not isinstance(executor, RayDataExecutor):
-            ray_only = [stage.name for stage in self.stages if _requires_ray_data(stage)]
-            if ray_only:
-                msg = f"Stages {ray_only} require RayDataExecutor"
-                raise ValueError(msg)
+        for stage in self.stages:
+            stage.validate_executor(executor)
 
         from nemo_curator.core.serve import is_inference_server_active
 

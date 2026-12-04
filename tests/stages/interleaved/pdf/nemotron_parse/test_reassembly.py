@@ -12,6 +12,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import reassembly
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import identity_digest
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
@@ -112,10 +113,8 @@ def test_postprocessing_verifies_actual_physical_identity(tmp_path: Path, mutati
         NemotronParsePostprocessStage().process(batch)
 
 
-def test_merge_requires_streaming_fan_in_execution():
-    assert PDFDocumentMergeStage().ray_stage_spec() == {"group_by_metadata": "pdf_document_id"}
-    assert PDFDocumentMergeStage(manifest_path="manifest.jsonl").ray_stage_spec() == {"streaming_fan_in": True}
-    with pytest.raises(RuntimeError, match="RayDataExecutor"):
+def test_merge_receives_ranges_in_batches():
+    with pytest.raises(RuntimeError, match="process_batch"):
         PDFDocumentMergeStage().process(None)
 
 
@@ -153,14 +152,45 @@ def assert_streamed_documents(
         waiting_pages[document_id] += len(arrival._metadata["pdf_chunk"]["page_indices"])
         if emitted:
             del waiting_pages[document_id]
-        assert {key: count for key, (count, _) in stage._held.items()} == waiting_pages
-        for count, held in stage._held.values():
+        assert {key: count for key, (count, _, _) in stage._held.items()} == waiting_pages
+        for count, _, held in stage._held.values():
             assert count == sum(len(task._metadata["pdf_chunk"]["page_indices"]) for task in held.values())
     assert not stage._held
     assert merged.keys() == whole.keys()
     for output_id, document in merged.items():
         assert document.data.equals(whole[output_id].data)
         assert document._metadata == whole[output_id]._metadata
+
+
+def test_streaming_merge_bounds_interleaved_ranges_and_releases_completed_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    manifest, (a1, a2, b1, b2, c1, c2) = projected_ranges(
+        tmp_path, [pdf("a.pdf", 2), pdf("b.pdf", 2), pdf("c.pdf", 2)], 1
+    )
+
+    def size(*tasks: InterleavedBatch) -> int:
+        return sum(task.to_pyarrow().get_total_buffer_size() for task in tasks)
+
+    budget = max(size(a1, b1), size(a1, a2), size(b1, b2), size(c1, c2))
+    monkeypatch.setattr(reassembly, "_MERGE_BUFFER_BYTES", budget)
+    merger = PDFDocumentMergeStage(manifest_path=str(manifest))
+    assert merger.process_batch([a1]) == []
+    assert merger.process_batch([b1]) == []
+    with pytest.raises(MemoryError, match=r"Streaming PDF merge.*limit"):
+        merger.process_batch([c1])
+
+    fresh = PDFDocumentMergeStage(manifest_path=str(manifest))
+    for first, last in ((a1, a2), (b1, b2), (c1, c2)):
+        assert fresh.process_batch([first]) == []
+        assert len(fresh.process_batch([last])) == 1
+
+
+def test_streaming_merge_rejects_a_single_oversize_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest, (task,) = projected_ranges(tmp_path, [pdf("a.pdf", 1)], 1)
+    monkeypatch.setattr(reassembly, "_MERGE_BUFFER_BYTES", task.to_pyarrow().get_total_buffer_size() - 1)
+    with pytest.raises(MemoryError, match=r"Streaming PDF merge.*limit"):
+        PDFDocumentMergeStage(manifest_path=str(manifest)).process_batch([task])
 
 
 def test_incomplete_document_is_never_emitted(tmp_path: Path):

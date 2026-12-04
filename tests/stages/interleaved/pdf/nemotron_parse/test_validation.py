@@ -17,10 +17,10 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDoc
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_OUTPUT_VERSION,
     edit_page_rows,
+    page_output_writer,
     page_validator,
     pdf,
     projected_ranges,
-    warn_writer,
 )
 
 
@@ -30,7 +30,7 @@ class WrittenPDFs:
     def __init__(self, tmp_path: Path) -> None:
         self.manifest, ranges = projected_ranges(tmp_path, [pdf("a.pdf", 4), pdf("b.pdf")], 2, failed={2})
         self.documents = PDFDocumentMergeStage(manifest_path=str(self.manifest)).process_batch(ranges)
-        self.writer = warn_writer(tmp_path / "output", use_output_file_id=True)
+        self.writer = page_output_writer(tmp_path / "output")
         self.files = [self.writer.process(document) for document in self.documents]
         self.paths = [task.data[0] for task in self.files]
 

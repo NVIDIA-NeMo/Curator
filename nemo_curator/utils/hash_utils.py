@@ -13,14 +13,6 @@
 # limitations under the License.
 
 import hashlib
-import re
-
-_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
-
-
-def is_sha256_hex(value: object) -> bool:
-    """Check the full lowercase SHA-256 representation used for content identity."""
-    return isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
 
 
 def get_deterministic_hash(inputs: list[str], seed: str = "") -> str:

@@ -143,7 +143,7 @@ The shell launchers default to the checkout containing them and its `.venv-parse
 ```
 
 `both` launches separate processes for graph (`off`) and eager (`on`) mode. Choose a fresh run name without path separators for each repeat.
-The default is `cu130`, with 16 half-GPU replicas, 16 HTTP workers, four concurrent requests per worker, 16 PDFs per task and an effectively uncapped page limit. Ray checks fractional GPU capacity. vLLM controls memory separately with `gpu_memory_utilization=0.45` and an 8-GiB KV cache per replica.
+The runner uses CUDA 13 (`cu130`), one Dynamo replica per GPU, 16 HTTP workers, four concurrent requests per worker, 16 PDFs per task and an effectively uncapped page limit. vLLM controls memory separately with `gpu_memory_utilization=0.45` and an 8-GiB KV cache per replica.
 
 ### Direct vLLM: eight-GPU corpus
 

@@ -22,7 +22,9 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PDF_ROW_IDENTITY_FIELDS,
+    PDFPageExecutionStage,
     identity_digest,
+    is_sha256_hex,
     iter_manifest_documents,
     output_inventory_scope,
     selected_pages,
@@ -30,7 +32,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import validate_document_rows
 from nemo_curator.tasks import FileGroupTask
-from nemo_curator.utils.hash_utils import is_sha256_hex
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -250,7 +251,7 @@ def validate_page_budget_outputs(  # noqa: PLR0913
 
 
 @dataclass
-class PDFPageBudgetValidationStage(ProcessingStage[FileGroupTask, FileGroupTask]):
+class PDFPageBudgetValidationStage(PDFPageExecutionStage, ProcessingStage[FileGroupTask, FileGroupTask]):
     """Reconcile all document file references on the driver, including no results."""
 
     manifest_path: str
@@ -276,11 +277,8 @@ class PDFPageBudgetValidationStage(ProcessingStage[FileGroupTask, FileGroupTask]
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
 
-    def ray_stage_spec(self) -> dict[str, Any]:
-        return {"run_on_driver": True}
-
     def process(self, _task: FileGroupTask) -> FileGroupTask:
-        msg = "PDFPageBudgetValidationStage requires driver validation with RayDataExecutor"
+        msg = "PDFPageBudgetValidationStage requires driver validation with PDFPageExecutor"
         raise RuntimeError(msg)
 
     def process_batch(self, tasks: list[FileGroupTask]) -> list[FileGroupTask]:

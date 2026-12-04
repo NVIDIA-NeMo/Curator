@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from abc import ABC
 from dataclasses import dataclass, field
@@ -23,16 +22,15 @@ from typing import Any, Literal
 import pandas as pd
 import pyarrow as pa
 from fsspec.core import url_to_fs
-from fsspec.implementations.local import LocalFileSystem
 from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.utils import materialize_task_binary_content
-from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table, resolve_schema
+from nemo_curator.stages.interleaved.utils.schema import align_table, reconcile_schema, resolve_schema
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import check_output_mode
-from nemo_curator.utils.hash_utils import get_deterministic_hash, is_sha256_hex
+from nemo_curator.utils.hash_utils import get_deterministic_hash
 
 
 @dataclass
@@ -50,12 +48,6 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
 
     Use *schema* or *schema_overrides* only when strict column control is needed
     (e.g. to prevent heterogeneous-schema crashes).
-
-    With a declared schema, *reject_unknown_columns* rejects extra fields and preserves Parquet nullability.
-    *use_output_file_id* admits a deterministic filename from task metadata. On a locally addressed filesystem,
-    *atomic_local_write* publishes each completed file by replacing its destination with a temporary sibling.
-    Retries replace previous results. Interrupted temporary files remain; neither crash durability nor multi-file
-    transactions are guaranteed.
     """
 
     path: str
@@ -68,21 +60,12 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     on_materialize_error: Literal["error", "warn", "drop_row", "drop_sample"] = "error"
     schema: pa.Schema | None = None
     schema_overrides: dict[str, pa.DataType] | None = None
-    atomic_local_write: bool = field(default=False, kw_only=True)
-    reject_unknown_columns: bool = field(default=False, kw_only=True)
-    use_output_file_id: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.schema is not None or self.schema_overrides is not None:
             self.schema = resolve_schema(self.schema, self.schema_overrides)
         self.storage_options = (self.write_kwargs or {}).get("storage_options", {})
         self.fs, self._fs_path = url_to_fs(self.path, **self.storage_options)
-        if self.atomic_local_write and not isinstance(self.fs, LocalFileSystem):
-            msg = "atomic_local_write requires a local filesystem"
-            raise ValueError(msg)
-        if self.reject_unknown_columns and self.schema is None:
-            msg = "reject_unknown_columns requires an explicit schema"
-            raise ValueError(msg)
         check_output_mode(self.mode, self.fs, self._fs_path, append_mode_implemented=self.append_mode_implemented)
         self._effective_write_kwargs = {k: v for k, v in self.write_kwargs.items() if k != "storage_options"}
         self._effective_write_kwargs["index"] = False  # pandas index must never leak into output files
@@ -131,7 +114,10 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     def _align_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Reconcile or align *df* to the declared schema."""
         table = pa.Table.from_pandas(df, preserve_index=False)
-        table = align_interleaved_table(table, self.schema, reject_unknown_columns=self.reject_unknown_columns)
+        if self.schema is not None:
+            table = align_table(table, self.schema)
+        else:
+            table = table.cast(reconcile_schema(table.schema))
         return table.to_pandas(types_mapper=pd.ArrowDtype)
 
     def _write_dataframe(self, df: pd.DataFrame, file_path: str, write_kwargs: dict[str, Any]) -> None:
@@ -154,12 +140,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         self._write_dataframe(df, file_path, self._effective_write_kwargs)
 
     def process(self, task: InterleavedBatch) -> FileGroupTask:
-        if self.use_output_file_id:
-            filename = task._metadata.get("output_file_id")
-            if not is_sha256_hex(filename):
-                msg = "output_file_id must be a lowercase SHA256 hex digest"
-                raise ValueError(msg)
-        elif source_files := task._metadata.get("source_files"):
+        if source_files := task._metadata.get("source_files"):
             filename = get_deterministic_hash(source_files, task.task_id)
         else:
             logger.warning("The task does not have source_files in metadata, using UUID for base filename")
@@ -168,17 +149,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         file_path = self.fs.sep.join([self._fs_path, f"{filename}.{self.file_extension}"])
         file_path_with_protocol = self.fs.unstrip_protocol(file_path) if is_remote_url(self.path) else file_path
 
-        if self.atomic_local_write:
-            self.fs.makedirs(self._fs_path, exist_ok=True)
-            temporary_path = self.fs.sep.join(
-                [self._fs_path, f".{filename}.{uuid.uuid4().hex}.{self.file_extension}.partial"]
-            )
-            # Retain interrupted files without a data suffix so ordinary input
-            # listing cannot consume them before atomic publication.
-            self.write_data(task, temporary_path)
-            os.replace(temporary_path, file_path)
-        else:
-            self.write_data(task, file_path_with_protocol)
+        self.write_data(task, file_path_with_protocol)
         return FileGroupTask(
             dataset_name=task.dataset_name,
             data=[file_path_with_protocol],

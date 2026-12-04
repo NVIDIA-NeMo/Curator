@@ -24,9 +24,9 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
 
 TABLE = r"<x_0.1><y_0.1>\begin{tabular}{cc}A & B\\1 & 2\end{tabular}<x_0.9><y_0.9><class_Table>"
@@ -130,15 +130,8 @@ def warn_writer(path: Path, **kwargs) -> InterleavedParquetWriterStage:
     )
 
 
-def page_output_writer(path: Path, *, use_output_file_id: bool = True) -> InterleavedParquetWriterStage:
-    return warn_writer(
-        path,
-        schema=PAGE_OUTPUT_SCHEMA,
-        reject_unknown_columns=True,
-        atomic_local_write=True,
-        use_output_file_id=use_output_file_id,
-        mode="error",
-    )
+def page_output_writer(path: Path) -> PDFPageParquetWriter:
+    return PDFPageParquetWriter(path=str(path))
 
 
 def page_validator(

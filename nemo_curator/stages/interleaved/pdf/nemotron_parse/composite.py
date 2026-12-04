@@ -71,7 +71,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         Number of PDFs per task in legacy mode; ignored when pages_per_task is set.
     pages_per_task
         Opt-in page-only task budget. Pack across documents and split long PDFs
-        without dropping pages. Requires served single mode and RayDataExecutor.
+        without dropping pages. Requires served single mode and PDFPageExecutor.
     max_pdfs
         Maximum PDFs to process (for testing).
     dpi
@@ -186,7 +186,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             msg = "manifest_path is required"
             raise ValueError(msg)
         if self.pages_per_task is not None and (self.parse_mode != "single" or self.inference_server_endpoint is None):
-            msg = "pages_per_task requires served Parse 3.5 single mode and RayDataExecutor"
+            msg = "pages_per_task requires served Parse 3.5 single mode and PDFPageExecutor"
             raise ValueError(msg)
         if self.pages_per_task is not None:
             self.page_budget_extraction_config = validate_extraction_config(self.page_budget_extraction_config)

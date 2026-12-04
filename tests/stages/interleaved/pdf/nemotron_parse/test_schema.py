@@ -15,7 +15,7 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import pag
 
 
 def test_heterogeneous_document_files_can_be_read_together(tmp_path: Path):
-    writer = page_output_writer(tmp_path / "outputs", use_output_file_id=False)
+    writer = page_output_writer(tmp_path / "outputs")
     paths, expected = [], []
     for name, kwargs in [
         ("ordinary", {}),

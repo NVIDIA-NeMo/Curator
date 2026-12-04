@@ -12,22 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from unittest import mock
 
 import pytest
-from ray.data import ActorPoolStrategy, DataContext, TaskPoolStrategy
+from ray.data import ActorPoolStrategy, TaskPoolStrategy
 
-from nemo_curator.backends.ray_data import adapter
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import ProcessingStage, Resources
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.tasks import EmptyTask, FileGroupTask
-from tests.backends.utils import PassThroughStage
+from nemo_curator.tasks import EmptyTask
 
 
 class RecordingDataset:
@@ -36,7 +29,6 @@ class RecordingDataset:
     def __init__(self):
         self.map_batches_kwargs: dict[str, object] | None = None
         self.batch_size: int | None = None
-        self.context = DataContext()
 
     def map_batches(self, _fn: object, *, batch_size: int | None = None, **kwargs: object):
         self.batch_size = batch_size
@@ -78,11 +70,6 @@ class ConfigurableActorStage(ProcessingStage[EmptyTask, EmptyTask]):
         return task
 
 
-class LookaheadActorStage(ConfigurableActorStage):
-    def lookahead(self, _tasks: list[EmptyTask]) -> None:
-        pass
-
-
 class ConfigurableTaskStage(ConfigurableActorStage):
     name = "configurable_task"
     resources = Resources(cpus=2.0)
@@ -107,84 +94,10 @@ class TestRayDataStageAdapter:
         task_kwargs = _map_batches_kwargs(ConfigurableTaskStage())
 
         assert fixed_actor_kwargs["compute"] == ActorPoolStrategy(size=3)
-        assert "max_concurrency" not in fixed_actor_kwargs
         assert autoscaling_actor_kwargs["compute"] == ActorPoolStrategy(min_size=2, max_size=8, initial_size=4)
         assert "compute" not in task_kwargs
         for kwargs in (fixed_actor_kwargs, autoscaling_actor_kwargs, task_kwargs):
             assert "concurrency" not in kwargs
-
-    def test_task_lookahead_starts_an_actors_two_tasks_together_without_queueing_more(self):
-        lookahead = {RayStageSpecKeys.TASK_LOOKAHEAD: True}
-        fixed = _map_batches_kwargs(LookaheadActorStage(lookahead, num_workers=3))
-        autoscaling = _map_batches_kwargs(LookaheadActorStage({**lookahead, RayStageSpecKeys.MAX_WORKERS: 8}))
-
-        assert fixed["max_concurrency"] == autoscaling["max_concurrency"] == 2
-        assert fixed["compute"] == ActorPoolStrategy(
-            size=3, max_tasks_in_flight_per_actor=2, enable_true_multi_threading=True
-        )
-        assert autoscaling["compute"] == ActorPoolStrategy(min_size=1, max_size=8, enable_true_multi_threading=True)
-
-    def test_task_lookahead_requires_a_callable_actor_hook_before_planning(self):
-        with pytest.raises(ValueError, match="callable lookahead"):
-            _map_batches_kwargs(ConfigurableActorStage({RayStageSpecKeys.TASK_LOOKAHEAD: True}))
-        stage = LookaheadActorStage({RayStageSpecKeys.TASK_LOOKAHEAD: True, RayStageSpecKeys.IS_ACTOR_STAGE: False})
-        with pytest.raises(ValueError, match="actor stage"):
-            _map_batches_kwargs(stage)
-
-    @pytest.mark.usefixtures("shared_ray_client")
-    def test_actor_with_a_lookahead_hook_uses_normal_processing_by_default(self, monkeypatch: pytest.MonkeyPatch):
-        stage = LookaheadActorStage()
-        monkeypatch.setattr(stage, "lookahead", lambda *_: pytest.fail("Unexpected lookahead"))
-        actor = adapter.create_actor_from_stage(stage)()
-        task = FileGroupTask(dataset_name="d", data=["page"])
-
-        assert actor({"item": [task]})["item"][0].data == ["page"]
-
-    @pytest.mark.parametrize("concurrency", [1, 5])
-    def test_task_lookahead_owns_its_concurrency(self, concurrency: int):
-        spec = {RayStageSpecKeys.RAY_REMOTE_ARGS: {"max_concurrency": concurrency}}
-        assert _map_batches_kwargs(ConfigurableActorStage(spec))["max_concurrency"] == concurrency
-        stage = LookaheadActorStage({**spec, RayStageSpecKeys.TASK_LOOKAHEAD: True})
-        with pytest.raises(ValueError, match="max_concurrency"):
-            _map_batches_kwargs(stage)
-
-    @pytest.mark.usefixtures("shared_ray_client")
-    def test_task_lookahead_shows_a_call_to_the_stage_on_arrival_and_runs_calls_in_turn(self):
-        events: list[tuple[str, str]] = []
-        reached, release = threading.Event(), threading.Event()
-
-        class LookaheadStage(ConfigurableActorStage):
-            def lookahead(self, tasks: list[FileGroupTask]) -> None:
-                events.append(("seen", tasks[0].data[0]))
-                if tasks[0].data[0] == "second":
-                    reached.set()
-
-            def process(self, task: FileGroupTask) -> FileGroupTask:
-                events.append(("start", task.data[0]))
-                if task.data[0] == "first":
-                    reached.set()
-                    assert release.wait(10)
-                events.append(("end", task.data[0]))
-                return task
-
-        actor = adapter.create_actor_from_stage(LookaheadStage({RayStageSpecKeys.TASK_LOOKAHEAD: True}))()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            calls = []
-            for name in ("first", "second"):
-                reached.clear()
-                calls.append(pool.submit(actor, {"item": [FileGroupTask(dataset_name="d", data=[name])]}))
-                assert reached.wait(10)
-            release.set()
-            assert [call.result(timeout=10)["item"][0].data for call in calls] == [["first"], ["second"]]
-
-        assert events == [
-            ("seen", "first"),
-            ("start", "first"),
-            ("seen", "second"),
-            ("end", "first"),
-            ("start", "second"),
-            ("end", "second"),
-        ]
 
     def test_task_stage_uses_task_pool_strategy_for_num_workers(self):
         task_kwargs = _map_batches_kwargs(ConfigurableTaskStage(num_workers=3))
@@ -283,75 +196,6 @@ class TestRayDataStageAdapter:
         stage = ConfigurableActorStage()
         kwargs = _map_batches_kwargs(stage)
         assert kwargs["num_cpus"] == stage.resources.cpus
-
-    def test_streaming_fan_in_stage_runs_in_one_actor_that_is_not_restarted(self):
-        stage = ConfigurableTaskStage(ray_stage_spec={RayStageSpecKeys.STREAMING_FAN_IN: True})
-        kwargs = _map_batches_kwargs(stage)
-
-        assert kwargs["compute"] == ActorPoolStrategy(size=1)
-        assert kwargs["max_restarts"] == kwargs["max_task_retries"] == 0
-        assert kwargs["num_cpus"] == stage.resources.cpus
-
-    def test_only_declared_stage_types_share_the_streaming_merge_actor(self, tmp_path: Path):
-        class CustomWriter(InterleavedParquetWriterStage):
-            pass
-
-        class CustomMerge(PDFDocumentMergeStage):
-            pass
-
-        merge = PDFDocumentMergeStage(manifest_path="manifest.jsonl")
-        writer = InterleavedParquetWriterStage(path=str(tmp_path / "output"))
-
-        assert RayDataStageAdapter(merge).fuse_next_stage(writer)
-        assert not RayDataStageAdapter(PDFDocumentMergeStage()).fuse_next_stage(writer)
-        assert not RayDataStageAdapter(merge).fuse_next_stage(PassThroughStage())
-        assert not RayDataStageAdapter(merge).fuse_next_stage(CustomWriter(path=str(tmp_path / "custom")))
-        assert not RayDataStageAdapter(CustomMerge(manifest_path="manifest.jsonl")).fuse_next_stage(writer)
-
-    @pytest.mark.parametrize("owner", ["merge", "writer"])
-    @pytest.mark.parametrize(
-        "options",
-        [
-            {"num_workers": 4},
-            {"num_workers_per_node": 2},
-            {"batch_size": 8},
-            {"ray_stage_spec": {RayStageSpecKeys.RAY_NUM_CPUS: 0.25}},
-            {"ray_stage_spec": {RayStageSpecKeys.RAY_REMOTE_ARGS: {"runtime_env": {"env_vars": {"A": "1"}}}}},
-            {"runtime_env": {"env_vars": {"A": "1"}}},
-            {"resources": Resources(cpus=0.0, gpus=1.0)},
-            {"resources": Resources(cpus=4.0)},
-        ],
-    )
-    def test_configured_merge_or_writer_keeps_its_own_operator(self, tmp_path: Path, owner: str, options: dict):
-        merge = PDFDocumentMergeStage(manifest_path="manifest.jsonl")
-        writer = InterleavedParquetWriterStage(path=str(tmp_path / "output"))
-        if owner == "merge":
-            merge = merge.with_(**options)
-        else:
-            writer = writer.with_(**options)
-
-        assert not RayDataStageAdapter(merge).fuse_next_stage(writer)
-
-    @pytest.mark.usefixtures("shared_ray_client")
-    def test_fused_follower_keeps_its_one_task_batch_when_the_actor_emits_many(self):
-        follower = PassThroughStage(name="single")
-        follower.process_batch = mock.Mock(wraps=follower.process_batch)
-        actor = adapter.create_actor_from_stage(PassThroughStage().with_(batch_size=2), follower)()
-        tasks = [FileGroupTask(dataset_name="d", data=[label]) for label in ("first", "second")]
-
-        assert [task.data[0] for task in actor({"item": tasks})["item"]] == ["first", "second"]
-        assert [len(call.args[0]) for call in follower.process_batch.call_args_list] == [1, 1]
-
-    @pytest.mark.parametrize("option", ["max_restarts", "max_task_retries"])
-    def test_streaming_fan_in_rejects_restarting_or_retrying_stateful_work(self, option: str):
-        stage = ConfigurableTaskStage(
-            ray_stage_spec={
-                RayStageSpecKeys.STREAMING_FAN_IN: True,
-                RayStageSpecKeys.RAY_REMOTE_ARGS: {option: 2},
-            }
-        )
-        with pytest.raises(ValueError, match="requires max_restarts=0 and max_task_retries=0"):
-            _map_batches_kwargs(stage)
 
 
 def _map_batches_kwargs(stage: ProcessingStage, ignore_head_node: bool = False) -> dict[str, object]:

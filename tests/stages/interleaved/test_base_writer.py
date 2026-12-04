@@ -15,24 +15,18 @@
 """Tests for BaseInterleavedWriter: on_materialize_error modes, _write_dataframe,
 and _align_output schema alignment."""
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
-from threading import Barrier
 from typing import Any
-from unittest.mock import patch
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.io.writers.base import BaseInterleavedWriter
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
-from nemo_curator.tasks import EmptyTask, InterleavedBatch
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
+from nemo_curator.tasks import InterleavedBatch
 
 _BASE_ROW: dict[str, Any] = {
     "sample_id": "s1",
@@ -43,10 +37,6 @@ _BASE_ROW: dict[str, Any] = {
     "binary_content": None,
     "source_ref": None,
 }
-
-
-# The failure and publication tests use rows with no external assets to materialize.
-_unmaterialized_writer = partial(InterleavedParquetWriterStage, materialize_on_write=False)
 
 
 def _make_task(rows: list[dict[str, Any]]) -> InterleavedBatch:
@@ -64,68 +54,6 @@ def _writer(tmp_path: Path, on_error: str = "error") -> InterleavedParquetWriter
         mode="overwrite",
         on_materialize_error=on_error,
     )
-
-
-def _partitioned_paths(directory: Path) -> list[list[str]]:
-    partitioner = FilePartitioningStage(file_paths=str(directory), file_extensions=[".parquet"])
-    return [task.data for task in partitioner.process(EmptyTask())]
-
-
-@pytest.mark.parametrize(
-    ("prior", "completed"),
-    [(False, False), (True, False), (True, True)],
-    ids=["first-write", "truncated-replacement", "complete-unpublished"],
-)
-def test_interrupted_atomic_write_exposes_only_previously_published_output(
-    tmp_path: Path, prior: bool, completed: bool
-):
-    output = tmp_path / "out"
-    writer = _unmaterialized_writer(path=str(output), mode="error", atomic_local_write=True)
-    task = _make_task([_BASE_ROW])
-    final = Path(writer.process(task).data[0]) if prior else None
-    before = final.read_bytes() if final is not None else None
-    original_write = writer.write_data
-
-    def interrupted_write(task: InterleavedBatch, path: str) -> None:
-        if completed:
-            original_write(task, path)
-        else:
-            Path(path).write_bytes(b"incomplete parquet")
-        msg = "simulated interrupted write"
-        raise OSError(msg)
-
-    with patch.object(writer, "write_data", interrupted_write), pytest.raises(OSError, match="interrupted"):
-        writer.process(task)
-    (partial,) = (path for path in output.iterdir() if path != final)
-    assert partial.name.startswith(".")
-    if completed:
-        assert pq.read_table(partial).column("text_content").to_pylist() == ["hello"]
-    else:
-        assert partial.read_bytes() == b"incomplete parquet"
-    groups = _partitioned_paths(output)
-    if final is None:
-        assert groups == []
-        return
-
-    assert final.read_bytes() == before
-    assert groups == [[str(final)]]
-    assert pq.read_table(groups[0]).num_rows == pq.read_table(final.parent).num_rows == 1
-    assert writer.process(task).data == [str(final)]
-    assert pq.read_table(final)["text_content"].to_pylist() == ["hello"]
-    assert partial.exists()
-    with pytest.raises(FileExistsError):
-        InterleavedParquetWriterStage(path=str(final.parent), mode="error")
-
-
-def test_atomic_write_rejects_nonlocal_filesystem():
-    with pytest.raises(ValueError, match="local filesystem"):
-        InterleavedParquetWriterStage(path="memory://outputs", atomic_local_write=True)
-
-
-def test_strict_writer_refuses_to_drop_extra_columns(tmp_path: Path):
-    writer = _unmaterialized_writer(path=str(tmp_path / "out"), schema=INTERLEAVED_SCHEMA, reject_unknown_columns=True)
-    with pytest.raises(ValueError, match="customer_metadata"):
-        writer.process(_make_task([{**_BASE_ROW, "customer_metadata": "preserve me"}]))
 
 
 # ---------------------------------------------------------------------------
@@ -299,65 +227,3 @@ def test_base_writer_inputs_and_outputs(tmp_path: Path) -> None:
     out_task_attrs, out_data_attrs = writer.outputs()
     assert out_task_attrs == ["data"]
     assert out_data_attrs == []
-
-
-@pytest.mark.parametrize("output_id", ["a" * 64, "unrelated metadata", None, 17])
-def test_legacy_writer_ignores_output_file_id_metadata(tmp_path: Path, output_id: object):
-    writer = _writer(tmp_path)
-    task = _make_task([_BASE_ROW])
-    original = writer.process(task).data
-    task._metadata["output_file_id"] = output_id
-    assert writer.process(task).data == original
-
-
-@pytest.mark.parametrize("output_id", [None, "invalid", "A" * 64, 42])
-def test_explicit_output_file_id_requires_valid_identity(tmp_path: Path, output_id: object):
-    writer = _unmaterialized_writer(path=str(tmp_path), use_output_file_id=True)
-    task = _make_task([_BASE_ROW])
-    if output_id is not None:
-        task._metadata["output_file_id"] = output_id
-    with pytest.raises(ValueError, match="output_file_id"):
-        writer.process(task)
-
-
-@pytest.mark.parametrize("atomic", [False, True], ids=["direct-retry", "atomic-replacement"])
-def test_explicit_output_file_id_is_independent_of_retried_task(tmp_path: Path, *, atomic: bool):
-    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=atomic, use_output_file_id=True)
-    task = _make_task([_BASE_ROW])
-    task._metadata["output_file_id"] = "a" * 64
-    first = writer.process(task)
-    if atomic:
-        task.data.loc[0, "text_content"] = "replacement"
-    else:
-        task.task_id = "a different fan-in invocation"
-    assert writer.process(task).data == first.data
-    assert Path(first.data[0]).stem == "a" * 64
-    expected = "replacement" if atomic else "hello"
-    assert pq.read_table(first.data[0]).column("text_content").to_pylist() == [expected]
-
-
-def test_concurrent_atomic_publications_leave_one_complete_file(tmp_path: Path):
-    writer = _unmaterialized_writer(path=str(tmp_path), atomic_local_write=True, use_output_file_id=True)
-    tasks = [
-        _make_task([{**_BASE_ROW, "position": n, "text_content": text} for n in range(3)])
-        for text in ("first", "second")
-    ]
-    for task in tasks:
-        task._metadata["output_file_id"] = "a" * 64
-    barrier = Barrier(2)
-    original_write = writer.write_data
-
-    def write_then_publish(task: InterleavedBatch, path: str) -> None:
-        original_write(task, path)
-        barrier.wait(timeout=10)
-
-    with patch.object(writer, "write_data", write_then_publish), ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(writer.process, tasks))
-    assert results[0].data == results[1].data
-    rows = pq.read_table(results[0].data[0]).to_pylist()
-    assert [row["position"] for row in rows] == [0, 1, 2]
-    assert {row["text_content"] for row in rows} in ({"first"}, {"second"})
-    assert len(list(tmp_path.glob("*.parquet"))) == 1
-    (paths,) = _partitioned_paths(tmp_path)
-    assert paths == results[0].data
-    assert pq.read_table(paths).to_pylist() == pq.read_table(tmp_path).to_pylist() == rows
