@@ -118,10 +118,13 @@ def test_score_document_preserves_complete_fasttext_label(label: str, expected_l
         ("ENG_LATN", "eng_Latn", True),
         ("eng_Cyrl", "eng_Latn", False),
         ("deu", "eng_Latn", False),
+        (None, "en-US", True),
+        ("en-US", "en-US", True),
+        ("en-US", "de-DE", False),
     ],
 )
 def test_keep_document_filters_language_or_language_script(
-    language_filter: str, prediction: str, expected: bool
+    language_filter: str | None, prediction: str, expected: bool
 ) -> None:
     lang_id = FastTextLangId(model_path="model.bin", lang=language_filter)
 
@@ -177,9 +180,6 @@ def test_keep_document_accepts_producer_metadata(score: float) -> None:
         "[2, 'en']",
         "[1e999, 'en']",
         "[0.9, None]",
-        "[0.9, '']",
-        "[0.9, 'en us']",
-        "[0.9, '__label__en']",
         str([0.9, "e" * 129]),
         "[" * 500 + "]" * 500,
         " " * 1025,

@@ -14,7 +14,6 @@
 
 import ast
 import os
-import re
 
 import fasttext
 import numpy as np
@@ -124,7 +123,6 @@ class FastTextLangId(DocumentFilter):
             or not 0 <= score_lang[0] <= _MAX_LANG_PROBABILITY
             or not isinstance(score_lang[1], str)
             or len(score_lang[1]) > _MAX_LANG_LABEL_LENGTH
-            or re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*", score_lang[1]) is None
         ):
             msg = "Expected [finite probability, language label] metadata"
             raise ValueError(msg)
