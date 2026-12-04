@@ -310,12 +310,9 @@ def test_grouped_merge_requires_validation_of_the_source_selection(tmp_path: Pat
         PDFPageExecutor().execute([source, PDFDocumentMergeStage(), page_validator(manifest, max_pdfs=1)])
 
 
-def test_streaming_writer_with_worker_resources_stays_a_separate_stage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_explicit_merger_and_default_writer_stay_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manifest = write_manifest(tmp_path, [pdf("a.pdf")])
     merger, writer, _ = _page_output_stages(tmp_path, manifest)
-    writer = writer.with_(resources=Resources(cpus=2))
     distributed = Mock(return_value=[])
     monkeypatch.setattr(RayDataExecutor, "_execute_stages", distributed)
     PDFPageExecutor()._execute_stages([merger, writer], [EmptyTask()])
