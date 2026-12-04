@@ -438,6 +438,22 @@ class TestTarSafeExtract:
         for name in ["nested/file", "nested/link", "hardlink"]:
             assert (tmp_path / "root" / name).read_bytes() == b"x"
 
+    @pytest.mark.parametrize(("name", "target"), [("nested/link", "../file"), ("a/b/c/link", "../../../file")])
+    def test_parent_relative_symlink(self, tmp_path: Path, name: str, target: str) -> None:
+        # Symlink targets are relative to the directory that contains the link.
+        self.extract(tmp_path, [self.member("file"), self.member(name, tarfile.SYMTYPE, target)])
+        assert (tmp_path / "root" / name).read_bytes() == b"x"
+
+    def test_symlink_target_through_symlinked_directory(self, tmp_path: Path) -> None:
+        members = [self.member("a", tarfile.SYMTYPE, "."), self.member("a/link", tarfile.SYMTYPE, "../outside")]
+        with pytest.raises(ValueError, match="outside"):
+            self.extract(tmp_path, members)
+        assert not (tmp_path / "root/link").is_symlink()
+
+    def test_hardlink_escape_message(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="Hard link target outside"):
+            self.extract(tmp_path, [self.member("link", tarfile.LNKTYPE, "../outside")])
+
     @pytest.mark.parametrize("capability", ["data_filter", "LinkFallbackError"])
     def test_missing_filter_fails_closed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capability: str
