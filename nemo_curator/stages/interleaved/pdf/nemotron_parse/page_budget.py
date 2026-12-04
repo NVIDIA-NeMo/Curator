@@ -7,18 +7,30 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nemo_curator.utils.hash_utils import is_sha256_hex
-
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+
+    from nemo_curator.backends.base import BaseExecutor
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
 PDF_ROW_IDENTITY_FIELDS = ("sample_id", "pdf_name", "document_id")
 PROVENANCE_FIELDS = ("document_id", "source_locator", "source_version", "selection_sha256")
+
+
+class PDFPageExecutionStage:
+    """A stage that needs whole-document scheduling and manifest validation."""
+
+    def validate_executor(self, executor: BaseExecutor) -> None:
+        from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+
+        if not isinstance(executor, PDFPageExecutor):
+            msg = f"{type(self).__name__} requires PDFPageExecutor"
+            raise TypeError(msg)
 
 
 class ExtractionConfigMismatchError(ValueError):
@@ -62,6 +74,11 @@ def validate_extraction_config(config: dict[str, Any] | None) -> dict[str, Any]:
 def identity_digest(value: Any) -> str:  # noqa: ANN401
     """Hash canonical JSON, independent of dictionary insertion order."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def is_sha256_hex(value: object) -> bool:
+    """Check the full lowercase SHA-256 representation used for PDF provenance."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def document_identity(entry: dict[str, Any]) -> dict[str, str]:

@@ -169,10 +169,7 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         return self.inference.outputs()
 
     def ray_stage_spec(self) -> dict[str, Any]:
-        spec = {"is_actor_stage": True}
-        if self.stream_page_tasks:
-            spec["task_lookahead"] = True
-        return spec
+        return {"is_actor_stage": True}
 
     def setup(self, worker_metadata: dict | None = None) -> None:
         self._parent_lock = threading.Lock()
@@ -201,7 +198,7 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             finally:
                 self.renderer.teardown()
 
-    def lookahead(self, tasks: list[FileGroupTask]) -> None:
+    def queue_renders(self, tasks: list[FileGroupTask]) -> None:
         """Queue the renders of a call that has reached the worker, in the order ``process`` will see them."""
         with self._state_lock:
             if self._closed:

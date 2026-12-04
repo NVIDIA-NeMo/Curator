@@ -27,7 +27,6 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
-from nemo_curator.core.serve import subprocess_mgr
 from nemo_curator.core.serve.constants import PLACEMENT_GROUP_READY_TIMEOUT_S
 from nemo_curator.core.serve.placement import (
     build_pg,
@@ -44,28 +43,6 @@ from nemo_curator.core.serve.subprocess_mgr import (
     reacquire_detached_actor_handles,
     sweep_orphan_actors_by_prefix,
 )
-
-
-def test_sweep_matches_owner_and_namespace_on_connected_cluster() -> None:
-    entries = [
-        {"namespace": "other", "name": "owner_frontend"},
-        {"namespace": "managed", "name": "sibling_frontend"},
-        {"namespace": "managed", "name": "owner_frontend"},
-        {"namespace": "managed", "name": "owner_exited"},
-    ]
-    actor = mock.sentinel.actor
-    with (
-        mock.patch("ray.util.list_named_actors", return_value=entries) as discover,
-        mock.patch("ray.get_actor", side_effect=[actor, ValueError("already exited")]) as lookup,
-        mock.patch.object(subprocess_mgr, "graceful_stop_actors") as stop,
-    ):
-        assert sweep_orphan_actors_by_prefix(prefix="owner_", namespace="managed") == 1
-    discover.assert_called_once_with(all_namespaces=True)
-    assert lookup.call_args_list == [
-        mock.call("owner_frontend", namespace="managed"),
-        mock.call("owner_exited", namespace="managed"),
-    ]
-    stop.assert_called_once_with([("owner_frontend", actor)])
 
 
 @pytest.mark.gpu
@@ -377,17 +354,3 @@ class TestSubprocessUtils:
             server.listen(1)
             open_port = server.getsockname()[1]
             _wait_for_port("127.0.0.1", open_port, timeout_s=2, label="open")
-
-
-def test_spawn_initialization_failure_reaps_unreturned_actor() -> None:
-    with (
-        mock.patch.object(subprocess_mgr, "_define_subprocess_actor") as define_actor,
-        mock.patch("ray.get", side_effect=RuntimeError("original-init-failure")) as initialize,
-        mock.patch.object(subprocess_mgr, "graceful_stop_actors") as stop,
-        pytest.raises(RuntimeError, match="original-init-failure"),
-    ):
-        ManagedSubprocess.spawn("fixture", mock.Mock(), 0, num_gpus=0, command=["placeholder"])
-    actor = define_actor.return_value.options.return_value.remote.return_value
-    initialize.assert_called_once_with(actor.initialize.remote.return_value)
-    actor.run.remote.assert_not_called()
-    stop.assert_called_once_with([("fixture", actor)])

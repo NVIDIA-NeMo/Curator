@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 from .base import BaseInterleavedWriter
 
@@ -29,15 +29,8 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
 
     file_extension: str = "parquet"
     name: str = "interleaved_parquet_writer"
-    _supports_fan_in_fusion: ClassVar[bool] = True
 
     def _write_dataframe(self, df: pd.DataFrame, file_path: str, write_kwargs: dict[str, Any]) -> None:
-        if self.reject_unknown_columns:
-            if write_kwargs.get("engine", "auto") not in {"auto", "pyarrow"}:
-                msg = "Strict Parquet schemas require the pyarrow engine"
-                raise ValueError(msg)
-            # pandas carries column dtypes, but not Arrow field nullability.
-            write_kwargs = {**write_kwargs, "schema": self.schema, "engine": "pyarrow"}
         write_kwargs.setdefault("compression", "snappy")
         write_kwargs.setdefault("row_group_size", 128_000)
         with self._time_metric("parquet_write_s"):

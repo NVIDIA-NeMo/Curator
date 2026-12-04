@@ -29,7 +29,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from inference_server_utils import InferenceServerBackend, parse_json_object
 from loguru import logger
@@ -48,6 +48,9 @@ from pipeline_utils import (
 from nemo_curator.backends.utils import get_available_cpu_gpu_resources
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
 from nemo_curator.tasks.utils import TaskPerfUtils
+
+if TYPE_CHECKING:
+    from nemo_curator.backends.base import BaseExecutor
 
 
 def _safe_div(numerator: float, denominator: float) -> float:
@@ -208,9 +211,17 @@ def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> In
     return server_type
 
 
+def _create_benchmark_executor(args: argparse.Namespace) -> "BaseExecutor":
+    if args.executor != "ray_data" or args.pages_per_task is None:
+        return setup_executor(args.executor)
+    from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+
+    return PDFPageExecutor()
+
+
 def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     """Run the Nemotron-Parse PDF benchmark and collect metrics."""
-    executor = setup_executor(args.executor)
+    executor = _create_benchmark_executor(args)
 
     output_dir = Path(args.output_dir).absolute()
     if args.pages_per_task is None:

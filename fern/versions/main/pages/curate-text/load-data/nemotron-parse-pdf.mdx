@@ -451,13 +451,13 @@ Pass `nemotron_parse_path` to `create_nemotron_parse_inference_server`, or `--ne
 
 Install [etcd and NATS](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh) when running outside the repository container.
 The driver needs `ai-dynamo==1.4.2` for vLLM 0.26 because Curator's locked vLLM release predates Parse 3.5 support. A CPU driver may keep CPU PyTorch.
-Workers install the CUDA 13 build (`cu130`) by default. To select the CUDA 12.9 build, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` before importing Curator and use a compatible Dynamo release.
+Workers install the CUDA 13 build (`cu130`).
 
 ```bash
 hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
     --local-dir /path/to/nemotron-parse
 uv pip install --no-deps /path/to/nemotron-parse
-NEMO_CURATOR_DYNAMO_CUDA_TAG=cu130 python tutorials/interleaved/nemotron_parse_pdf/main.py \
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
     --model-path /path/to/nemotron-parse \
     --nemotron-parse-path /path/to/nemotron-parse \
@@ -528,7 +528,7 @@ Responses that fail validation remain failed pages.
 
 Set `pages_per_task=64` on `NemotronParsePDFReader` or pass `--pages-per-task 64` to pack selected pages across PDFs. Only the final task may be smaller. By default, `None` groups whole PDFs.
 
-Page tasks require served `single` mode, the [Ray Data executor](/reference/infra/execution-backends) and an extraction contract. Supply `num_pages` or [selected physical pages](#select-a-page-subset). Regrouping preserves page and element order. Page tasks ignore `pdfs_per_task` and `max_pages`.
+Page tasks require served `single` mode, the PDF page executor on [Ray Data](/reference/infra/execution-backends), and an extraction contract. Supply `num_pages` or [selected physical pages](#select-a-page-subset). Regrouping preserves page and element order. Page tasks ignore `pdfs_per_task` and `max_pages`.
 
 Use one versioned PDF per manifest record:
 
@@ -563,11 +563,11 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --pages-per-task 64 --page-budget-extraction-config extraction.json
 ```
 
-In a custom pipeline, pass the same contract to `PDFPartitioningStage` and put `PDFPageBudgetValidationStage` after the writer. It checks the writer's `FileGroupTask` inventory against every manifest document, including those with no surviving ranges. Missing or duplicate ranges fail validation. Coverage includes failed pages and successful pages with no elements after `min_crop_px` filtering. Use page outcomes and retrieval metrics to assess quality.
+In a custom pipeline, pass the same contract to `PDFPartitioningStage`, use `PDFPageParquetWriter`, and put `PDFPageBudgetValidationStage` after the writer. Run with `PDFPageExecutor` from `nemo_curator.stages.interleaved.pdf.nemotron_parse.executor`. The validator checks the writer's `FileGroupTask` inventory against every manifest document, including those with no surviving ranges. Missing or duplicate ranges fail validation. Coverage includes failed pages and successful pages with no elements after `min_crop_px` filtering. Use page outcomes and retrieval metrics to assess quality.
 
 All writers and the driver need the same fresh, absolute output path. Shared storage such as NFS works. Verify its backing device for SSD benchmarks and expose input, model and template paths on workers.
 
-Page mode enables `reject_unknown_columns`, `atomic_local_write` and `use_output_file_id`. Each completed write uses `os.replace` to publish a temporary sibling at the lowercase SHA-256 filename supplied by regrouping. The last concurrent replacement wins. Interrupted runs can leave temporary or published files. Consume output only after final validation.
+The PDF page writer rejects unknown output columns and uses `os.replace` to publish each completed write at the lowercase SHA-256 filename supplied by regrouping. The last concurrent replacement wins. Interrupted runs can leave temporary or published files. Consume output after final validation succeeds.
 
 Default regrouping waits for every range and has no resume checkpoint. Budget memory for planning, validation and final results as well as tasks. Atomicity is per file. There is no crash durability, exactly-once inference or run-wide transaction.
 
@@ -577,7 +577,10 @@ For 1–64 pages per task, add `--overlap-rendering --stream-page-tasks` to the 
 
 1. The leading partitioner packs tasks on the driver in manifest order, one per input block, unless you configure worker placement.
 2. A worker can render the next task during the current task’s HTTP requests. They share the rendered-input allowance. Each request contains one page.
-3. One merge actor releases each PDF when its last range arrives. It can run the standard writer when resources and environments match. Actor loss requires a fresh run.
+3. One merge actor releases each PDF when its last range arrives. `PDFPageExecutor` runs the default `PDFPageParquetWriter` inside that actor when their resource and worker settings allow it. Actor loss requires a fresh run.
+   If buffered Arrow inputs plus the next range would exceed 512 MiB, the streaming merger stops the run.
+   For many overlapping PDFs, retry with a smaller manifest shard and a fresh output directory.
+   The limit covers Arrow input buffers. Leave additional memory for merging and writing a complete PDF.
 4. The driver checks every published file. It accepts a same-node Ray worker's readback only after verifying file identity, otherwise it rereads the file.
 
 ### Select a Page Subset

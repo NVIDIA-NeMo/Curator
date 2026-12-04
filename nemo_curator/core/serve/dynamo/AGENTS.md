@@ -37,11 +37,11 @@ top of the clone, keeping it pinned to the driver instead of drifting. A
 model needing more (a newer `transformers`, an extra loader package) adds it
 through the same `runtime_env`, merged via `merge_runtime_envs()`.
 
-The driver’s Dynamo release sets the actor’s vLLM requirement. The default `cu130` actor uses CUDA 13 wheels and excludes `nixl-cu12`.
-For a compatible Dynamo release, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` on the driver before importing serving to select CUDA 12.9 Torch and vLLM wheels and exclude `nixl-cu13`.
-With a `+cpu` driver, the actor reinstalls Torch and torchvision. Follow the [Parse 3.5 setup](../../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo).
-
-Check resolved Torch, vLLM, NIXL and model-package versions against the qualified recipe before modifying installed environments. A mismatched wheel is one
+**This stack targets CUDA 13.x everywhere.** `vllm` is
+pinned to `==0.22.0`; `_ACTOR_VENV_CUDA_TAG` builds the actor venv
+against that same `cu130` wheel index; `nixl-cu12` is explicitly excluded
+(`_ACTOR_VENV_NIXL_CU12_EXCLUSION`) to prevent a transitive dependency from
+installing the wrong CUDA backend. A `cu12`-tagged wheel landing anywhere in this stack is one
 checkable cause of a startup/kernel-warmup failure — check the CUDA tag on
 any newly-resolved wheel before assuming a model/prompt/config issue. If
 tags check out, the installed CUTLASS/QuACK build may just be too old for
@@ -66,7 +66,7 @@ whether a package is involved: `runtime_env["env_vars"]` on one model
 doesn't reach other models' workers (right for a model-specific flag);
 `subprocess_env` is server-wide, so a model-specific flag there leaks onto
 every other model's worker. This isolation isn't absolute — see the
-frontend note below. Avoid exporting a worker-only installer/import variable in the
+frontend note below. Never `export` an installer/import-relevant var in the
 driver shell: it won't propagate into the actor's isolated venv, and if it
 reaches Ray itself (not just the worker subprocess) it can make Ray import
 something unexpected and stall startup — scope it to
@@ -153,19 +153,18 @@ and error:
    creation (before any `dynamo.vllm` subprocess log) is a `runtime_env`/
    actor-venv problem; one inside worker subprocess logs (actor already
    exists) is a `subprocess_env`/installed-package problem.
-2. **Check CUDA wheel tags** against the selected [actor backend](#base-venv-vs-actor-venv). A CPU driver’s Torch build has a different target.
+2. **Check the CUDA tag on every newly-resolved wheel** against the `cu130`
+   baseline — see "Base venv vs. actor venv" above for what this class of
+   failure looks like and its two causes.
 3. **The additive `runtime_env` install can disturb a pin already cloned
-   into the actor venv** (silently upgrade `ray` or introduce an incompatible NIXL wheel)
+   into the actor venv** (silently upgrade `ray`, or introduce `nixl-cu12`)
    unless something pins or excludes it. `_ACTOR_VENV_OVERRIDES_PATH` is
    the existing guard: `ensure_actor_overrides_on_all_nodes()` writes a
-   `--override` file to a private, content-addressed node-local path before any actor using
+   `--override` file to a fixed node-local path before any actor using
    `DYNAMO_VLLM_RUNTIME_ENV` lands, pinning `ray==<driver version>` and
-   excluding the NIXL package for the other CUDA version. Reuse this via `_ACTOR_VENV_UV_OPTIONS`, the
+   excluding `nixl-cu12`. Reuse this — via `_ACTOR_VENV_UV_OPTIONS`, the
    override file, or a per-model `runtime_env["uv"]["uv_pip_install_options"]`
-   when installing the actor environment.
-   The driver’s absolute temporary-directory path must exist on each eligible node and be
-   private or protected by the sticky bit if shared between users. The node’s Ray worker and
-   runtime-environment installer must see the same staged file at that path.
+   — rather than patching an already-built venv.
 4. **Rule out GPU memory contention before chasing a compatibility fix.** A
    `gpu_memory_utilization` failure with seemingly-sufficient free memory is
    a common false lead — check `nvidia-smi` for a competing process first.

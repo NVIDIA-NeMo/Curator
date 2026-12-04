@@ -23,8 +23,8 @@ import pyarrow.parquet as pq
 import pytest
 from PIL import Image
 
-from nemo_curator.backends.ray_data.executor import RayDataExecutor
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import build_interleaved_rows, image_to_bytes
@@ -206,7 +206,7 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
             ),
         ]
         initial.append(batch)
-    results = RayDataExecutor().execute(
+    results = PDFPageExecutor().execute(
         [
             NemotronParsePostprocessStage(),
             PDFDocumentMergeStage(),

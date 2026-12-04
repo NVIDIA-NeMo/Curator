@@ -15,8 +15,6 @@
 from __future__ import annotations
 
 import json
-import os
-from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -39,22 +37,6 @@ _TWO_NODES_4GPU = [
 
 
 @pytest.mark.parametrize(
-    "version", ["2.11.0+cpu", "2.11.0+cu129", "2.11.0+cu130", pytest.param(None, id="missing-torch")]
-)
-def test_actor_replaces_only_inherited_cpu_torch(version: str | None) -> None:
-    metadata = dynamo_vllm.importlib.metadata
-    with mock.patch.object(metadata, "version", return_value=version) as installed:
-        if version is None:
-            installed.side_effect = metadata.PackageNotFoundError
-        options = dynamo_vllm._cpu_torch_reinstall_options()
-    assert options == (
-        ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
-        if version and version.endswith("+cpu")
-        else []
-    )
-
-
-@pytest.mark.parametrize(
     ("router_mode", "router_kv_events", "expected"),
     [
         ("round_robin", True, False),  # non-kv router never publishes
@@ -73,14 +55,6 @@ def test_aggregated_model_uses_exact_kv_events(router_mode: str, router_kv_event
 
 
 class TestLaunchReplicas:
-    def test_fractional_bundle_and_actor_reservations_match(self, captured_spawn: list[dict[str, Any]]) -> None:
-        mc = DynamoVLLMModelConfig(model_identifier="generic-model", num_replicas=8, gpu_fraction=0.5)
-        build, entries = self._launch(mc, topology=[{"node_id": "n1", "num_gpus": 4, "is_head": False}])
-        assert len(captured_spawn) == build.call_count == len(entries) == 8
-        assert all(call.args[0].bundles == [{"CPU": 1, "GPU": 0.5}] for call in build.call_args_list)
-        assert all(spawn["num_gpus"] == 0.5 for spawn in captured_spawn)
-        assert all(entry["gpus_per_node"] == 1 and entry["gpu_reservation_per_node"] == 0.5 for entry in entries)
-
     @staticmethod
     def _launch(
         model_config: DynamoVLLMModelConfig,
@@ -88,15 +62,15 @@ class TestLaunchReplicas:
         topology: list[dict[str, Any]],
         router_mode: str | None = None,
         router_kv_events: bool = False,
-    ) -> tuple[mock.Mock, list[dict[str, Any]]]:
+    ) -> None:
         """Run ``launch_replicas`` with real ``plan_replica_bundle_shape`` over
         the given *topology*; mock only the Ray PG + bundle-port plumbing."""
         with (
-            mock.patch.object(dynamo_vllm, "build_replica_pg", return_value=object()) as build,
+            mock.patch.object(dynamo_vllm, "build_replica_pg", return_value=object()),
             mock.patch.object(dynamo_vllm, "get_bundle_node_ip", return_value="10.0.0.5"),
             mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=24567),
         ):
-            _, _, entries = dynamo_vllm.launch_replicas(
+            dynamo_vllm.launch_replicas(
                 model_config,
                 base_env={"ETCD_ENDPOINTS": "http://10.0.0.5:2379", "NATS_SERVER": "nats://10.0.0.5:4222"},
                 namespace="curator",
@@ -108,7 +82,6 @@ class TestLaunchReplicas:
                 router_kv_events=router_kv_events,
                 topology=topology,
             )
-        return build, entries
 
     def test_single_node_disables_kv_events_by_default(self, captured_spawn: list[dict[str, Any]]) -> None:
         mc = DynamoVLLMModelConfig(model_identifier="Qwen/Qwen3-0.6B", num_replicas=1)
@@ -429,41 +402,17 @@ class TestEnsureActorOverridesOnAllNodes:
     """Tests for the multi-node fan-out that materializes the actor-venv
     ``--override`` constraints file before workers are spawned."""
 
-    def test_installer_uses_driver_constraints(self, shared_ray_client: None) -> None:
-        options = dynamo_vllm.DYNAMO_VLLM_RUNTIME_ENV["uv"]["uv_pip_install_options"]
-        path, body = dynamo_vllm._actor_overrides(dynamo_vllm._ACTOR_VENV_CUDA_TAG, ray.__version__)
-        assert options[options.index("--override") + 1] == str(path)
-        dynamo_vllm.ensure_actor_overrides_on_all_nodes()
-        assert path.read_text() == body
+    def test_writes_current_ray_version_at_path(self, shared_ray_client: None, tmp_path: Path) -> None:
+        """The fan-out writes ``ray=={ray.__version__}`` plus the nixl-cu12
+        exclusion at the configured path on every alive node. Catches
+        regressions where the content is hardcoded and silently drifts after
+        a Curator ray bump.
+        """
+        override_path = tmp_path / "override.txt"
+        with mock.patch.object(dynamo_vllm, "_ACTOR_VENV_OVERRIDES_PATH", override_path):
+            dynamo_vllm.ensure_actor_overrides_on_all_nodes()
 
-    def test_concurrent_installers_preserve_their_pins(self, shared_ray_client: None, tmp_path: Path) -> None:
-        with mock.patch.object(dynamo_vllm.tempfile, "gettempdir", return_value=str(tmp_path)):
-            cu129 = dynamo_vllm._actor_overrides("cu129", ray.__version__)
-            cu130 = dynamo_vllm._actor_overrides("cu130", ray.__version__)
-            other_ray = dynamo_vllm._actor_overrides("cu129", "2.0.0")
-        assert len({cu129[0], cu130[0], other_ray[0]}) == 3
-        assert cu129[1] == f"ray=={ray.__version__}\nnixl-cu13 ; sys_platform == 'never'\n"
-        assert cu130[1] == f"ray=={ray.__version__}\nnixl-cu12 ; sys_platform == 'never'\n"
-        ray.get(
-            [
-                dynamo_vllm._write_actor_overrides_file.remote(str(path), body)
-                for path, body in [cu129, cu130, other_ray, cu129]
-            ]
-        )
-        for path, body in (cu129, cu130, other_ray):
-            assert path.read_text() == body
-
-    @pytest.mark.parametrize("unsafe", ["shared", "symlink"])
-    def test_refuses_unsafe_staging_directory(self, shared_ray_client: None, tmp_path: Path, unsafe: str) -> None:
-        directory = tmp_path / "staging"
-        if unsafe == "symlink":
-            directory.symlink_to(tmp_path, target_is_directory=True)
-        else:
-            directory.mkdir()
-            directory.chmod(0o777)
-        with pytest.raises(ray.exceptions.RayTaskError, match="private directory"):
-            ray.get(dynamo_vllm._write_actor_overrides_file.remote(str(directory / "overrides.txt"), "ray==1.0\n"))
-        assert not (directory / "overrides.txt").exists()
+        assert override_path.read_text() == f"ray=={ray.__version__}\nnixl-cu12 ; sys_platform == 'never'\n"
 
 
 def test_dynamo_runtime_env_matches_base_environment() -> None:
@@ -479,64 +428,10 @@ def test_dynamo_runtime_env_matches_base_environment() -> None:
     assert "--prerelease" not in dynamo_vllm._ACTOR_VENV_UV_OPTIONS
 
 
-def test_dynamo_actor_install_uses_selected_cuda_wheels() -> None:
-    cuda_tag = os.environ.get("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu130")
+def test_dynamo_actor_install_uses_cuda13_wheels() -> None:
     options = dynamo_vllm.DYNAMO_VLLM_RUNTIME_ENV["uv"]["uv_pip_install_options"]
-    assert options[options.index("--torch-backend") + 1] == cuda_tag
-    vllm_index = dynamo_vllm._vllm_index_url()
+    assert options[options.index("--torch-backend") + 1] == "cu130"
+    vllm_index = dynamo_vllm._vllm_cu130_index_url()
     if vllm_index is not None:
-        assert vllm_index.endswith(f"/{cuda_tag}")
+        assert vllm_index.endswith("/cu130")
         assert options[options.index("--extra-index-url") + 1] == vllm_index
-
-
-@pytest.mark.parametrize(
-    ("mode", "fail_at"), [("aggregate", 1), ("aggregate", 2), ("disagg", 2), ("disagg", 3), ("disagg", 4)]
-)
-@pytest.mark.parametrize("cleanup_raises", [False, True])
-def test_unreturned_worker_and_pg_cleanup(mode: str, fail_at: int, cleanup_raises: bool) -> None:
-    if mode == "aggregate":
-        model = DynamoVLLMModelConfig(model_identifier="fixture", num_replicas=3)
-        launch = partial(dynamo_vllm.launch_replicas, router_mode="round_robin", router_kv_events=False)
-    else:
-        launch = dynamo_vllm.launch_disagg_replicas
-        model = DynamoVLLMModelConfig(
-            model_identifier="fixture",
-            mode="disagg",
-            decode=DynamoRoleConfig(num_replicas=2),
-            prefill=DynamoRoleConfig(num_replicas=2),
-        )
-    pgs = [object() for _ in range(fail_at)]
-    workers = [mock.Mock() for _ in pgs[:-1]]
-    cleanup = mock.Mock()
-    if cleanup_raises:
-        cleanup.stop.side_effect = cleanup.remove.side_effect = RuntimeError("cleanup failure")
-    with (
-        mock.patch.object(dynamo_vllm, "build_replica_pg", side_effect=pgs),
-        mock.patch.object(dynamo_vllm, "get_free_port_in_bundle", return_value=12345),
-        mock.patch.object(
-            dynamo_vllm.ManagedSubprocess, "spawn", side_effect=[*workers, TypeError("original-launch-failure")]
-        ) as spawn,
-        mock.patch.object(dynamo_vllm.ManagedSubprocess, "stop_many", cleanup.stop),
-        mock.patch.object(dynamo_vllm.ray.util, "remove_placement_group", cleanup.remove),
-        pytest.raises(TypeError, match="original-launch-failure"),
-    ):
-        launch(
-            model,
-            base_env={},
-            namespace="discovery",
-            request_plane="tcp",
-            event_plane="nats",
-            runtime_dir="/unused",
-            actor_name_prefix="unique",
-            topology=[{"node_id": "node", "num_gpus": 8, "is_head": False}],
-        )
-    assert [call.args[1] for call in spawn.call_args_list] == pgs
-    pending = dict(zip(workers, pgs[:-1], strict=True))
-    for action, (target,), _ in cleanup.mock_calls:
-        if action == "stop":
-            for worker in target:
-                del pending[worker]
-        else:
-            assert target not in pending.values(), "a worker's placement group was released before it stopped"
-    assert not pending
-    assert {call.args[0] for call in cleanup.remove.call_args_list} == set(pgs)

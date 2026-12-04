@@ -145,9 +145,6 @@ finally:
     server.stop()
 ```
 
-Dynamo creates and cleans up its infrastructure, model and frontend actors in the `nemo_curator_dynamo` Ray namespace, even when the caller uses another namespace.
-It reuses the caller’s Ray connection and leaves it open. `DynamoServerConfig.namespace` controls service discovery.
-
 ## Ray Serve Configuration
 
 ### `RayServeModelConfig`
@@ -236,13 +233,6 @@ server.start()
 
 For aggregated models, a tensor-parallel replica can span multiple nodes when the tensor-parallel size divides evenly across available nodes. NeMo Curator prefers a single-node placement and otherwise uses equal GPU bundles on distinct nodes.
 
-### Fractional GPU Reservations (Experimental)
-
-Each fractional aggregated worker can share its physical GPU.
-See the [configuration reference](#dynamovllmmodelconfig) for allowed values and [resource placement](#resource-placement) for admission checks.
-Set vLLM’s `gpu_memory_utilization` separately in `engine_kwargs`. Ray’s reservation sets neither a VRAM limit nor a compute target.
-With all replicas serving, check peak memory, headroom, throughput, latency and failures.
-
 ## Dynamo Disaggregated Serving
 
 Disaggregated mode runs independent prefill and decode workers. Configure both roles explicitly.
@@ -299,7 +289,6 @@ Disaggregated serving uses the NIXL connector for KV transfer by default. `kv_tr
 | `runtime_env` | `dict` | `{}` | Packages, environment variables, and other Ray runtime settings for workers. |
 | `engine_kwargs` | `dict` | `{}` | Base vLLM engine settings. |
 | `num_replicas` | `int` | `1` | Static replica count for aggregated mode. Must be at least 1. |
-| `gpu_fraction` | `float` | `1.0` | Experimental Ray GPU reservation in `(0, 1]`. Values below `1.0` require aggregated mode with tensor parallelism of 1. See [Fractional GPU Reservations](#fractional-gpu-reservations-experimental). |
 | `mode` | `"aggregated" \| "disagg"` | `"aggregated"` | Serving topology. |
 | `prefill` | `DynamoRoleConfig \| None` | `None` | Prefill replicas and overrides for disaggregated mode. |
 | `decode` | `DynamoRoleConfig \| None` | `None` | Decode replicas and overrides for disaggregated mode. |
@@ -355,15 +344,12 @@ backend = DynamoServerConfig(
 
 Additional `router_kwargs` are forwarded to the Dynamo frontend. Do not put `router_mode` or `router_kv_events` in that dictionary; use the typed fields instead. Boolean false values are emitted as `--no-*` flags.
 
-Use `router_kwargs` for Python frontend renderer and multimodal cache options.
-See the [Parse 3.5 example and required Dynamo forwarding fix](/main/curate-text/load-data/nemotron-parse-pdf#curator-managed-dynamo).
-
 Multimodal workers need their model-specific settings, such as
 `limit_mm_per_prompt` in `engine_kwargs` and `enable_multimodal` in
 `dynamo_kwargs`. Use Dynamo's default frontend processing path.
 
 <Note>
-The Parse 3.5 helper pairs its native Rust chat processor with a compatible multimodal template on the vLLM workers. Processor selection concerns frontend chat handling; it does not change all model-side image processing.
+The default frontend path avoids the slower compatibility processor used by older examples.
 </Note>
 
 ## Runtime Environments and Subprocess Variables
@@ -406,7 +392,7 @@ A model's `runtime_env` is not isolated from the shared Dynamo **frontend** acto
 </Note>
 
 <Warning>
-Use `runtime_env` or `subprocess_env` to provide installer or import settings to isolated workers. The actor defaults to `cu130`. With a compatible Dynamo release, set `NEMO_CURATOR_DYNAMO_CUDA_TAG=cu129` on the driver before importing Curator serving to select CUDA 12.9 actor packages.
+Do not export an installer-relevant or import-relevant variable in the shell that starts your driver process. The driver's shell environment does not propagate into the isolated actor virtualenv, and if the variable does reach Ray itself rather than only the worker subprocess, it can cause Ray to import something unexpected and stall cluster or actor startup. Scope the variable with `runtime_env` or `subprocess_env` instead.
 </Warning>
 
 ```python
@@ -417,22 +403,15 @@ backend = DynamoServerConfig(
 
 ## Resource Placement
 
-Before starting Dynamo, NeMo Curator checks aggregate GPU demand and rejects it when it exceeds the cluster's available capacity. This coarse check does not prove that each replica can fit: for example, three replicas reserving `0.6` GPU each cannot fit on two GPUs. Ray placement-group admission remains authoritative; an unschedulable placement fails when its readiness timeout expires.
+Before starting Dynamo, NeMo Curator checks the total requested GPUs and fails early when the cluster is too small.
 
-- Aggregated GPU reservation is `num_replicas * tensor_parallel_size * gpu_fraction` per model. The experimental fraction defaults to `1.0`.
+- Aggregated GPU count is `num_replicas * tensor_parallel_size` per model.
 - Disaggregated GPU count is the sum of each role's `num_replicas * tensor_parallel_size`.
 - Aggregated tensor-parallel groups prefer one node, then use an equal multi-node split.
 - Each disaggregated role must fit on one node.
 - Set `CURATOR_IGNORE_RAY_HEAD_NODE=1` to keep model placement off the Ray head node when worker nodes are labeled for that policy.
 
-Each deployment owns detached groups and actors with prefix `dynamo_<deployment-id>_<server-name>_`. Startup preserves previous deployments.
-On shutdown or failed startup, Curator uses its deployment’s handles and prefix to stop subprocesses before removing placement groups.
-
-If the driver exits early, locate its prefix in the startup log or runtime `manifest.json`.
-Verify the owner has exited and the deployment is unused, then use managed subprocess shutdown on its detached actors before removing its placement groups.
-
-Concurrent deployments sharing external etcd or NATS need distinct discovery namespaces. Choose different preferred frontend ports on a shared host.
-When a service already listens on the requested port, the check can select the next available one.
+Dynamo creates detached, named placement groups and actors. On startup, it removes stale resources with the same server-name prefix. On shutdown, it reacquires actor handles by name, terminates the subprocess groups, and removes the placement groups.
 
 ## HAProxy Ingress
 

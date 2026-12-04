@@ -19,19 +19,15 @@ CLI-arg construction lives in ``test_vllm.py``; pure helpers in ``test_infra.py`
 from __future__ import annotations
 
 import contextlib
-from functools import partial
 from typing import Any
 from unittest import mock
 
-import psutil
 import pytest
-import ray
 
 import nemo_curator.core.serve.dynamo.backend as dynamo_backend
-from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, InferenceServer, subprocess_mgr
+from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, InferenceServer
 from nemo_curator.core.serve.dynamo.backend import DynamoBackend
 from nemo_curator.core.serve.dynamo.config import DynamoRoleConfig, DynamoRouterConfig
-from nemo_curator.core.serve.dynamo.constants import NEMO_CURATOR_DYNAMO_NAMESPACE
 
 # ---------------------------------------------------------------------------
 # Backend-level validators
@@ -39,40 +35,6 @@ from nemo_curator.core.serve.dynamo.constants import NEMO_CURATOR_DYNAMO_NAMESPA
 
 
 class TestDynamoBackendValidateGpuRequirementsDisagg:
-    def test_fractional_and_full_gpu_models_share_capacity_accounting(self) -> None:
-        models = [
-            DynamoVLLMModelConfig(model_identifier="shared", num_replicas=8, gpu_fraction=0.5),
-            DynamoVLLMModelConfig(model_identifier="tp", engine_kwargs={"tensor_parallel_size": 2}),
-        ]
-        with mock.patch.object(dynamo_backend, "check_total_gpu_capacity") as capacity:
-            DynamoBackend._validate_gpu_requirements(models, topology=[{"num_gpus": 6}])
-        assert capacity.call_args.args == (6.0,)
-
-    @pytest.mark.parametrize(
-        ("reservations", "exceeds_capacity"),
-        [
-            ([(1, 0.2), (1, 0.4), (1, 0.3), (1, 0.1)], False),
-            ([(1, 0.1), (1, 0.2), (1, 0.7)], False),
-            ([(7, 0.1), (3, 0.1)], False),
-            ([(9, 0.1), (1, 0.1001)], True),
-            ([(9, 0.1), (1, 0.11)], True),
-        ],
-    )
-    def test_fractional_reservations_on_one_gpu(
-        self, monkeypatch: pytest.MonkeyPatch, reservations: list[tuple[int, float]], exceeds_capacity: bool
-    ) -> None:
-        monkeypatch.setattr("nemo_curator.backends.utils.get_available_cpu_gpu_resources", lambda **_: (1.0, 1.0))
-        models = [
-            DynamoVLLMModelConfig(model_identifier=f"model-{index}", num_replicas=count, gpu_fraction=fraction)
-            for index, (count, fraction) in enumerate(reservations)
-        ]
-        with (
-            pytest.raises(RuntimeError, match=r"cluster has 1\.0 available")
-            if exceeds_capacity
-            else contextlib.nullcontext()
-        ):
-            DynamoBackend._validate_gpu_requirements(models, topology=[{"num_gpus": 1}])
-
     def test_rejects_disagg_tp_larger_than_node(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("nemo_curator.core.serve.dynamo.backend.check_total_gpu_capacity", lambda *_, **__: None)
         server = InferenceServer(
@@ -242,7 +204,7 @@ class TestResolveEffectiveRouter:
 
 
 # ---------------------------------------------------------------------------
-# Backend startup and teardown ordering (locked in by eb6416d8 — the
+# Backend ``start()`` teardown ordering (locked in by eb6416d8 — the
 # killpg-only subprocess_mgr rewrite depends on this order).
 # ---------------------------------------------------------------------------
 
@@ -278,9 +240,7 @@ class TestDynamoBackendStart:
                 "ensure_actor_overrides_on_all_nodes",
                 side_effect=lambda **_kw: order.append("overrides"),
             ),
-            mock.patch.object(
-                dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=lambda **_: order.append("actors")
-            ),
+            mock.patch.object(backend, "_sweep_orphan_actors", side_effect=lambda: order.append("actors")),
             mock.patch.object(
                 dynamo_backend,
                 "remove_named_pgs_with_prefix",
@@ -289,10 +249,8 @@ class TestDynamoBackendStart:
             mock.patch.object(backend, "_deploy_and_healthcheck", side_effect=lambda *_a: order.append("deploy")),
         ):
             backend.start()
-            assert order == ["overrides", "deploy"]
-            backend.stop()
 
-        assert order == ["overrides", "deploy", "actors", "pgs"]
+        assert order == ["overrides", "actors", "pgs", "deploy"]
 
 
 class TestDynamoBackendDeploy:
@@ -573,131 +531,3 @@ class TestDynamoBackendLaunchFrontend:
         assert python_args[python_args.index("--router-mode") + 1] == "kv"
         assert "--router-kv-events" in python_args
         assert "--no-router-kv-events" not in python_args
-
-
-def _backend_with_external_infra() -> DynamoBackend:
-    config = DynamoServerConfig(etcd_endpoint="http://etcd:2379", nats_url="nats://nats:4222")
-    return DynamoBackend(InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="m")], backend=config))
-
-
-@pytest.mark.parametrize("ambient_namespace", ["anonymous-driver-job", "existing-user-namespace"])
-def test_failed_dynamo_deploy_stops_children_before_removing_pg(
-    shared_ray_cluster: str, ambient_namespace: str
-) -> None:
-    backend = DynamoBackend(
-        InferenceServer(models=[DynamoVLLMModelConfig(model_identifier="m")], backend=DynamoServerConfig())
-    )
-    children: list[psutil.Process] = []
-    live_at_removal = []
-    remove_pg = ray.util.remove_placement_group
-    start_service = backend._start_infra_service
-    failure = TypeError("worker runtime serialization failed before model load")
-
-    def observe_removal(pg: object) -> None:
-        live_at_removal.append([child.is_running() for child in children])
-        remove_pg(pg)
-
-    def start_test_child(*, label: str, **options) -> subprocess_mgr.ManagedSubprocess:
-        options["command"] = ["sleep", "600"]
-        proc = start_service(label=label, **options)
-        child = psutil.Process(proc.pid())
-        children.append(child)
-        assert child.is_running()
-        name = f"{backend._actor_name_prefix}_{label}"
-        assert ray.get_actor(name, namespace=NEMO_CURATOR_DYNAMO_NAMESPACE) == proc.actor
-        return proc
-
-    try:
-        with (
-            ray.init(address=shared_ray_cluster, namespace=ambient_namespace),
-            mock.patch.object(dynamo_backend, "_check_binary"),
-            mock.patch.object(dynamo_backend, "_wait_for_port"),
-            mock.patch.object(backend, "_validate_gpu_requirements"),
-            mock.patch.object(backend, "_start_infra_service", side_effect=start_test_child),
-            mock.patch.object(dynamo_backend, "launch_replicas", side_effect=failure),
-            mock.patch.object(
-                subprocess_mgr, "_dispatch_actor_stop", wraps=subprocess_mgr._dispatch_actor_stop
-            ) as stop,
-            mock.patch.object(ray.util, "remove_placement_group", side_effect=observe_removal),
-        ):
-            assert ray.get_runtime_context().namespace == ambient_namespace
-            with pytest.raises(TypeError, match="worker runtime serialization"):
-                backend.start()
-            assert live_at_removal
-            assert all(live == [False, False] for live in live_at_removal)
-            assert {"Dynamo_ETCD", "Dynamo_NATS"} <= {call.args[0] for call in stop.call_args_list}
-    finally:
-        for child in children:
-            with contextlib.suppress(psutil.NoSuchProcess):
-                child.kill()
-
-
-@pytest.mark.usefixtures("shared_ray_client")
-@pytest.mark.parametrize("interrupted", [False, True], ids=["single-deployment", "interrupted-second-deployment"])
-def test_dynamo_deployments_preserve_the_caller_session_and_isolate_cleanup(interrupted: bool) -> None:
-    first, second = _backend_with_external_infra(), _backend_with_external_infra()
-    driver_job = ray.get_runtime_context().get_job_id()
-    resources = {"actors": set(), "pgs": set()}
-    cleanup: list[tuple[str, str]] = []
-
-    def create(backend: DynamoBackend, *_: object) -> None:
-        resources["actors"].add(f"{backend._actor_name_prefix}_Dynamo_Frontend")
-        resources["pgs"].add(f"{backend._actor_name_prefix}_pg_infra")
-        if backend is second:
-            msg = "second deployment interrupted"
-            raise KeyboardInterrupt(msg)
-
-    def release(kind: str, prefix: str, **scope: str) -> None:
-        assert scope == ({"namespace": NEMO_CURATOR_DYNAMO_NAMESPACE} if kind == "actors" else {})
-        cleanup.append((kind, prefix))
-        resources[kind] = {name for name in resources[kind] if not name.startswith(prefix)}
-
-    with (
-        mock.patch.object(dynamo_backend, "ensure_actor_overrides_on_all_nodes"),
-        mock.patch.object(dynamo_backend, "sweep_orphan_actors_by_prefix", side_effect=partial(release, "actors")),
-        mock.patch.object(dynamo_backend, "remove_named_pgs_with_prefix", side_effect=partial(release, "pgs")),
-        mock.patch.object(DynamoBackend, "_deploy_and_healthcheck", create),
-    ):
-        first.start()
-        assert not cleanup
-        assert ray.is_initialized()
-        assert ray.get_runtime_context().get_job_id() == driver_job
-        first_prefix = f"{first._actor_name_prefix}_"
-        if interrupted:
-            with pytest.raises(KeyboardInterrupt, match="second deployment interrupted"):
-                second.start()
-            second_prefix = f"{second._actor_name_prefix}_"
-            assert first_prefix != second_prefix
-            for prefix in (first_prefix, second_prefix):
-                assert prefix.endswith("_default_")
-                assert len(prefix.split("_")[1]) == 32
-            assert cleanup == [("actors", second_prefix), ("pgs", second_prefix)]
-        assert resources == {"actors": {f"{first_prefix}Dynamo_Frontend"}, "pgs": {f"{first_prefix}pg_infra"}}
-        first.stop()
-        assert ray.is_initialized()
-        assert ray.get_runtime_context().get_job_id() == driver_job
-        assert resources == {"actors": set(), "pgs": set()}
-        assert cleanup[-2:] == [("actors", first_prefix), ("pgs", first_prefix)]
-
-
-@pytest.mark.parametrize("cleanup_raises", [False, True])
-def test_infrastructure_readiness_failure_stops_unreturned_child(cleanup_raises: bool):
-    backend = _backend_with_external_infra()
-    pg = backend._infra_pg = mock.Mock()
-    backend._infra_ip = "127.0.0.1"
-    lifecycle = mock.Mock()
-    if cleanup_raises:
-        lifecycle.proc.stop.side_effect = RuntimeError("cleanup error must not mask the readiness timeout")
-    with (
-        mock.patch.object(dynamo_backend.ManagedSubprocess, "spawn", return_value=lifecycle.proc),
-        mock.patch.object(dynamo_backend, "_wait_for_port", side_effect=TimeoutError("infra readiness failed")),
-        mock.patch.object(dynamo_backend, "reacquire_detached_actor_handles", side_effect=lambda procs, **_: procs),
-        mock.patch.object(dynamo_backend.ManagedSubprocess, "stop_many"),
-        mock.patch.object(dynamo_backend.ray.util, "remove_placement_group", lifecycle.remove_pg),
-    ):
-        with pytest.raises(TimeoutError, match="infra readiness failed"):
-            backend._etcd_actor = backend._start_infra_service(
-                label="Dynamo_ETCD", bundle_index=0, port=12345, command=["unused"]
-            )
-        backend._teardown_actors_and_pgs()
-    assert lifecycle.mock_calls == [mock.call.proc.stop(), mock.call.remove_pg(pg)]

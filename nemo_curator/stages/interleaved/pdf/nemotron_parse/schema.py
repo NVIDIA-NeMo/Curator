@@ -22,4 +22,7 @@ PAGE_OUTPUT_SCHEMA = pa.schema(
 
 def align_page_output(table: pa.Table) -> pa.Table:
     """Align known PDF fields without silently discarding undeclared columns."""
-    return align_table(table, PAGE_OUTPUT_SCHEMA, reject_unknown_columns=True)
+    if unknown := set(table.column_names) - set(PAGE_OUTPUT_SCHEMA.names):
+        msg = f"Undeclared output columns: {sorted(unknown)}"
+        raise ValueError(msg)
+    return align_table(table, PAGE_OUTPUT_SCHEMA)

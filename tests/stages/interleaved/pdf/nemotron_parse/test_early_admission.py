@@ -16,6 +16,7 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -23,6 +24,7 @@ from PIL import Image
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._render_ahead import PDFRenderAheadAdapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask
@@ -113,7 +115,10 @@ class AdmissionRun:
 
     def actor(self, fused: _early_admission.EarlyAdmissionStage) -> Callable:
         self.patch.setattr(adapter, "get_worker_metadata_and_node_id", lambda: (NodeInfo(), WorkerMetadata()))
-        return adapter.create_actor_from_stage(fused)()
+        dataset = Mock()
+        PDFRenderAheadAdapter(fused).process_dataset(dataset)
+        actor_type = dataset.map_batches.call_args.args[0]
+        return actor_type()
 
     def call_as_ray_data(
         self, fused: _early_admission.EarlyAdmissionStage, parents: list[FileGroupTask]
@@ -209,17 +214,6 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
 
 def _render_threads() -> list[threading.Thread]:
     return [thread for thread in threading.enumerate() if thread.name == "curator-pdf-render"]
-
-
-def test_actor_lookahead_requires_stream_page_tasks() -> None:
-    renderer = PDFPreprocessStage()
-    parser = inference.NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served")
-
-    assert _early_admission.EarlyAdmissionStage(renderer, parser).ray_stage_spec() == {"is_actor_stage": True}
-    assert _early_admission.EarlyAdmissionStage(renderer, parser, stream_page_tasks=True).ray_stage_spec() == {
-        "is_actor_stage": True,
-        "task_lookahead": True,
-    }
 
 
 @pytest.mark.parametrize("disable_pdfium_reuse", [False, True])
@@ -388,14 +382,14 @@ def test_lookahead_start_failure_rolls_back_only_its_own_renders(run: AdmissionR
         start(thread)
 
     with ThreadPoolExecutor(max_workers=1) as pool, stage_lifecycle(fused, setup=True):
-        fused.lookahead(parents[:1])
+        fused.queue_renders(parents[:1])
         (previous,) = fused._renders
         with run.patch.context() as patch:
             patch.setattr(threading.Thread, "start", fail_start)
             with pytest.raises(RuntimeError, match="Unable to start render thread"):
-                fused.lookahead(parents[1:])
+                fused.queue_renders(parents[1:])
         assert list(fused._renders) == [previous]
-        fused.lookahead(parents[1:])
+        fused.queue_renders(parents[1:])
         for parent in parents:
             assert pool.submit(fused.process, parent).result(timeout=10).to_pyarrow().num_rows == 4
     assert fused._credit.input_bytes == 0
@@ -441,7 +435,7 @@ def test_cancelled_page_holds_input_credit_until_parser_thread_exits(run: Admiss
     run.patch.setattr(fused.inference, "_parse_page", delayed_parse)
     with stage_lifecycle(fused, setup=True), ExitStack() as cleanup:
         cleanup.callback(run.http.release.set)
-        fused.lookahead(parents)
+        fused.queue_renders(parents)
         with pytest.raises(ValueError, match="duplicate"):
             fused.process(parents[0])
         assert released_after_settlement == [True]
@@ -550,7 +544,7 @@ def test_render_left_by_a_call_that_never_ran_is_discarded(run: AdmissionRun) ->
     with stage_lifecycle(fused, setup=True):
         whole = fused.process(parents[2])
         run.http.requests.clear()
-        fused.lookahead(parents[1:])
+        fused.queue_renders(parents[1:])
         with run.patch.context() as patch:
             patch.setattr(fused, "_start", lambda *_: pytest.fail("Previously queued parent was rendered twice"))
             after = fused.process(parents[2])

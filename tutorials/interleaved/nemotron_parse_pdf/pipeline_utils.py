@@ -26,8 +26,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFR
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MAX_TOKENS
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
 from nemo_curator.utils.operation_utils import make_named_temporary_file
 
 
@@ -241,19 +241,8 @@ def create_nemotron_parse_pdf_pipeline(
             inference_server_repetition_detection=getattr(args, "repetition_detection", None),
         )
     )
-    pipeline.add_stage(
-        InterleavedParquetWriterStage(
-            path=args.output_dir,
-            materialize_on_write=False,
-            on_materialize_error="warn",
-            schema=PAGE_OUTPUT_SCHEMA if page_budget else None,
-            mode="error" if page_budget else "ignore",
-            atomic_local_write=page_budget,
-            reject_unknown_columns=page_budget,
-            use_output_file_id=page_budget,
-        )
-    )
     if page_budget:
+        pipeline.add_stage(PDFPageParquetWriter(path=args.output_dir))
         pipeline.add_stage(
             PDFPageBudgetValidationStage(
                 manifest_path=args.manifest,
@@ -262,6 +251,12 @@ def create_nemotron_parse_pdf_pipeline(
                 max_pdfs=args.max_pdfs,
                 file_name_field=args.file_name_field,
                 url_field=args.url_field,
+            )
+        )
+    else:
+        pipeline.add_stage(
+            InterleavedParquetWriterStage(
+                path=args.output_dir, materialize_on_write=False, on_materialize_error="warn"
             )
         )
     return pipeline

@@ -125,14 +125,13 @@ class ManagedSubprocess:
         pg: PlacementGroup,
         bundle_index: int,
         *,
-        num_gpus: float,
+        num_gpus: int,
         command: list[str] | None = None,
         python_args: list[str] | None = None,
         runtime_dir: str | None = None,
         actor_name_prefix: str = "",
         subprocess_env: dict[str, str] | None = None,
         runtime_env: dict[str, Any] | None = None,
-        namespace: str | None = None,
     ) -> ManagedSubprocess:
         """Create a detached Ray actor bound to ``pg``'s bundle *bundle_index* and launch its subprocess.
 
@@ -165,8 +164,6 @@ class ManagedSubprocess:
             subprocess_env: Extra env vars for the subprocess (applied as overrides).
             runtime_env: Ray runtime environment for the actor. Merged with
                 ``NOSET_CUDA_RUNTIME_ENV`` so the NOSET flag is always set.
-            namespace: Ray namespace for the detached actor. ``None`` preserves
-                the current job namespace. Use the same namespace for later lookup.
         """
         if (command is None) == (python_args is None):
             msg = "ManagedSubprocess.spawn requires exactly one of 'command' or 'python_args'"
@@ -189,7 +186,6 @@ class ManagedSubprocess:
 
         actor = actor_cls.options(
             name=actor_name,
-            namespace=namespace,
             lifetime="detached",
             num_gpus=num_gpus,
             runtime_env=merged_runtime_env,
@@ -202,14 +198,8 @@ class ManagedSubprocess:
 
         # One round-trip: the actor injects CUDA_VISIBLE_DEVICES from its
         # Ray-assigned accelerator IDs inside initialize() itself.
-        try:
-            ray.get(actor.initialize.remote(command, subprocess_env or {}, log_file, python_args=python_args))
-            run_ref = actor.run.remote()
-        except Exception:
-            # The caller cannot track this handle until spawn() returns.
-            with contextlib.suppress(Exception):
-                graceful_stop_actors([(label, actor)])
-            raise
+        ray.get(actor.initialize.remote(command, subprocess_env or {}, log_file, python_args=python_args))
+        run_ref = actor.run.remote()
 
         logger.info(f"Launching {label} on bundle {bundle_index} (actor: {actor_name}, gpus={num_gpus})")
         return cls(label=label, actor=actor, run_ref=run_ref)
@@ -608,18 +598,23 @@ def sweep_orphan_actors_by_prefix(*, prefix: str, namespace: str) -> int:
     number of orphans reaped. Mirrors ``remove_named_pgs_with_prefix`` in
     ``placement``.
     """
+    try:
+        from ray.util.state import list_actors
+    except ImportError:
+        return 0
+
     import ray
 
     try:
-        named = ray.util.list_named_actors(all_namespaces=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"Could not list actors for cleanup of {prefix!r} in {namespace!r}: {exc}")
+        alive = list_actors(filters=[("state", "=", "ALIVE")])
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not list actors for orphan sweep")
         return 0
 
     stale: list[tuple[str, ActorHandle]] = []
-    for entry in named:
-        name = entry["name"]
-        if entry["namespace"] != namespace or not name.startswith(prefix):
+    for entry in alive:
+        name = getattr(entry, "name", "") or ""
+        if not name.startswith(prefix):
             continue
         try:
             actor = ray.get_actor(name, namespace=namespace)

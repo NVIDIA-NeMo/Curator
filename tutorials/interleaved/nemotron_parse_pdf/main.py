@@ -97,6 +97,10 @@ def _run_pipeline(args: argparse.Namespace, endpoint: str, model_name: str, clie
         from nemo_curator.backends.xenna import XennaExecutor
 
         executor = XennaExecutor()
+    elif getattr(args, "pages_per_task", None) is not None:
+        from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+
+        executor = PDFPageExecutor()
     else:
         executor = RayDataExecutor()
     output_tasks = pipeline.run(executor)

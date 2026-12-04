@@ -115,13 +115,13 @@ def test_stream_page_tasks_switches_only_the_requested_pipeline(
     options = ["--overlap-rendering", "--stream-page-tasks"] if stream else ["--overlap-rendering"]
     args = parse_args(*page_mode, *options, output=tmp_path / "output")
     pipeline = served_pipeline(args)
-    reader, _, validator = pipeline.stages
+    reader, writer, validator = pipeline.stages
     source, client, _, merge = reader.decompose_and_apply_with()
     assert source._prefer_driver_as_source is stream
-    assert bool(client.ray_stage_spec().get("task_lookahead")) is stream
-    assert merge.ray_stage_spec() == (
-        {"streaming_fan_in": True} if stream else {"group_by_metadata": "pdf_document_id"}
-    )
+    assert client.stream_page_tasks is stream
+    assert (merge.manifest_path is not None) is stream
+    assert writer.schema is not None
+    assert writer.mode == "error"
     assert validator.stream_page_tasks is stream
 
     args.stream_page_tasks, args.overlap_rendering = True, False

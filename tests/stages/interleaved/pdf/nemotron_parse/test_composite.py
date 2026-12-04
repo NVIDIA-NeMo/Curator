@@ -26,10 +26,10 @@ import pyarrow.parquet as pq
 import pytest
 from PIL import Image
 
-from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.resources import Resources
@@ -152,7 +152,7 @@ def test_ignored_legacy_controls_do_not_change_page_mode_output_version():
 def test_page_budget_rejects_other_executors_before_processing():
     pipeline = Pipeline(name="wrong_backend")
     pipeline.add_stage(page_reader(manifest_path="not-opened.jsonl"))
-    with pytest.raises(ValueError, match="RayDataExecutor"):
+    with pytest.raises(TypeError, match="PDFPageExecutor"):
         pipeline.run(executor=object())
 
 
@@ -282,7 +282,7 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
                 ),
             ],
         )
-        tasks = pipeline.run(RayDataExecutor())
+        tasks = pipeline.run(PDFPageExecutor())
         assert any(isinstance(stage, EarlyAdmissionStage) for stage in pipeline.stages) is bool(options)
         validation = tasks[0]._metadata["pdf_page_budget_validation"]
         assert (validation["documents"], validation["successful_pages"], validation["failed_pages"]) == (4, 15, 3)

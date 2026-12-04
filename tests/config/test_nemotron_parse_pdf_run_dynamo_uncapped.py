@@ -29,8 +29,7 @@ def test_requested_venv_symlink_is_preserved(monkeypatch: pytest.MonkeyPatch, tm
     execute = Mock()
     monkeypatch.setattr(runner.os, "execve", execute)
     monkeypatch.setenv("PATH", os.environ["PATH"])
-    monkeypatch.setenv("NEMO_CURATOR_DYNAMO_CUDA_TAG", "cu129")
-    runner.ensure_cuda13_python(SimpleNamespace(python=interpreter, curator_root=tmp_path, cuda_tag="cu130"))
+    runner.ensure_cuda13_python(SimpleNamespace(python=interpreter, curator_root=tmp_path))
     assert execute.call_args.args[0] == str(interpreter)
     assert os.environ["PATH"].split(os.pathsep)[0] == str(interpreter.parent)
 
@@ -83,7 +82,7 @@ def test_managed_success_requires_valid_pages(
     server.stop.assert_called_once()
 
 
-def test_managed_runner_builds_parse35_with_validated_fractional_capacity(
+def test_managed_runner_builds_one_parse35_replica_per_gpu(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: ModuleType
 ):
     monkeypatch.setattr("nemo_curator.backends.ray_data.RayDataExecutor.__init__", lambda _self: None)
@@ -105,8 +104,9 @@ def test_managed_runner_builds_parse35_with_validated_fractional_capacity(
         output_root=tmp_path / "results",
     )
     server = execute.call_args.args[0]
-    assert server.models[0].gpu_fraction == 0.5
-    assert server.models[0].num_replicas == 16
+    topology = execute.call_args.kwargs["topology"]
+    assert server.models[0].num_replicas == topology["physical_gpus"] == 8
+    assert topology["replicas_per_gpu"] == 1
     assert str(model) in server.models[0].runtime_env["uv"]["packages"]
     assert server.backend.router.router_kwargs["dyn_chat_processor"] == "dynamo"
     assert Path(server.models[0].dynamo_kwargs["custom_jinja_template"]).is_file()
