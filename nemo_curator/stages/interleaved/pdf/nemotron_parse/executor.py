@@ -10,13 +10,12 @@ from typing import TYPE_CHECKING, Any
 from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
-from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_inventory_scope
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from nemo_curator.tasks import EmptyTask
 
 if TYPE_CHECKING:
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
 
     from ray.data import Dataset
 
+    from nemo_curator.stages.base import ProcessingStage
     from nemo_curator.tasks import Task
 
 
@@ -41,14 +41,35 @@ class _PDFDocumentGroupAdapter(RayDataStageAdapter):
         return keyed.groupby("pdf_document_id").map_groups(fn, batch_format="numpy", **kwargs)
 
 
-class _PDFPublicationAdapter(RayDataStageAdapter):
-    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
-        class PDFMergeAndWriteActor(fn):
-            def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
-                # The two component adapters each assign their task IDs and record their performance.
-                return {"item": self.stage.process_batch(batch["item"])}
+def _validate_merge_retries(remote: dict[str, Any]) -> None:
+    if any(remote.get(key, 0) != 0 for key in ("max_restarts", "max_task_retries")):
+        msg = "Streaming PDF merge requires max_restarts=0 and max_task_retries=0"
+        raise ValueError(msg)
 
-        return super()._map_batches(dataset, PDFMergeAndWriteActor, kwargs)
+
+class _PDFStreamingMergeAdapter(RayDataStageAdapter):
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        # Ray Data enables restarts by default; this actor holds unfinished documents in memory.
+        kwargs.update(max_restarts=0, max_task_retries=0)
+        if (remote_args_fn := kwargs.get("ray_remote_args_fn")) is not None:
+            # Ray applies these options after the static actor options.
+            def checked_remote_args() -> dict[str, Any]:
+                remote = remote_args_fn()
+                _validate_merge_retries(remote)
+                return remote
+
+            kwargs["ray_remote_args_fn"] = checked_remote_args
+
+        if isinstance(self.stage, PDFMergeAndWriteStage):
+
+            class PDFMergeAndWriteActor(fn):
+                def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
+                    # The two component adapters each assign their task IDs and record their performance.
+                    return {"item": self.stage.process_batch(batch["item"])}
+
+            fn = PDFMergeAndWriteActor
+
+        return super()._map_batches(dataset, fn, kwargs)
 
 
 def _prepack_source(source: PDFPartitioningStage, seeds: list[Task]) -> list[Task]:
@@ -59,34 +80,6 @@ def _prepack_source(source: PDFPartitioningStage, seeds: list[Task]) -> list[Tas
         raise ValueError(msg)
     adapter = BaseStageAdapter(source)
     return [out for start in range(0, len(seeds), size) for out in adapter.process_batch(seeds[start : start + size])]
-
-
-def _can_publish_in_merge_actor(merger: PDFDocumentMergeStage, writer: ProcessingStage) -> bool:
-    if (
-        type(merger) is not PDFDocumentMergeStage
-        or merger.manifest_path is None
-        or type(writer) is not PDFPageParquetWriter
-    ):
-        return False
-    return all(
-        not stage.runtime_env
-        and stage.batch_size == 1
-        and stage.resources == ProcessingStage.resources
-        and stage.num_workers() == type(stage).num_workers(stage)
-        and stage.num_workers_per_node() is None
-        and stage.ray_stage_spec() == type(stage).ray_stage_spec(stage)
-        for stage in (merger, writer)
-    )
-
-
-def _combine_publication(stages: list[ProcessingStage]) -> list[ProcessingStage]:
-    result = []
-    for stage in stages:
-        if result and isinstance(result[-1], PDFDocumentMergeStage) and _can_publish_in_merge_actor(result[-1], stage):
-            result[-1] = PDFMergeAndWriteStage(result[-1], stage)
-        else:
-            result.append(stage)
-    return result
 
 
 class PDFPageExecutor(RayDataExecutor):
@@ -115,14 +108,10 @@ class PDFPageExecutor(RayDataExecutor):
             merger = stage.merger if isinstance(stage, PDFMergeAndWriteStage) else stage
             if merger.manifest_path is not None:
                 spec = stage.ray_stage_spec()
-                remote = spec.get("ray_remote_args") or {}
-                if (
-                    stage.num_workers() != 1
-                    or spec.get("is_actor_stage") is not True
-                    or any(remote.get(key) != 0 for key in ("max_restarts", "max_task_retries"))
-                ):
-                    msg = "Streaming PDF merge requires one actor with max_restarts=0 and max_task_retries=0"
+                if stage.num_workers() != 1 or spec.get("is_actor_stage") is not True:
+                    msg = "Streaming PDF merge requires one actor"
                     raise ValueError(msg)
+                _validate_merge_retries(spec.get("ray_remote_args") or {})
         return super().execute(stages, initial_tasks)
 
     def _execute_stages(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
@@ -139,7 +128,7 @@ class PDFPageExecutor(RayDataExecutor):
             tasks = _prepack_source(source, tasks)
 
         if distributed and tasks:
-            tasks = super()._execute_stages(_combine_publication(distributed), tasks)
+            tasks = super()._execute_stages(distributed, tasks)
         elif not distributed and len(tasks) == 1 and isinstance(tasks[0], EmptyTask):
             tasks = []
         # A map or group never receives an empty stream. Missing whole documents must still fail here.
@@ -149,9 +138,10 @@ class PDFPageExecutor(RayDataExecutor):
 
     def _stage_adapter(self, stage: ProcessingStage) -> RayDataStageAdapter:
         if isinstance(stage, PDFMergeAndWriteStage):
-            return _PDFPublicationAdapter(stage, ignore_head_node=self.ignore_head_node)
-        if isinstance(stage, PDFDocumentMergeStage) and stage.manifest_path is None:
-            return _PDFDocumentGroupAdapter(stage, ignore_head_node=self.ignore_head_node)
+            return _PDFStreamingMergeAdapter(stage, ignore_head_node=self.ignore_head_node)
+        if isinstance(stage, PDFDocumentMergeStage):
+            adapter = _PDFDocumentGroupAdapter if stage.manifest_path is None else _PDFStreamingMergeAdapter
+            return adapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, EarlyAdmissionStage) and stage.stream_page_tasks:
             from nemo_curator.stages.interleaved.pdf.nemotron_parse._render_ahead import PDFRenderAheadAdapter
 

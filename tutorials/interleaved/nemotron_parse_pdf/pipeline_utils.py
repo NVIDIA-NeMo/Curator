@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
@@ -27,8 +28,11 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
 from nemo_curator.utils.operation_utils import make_named_temporary_file
+
+if TYPE_CHECKING:
+    from nemo_curator.stages.base import ProcessingStage
 
 
 def validate_manifest_path(manifest_path: str) -> None:
@@ -198,52 +202,52 @@ def create_nemotron_parse_pdf_pipeline(
             raise ValueError(msg)
         extraction_config = json.loads(Path(config_path).read_text())
         expected_version = output_version({"pdf_extraction_config": extraction_config})
-    pipeline = Pipeline(
-        name="nemotron_parse_pdf",
-        description="PDF -> Nemotron-Parse -> Interleaved Parquet",
+    reader = NemotronParsePDFReader(
+        manifest_path=args.manifest,
+        zip_base_dir=args.zip_base_dir,
+        pdf_dir=args.pdf_dir,
+        jsonl_base_dir=args.jsonl_base_dir,
+        model_path=args.model_path,
+        backend=inprocess_backend,
+        pdfs_per_task=args.pdfs_per_task,
+        pages_per_task=pages_per_task,
+        page_budget_extraction_config=extraction_config,
+        max_pdfs=args.max_pdfs,
+        dpi=args.dpi,
+        raster_max_size=tuple(getattr(args, "raster_max_size", DEFAULT_RASTER_MAX_SIZE)),
+        persistent_rendering=getattr(args, "persistent_rendering", False),
+        overlap_rendering=getattr(args, "overlap_rendering", False),
+        stream_page_tasks=stream_page_tasks,
+        max_pages=args.max_pages,
+        inference_batch_size=args.inference_batch_size,
+        max_num_seqs=args.max_num_seqs,
+        max_tokens=args.max_tokens,
+        text_in_pic=args.text_in_pic,
+        enforce_eager=args.enforce_eager,
+        parse_mode=args.parse_mode,
+        triple_regions=args.triple_regions,
+        min_crop_px=args.min_crop_size,
+        dataset_name=args.dataset_name,
+        file_name_field=args.file_name_field,
+        file_names_field=args.file_names_field,
+        url_field=args.url_field,
+        inference_server_endpoint=inference_server_endpoint,
+        inference_server_model_name=inference_server_model_name,
+        inference_server_client_num_workers=inference_server_client_num_workers,
+        inference_server_request_timeout_s=getattr(args, "inference_server_request_timeout_s", 300.0),
+        inference_server_max_retries=getattr(args, "inference_server_max_retries", 3),
+        inference_server_reuse_encoded_images=getattr(args, "reuse_encoded_images", False),
+        inference_server_repetition_detection=getattr(args, "repetition_detection", None),
     )
-    pipeline.add_stage(
-        NemotronParsePDFReader(
-            manifest_path=args.manifest,
-            zip_base_dir=args.zip_base_dir,
-            pdf_dir=args.pdf_dir,
-            jsonl_base_dir=args.jsonl_base_dir,
-            model_path=args.model_path,
-            backend=inprocess_backend,
-            pdfs_per_task=args.pdfs_per_task,
-            pages_per_task=pages_per_task,
-            page_budget_extraction_config=extraction_config,
-            max_pdfs=args.max_pdfs,
-            dpi=args.dpi,
-            raster_max_size=tuple(getattr(args, "raster_max_size", DEFAULT_RASTER_MAX_SIZE)),
-            persistent_rendering=getattr(args, "persistent_rendering", False),
-            overlap_rendering=getattr(args, "overlap_rendering", False),
-            stream_page_tasks=stream_page_tasks,
-            max_pages=args.max_pages,
-            inference_batch_size=args.inference_batch_size,
-            max_num_seqs=args.max_num_seqs,
-            max_tokens=args.max_tokens,
-            text_in_pic=args.text_in_pic,
-            enforce_eager=args.enforce_eager,
-            parse_mode=args.parse_mode,
-            triple_regions=args.triple_regions,
-            min_crop_px=args.min_crop_size,
-            dataset_name=args.dataset_name,
-            file_name_field=args.file_name_field,
-            file_names_field=args.file_names_field,
-            url_field=args.url_field,
-            inference_server_endpoint=inference_server_endpoint,
-            inference_server_model_name=inference_server_model_name,
-            inference_server_client_num_workers=inference_server_client_num_workers,
-            inference_server_request_timeout_s=getattr(args, "inference_server_request_timeout_s", 300.0),
-            inference_server_max_retries=getattr(args, "inference_server_max_retries", 3),
-            inference_server_reuse_encoded_images=getattr(args, "reuse_encoded_images", False),
-            inference_server_repetition_detection=getattr(args, "repetition_detection", None),
-        )
-    )
+    stages: list[ProcessingStage] = [reader]
     if page_budget:
-        pipeline.add_stage(PDFPageParquetWriter(path=args.output_dir))
-        pipeline.add_stage(
+        writer = PDFPageParquetWriter(path=args.output_dir)
+        if stream_page_tasks:
+            *stages, merger = reader.decompose_and_apply_with()
+            stages.append(PDFMergeAndWriteStage(merger, writer))
+        else:
+            stages.append(writer)
+        stages.append(
             PDFPageBudgetValidationStage(
                 manifest_path=args.manifest,
                 expected_output_version=expected_version,
@@ -254,9 +258,11 @@ def create_nemotron_parse_pdf_pipeline(
             )
         )
     else:
-        pipeline.add_stage(
+        stages.append(
             InterleavedParquetWriterStage(
                 path=args.output_dir, materialize_on_write=False, on_materialize_error="warn"
             )
         )
-    return pipeline
+    return Pipeline(
+        name="nemotron_parse_pdf", description="PDF -> Nemotron-Parse -> Interleaved Parquet", stages=stages
+    )

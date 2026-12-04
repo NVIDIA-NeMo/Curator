@@ -26,6 +26,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from tests.config._parse_pdf_cli import invoke_pdf, load_tutorial, page_task_options, pdf_args
 
 
@@ -115,8 +116,13 @@ def test_stream_page_tasks_switches_only_the_requested_pipeline(
     options = ["--overlap-rendering", "--stream-page-tasks"] if stream else ["--overlap-rendering"]
     args = parse_args(*page_mode, *options, output=tmp_path / "output")
     pipeline = served_pipeline(args)
-    reader, writer, validator = pipeline.stages
-    source, client, _, merge = reader.decompose_and_apply_with()
+    pipeline.build()
+    if stream:
+        source, client, _, sink, validator = pipeline.stages
+        assert isinstance(sink, PDFMergeAndWriteStage)
+        merge, writer = sink.merger, sink.writer
+    else:
+        source, client, _, merge, writer, validator = pipeline.stages
     assert source._prefer_driver_as_source is stream
     assert client.stream_page_tasks is stream
     assert (merge.manifest_path is not None) is stream

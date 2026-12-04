@@ -577,7 +577,7 @@ For 1–64 pages per task, add `--overlap-rendering --stream-page-tasks` to the 
 
 1. The leading partitioner packs tasks on the driver in manifest order, one per input block, unless you configure worker placement.
 2. A worker can render the next task during the current task’s HTTP requests. They share the rendered-input allowance. Each request contains one page.
-3. One merge actor releases each PDF when its last range arrives. `PDFPageExecutor` runs the default `PDFPageParquetWriter` inside that actor when their resource and worker settings allow it. Actor loss requires a fresh run.
+3. The streaming pipeline builder selects a single actor to merge each PDF and write its Parquet file when the last range arrives. Custom pipelines can schedule the merger and writer as separate stages. Placement overrides preserve zero actor restarts and zero task retries because actor loss requires a fresh run.
    If buffered Arrow inputs plus the next range would exceed 512 MiB, the streaming merger stops the run.
    For many overlapping PDFs, retry with a smaller manifest shard and a fresh output directory.
    The limit covers Arrow input buffers. Leave additional memory for merging and writing a complete PDF.
