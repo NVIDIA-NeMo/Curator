@@ -19,11 +19,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import importlib.metadata
 import io
+import json
 import time
-from dataclasses import dataclass, field
-from typing import Any
+import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 import torch
@@ -34,8 +40,21 @@ from PIL import Image
 from nemo_curator.models.client.llm_client import GenerationConfig
 from nemo_curator.models.client.openai_client import AsyncOpenAIClient
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import has_png_batch_provenance
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    ExtractionConfigMismatchError,
+    check_task_extraction_identity,
+    validate_boolean_flags,
+    validate_extraction_config,
+)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
 
 DEFAULT_MODEL_PATH = "nvidia/NVIDIA-Nemotron-Parse-v1.2"
 PROMPT_BASE = "</s><s><predict_bbox><predict_classes><output_markdown>"
@@ -56,15 +75,99 @@ _NEMOTRON_PARSE_SAMPLING_PARAMS: dict[str, Any] = {
 _OPENAI_GENERATION_CONFIG_FIELDS = {"max_tokens", "seed", "temperature", "top_p"}
 
 
+@dataclass
+class _ActiveParseRequests:
+    tasks: set[asyncio.Task] = field(default_factory=set)
+    closed: bool = False
+
+    def cancel(self) -> None:
+        # New requests and active HTTP retries for this parser share its cancellation scope.
+        if not self.closed:
+            self.closed = True
+            for request in self.tasks:
+                request.cancel()
+
+    async def wait_for_parser(self, work: asyncio.Future) -> dict[str, Any]:
+        try:
+            # Cancelling an asyncio waiter cannot stop a parser thread.
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            self.cancel()
+            # Keep the request slot and the caller's PNG credit until the thread exits.
+            while not work.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait((work,))
+            if not work.cancelled():
+                work.exception()
+            raise
+
+
+_PARSE_TRANSPORT: ContextVar[tuple[AsyncOpenAIClient, asyncio.AbstractEventLoop, _ActiveParseRequests | None]] = (
+    ContextVar("parse_transport")
+)
+_PARSE_TRACE: ContextVar[tuple[list[dict[str, Any]], Counter[str]]] = ContextVar("parse_trace")
+_PARSE_ENCODED_IMAGE: ContextVar[tuple[bytes, tuple[int, int], bytes] | None] = ContextVar(
+    "parse_encoded_image", default=None
+)
+_PARSE_INSTALL_HINT = (
+    "Served Parse 3.5 requires the model team's nemotron-parse package. "
+    "Install nemo-curator[interleaved_cpu,text_cpu,cv2] for client dependencies, then install nemotron-parse --no-deps."
+)
+
+
+def _rgb_digest(image: Image.Image) -> bytes | None:
+    if image.mode != "RGB" or image.info or getattr(image, "encoderinfo", {}):
+        return None
+    return hashlib.sha256(image.tobytes()).digest()
+
+
+def _page_metrics(requests: list[dict[str, Any]], images: Counter[str]) -> dict[str, int]:
+    """Count every parser request, including those made before a page failed."""
+    return {
+        "num_requests": len(requests),
+        "num_failed_requests": sum("error" in request for request in requests),
+        "total_prompt_tokens": sum(request.get("prompt_tokens", 0) for request in requests),
+        "total_output_tokens": sum(request.get("completion_tokens", 0) for request in requests),
+        "repetition_stops": sum(request.get("finish_reason") == "repetition" for request in requests),
+        **images,
+    }
+
+
 def _nemotron_parse_sampling_params(max_tokens: int) -> dict[str, Any]:
     return {**_NEMOTRON_PARSE_SAMPLING_PARAMS, "max_tokens": max_tokens}
 
 
 def _nemotron_parse_server_generation_config(max_tokens: int) -> GenerationConfig:
-    sampling_params = _nemotron_parse_sampling_params(max_tokens)
+    return _server_generation_config(_nemotron_parse_sampling_params(max_tokens))
+
+
+def _server_generation_config(sampling_params: dict[str, Any]) -> GenerationConfig:
     config_params = {key: value for key, value in sampling_params.items() if key in _OPENAI_GENERATION_CONFIG_FIELDS}
     extra_body = {key: value for key, value in sampling_params.items() if key not in config_params}
     return GenerationConfig(**config_params, extra_kwargs={"extra_body": extra_body})
+
+
+RepetitionDetection = tuple[int, int] | tuple[int, int, int]
+_REPETITION_FIELDS = ("max_pattern_size", "min_count", "min_pattern_size")
+
+
+def _validate_repetition_detection(limits: Any, *, supported: bool) -> RepetitionDetection | None:  # noqa: ANN401
+    """Validate the maximum pattern size, repeat count, and optional minimum pattern size."""
+    if limits is None:
+        return None
+    if not supported:
+        msg = "Repetition detection requires served Parse 3.5 single mode, pages_per_task, and an admitted extraction configuration"
+        raise ValueError(msg)
+    # vLLM reads a maximum of zero as "off" and rejects a count below two.
+    if isinstance(limits, (tuple, list)) and len(limits) in (2, 3) and all(type(value) is int for value in limits):
+        max_pattern_size, min_count, *minimum = limits
+        if max_pattern_size >= 1 and min_count > 1 and (not minimum or 0 <= minimum[0] <= max_pattern_size):
+            return tuple(limits)
+    msg = (
+        "repetition_detection must be (max_pattern_size >= 1, min_count >= 2) "
+        "with an optional third integer 0 <= min_pattern_size <= max_pattern_size"
+    )
+    raise ValueError(msg)
 
 
 def set_nemotron_parse_attention_backend(engine_kwargs: dict[str, Any]) -> None:
@@ -423,11 +526,24 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     ``proc_size`` must match the served model's image processor.
     A page request that still fails after client retries raises the whole task,
     matching in-process inference and preventing partial document output.
+    With parse_mode set, the model package owns parsing and failed pages become
+    materialize_error rows, and setup fails unless the endpoint lists ``model_name``.
+    Model prompts and sampling then come from the package;
+    text_in_pic, task_prompt and max_tokens apply only to the legacy path.
+    ``reuse_encoded_images`` reuses verified, unchanged producer PNGs in served
+    single mode. It is disabled by default; unverified inputs are encoded normally.
+    ``repetition_detection`` is ``(max_pattern_size, min_count[, min_pattern_size])``,
+    sent as vLLM's field of that name; a page the server stops fails with finish
+    reason ``repetition``. Unset by default. It requires single mode, an
+    ``extraction_config`` that records it, and an endpoint whose ``/openapi.json``
+    declares the field.
     """
 
     endpoint: str
     model_name: str
     model_path: str | None = None
+    parse_mode: str | None = field(default=None, kw_only=True)
+    triple_regions: str = field(default="union", kw_only=True)
     text_in_pic: bool = False
     task_prompt: str | None = None
     request_timeout_s: float = 300.0
@@ -436,10 +552,29 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     inference_batch_size: int = 4
     max_tokens: int = DEFAULT_MAX_TOKENS
     proc_size: tuple[int, int] = (2048, 1664)
+    reuse_encoded_images: bool = field(default=False, kw_only=True)
+    repetition_detection: RepetitionDetection | None = field(default=None, kw_only=True)
+
+    extraction_config: dict[str, Any] | None = field(default=None, kw_only=True)
     name: str = "nemotron_parse_inference"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
 
+    _recovery_tokenizer = None
+
     def __post_init__(self) -> None:
+        validate_boolean_flags(reuse_encoded_images=self.reuse_encoded_images)
+        if self.reuse_encoded_images and self.parse_mode != "single":
+            msg = "Encoded image reuse requires served Parse 3.5 single mode"
+            raise ValueError(msg)
+        self.repetition_detection = _validate_repetition_detection(
+            self.repetition_detection, supported=self.parse_mode == "single"
+        )
+        if self.parse_mode not in (None, "single", "double", "triple"):
+            msg = "parse_mode must be single, double or triple"
+            raise ValueError(msg)
+        if self.triple_regions not in ("union", "detector"):
+            msg = "triple_regions must be union or detector"
+            raise ValueError(msg)
         if self.task_prompt is None:
             self.task_prompt = build_task_prompt(text_in_pic=self.text_in_pic)
         self.max_retries = max(0, int(self.max_retries))
@@ -462,13 +597,329 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         return ["data"], []
 
     def ray_stage_spec(self) -> dict[str, Any]:
-        return {"is_actor_stage": False}
+        return {"is_actor_stage": self.parse_mode is not None}
+
+    def setup(self, worker_metadata: dict | None = None) -> None:  # noqa: ARG002
+        # The admitted request is the only record of this setting in the output.
+        _validate_repetition_detection(self.repetition_detection, supported=self.extraction_config is not None)
+        if self.parse_mode is not None:
+            try:
+                from nemotron_parse.inference import DocumentParser
+            except ImportError as exc:
+                raise ImportError(_PARSE_INSTALL_HINT) from exc
+            self._require_served_model()
+            self._parser = DocumentParser(model=self.model_name, backend=self._parse_backend)
+            if self.extraction_config is not None:
+                from nemotron_parse.inference import PROMPT
+
+                self.extraction_config = validate_extraction_config(self.extraction_config)
+                if self.parse_mode != "single" or self.extraction_config["parser"] != parser_package_identity():
+                    msg = "Admitted parser package or parse mode differs from this worker"
+                    raise ExtractionConfigMismatchError(msg)
+                if self.extraction_config["transport"] != {
+                    "request_timeout_s": self.request_timeout_s,
+                    "max_retries": self.max_retries,
+                    "retry_base_delay_s": self.retry_base_delay_s,
+                }:
+                    msg = "Admitted HTTP timeout/retry settings differ from this worker"
+                    raise ExtractionConfigMismatchError(msg)
+                self._parse_generation_config(self._parser.settings["fullpage"], PROMPT, "fullpage")
+                if self.repetition_detection is not None:
+                    self._require_repetition_detection()
+                policy = self.extraction_config["projection"].get("page_recovery")
+                if policy is not None:
+                    if policy != "strict-v1" or self.repetition_detection is None or not self.model_path:
+                        msg = "Page recovery requires strict-v1, repetition detection and a local model path"
+                        raise ValueError(msg)
+                    from pathlib import Path
+
+                    from tokenizers import Tokenizer
+
+                    self._recovery_tokenizer = Tokenizer.from_file(str(Path(self.model_path) / "tokenizer.json"))
+
+    def _parse_generation_config(self, settings: Any, prompt: str, stage: str) -> GenerationConfig:  # noqa: ANN401
+        sampling = {**asdict(settings), "skip_special_tokens": False}
+        if self.repetition_detection is not None:
+            limits = dict(zip(_REPETITION_FIELDS, self.repetition_detection, strict=False))
+            # vLLM checks the length cap first, and a zero or absent minimum pattern size means one token.
+            shortest_stop = (limits.get("min_pattern_size") or 1) * limits["min_count"]
+            if max(shortest_stop, limits["max_pattern_size"]) >= settings.max_tokens:
+                msg = (
+                    "repetition_detection needs max_pattern_size and min_pattern_size * min_count "
+                    f"below the parser limit of {settings.max_tokens} tokens"
+                )
+                raise ValueError(msg)
+            sampling["repetition_detection"] = limits
+        generation = _server_generation_config(sampling)
+        if self.extraction_config is not None:
+            request = {"model": self.model_name, "stage": stage, "prompt": prompt, "generation": vars(generation)}
+            if request != self.extraction_config["request"]:
+                msg = "Effective served request differs from admitted extraction configuration"
+                raise ExtractionConfigMismatchError(msg)
+        return generation
+
+    def _require_repetition_detection(self) -> None:
+        # A vLLM build without the field accepts and ignores it, so only its schema shows the guard is missing.
+        url = self.endpoint.rstrip("/").removesuffix("/v1") + "/openapi.json"
+        sent = _REPETITION_FIELDS[: len(self.repetition_detection)]
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310
+                spec = json.load(response)
+            body = spec["paths"]["/v1/chat/completions"]["post"]["requestBody"]
+            ref = body["content"]["application/json"]["schema"]["$ref"]
+            schemas = spec["components"]["schemas"]
+            properties = schemas[ref.removeprefix("#/components/schemas/")]["properties"]
+            field_schema = properties.get("repetition_detection", {})
+            for option in field_schema.get("anyOf", [field_schema]):
+                resolved = (
+                    schemas[option["$ref"].removeprefix("#/components/schemas/")] if "$ref" in option else option
+                )
+                if set(sent) <= resolved.get("properties", {}).keys():
+                    return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            msg = f"Cannot verify repetition_detection in the external vLLM chat request schema at {url}: {exc}"
+            raise RuntimeError(msg) from exc
+        msg = f"The chat request schema at {url} does not declare repetition_detection with {', '.join(sent)}"
+        raise RuntimeError(msg)
+
+    def _require_served_model(self) -> None:
+        # Page failures become rows rather than raising, so an unusable endpoint must fail here.
+        url = f"{self.endpoint.rstrip('/')}/models"
+        for attempt in range(self.max_retries + 1):
+            try:
+                with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310
+                    served = {model["id"] for model in json.loads(response.read())["data"]}
+                break
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if attempt == self.max_retries:
+                    msg = f"Cannot list models at {url}: {exc}"
+                    raise RuntimeError(msg) from exc
+                time.sleep(self.retry_base_delay_s * 2**attempt)
+        if self.model_name not in served:
+            msg = f"{url} does not serve {self.model_name!r}; it serves {sorted(served)}"
+            raise RuntimeError(msg)
+
+    def teardown(self) -> None:
+        if getattr(self, "_parser", None) is not None:
+            self._parser.close()
+            self._parser = None
+
+    def _parse_backend(self, image: Image.Image, *, prompt: str, stage: str, settings: Any) -> dict:  # noqa: ANN401
+        client, loop, active = _PARSE_TRANSPORT.get()
+        prepared = _PARSE_ENCODED_IMAGE.get()
+        reused = (
+            self.reuse_encoded_images
+            and self.parse_mode == "single"
+            and stage == "fullpage"
+            and prepared is not None
+            and image.size == prepared[1]
+            and _rgb_digest(image) == prepared[2]
+        )
+        image_bytes = prepared[0] if reused else image_to_bytes(image)
+        requests, metrics = _PARSE_TRACE.get()
+        metrics["image_reuse_count" if reused else "image_encode_count"] += 1
+        if self.reuse_encoded_images and not reused:
+            metrics["image_reuse_fallback_count"] += 1
+        generation = self._parse_generation_config(settings, prompt, stage)
+
+        # The synchronous parser waits on its worker thread; the event loop owns each live HTTP task.
+        async def query() -> dict[str, Any]:
+            record: dict[str, Any] = {"stage": stage}
+            requests.append(record)
+            task = asyncio.current_task()
+            if active is not None:
+                if active.closed:
+                    raise asyncio.CancelledError
+                if task is not None:
+                    active.tasks.add(task)
+            try:
+                response = await self._query_page(
+                    client, image_bytes, "image/png", prompt=prompt, generation_config=generation
+                )
+            except Exception as exc:
+                record["error"] = type(exc).__name__
+                raise
+            finally:
+                if active is not None and task is not None:
+                    active.tasks.discard(task)
+            output = {"raw_out": response.text, "finish_reason": response.finish_reason}
+            usage = {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.output_tokens}
+            record.update(output, **usage)
+            return {**output, "usage": usage}
+
+        return asyncio.run_coroutine_threadsafe(query(), loop).result()
+
+    async def _parse_pages(
+        self, pages: list[dict[str, Any]], *, reuse_encoded_images: bool = False
+    ) -> list[dict[str, Any]]:
+        async with self._page_parser() as parse_page:
+            return await asyncio.gather(*(parse_page(row, reuse_encoded_images) for row in pages))
+
+    @contextlib.asynccontextmanager
+    async def _page_parser(
+        self, *, settle_on_cancel: bool = False
+    ) -> AsyncIterator[Callable[[dict[str, Any], bool], Awaitable[dict[str, Any]]]]:
+        """Share the same HTTP client and bounded parser pool across an entire parent."""
+        async with self._page_client() as client:
+            loop = asyncio.get_running_loop()
+            # Not the default executor: the OpenAI client needs that pool while parser threads wait on requests.
+            parser_pool = ThreadPoolExecutor(max_workers=self.inference_batch_size)
+            semaphore = asyncio.Semaphore(self.inference_batch_size)
+
+            running: dict[asyncio.Future, _ActiveParseRequests] = {}
+            closed = False
+
+            async def parse_page(row: dict[str, Any], reuse_encoded_images: bool) -> dict[str, Any]:
+                if row.get("materialize_error"):
+                    return {**row, "parse_document": None}
+                async with semaphore:
+                    if closed:
+                        raise asyncio.CancelledError
+                    context = copy_context()
+                    active = _ActiveParseRequests() if settle_on_cancel else None
+                    context.run(_PARSE_TRANSPORT.set, (client, loop, active))
+                    work = loop.run_in_executor(parser_pool, context.run, self._parse_page, row, reuse_encoded_images)
+                    if active is None:
+                        return await work
+                    running[work] = active
+                    try:
+                        return await active.wait_for_parser(work)
+                    finally:
+                        del running[work]
+
+            try:
+                yield parse_page
+            finally:
+                closed = True
+                if settle_on_cancel:
+                    for active in running.values():
+                        active.cancel()
+                    await asyncio.to_thread(parser_pool.shutdown, wait=True, cancel_futures=True)
+                else:
+                    parser_pool.shutdown(wait=False, cancel_futures=True)
+
+    def _parse_page(self, row: dict[str, Any], reuse_encoded_images: bool) -> dict[str, Any]:
+        requests: list[dict[str, Any]] = []
+        image_metrics: Counter[str] = Counter()
+        token = _PARSE_TRACE.set((requests, image_metrics))
+        try:
+            image_args = (row["binary_content"], True) if reuse_encoded_images else (row["binary_content"],)
+            verified_blank = (
+                self._recovery_tokenizer is not None and row.get("source_ref") == '{"verified_blank":true}'
+            )
+            document = (
+                {"blocks": [], "page_recovery": {"state": "empty", "reason": "verified_blank"}}
+                if verified_blank
+                else self._parse_image(*image_args)
+            )
+            if not verified_blank and (not isinstance(document, dict) or not document.get("blocks")):
+                error = {
+                    "stage": "parse_output",
+                    "type": "NoDecodedBlocks",
+                    "message": "Model response produced no decoded blocks",
+                    "raw_response": document,
+                    "requests": requests,
+                }
+                result = {**row, "parse_document": None, "materialize_error": json.dumps(error)}
+            else:
+                result = {**row, "parse_document": json.dumps(document), "materialize_error": None}
+        except ExtractionConfigMismatchError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - Preserve per-page decoder and transport errors.
+            error = {
+                "stage": getattr(exc, "stage", "parse_request"),
+                "type": type(exc).__name__,
+                "message": str(exc),
+            }
+            if (response := getattr(exc, "response", None)) is not None:
+                error["raw_response"] = (
+                    response
+                    if isinstance(response, dict)
+                    else {
+                        "status_code": getattr(response, "status_code", None),
+                        "body": getattr(exc, "body", None),
+                    }
+                )
+            if requests:
+                error["requests"] = requests
+            result = {**row, "parse_document": None, "materialize_error": json.dumps(error)}
+        finally:
+            _PARSE_TRACE.reset(token)
+        result["_parse_metrics"] = _page_metrics(requests, image_metrics)
+        return result
+
+    def _parse_image(self, image_bytes: bytes, reuse_encoded_image: bool = False) -> dict[str, Any]:
+        with io.BytesIO(image_bytes) as stream, Image.open(stream) as image:
+            prepared = None
+            if reuse_encoded_image and self.reuse_encoded_images and self.parse_mode == "single":
+                image.load()
+                if image.format == "PNG" and image.n_frames == 1 and (digest := _rgb_digest(image)) is not None:
+                    prepared = (image_bytes, image.size, digest)
+            token = _PARSE_ENCODED_IMAGE.set(prepared)
+            try:
+                return self._parser.parse(image, mode=self.parse_mode, triple_regions=self.triple_regions)
+            except Exception as exc:
+                if self._recovery_tokenizer is not None:
+                    from nemotron_parse.inference import GenerationError
+
+                    from nemo_curator.stages.interleaved.pdf.nemotron_parse._partial_recovery import recover
+
+                    if isinstance(exc, GenerationError):
+                        partial = recover(
+                            exc, image.size, self._parser.options, self._recovery_tokenizer, self.repetition_detection
+                        )
+                        if partial is not None:
+                            return partial
+                raise
+            finally:
+                _PARSE_ENCODED_IMAGE.reset(token)
+
+    def _check_parse_task(self, metadata: dict[str, Any]) -> None:
+        if getattr(self, "_parser", None) is None:
+            msg = "Call setup() before processing served Parse 3.5 pages"
+            raise RuntimeError(msg)
+        if "pdf_page_chunks" in metadata:
+            check_task_extraction_identity(metadata, self.extraction_config, "worker")
+
+    def _process_parse(self, task: InterleavedBatch) -> InterleavedBatch:
+        self._check_parse_task(task._metadata)
+        started = time.perf_counter()
+        table = task.to_pyarrow()
+        if "page_number" not in table.column_names:
+            msg = "Served Parse 3.5 requires physical page numbers; use PDFPreprocessStage(retain_failures=True)"
+            raise ValueError(msg)
+        pages = table.to_pylist()
+        reuse_encoded_images = self.reuse_encoded_images and has_png_batch_provenance(
+            task._metadata, (row.get("binary_content") for row in pages)
+        )
+        rows = asyncio.run(self._parse_pages(pages, reuse_encoded_images=reuse_encoded_images))
+        return self._finish_parse_task(task, rows, started)
+
+    def _finish_parse_task(
+        self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float, *, includes_rendering: bool = False
+    ) -> InterleavedBatch:
+        time_metric = "render_parse_time" if includes_rendering else "inference_server_request_time"
+        elapsed = time.perf_counter() - started
+        image_counts = Counter(image_reuse_count=0, image_encode_count=0, image_reuse_fallback_count=0)
+        metrics = Counter(_page_metrics([], image_counts))
+        pages = errors = 0
+        for row in rows:
+            metrics.update(row.pop("_parse_metrics", {}))
+            if row.get("page_number") is not None:
+                pages += 1
+                errors += bool(row.get("materialize_error"))
+        metrics.update(num_input_pages=pages, num_error_pages=errors, num_valid_pages=pages - errors)
+        self._log_metrics({time_metric: elapsed, **metrics})
+        return self._result_batch(task, pa.Table.from_pylist(rows))
 
     async def _query_page(
         self,
         client: AsyncOpenAIClient,
         image_bytes: bytes,
         content_type: str,
+        *,
+        prompt: str | None = None,
+        generation_config: GenerationConfig | None = None,
     ) -> _HTTPPageResult:
         image_url = f"data:{content_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
         response = await client.query_model_response(
@@ -477,12 +928,12 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": self.task_prompt or ""},
+                        {"type": "text", "text": prompt if prompt is not None else self.task_prompt or ""},
                         {"type": "image_url", "image_url": {"url": image_url}},
                     ],
                 }
             ],
-            generation_config=self._generation_config,
+            generation_config=generation_config or self._generation_config,
         )
 
         choice = response.choices[0] if response.choices else None
@@ -494,7 +945,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             finish_reason=getattr(choice, "finish_reason", None),
         )
 
-    async def _query_pages(self, images: list[tuple[bytes, str]]) -> list[_HTTPPageResult]:
+    @contextlib.asynccontextmanager
+    async def _page_client(self) -> AsyncIterator[AsyncOpenAIClient]:
         client = AsyncOpenAIClient(
             max_concurrent_requests=self.inference_batch_size,
             max_retries=self.max_retries,
@@ -503,16 +955,19 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             base_url=self.endpoint.rstrip("/"),
             timeout=self.request_timeout_s,
         )
+
         try:
-            return list(
-                await asyncio.gather(
-                    *(self._query_page(client, image_bytes, content_type) for image_bytes, content_type in images)
-                )
-            )
+            yield client
         finally:
             if hasattr(client, "client"):
                 with contextlib.suppress(Exception):
                     await client.client.close()
+
+    async def _query_pages(self, images: list[tuple[bytes, str]]) -> list[_HTTPPageResult]:
+        async with self._page_client() as client:
+            return await asyncio.gather(
+                *(self._query_page(client, image, content_type) for image, content_type in images)
+            )
 
     def _build_metrics(
         self,
@@ -537,6 +992,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         }
 
     def process(self, task: InterleavedBatch) -> InterleavedBatch | None:
+        if self.parse_mode is not None:
+            return self._process_parse(task)
         task_df = task.to_pandas()
         valid_mask: list[bool] = []
         images: list[tuple[bytes, str]] = []
@@ -570,14 +1027,19 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         result_iter = iter(result.text for result in results)
         task_df["text_content"] = [next(result_iter) if is_valid else "" for is_valid in valid_mask]
 
+        return self._result_batch(task, pa.Table.from_pandas(task_df, preserve_index=False))
+
+    def _result_batch(self, task: InterleavedBatch, table: pa.Table) -> InterleavedBatch:
         metadata = dict(task._metadata)
         metadata["proc_size"] = list(self.proc_size)
         metadata["model_path"] = self.model_path or self.model_name
+        if self.parse_mode is not None:
+            metadata["parse_mode"] = self.parse_mode
         metadata["inference_server_endpoint"] = self.endpoint
 
         return InterleavedBatch(
             dataset_name=task.dataset_name,
-            data=pa.Table.from_pandas(task_df, preserve_index=False),
+            data=table,
             _metadata=metadata,
             _stage_perf=task._stage_perf,
         )

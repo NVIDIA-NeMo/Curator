@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf
+
+
 def _empty_task() -> EmptyTask:
     return EmptyTask(dataset_name="test", data=None)
 
@@ -200,13 +203,7 @@ def _has_pypdfium2() -> bool:
 class TestPDFPreprocessStage:
     @staticmethod
     def _make_minimal_pdf() -> bytes:
-        import pypdfium2 as pdfium
-
-        doc = pdfium.PdfDocument.new()
-        doc.new_page(width=100, height=100)
-        pdf_bytes = doc.save()
-        doc.close()
-        return bytes(pdf_bytes)
+        return blank_pdf([(100, 100)])
 
     def test_pdf_dir_mode(self, tmp_path: Path):
         pdf_dir = tmp_path / "pdfs"

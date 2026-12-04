@@ -12,6 +12,8 @@ modality: "universal"
 
 Convert PDF datasets into interleaved Parquet output using NVIDIA's [Nemotron-Parse](https://huggingface.co/nvidia) vision-language model. Unlike traditional text-only PDF parsers, Nemotron-Parse extracts text, images, and reading order in one pass — producing rows directly compatible with the [interleaved dataset](/curate-text/process-data/interleaved) format.
 
+The tutorial and benchmark default to served **Nemotron Parse 3.5** in `single` mode. The public reader defaults to Parse v1.2. Python callers opt in to 3.5 with `parse_mode`.
+
 ## How it Works
 
 `NemotronParsePDFReader` is a composite stage that expands into four underlying sub-stages:
@@ -21,15 +23,14 @@ Convert PDF datasets into interleaved Parquet output using NVIDIA's [Nemotron-Pa
 3. **`NemotronParseHTTPClientStage`** (recommended) or **`NemotronParseInferenceStage`** — calls an OpenAI-compatible `InferenceServer`, or runs vLLM/Hugging Face Transformers in process.
 4. **`NemotronParsePostprocessStage`** — parses model output, aligns images and captions, crops images, and emits the final interleaved rows.
 
+With [page-based tasking](#page-based-tasking), the reader regroups ranges by document and the tutorial validates every manifest entry after writing.
+When composing served Parse 3.5 stages manually, use `PDFPreprocessStage(retain_failures=True)`. The HTTP stage requires the physical `page_number` column it produces.
+
 The output is interleaved Parquet ready to be filtered with [Interleaved Filters](/curate-text/process-data/interleaved/filters) and written to MINT-1T-style WebDataset shards.
 
 ## Before You Start
 
-Choose your PDF source and confirm the prerequisites:
-
-- **GPU**: Required. Use one inference-server model replica per GPU.
-- **Inference server**: Recommended for production. It lets the serving layer batch page requests across pipeline tasks while rendering and postprocessing scale independently. Internal PDF-pipeline comparisons found this to be the better default; benchmark your corpus before further tuning.
-- **In-process inference**: Retained for local validation and debugging. Use vLLM when possible, or set `backend="hf"` when vLLM is unavailable.
+- **GPU**: The server needs a GPU. Clients can use a remote endpoint from a CPU-only machine. For v1.2 debugging, use in-process vLLM or `backend="hf"`.
 - **`pypdfium2`**: Required Python dependency for PDF rendering. Installed automatically with the `interleaved_cpu` or `interleaved_cuda13` extras (e.g., `uv sync --extra interleaved_cuda13`).
 - **OpenCV**: Required for PDF rendering plus the postprocessing color conversion and resizing paths. Install the optional extra with `uv pip install "nemo-curator[cv2]"` (or add `--extra cv2` to a source checkout).
 - **Manifest**: A JSONL file listing the PDFs to process. Each line should specify the PDF location relative to the source directory you choose.
@@ -46,64 +47,49 @@ Pass exactly one of `pdf_dir`, `zip_base_dir`, or `jsonl_base_dir` so the prepro
 
 ### Inference Topology
 
-| Topology | When to Use |
-|---------|-------------|
-| Dynamo `InferenceServer` + `NemotronParseHTTPClientStage` (recommended) | Production pipelines. Dynamo owns GPU replicas and batches requests across pipeline tasks. |
-| In-process `vllm` | Small local runs or debugging without a separate server lifecycle. |
-| In-process `hf` | Compatibility fallback when vLLM is unavailable. |
+Use an existing [vLLM endpoint](#usage) or let [Dynamo](#curator-managed-dynamo) start one replica per Ray-visible GPU and manage its lifecycle.
+Both routes batch requests across tasks through `NemotronParseHTTPClientStage`.
 
-For the recommended topology, use a fixed HTTP stage pool of `4 * num_gpus` workers and start with `inference_batch_size=32` concurrent page requests per worker. We validated both 32 and 64 on 8 H100 GPUs and retained 32 because 64 improved aggregate page throughput only slightly while increasing individual request latency. Because the best value depends on the GPU and corpus, benchmark 64 on the target workload and keep it only when it improves throughput without request failures or out-of-memory errors. The in-process stage retries transient port collisions when starting vLLM; non-retryable startup failures fail immediately.
+For managed serving, start with four HTTP workers per GPU and 32 concurrent pages per worker.
+On eight H100s, raising concurrency to 64 gave little additional throughput and increased request latency.
+Recheck throughput, failures and memory on the target corpus and GPUs.
 
 ---
 
 ## Usage
 
-The tutorial entry point starts Dynamo, waits for its OpenAI-compatible endpoint, runs the PDF pipeline, and stops the server. From a source checkout, install both dependency groups:
-
-```bash
-uv sync --extra interleaved_cuda13 --extra inference_server
-```
-
-Dynamo starts local `etcd` and `nats-server` processes. Images built from the current repository Dockerfile include both binaries. For a source environment or another image, run the [Dynamo dependency installation script](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh) before you run the entry point.
-
-Create a manifest with one PDF filename per line:
+Install the [matching client parser](#served-nemotron-parse-35), then create a JSONL manifest with one PDF filename per line.
+A missing, unreadable or directory-valued manifest path fails before GPU discovery or server startup. The pipeline validates individual records later.
 
 ```jsonl
 {"file_name": "document.pdf"}
 ```
 
-Start Dynamo and run the pipeline with one command:
+With an existing OpenAI-compatible Parse 3.5 endpoint:
 
 ```bash
-uv run python tutorials/interleaved/nemotron_parse_pdf/main.py \
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --manifest ./pdfs.jsonl \
     --pdf-dir /data/pdfs \
     --output-dir ./parsed_pdfs \
-    --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2 \
+    --inference-server-endpoint http://localhost:8000/v1 \
+    --model-path nvidia/Nemotron-3.5-Parse \
+    --inference-server-model-name nemotron-parse \
     --inference-batch-size 32
 ```
 
-The entry point detects the Ray-visible GPUs and configures one
-`DynamoVLLMModelConfig` replica per GPU. It passes the resulting
-`server.endpoint` to `create_nemotron_parse_pdf_pipeline`, fixes the HTTP stage
-pool at `4 * num_gpus` workers, and uses Ray Data for the pipeline. Use
-`CUDA_VISIBLE_DEVICES` or your Ray cluster resources to select the GPUs. The
-entry point defaults to 32 concurrent requests per HTTP worker; pass
-`--inference-batch-size 64` to compare the higher concurrency on your corpus.
+The external client defaults to four workers. Set `--client-num-workers` to change it.
+For [managed Dynamo](#curator-managed-dynamo), select the serving GPUs with `CUDA_VISIBLE_DEVICES` or Ray cluster resources.
 
-The server configuration uses Dynamo's TCP request plane, enables multimodal
-vLLM, and sets the frontend and model-worker options needed by Nemotron-Parse.
-The shared `create_nemotron_parse_inference_server` helper owns those
-model-specific settings so tutorials and benchmarks use the same configuration.
-It does not use `dyn_chat_processor`. See the runnable
-[`main.py`](https://github.com/NVIDIA-NeMo/Curator/blob/main/tutorials/interleaved/nemotron_parse_pdf/main.py)
-source for the complete lifecycle and [Inference Server](/curate-text/synthetic/inference-server)
-for the underlying configuration objects. For executor options, refer to
-[Execution Backends](/reference/infra/execution-backends).
+For local v1.2 inference, run `inprocess.py --backend vllm` or `--backend hf`. For served v1.2, use a compatible inference-server environment and pass the legacy model explicitly:
 
-`main.py` always starts Dynamo with vLLM and does not expose a backend option.
-For local validation without an inference server, run `inprocess.py` with
-`--backend vllm` or `--backend hf`.
+```bash
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
+    --manifest ./pdfs.jsonl --pdf-dir /data/pdfs --output-dir ./parsed_v12 \
+    --legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2
+```
+
+`--legacy-parse` and `--parse-mode` are mutually exclusive. `main.py` accepts no `--backend` option.
 
 The in-process and Ray Serve paths automatically select Triton attention on
 Ampere GPUs, following the Nemotron-Parse model's A100/A10 guidance. They also
@@ -124,15 +110,22 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse import (
 
 _, available_gpus = get_available_cpu_gpu_resources(init_and_shutdown=True)
 num_gpus = int(available_gpus)
+model_path = "/path/to/nemotron-parse"
+model_name = "nemotron-parse"
 
 with create_nemotron_parse_inference_server(
-    model_path="nvidia/NVIDIA-Nemotron-Parse-v1.2",
+    model_path=model_path,
+    model_name=model_name,
+    nemotron_parse_path=model_path,
     num_replicas=num_gpus,
 ) as server:
     reader = NemotronParsePDFReader(
         manifest_path="./pdfs.jsonl",
         pdf_dir="/data/pdfs",
+        model_path=model_path,
+        parse_mode="single",
         inference_server_endpoint=server.endpoint,
+        inference_server_model_name=model_name,
         inference_server_client_num_workers=4 * num_gpus,
         inference_batch_size=32,
     )
@@ -146,6 +139,8 @@ Parse a Common Crawl PDF dump from its zip hierarchy:
 NemotronParsePDFReader(
     manifest_path="./cc_pdfs.jsonl",
     zip_base_dir="/data/CC-MAIN-2021-31-PDF-UNTRUNCATED",
+    model_path=model_path,
+    parse_mode="single",
     file_names_field="cc_pdf_file_names",
     pdfs_per_task=20,
     inference_server_endpoint=server.endpoint,
@@ -163,6 +158,8 @@ Parse a JSONL-encoded dataset (e.g., GitHub-hosted PDFs where each line contains
 NemotronParsePDFReader(
     manifest_path="./github_pdfs.jsonl",
     jsonl_base_dir="/data/github_pdfs",
+    model_path=model_path,
+    parse_mode="single",
     inference_server_endpoint=server.endpoint,
     inference_server_model_name=model_name,
     inference_server_client_num_workers=4 * num_gpus,
@@ -172,6 +169,8 @@ NemotronParsePDFReader(
 
 ### Parameters
 
+These are reader defaults. The Parse 3.5 and PNG reuse options are keyword-only, preserving existing positional reader and HTTP-client calls.
+
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `manifest_path` | str \| None | `None` | JSONL manifest listing PDF entries. |
@@ -180,10 +179,17 @@ NemotronParsePDFReader(
 | `jsonl_base_dir` | str \| None | `None` | Root directory of JSONL-encoded PDF datasets. |
 | `model_path` | str | `"nvidia/NVIDIA-Nemotron-Parse-v1.2"` | Local path or HF repo ID for the Nemotron-Parse weights. |
 | `backend` | str | `"vllm"` | In-process inference backend (`vllm` or `hf`); ignored by the HTTP stage. |
-| `pdfs_per_task` | int | `10` | Number of PDFs grouped into each `FileGroupTask`. |
+| `parse_mode` | str \| None | `None` | Public reader opt-in to served Parse 3.5 `single`, `double`, or `triple` mode. |
+| `pdfs_per_task` | int | `10` | PDFs per task; ignored when `pages_per_task` is set. |
+| `pages_per_task` | int \| None | `None` | Optional selected-page budget per task; requires served Parse 3.5 single mode, Ray Data, and a counted/versioned manifest. |
+| `page_budget_extraction_config` | dict \| None | `None` | Resolved extraction identity required with `pages_per_task`; see [Page-Based Tasking](#page-based-tasking). |
 | `max_pdfs` | int \| None | `None` | Hard cap on total PDFs processed (debug aid). |
 | `dpi` | int | `300` | Render DPI for PDF pages. |
-| `max_pages` | int | `50` | Maximum pages rendered per PDF; longer PDFs are truncated. |
+| `raster_max_size` | tuple[int, int] | `(1664, 2048)` | Aspect-preserving render cap in pixels. |
+| `persistent_rendering` | bool | `False` | Reuse an isolated PDFium process across render ranges on the qualified runtime. |
+| `overlap_rendering` | bool | `False` | Submit completed render ranges early in served single-pass page mode with at most 64 pages per task. |
+| `stream_page_tasks` | bool | `False` | Stream page tasks across rendering, inference and document assembly. Requires `overlap_rendering=True`. See [Stream Page Tasks](#stream-page-tasks). |
+| `max_pages` | int | `50` | Per-PDF page limit in PDF-based mode; ignored in page-based mode, which processes the manifest selection. |
 | `inference_batch_size` | int | `4` | Pages per HF pass or concurrent page requests per HTTP worker. The HTTP stage warns below the validated starting point of 32. |
 | `max_num_seqs` | int | `64` | Maximum concurrent vLLM sequences. |
 | `max_tokens` | int | `8192` | Maximum output tokens generated per page. |
@@ -198,9 +204,13 @@ NemotronParsePDFReader(
 | `inference_server_model_name` | str \| None | `None` | Served model name; defaults to `model_path`. |
 | `inference_server_client_num_workers` | int | `4` | Fixed HTTP stage workers. Set to `4 * num_gpus` for production. |
 | `inference_server_request_timeout_s` | float | `300.0` | Per-page HTTP request timeout. |
-| `inference_server_max_retries` | int | `3` | Retries for transient HTTP failures. |
+| `inference_server_max_retries` | int | `3` | Outer Curator retries for errors its client recognizes as rate limits or connection failures; separate from OpenAI SDK retries. |
+| `inference_server_reuse_encoded_images` | bool | `False` | Reuse verified PNG bytes for served Parse 3.5 single-pass full-page requests; see [PNG reuse](#reuse-rendered-png-bytes). |
+| `inference_server_repetition_detection` | tuple[int, int] \| tuple[int, int, int] \| None | `None` | Ask an external vLLM server to stop a repeated generation. By default, the page fails. Requires `pages_per_task` and server support. See [Stop Repeated Output](#stop-repeated-output). |
 
 ### Failure Behavior
+
+With `parse_mode` unset, the v1.2 reader handles failures as follows. For served 3.5, see [Parsing Modes and Failures](#parsing-modes-and-failures).
 
 PDF read and render failures happen in `PDFPreprocessStage`, before inference,
 so they behave identically for in-process and inference-server runs: the bad PDF
@@ -268,7 +278,7 @@ Common tuning controls include:
 
 ### Ray Data Fanout
 
-`PDFPartitioningStage` is a Ray Data fanout stage. It reads the manifest on one worker, emits one `FileGroupTask` per `pdfs_per_task` group, and Ray Data repartitions the result to one emitted task per block. Downstream preprocess and inference stages can then consume those blocks in parallel instead of receiving the whole manifest as one block.
+`PDFPartitioningStage` is a Ray Data fanout stage. By default, it reads the manifest on one worker, emits one `FileGroupTask` per `pdfs_per_task` group, and Ray Data repartitions the result to one emitted task per block. Downstream preprocess and inference stages can then consume those blocks in parallel instead of receiving the whole manifest as one block.
 
 This behavior is automatic with `RayDataExecutor`; no stage-spec override is required. `pdfs_per_task` still controls the work in each emitted task:
 
@@ -316,12 +326,12 @@ Each output row represents a single item (text, image, or metadata) from a parse
 | --- | --- | --- |
 | `sample_id` | string | PDF identifier; rows sharing a `sample_id` belong to the same document. |
 | `position` | int | Zero-based item position within the sample, used to reconstruct ordering. |
-| `modality` | string | One of `text`, `image`, or `metadata`. |
-| `text_content` | string \| null | Text payload for `text` and `metadata` rows. |
+| `modality` | string | One of `text`, `image`, `table`, or `metadata`. |
+| `text_content` | string \| null | Text or metadata payload, picture text when present, or table markup (`text/html` for served Parse 3.5, `text/markdown` for v1.2). |
 | `binary_content` | bytes \| null | Image payload for `image` rows. |
 | `source_files` | list[string] | Source PDF files that produced this row (for lineage tracking). |
 
-The output is directly compatible with [Interleaved IO](/curate-text/process-data/interleaved/io) readers and writers — the schema matches `INTERLEAVED_SCHEMA` exactly.
+The default output uses the interleaved schema consumed by [Interleaved IO](/curate-text/process-data/interleaved/io). Page-based tasking uses `PAGE_OUTPUT_SCHEMA`, a fixed extension that also preserves physical page numbers and PDF provenance.
 
 ## Inspect Inference Metrics
 
@@ -353,6 +363,8 @@ print(f"{output_tokens_per_second:.2f} output tokens/s")
 
 ### Metric Reference
 
+This table describes in-process inference and HTTP inference with `parse_mode` unset. Served Parse 3.5 records the page and request counts described below.
+
 | Custom metric | Backends | Description |
 | --- | --- | --- |
 | `image_load_time` | vLLM, HF | Seconds spent decoding page-image bytes for the task. |
@@ -372,7 +384,23 @@ print(f"{output_tokens_per_second:.2f} output tokens/s")
 The HF backend records image-loading and page-count metrics, but it does not expose token, character, truncation, or retry metrics. The HTTP stage reports server-request time rather than in-process image-loading or vLLM-engine time.
 </Note>
 
-Use the quality signals alongside throughput. A high `num_output_length_truncated` value means outputs are reaching the configured `max_tokens` limit (8,192 by default) and warrants inspection of those pages; `num_empty_outputs` and `num_skipped_pages` identify model-output and image failures that raw pages-per-second figures can hide. HTTP request failures are not counted as partial successes: after retries are exhausted, the task raises.
+Use the quality signals alongside throughput. A high `num_output_length_truncated` value means outputs are reaching the configured `max_tokens` limit (8,192 by default) and warrants inspection of those pages; `num_empty_outputs` and `num_skipped_pages` identify model-output and image failures that raw pages-per-second figures can hide. See [Retry Behavior](#retry-behavior) for exhausted HTTP requests.
+
+With `parse_mode` set, the HTTP stage records these additive custom metrics:
+
+| Custom metric | Description |
+| --- | --- |
+| `num_input_pages` | Rows with a known physical page number, including failed pages. Document-level errors without a page number are excluded. |
+| `num_valid_pages` | Successfully parsed pages without a materialization error. Use this count for successful-page throughput. |
+| `num_error_pages` | Failed pages with a known physical page number. |
+| `num_requests` | Model requests made by the parser, including crop and detection passes. Internal HTTP retry attempts are not counted separately. |
+| `num_failed_requests` | Parser requests that still raise after HTTP retries. A response that fails output validation can fail the page without failing the HTTP request. |
+| `total_prompt_tokens`, `total_output_tokens` | Reported token usage across parser requests, including responses from pages that later fail. Missing usage is not estimated. |
+| `repetition_stops` | Number of parser requests for which the server returned finish reason `repetition`. See [Stop Repeated Output](#stop-repeated-output). |
+| `inference_server_request_time` | Wall time spent processing the task's pages in the HTTP stage. |
+| `image_reuse_count` | Full-page requests that reused verified producer PNG bytes. |
+| `image_encode_count` | Requests whose image was encoded normally. |
+| `image_reuse_fallback_count` | Requests encoded normally because PNG reuse was enabled but its checks did not pass. This is a subset of `image_encode_count`. |
 
 ## Retry Behavior
 
@@ -380,23 +408,259 @@ There are three separate retry paths:
 
 1. **Engine startup:** `create_vllm_llm()` chooses a new `MASTER_PORT` and retries up to `max_port_retries=3` times for direct address-in-use errors or vLLM v1's wrapped `Engine core initialization failed` error. Retries wait two to five seconds with jitter. Known non-retryable failures, including out-of-memory, device-side assertion, and invalid configuration errors, are raised immediately.
 2. **Inference:** vLLM generation is attempted up to three times. After a failed attempt, the stage resets the engine before retrying. Successful retries contribute to the `vllm_retries` task metric; the final exception is raised after the third failed attempt.
-3. **HTTP requests:** `NemotronParseHTTPClientStage` uses the existing `AsyncOpenAIClient` exponential-backoff retry behavior. Configure the retry count with `inference_server_max_retries`; a request that still fails raises the task so the pipeline cannot silently emit a partial document.
+3. **HTTP requests:** `NemotronParseHTTPClientStage` uses two retry layers. `inference_server_max_retries` controls the outer Curator client, which recognizes rate-limit and connection errors from their exception text and retries them with exponential backoff. The underlying OpenAI SDK independently retries eligible failures, including HTTP 500 responses and timeouts, twice by default. Setting the Curator option to `0` therefore does not disable SDK retries or guarantee one server attempt. A request that still fails raises the task when `parse_mode` is unset; served Parse 3.5 keeps an error row for the failed page and retains successful pages.
 
 If startup retries are exhausted, first check the worker log for the original failure. For repeated port collisions, reduce the number of vLLM replicas starting simultaneously or set a larger stage-level `max_port_retries` through `engine_kwargs`. Do not mask CUDA out-of-memory or invalid-model errors by increasing retries; tune memory-related engine settings or correct the model configuration instead.
 
+## Served Nemotron Parse 3.5
+
+The documented vLLM setup defaults to one-token MTP. To opt into DFlash2, supply a matching drafter on every serving worker and use a runtime with native Parse 3.5 and DFlash2 support:
+
+```bash
+vllm serve /models/parse35 \
+    --served-model-name nemotron-parse --trust-remote-code \
+    --speculative-config '{"method":"dflash","model":"/models/parse35/dflash2","num_speculative_tokens":32}'
+```
+
+For a compatible Curator-managed Dynamo **benchmark**, forward the same setting
+with this `--engine-kwargs` option (`main.py` does not accept it):
+
+```text
+--engine-kwargs '{"speculative_config":{"method":"dflash","model":"/models/parse35/dflash2","num_speculative_tokens":32}}'
+```
+
+Tune the example draft length of `32` on your workload. The pinned Dynamo 1.4.2/vLLM 0.26 recipe below is qualified with MTP. DFlash2 requires separate qualification on that runtime.
+
+Install the model team's Python package from the model repository, without the weights or its inference dependencies:
+
+```bash
+uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"
+hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
+    --exclude "*.safetensors" --local-dir nemotron-parse
+uv pip install --no-deps ./nemotron-parse
+```
+
+Use the revision that your server runs. The `text_cpu` extra supplies `beautifulsoup4`, which the parser uses for table conversion. The package is imported only when `parse_mode` is set.
+
+[Connect to the endpoint](#usage) after starting the server. Each worker checks `/v1/models` for the requested model.
+For two GPUs behind Curator's single endpoint, start the server with `--data-parallel-size 2`. Whole-PDF runs also support `--executor xenna`.
+
+### Curator-Managed Dynamo
+
+Pass `nemotron_parse_path` to `create_nemotron_parse_inference_server`, or `--nemotron-parse-path` to `main.py`, with a complete local copy of the model repository. Each Dynamo serving worker installs the repository package with its own dependencies. With `nemotron_parse_path` set, the helper's keyword-only `dynamo_chat_processor` defaults to `"dynamo"`: it selects the native Rust frontend and configures the bundled `parse35_dynamo.jinja` template on the vLLM workers. The processor and matching template are selected together. A local `model_path` is also passed to the frontend; a Hugging Face model ID is not, because the frontend accepts only local directories. `nemotron_parse_path` requires the `dynamo` backend.
+
+Install [etcd and NATS](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh) when running outside the repository container.
+The driver needs `ai-dynamo==1.4.2` for vLLM 0.26 because Curator's locked vLLM release predates Parse 3.5 support. A CPU driver may keep CPU PyTorch.
+Workers install the CUDA 13 build (`cu130`).
+
+```bash
+hf download nvidia/Nemotron-3.5-Parse --revision 62cb1e4ba153d113ff64aaf2be6e068c377cf53c \
+    --local-dir /path/to/nemotron-parse
+uv pip install --no-deps /path/to/nemotron-parse
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
+    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir /path/to/output \
+    --model-path /path/to/nemotron-parse \
+    --nemotron-parse-path /path/to/nemotron-parse \
+    --parse-mode single --executor ray-data
+```
+
+Expose the model repository and the native template's absolute installed path on every serving node.
+For the Python compatibility frontend, `dynamo_chat_processor="vllm"` selects both its processor and the matching Python template.
+To set frontend renderer or cache options before startup, use a build with [Dynamo's forwarding fix](https://github.com/ai-dynamo/dynamo/pull/17797):
+
+```python
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
+
+server = create_nemotron_parse_inference_server(
+    backend="dynamo",
+    model_path="/models/parse35",
+    nemotron_parse_path="/models/parse35",
+    dynamo_chat_processor="vllm",
+)
+server.backend.router.router_kwargs.update(renderer_num_workers=4, mm_processor_cache_gb=0)
+```
+
+Start the server with `with server:`. Put frontend options in `router_kwargs`. Model workers use `engine_kwargs`. Here `0` disables the multimodal processor cache.
+Omitted values use vLLM defaults. Renderer workers are separate from multimodal executor workers. Dynamo 1.4.2, 1.6.1 and 1.6.2 lack the forwarding fix.
+Qualify a patched build and measure the effect on your workload.
+
+### Reuse Rendered PNG Bytes
+
+For full-page requests in served `single` mode, add `--reuse-encoded-images` to the [endpoint command](#usage). It defaults off for both page and PDF tasks. Python callers set `inference_server_reuse_encoded_images=True` on the reader or `reuse_encoded_images=True` on the HTTP stage.
+
+The client checks batch order, Pillow/zlib versions, dimensions and decoded RGB pixels before sending the producer PNG. Crops, metadata-bearing PNGs and failed checks use normal encoding. Compare wall time and sum the three [image reuse and encoding counters](#inspect-inference-metrics) over logical parser calls.
+
+### Stop Repeated Output
+
+To stop repeated generation, add `--repetition-detection 128 200 8` to a [page-based](#page-based-tasking)
+tutorial or benchmark run with `--inference-server-endpoint`. This guard defaults off. Python callers pass
+`inference_server_repetition_detection=(128, 200, 8)` to the reader or `repetition_detection=(128, 200, 8)`
+to `NemotronParseHTTPClientStage`.
+
+| Argument, in CLI order | Meaning and bounds |
+| --- | --- |
+| `max_pattern_size` | Longest pattern to check, in tokens. Use an integer from 1 through the output-token limit minus one. |
+| `min_count` | Required consecutive copies of the same pattern at the end of the output. Use an integer of at least 2. |
+| `min_pattern_size` (optional) | Shortest pattern to check, in tokens. Use an integer from 0 through `max_pattern_size`. Omitting it or passing 0 gives an effective minimum of one token. |
+
+The shortest pattern must fit `min_count` times in the token budget. With 8,744 tokens and 200 repeats, a pattern of up to 43 tokens can trigger a stop. Repeats of a shorter sequence can form a longer eligible pattern.
+
+<Warning>
+Legitimate repeated table cells can trigger the guard. Compare the affected pages with the guard on and off. The raw response retains the preceding text. [Recover Partial Pages](#recover-partial-pages)
+</Warning>
+
+- A stopped page records a `GenerationError` with the raw response in `materialize_error`. Its `requests` entry reports `finish_reason="repetition"` or `"length"` for a token-limit stop. A guard stop increments [`repetition_stops`](#inspect-inference-metrics) without retrying. Other pages continue.
+- Set `request.generation.extra_kwargs.extra_body.repetition_detection` in the extraction contract to the same fields, e.g. `{"max_pattern_size": 128, "min_count": 200, "min_pattern_size": 8}`. Include `min_pattern_size` only when passing the third CLI value, even for `1`. Enabling the guard changes the output version. Workers reject mismatches.
+- Keep `/openapi.json` accessible beside `/v1` (omit `--disable-fastapi-docs`) and forward the configured fields to every replica. Workers check the chat-completion schema. Look for `parse_request` on rejection, inconsistent support if only some replicas fail, or silent drops if `length` stops occur with zero `repetition_stops`.
+
+### Recover Partial Pages
+
+On an external single-pass page-budget run, enable [repetition detection](#stop-repeated-output), set `--model-path`
+to the served checkpoint’s local directory containing `tokenizer.json` on every worker, and add
+`"page_recovery": "strict-v1"` to the extraction JSON’s `projection` object. Omit it for default handling.
+
+An entirely white RGB page bypasses inference only when PDFium confirms zero text characters. For a repetition stop,
+Curator trims a confirmed repeating suffix and validates the remaining body. At the token limit it validates the
+response as received. Recovery makes no further request. `page_outcomes` flags accepted partial content as incomplete.
+Responses that fail validation remain failed pages.
+
+### Page-Based Tasking
+
+Set `pages_per_task=64` on `NemotronParsePDFReader` or pass `--pages-per-task 64` to pack selected pages across PDFs. Only the final task may be smaller. By default, `None` groups whole PDFs.
+
+Page tasks require served `single` mode, the PDF page executor on [Ray Data](/reference/infra/execution-backends), and an extraction contract. Supply `num_pages` or [selected physical pages](#select-a-page-subset). Regrouping preserves page and element order. Page tasks ignore `pdfs_per_task` and `max_pages`.
+
+Use one versioned PDF per manifest record:
+
+```jsonl
+{"file_name": "document.pdf", "num_pages": 120, "source_locator": "corpus/document.pdf", "source_version": "sha256:<actual-pdf-digest>"}
+```
+
+Use `file_name_field` and `url_field` for custom manifest names. The source bytes must stay immutable. Curator trusts `source_version` and combines it with the canonical locator. Duplicate identities, ambiguous sample IDs and grouped filename lists fail.
+
+Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` or `--page-budget-extraction-config`. All six sections below are required.
+
+| Section | Required identity or effective settings |
+| --- | --- |
+| `parser` | Installed parser `version` and Python-source inventory `source_sha256`; obtain these with `parser_package_identity()`. |
+| `model` | Immutable `revision` and `artifacts_sha256` for the served checkpoint, supplied from the server's verified artifact inventory. |
+| `request` | Exact served `model`, `stage="fullpage"`, prompt, and normalized generation settings. |
+| `render` | Effective DPI, processing size, timeout, recovery budget, retry timeout, and attempt limit. For a nondefault raster cap, include `raster_max_size` as `[width, height]`. |
+| `transport` | Effective request timeout, retry count, and retry base delay. |
+| `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. To opt in to [partial recovery](#recover-partial-pages), add `"page_recovery": "strict-v1"`. |
+
+Workers verify the contract against the installed [parser](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py)
+and [runtime](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py). Verify the served model artifacts independently.
+
+```bash
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
+    --manifest counted-versioned.jsonl --pdf-dir /path/to/pdfs \
+    --output-dir /path/to/fresh-output \
+    --inference-server-endpoint http://localhost:8000/v1 \
+    --model-path nvidia/Nemotron-3.5-Parse \
+    --inference-server-model-name nemotron-parse \
+    --parse-mode single --executor ray-data \
+    --pages-per-task 64 --page-budget-extraction-config extraction.json
+```
+
+In a custom pipeline, pass the same contract to `PDFPartitioningStage`, use `PDFPageParquetWriter`, and put `PDFPageBudgetValidationStage` after the writer. Run with `PDFPageExecutor` from `nemo_curator.stages.interleaved.pdf.nemotron_parse.executor`. The validator checks the writer's `FileGroupTask` inventory against every manifest document, including those with no surviving ranges. Missing or duplicate ranges fail validation. Coverage includes failed pages and successful pages with no elements after `min_crop_px` filtering. Use page outcomes and retrieval metrics to assess quality.
+
+All writers and the driver need the same fresh, absolute output path. Shared storage such as NFS works. Verify its backing device for SSD benchmarks and expose input, model and template paths on workers.
+
+The PDF page writer rejects unknown output columns and uses `os.replace` to publish each completed write at the lowercase SHA-256 filename supplied by regrouping. The last concurrent replacement wins. Interrupted runs can leave temporary or published files. Consume output after final validation succeeds.
+
+Default regrouping waits for every range and has no resume checkpoint. Budget memory for planning, validation and final results as well as tasks. Atomicity is per file. There is no crash durability, exactly-once inference or run-wide transaction.
+
+### Stream Page Tasks
+
+For 1–64 pages per task, add `--overlap-rendering --stream-page-tasks` to the [page-based command](#page-based-tasking). In Python set `overlap_rendering=True` and `stream_page_tasks=True` on `NemotronParsePDFReader`, and `stream_page_tasks=True` on `PDFPageBudgetValidationStage`. PDFium process reuse and [PNG reuse](#reuse-rendered-png-bytes) are independent options.
+
+1. The leading partitioner packs tasks on the driver in manifest order, one per input block, unless you configure worker placement.
+2. A worker can render the next task during the current task’s HTTP requests. They share the rendered-input allowance. Each request contains one page.
+3. The streaming pipeline builder selects a single actor to merge each PDF and write its Parquet file when the last range arrives. Custom pipelines can schedule the merger and writer as separate stages. Placement overrides preserve zero actor restarts and zero task retries because actor loss requires a fresh run.
+   If buffered Arrow inputs plus the next range would exceed 512 MiB, the streaming merger stops the run.
+   For many overlapping PDFs, retry with a smaller manifest shard and a fresh output directory.
+   The limit covers Arrow input buffers. Leave additional memory for merging and writing a complete PDF.
+4. The driver checks every published file. It accepts a same-node Ray worker's readback only after verifying file identity, otherwise it rereads the file.
+
+### Select a Page Subset
+
+Add `selected_page_indices` to a single-PDF manifest entry (`file_name`, or the
+configured `file_name_field`) to render selected physical pages:
+
+```jsonl
+{"file_name": "document.pdf", "selected_page_indices": [0, 4, 12]}
+```
+
+Use distinct nonnegative integers in a nonempty list. These zero-based physical indexes replace the
+first-`max_pages` selection. Rendering and inference follow the list. PDF-based output sorts content and
+failed-page rows by physical number (`[2, 0]` yields `0, 2`). Page-based output retains the list order.
+Served Parse 3.5 keeps selected failures as error rows. An invalid selection produces a document-level
+manifest error in PDF mode and fails before task creation in page mode.
+
+For grouped `cc_pdf_file_names`, expand the group to one `file_name` record per PDF, copy its source
+`url` and add the per-file selection. Keep `zip_base_dir` pointing to the original archives.
+
+### Parsing Modes and Failures
+
+- `single` reads the whole page.
+- `double` also rereads table and chart crops from that answer.
+- `triple` adds a boxes-only detection request before reading the crops. `--triple-regions union` combines detected regions with nonoverlapping full-page regions; `detector` uses only the detector's regions.
+
+The package's `DocumentParser` owns prompts, sampling, finish checks, region selection, crop merging, text and table cleanup, and geometry. `--text-in-pic` and `--max-tokens` do not override its settings. Curator defaults to a 300-DPI ceiling and a 1664×2048 aspect-preserving raster cap. The served path uses bounded render recovery as described below. Picture crops use the parser's content-normalized boxes on the rendered page, and tables are written as `text/html`.
+
+Requests use the HTTP stage's [two-layer retry policy](#retry-behavior), but a page that still fails does not raise the task. Each document keeps its metadata row at position -1. A page that fails to render or parse becomes one `text` row with `materialize_error` set and its physical page number; successful pages are kept. A parser response with no decoded blocks also becomes an error row, so malformed output is not counted as a successful blank page. Parse errors retain available raw response details for inspection. A document that cannot be opened records the error on its metadata row. The tutorial writer uses `on_materialize_error="warn"` to keep these rows; a writer with the default `"error"` policy raises. Leaving `parse_mode` unset in the public reader keeps its existing v1.2 behavior. The served CLI uses `--legacy-parse` plus an explicit v1.2 `--model-path` for that path.
+
 ## Render Timeout
 
-The preprocess stage replaces `signal.SIGALRM` with a `multiprocessing` fork-based timeout (`_RENDER_TIMEOUT_S = 60` by default). This is required because Xenna runs stage workers inside Ray actor processes on non-main threads, where `SIGALRM` raises `ValueError: signal only works in main thread`. The forked child inherits the PDF bytes via copy-on-write and is killed if it exceeds the timeout, reliably escaping any hung C-extension code inside `pypdfium2`.
+The preprocess stage uses a `multiprocessing` fork-based timeout (`_RENDER_TIMEOUT_S = 60` by default). Xenna can run stage workers on non-main threads where `signal.SIGALRM` is unavailable. The child inherits PDF bytes through copy-on-write; timeout cleanup kills and reaps that child and closes its queues.
 
-You don't need to configure this — it works automatically. If you find legitimate PDFs that take longer than 60 seconds to render, the constant lives at `nemo_curator/stages/interleaved/pdf/nemotron_parse/preprocess.py`.
+With `parse_mode` unset, rendering uses a single attempt. Served Parse 3.5 can recover a missing, timed-out, or malformed render result by splitting the known page window into smaller windows. Recovery shares an additional 120-second budget, each recovery attempt has at most 60 seconds, and the whole operation uses at most seven child attempts including the initial attempt. Pages that remain unresolved retain their physical page slots and become error rows. If the document cannot be opened and its page count is unknown, the document-level error remains visible instead.
+
+### Fitted rendering and overlap
+
+- `--raster-max-size 1024 1024` fits the PDF inside a smaller raster while preserving its aspect ratio.
+  In page mode record `"raster_max_size": [1024, 1024]` under `render`. Check fine detail on representative pages.
+- `--persistent-rendering` reuses a CPU-only PDFium process across ranges on POSIX with PyPDFium2 5.7.1
+  or 5.15.0. It closes native handles and resets PDFium between ranges. If reuse or reset is unavailable,
+  a fresh child renders with the remaining time.
+- `--overlap-rendering` sends completed ranges to single-pass HTTP inference while the same task continues
+  rendering, including with fresh render children. One actor reserves both stages’ CPU resources and keeps
+  the HTTP worker count and concurrency. Manifest packing, physical page identities and complete-task
+  assembly still apply.
+
+Overlap encodes ranges before admission and retains parsed pages until the parent task completes.
+Reduce the raster cap or page budget to fit the 256 MiB held-result limit. Use pipeline throughput
+because this mode’s stage clock includes rendering. With [streaming](#stream-page-tasks), the pipeline
+clock also covers rendering during the preceding task.
 
 ## Benchmarking
 
+The generic benchmark uses the tutorial's model and parser defaults. Pass a local `--nemotron-parse-path` for managed Dynamo or reuse an external endpoint.
+The pinned v1.2 regression configurations pass `--legacy-parse` and resolve `--model-path` to the local v1.2 checkpoint.
+
+For external serving, declare the actual positive replica and GPU counts.
+The benchmark sizes the client pool from `--num-replicas × --inference-server-client-workers-per-replica` and uses `--inference-server-num-gpus` to normalize throughput.
+It does not probe the client GPUs or verify the remote topology. For two replicas on one remote GPU:
+
+```bash
+python benchmarking/scripts/nemotron_parse_pdf_benchmark.py \
+    --manifest manifest.jsonl --pdf-dir /path/to/pdfs --output-dir ./benchmark-output \
+    --benchmark-results-path ./benchmark-results \
+    --inference-server-endpoint http://parse-server:8000/v1 \
+    --model-id nemotron-parse --executor ray_data \
+    --num-replicas 2 --inference-server-num-gpus 1
+```
+
+The four-worker default gives eight HTTP clients here, with one GPU in the denominator. Both topology flags and the required `--benchmark-results-path` are benchmark-only.
+
 A standalone benchmark script ships at `benchmarking/scripts/nemotron_parse_pdf_benchmark.py`. It uses `TaskPerfUtils` to report stage-normalized per-GPU pages, input tokens, and output tokens per second for both in-process and inference-server runs. The benchmark harness still records full-script `exec_time_s`, including inference-server startup; `time_taken_s` covers `pipeline.run()`, and `inference_server_startup_s` reports server startup separately. Use a representative manifest and the public tutorial arguments to compare configurations before scaling to your full corpus; the repository's nightly benchmark orchestration is not required.
+
+Check per-replica worker logs when comparing warm throughput. Dynamo readiness checks the served model name in `/v1/models`.
 
 ## Best Practices
 
-- **Use Dynamo serving for production**: keep one model replica per GPU and four HTTP workers per GPU. Start at 32 concurrent requests per worker, then benchmark any change on the target GPU and corpus. Retain in-process vLLM and HF for small validation runs or debugging.
+- **Use serving for Parse 3.5**: keep one model replica per GPU and four HTTP workers per GPU. Start at 32 concurrent requests per worker, then benchmark any change on the target GPU and corpus. Retain in-process vLLM and HF for small Parse v1.2 validation runs or debugging.
 - **Cap `max_pages` for outliers**: very long PDFs (1000+ pages) can dominate runtime. The default 50 pages handles most academic papers and articles; raise to 200+ for book-length sources.
 - **Tune `pdfs_per_task` for parallelism**: smaller values (5–10) parallelize better across many GPUs; larger values (20–50) reduce per-task overhead on smaller clusters.
 - **Set `enforce_eager=True` in restricted environments**: vLLM's torch.compile path can fail on certain hosts. Disabling compilation trades throughput for compatibility.

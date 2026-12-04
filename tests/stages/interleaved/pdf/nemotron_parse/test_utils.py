@@ -21,12 +21,16 @@ import io
 import json
 import zipfile
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pytest
+
 from PIL import Image
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import utils
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     build_canvas,
     build_interleaved_rows,
@@ -37,8 +41,10 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     image_to_bytes,
     interleave_floaters,
     parse_nemotron_output,
+    render_pdf_pages,
     resolve_cc_pdf_zip_path,
 )
+from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf
 
 
 class TestParseNemotronOutput:
@@ -145,6 +151,27 @@ class TestImageToBytes:
         assert len(data) > 0
         restored = Image.open(io.BytesIO(data))
         assert restored.size == (10, 10)
+
+
+class TestRenderPdfPages:
+    def test_keep_failed_preserves_physical_page_indexes(self, monkeypatch: pytest.MonkeyPatch):
+        pdf = blank_pdf([(100, 100)] * 3)
+        page = Image.new("RGB", (10, 10))
+        monkeypatch.setattr(utils, "_render_page", lambda _doc, index, _scale, _size: None if index == 1 else page)
+        assert render_pdf_pages(pdf) == [page, page]
+        assert render_pdf_pages(pdf, keep_failed=True) == [page, None, page]
+
+    def test_selected_page_indexes_preserve_requested_order(self):
+        pdf = blank_pdf([(72, 72), (144, 72), (216, 72)])
+        with patch.object(utils, "_render_page", wraps=utils._render_page) as render:
+            pages = render_pdf_pages(pdf, dpi=72, page_indices=[2, 0])
+        assert [call.args[1] for call in render.call_args_list] == [2, 0]
+        assert [page.size for page in pages] == [(216, 72), (72, 72)]
+
+    def test_keep_failed_still_accepts_a_positional_argument(self, monkeypatch: pytest.MonkeyPatch):
+        pdf = blank_pdf([(100, 100)])
+        monkeypatch.setattr(utils, "_render_page", lambda *_args: None)
+        assert render_pdf_pages(pdf, 300, 50, (1664, 2048), True) == [None]
 
 
 class TestBuildInterleavedRows:

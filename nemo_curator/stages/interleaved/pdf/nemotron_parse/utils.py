@@ -104,12 +104,16 @@ def _render_page(doc: Any, page_num: int, base_scale: float, max_size: tuple[int
                 page.close()
 
 
-def render_pdf_pages(
+def render_pdf_pages(  # noqa: PLR0913
     pdf_bytes: bytes,
     dpi: int = 300,
     max_pages: int = DEFAULT_MAX_PAGES,
     max_size: tuple[int, int] | None = (1664, 2048),
-) -> list[Image.Image]:
+    keep_failed: bool = False,
+    *,
+    page_indices: list[int] | None = None,
+    check_blank: bool = False,
+) -> list[Image.Image | None]:
     """Render PDF pages to PIL images using pypdfium2.
 
     Follows the same pattern as NeMo-Retriever to avoid two pdfium pitfalls:
@@ -124,6 +128,11 @@ def render_pdf_pages(
     Nemotron-Parse processor size).  This bounds the bitmap size regardless of
     how large the PDF page dimensions are, eliminating decompression-bomb
     errors downstream and keeping render time predictable.
+
+    With ``keep_failed``, a page that fails to render is returned as ``None``.
+    When ``page_indices`` is unset, list indexes stay equal to physical page
+    indexes. When it is set, results follow the requested order and callers
+    retain the supplied indexes alongside them.
     """
     import pypdfium2 as pdfium
 
@@ -132,9 +141,17 @@ def render_pdf_pages(
     try:
         doc = pdfium.PdfDocument(pdf_bytes)
         base_scale = dpi / 72.0
-        for page_num in range(min(len(doc), max_pages)):
+        indexes = range(min(len(doc), max_pages)) if page_indices is None else page_indices
+        for page_num in indexes:
             img = _render_page(doc, page_num, base_scale, max_size)
-            if img is not None:
+            if check_blank and img is not None and img.getextrema() == ((255, 255),) * 3:
+                # A white raster may still contain an invisible text layer.
+                try:
+                    with contextlib.closing(doc[page_num]) as page, contextlib.closing(page.get_textpage()) as layer:
+                        img.info["verified_blank"] = layer.count_chars() == 0
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Could not verify blank PDF page {}: {}", page_num, exc)
+            if img is not None or keep_failed:
                 images.append(img)
     except Exception as e:  # noqa: BLE001
         # Encrypted and truncated PDFs fail here, in PdfDocument(). Callers treat
@@ -344,15 +361,35 @@ def interleave_floaters(
     return result
 
 
+def build_metadata_row(sample_id: str, url: str, pdf_name: str, num_pages: int, **details: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Return the document-level metadata row, which always sits at position -1."""
+    return {
+        "sample_id": sample_id,
+        "position": -1,
+        "modality": "metadata",
+        "content_type": "application/json",
+        "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": num_pages, **details}),
+        "binary_content": None,
+        "source_ref": None,
+        "url": url,
+        "page_number": None,
+        "pdf_name": pdf_name,
+        "element_class": None,
+    }
+
+
 def build_interleaved_rows(  # noqa: PLR0913
     sample_id: str,
     url: str,
     pdf_name: str,
     page_images: list[Image.Image],
-    page_outputs: list[str],
+    page_outputs: list[str | list[dict]],
     proc_size: tuple[int, int] = (2048, 1664),
     reorder_floaters: bool = True,
     min_crop_px: int = DEFAULT_MIN_CROP_PX,
+    *,
+    page_numbers: list[int] | None = None,
+    include_metadata: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert Nemotron-Parse page outputs into interleaved-schema rows.
 
@@ -361,32 +398,23 @@ def build_interleaved_rows(  # noqa: PLR0913
         url: Source URL of the PDF.
         pdf_name: Original PDF filename.
         page_images: Rendered page images.
-        page_outputs: Raw Nemotron-Parse output per page.
+        page_outputs: Raw output per page, or decoded Parse 3.5 blocks in original image coordinates.
         proc_size: Model processor's expected (height, width).
         reorder_floaters: If True, re-insert Pictures/Captions in reading order
             (needed for v1.1).  If False, preserve raw model output order (v1.2+).
         min_crop_px: Minimum pixel dimension for image crops.
+        page_numbers: PDF page index of each image. Defaults to ``0..n-1``.
+        include_metadata: Include a document header when projecting whole documents.
     """
-    rows: list[dict[str, Any]] = [
-        {
-            "sample_id": sample_id,
-            "position": -1,
-            "modality": "metadata",
-            "content_type": "application/json",
-            "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": len(page_images)}),
-            "binary_content": None,
-            "source_ref": None,
-            "url": url,
-            "page_number": None,
-            "pdf_name": pdf_name,
-            "element_class": None,
-        }
-    ]
+    rows = [build_metadata_row(sample_id, url, pdf_name, len(page_images))] if include_metadata else []
 
     position = 0
-    for page_num, (page_img, raw_output) in enumerate(zip(page_images, page_outputs, strict=True)):
-        canvas = build_canvas(page_img, proc_size)
-        elements = parse_nemotron_output(raw_output)
+    numbers = range(len(page_images)) if page_numbers is None else page_numbers
+    for page_num, page_img, raw_output in zip(numbers, page_images, page_outputs, strict=True):
+        served = isinstance(raw_output, list)
+        canvas = page_img if served else build_canvas(page_img, proc_size)
+        elements = raw_output if served else parse_nemotron_output(raw_output)
+        text_key = "content" if served else "text"
 
         if reorder_floaters:
             anchored = [e for e in elements if e["class"] not in ("Picture", "Caption")]
@@ -397,7 +425,7 @@ def build_interleaved_rows(  # noqa: PLR0913
 
         for elem in ordered:
             cls = elem["class"]
-            bbox = elem.get("bbox")
+            bbox = elem["bbox"] if served else elem.get("bbox")
             source_ref = json.dumps({"page": page_num, "bbox": bbox})
 
             if cls == "Picture":
@@ -405,13 +433,16 @@ def build_interleaved_rows(  # noqa: PLR0913
                 cropped = crop_to_bbox(canvas, bbox, proc_size, min_crop_px)
                 if cropped is None:
                     continue
-                binary, text = image_to_bytes(cropped), elem.get("text")
+                binary = image_to_bytes(cropped)
+                if cropped is not canvas:
+                    cropped.close()
+                text = elem[text_key] if served else elem.get(text_key)
             elif cls == "Table":
-                modality, content_type = "table", "text/markdown"
-                binary, text = None, elem["text"]
+                modality, content_type = "table", "text/html" if served else "text/markdown"
+                binary, text = None, elem[text_key]
             else:
                 modality, content_type = "text", "text/markdown"
-                binary, text = None, elem["text"]
+                binary, text = None, elem[text_key]
 
             rows.append(
                 {

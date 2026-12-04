@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import io
+import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,9 +27,16 @@ import pyarrow as pa
 from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PROVENANCE_FIELDS,
+    ordered_chunk_pages,
+    output_version,
+)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     DEFAULT_MIN_CROP_PX,
     build_interleaved_rows,
+    build_metadata_row,
 )
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
@@ -61,13 +70,21 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
     name: str = "nemotron_parse_postprocess"
     resources: Resources = field(default_factory=lambda: Resources(cpus=2.0))
 
+    def ray_stage_spec(self) -> dict[str, Any]:
+        # Page chunks are regrouped by document next; an intermediate repartition is redundant.
+        return {"is_fanout_stage": False}
+
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
 
-    def process(self, task: InterleavedBatch) -> InterleavedBatch | None:
+    def process(self, task: InterleavedBatch) -> InterleavedBatch | list[InterleavedBatch] | None:
+        if task._metadata.get("pdf_page_chunks"):
+            return self._process_page_chunks(task)
+        if task._metadata.get("parse_mode") is not None:
+            return self._process_parse(task)
         pages = task.to_pandas()
         proc_size = tuple(task._metadata.get("proc_size", self.proc_size))
         model_path = task._metadata.get("model_path", "")
@@ -92,6 +109,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                     proc_size,
                     reorder_floaters=reorder,
                     min_crop_px=self.min_crop_px,
+                    page_numbers=sorted_group["position"].tolist(),
                 )
             )
 
@@ -109,3 +127,121 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
             _metadata=task._metadata,
             _stage_perf=task._stage_perf,
         )
+
+    def _process_page_chunks(self, task: InterleavedBatch) -> list[InterleavedBatch]:
+        if task._metadata.get("parse_mode") != "single":
+            msg = "Page budgeting requires served Parse 3.5 single mode"
+            raise ValueError(msg)
+        by_document: dict[str, list[dict[str, Any]]] = {}
+        for page in task.to_pyarrow().to_pylist():
+            by_document.setdefault(page.get("document_id"), []).append(page)
+        chunks = task._metadata["pdf_page_chunks"]
+        if set(by_document) != {chunk["document_id"] for chunk in chunks.values()}:
+            msg = "Missing or unexpected document in page-budget postprocessing"
+            raise ValueError(msg)
+        results = []
+        version = output_version(task._metadata)
+        shared_metadata = task._metadata.copy()
+        for key in ("source_files", "pdf_page_chunks", "partition_index"):
+            shared_metadata.pop(key, None)
+        for chunk in chunks.values():
+            pages = by_document[chunk["document_id"]]
+            content, outcomes = [], []
+            for page in ordered_chunk_pages(chunk, pages):
+                document = json.loads(page["parse_document"]) if page.get("parse_document") else {}
+                projected = self._page_rows(page, document)
+                for position, row in enumerate(projected, start=len(content)):
+                    row.update(document_id=chunk["document_id"], position=position)
+                    content.append(row)
+                outcomes.append(
+                    {
+                        "page_number": page["page_number"],
+                        "status": "failed" if page.get("materialize_error") else "success",
+                        "element_count": len(projected),
+                        **({"page_recovery": document["page_recovery"]} if "page_recovery" in document else {}),
+                    }
+                )
+            provenance = {key: chunk[key] for key in PROVENANCE_FIELDS}
+            metadata = build_metadata_row(
+                chunk["sample_id"],
+                pages[0].get("url"),
+                chunk["pdf_name"],
+                len(pages),
+                pdf_provenance={**provenance, "output_version": version},
+                page_outcomes=outcomes,
+            )
+            metadata.update(document_id=chunk["document_id"], materialize_error=None)
+            table = align_page_output(pa.Table.from_pylist([metadata, *content]))
+            results.append(
+                InterleavedBatch(
+                    dataset_name=task.dataset_name,
+                    data=table,
+                    _metadata={
+                        **shared_metadata,
+                        "source_files": [chunk["source_locator"]],
+                        "pdf_document_id": chunk["document_id"],
+                        "pdf_chunk": chunk,
+                    },
+                    _stage_perf=list(task._stage_perf),
+                )
+            )
+        return results
+
+    def _process_parse(self, task: InterleavedBatch) -> InterleavedBatch | None:
+        documents: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for page in task.to_pyarrow().to_pylist():
+            documents[page["sample_id"]].append(page)
+        rows = []
+        for sample_id, pages in documents.items():
+            first = pages[0]
+            rendered = [page for page in pages if page.get("page_number") is not None]
+            rendered.sort(key=lambda page: page["page_number"])
+            metadata = build_metadata_row(sample_id, first.get("url"), first.get("pdf_name"), len(rendered))
+            rows.append({**metadata, "materialize_error": None if rendered else first.get("materialize_error")})
+            content = (row for page in rendered for row in self._page_rows(page))
+            rows.extend({**row, "position": position} for position, row in enumerate(content))
+        if not rows:
+            return None
+        table = pa.Table.from_pylist(rows)
+        # These columns can be all-null in one task. The writer stores populated strings as large_string
+        # but all-null ones as string, and the reader cannot merge files that differ.
+        for name in ("source_ref", "materialize_error"):
+            table = table.set_column(table.schema.get_field_index(name), name, table[name].cast(pa.large_string()))
+        return InterleavedBatch(
+            dataset_name=task.dataset_name,
+            data=table,
+            _metadata=task._metadata,
+            _stage_perf=task._stage_perf,
+        )
+
+    def _page_rows(self, page: dict[str, Any], document: dict | None = None) -> list[dict[str, Any]]:
+        common = {key: page.get(key) for key in ("sample_id", "url", "pdf_name", "page_number")}
+        if page.get("materialize_error"):
+            common.update(
+                modality="text",
+                content_type=None,
+                text_content=None,
+                binary_content=None,
+                source_ref=json.dumps({"page": page["page_number"]}),
+                element_class=None,
+                materialize_error=page["materialize_error"],
+            )
+            return [common]
+        blocks = (document if document is not None else json.loads(page["parse_document"]))["blocks"]
+        with Image.open(io.BytesIO(page["binary_content"])) as image:
+            rows = build_interleaved_rows(
+                common["sample_id"],
+                common["url"],
+                common["pdf_name"],
+                [image],
+                [blocks],
+                (image.height, image.width),
+                reorder_floaters=False,
+                min_crop_px=self.min_crop_px,
+                page_numbers=[page["page_number"]],
+                include_metadata=False,
+            )
+        for row in rows:
+            del row["position"]
+            row["materialize_error"] = None
+        return rows
