@@ -18,7 +18,6 @@ set -euo pipefail
 CHECK_ONLY=0
 PYTHON=${PYTHON:-python}
 CURATOR_UNDER_TEST_REPO_DIR=${CURATOR_BENCHMARK_CURATOR_REPO_DIR:-/opt/Curator}
-FSSPEC_VERSION=2026.3.0
 
 usage() {
     cat <<'EOF'
@@ -122,11 +121,5 @@ with tempfile.TemporaryDirectory() as directory:
         check=True,
     )
 PY
-
-# Installing Curator's cv2 extra currently lets pip choose an fsspec version
-# that breaks semdedup's fsspec.parquet.open_parquet_files import. This is a
-# temporary benchmark-environment repair; the real fix is to encode the correct
-# fsspec constraint in Curator package metadata.
-"$PYTHON" -m pip install --upgrade-strategy only-if-needed "fsspec==${FSSPEC_VERSION}"
 
 check_cv2_environment
