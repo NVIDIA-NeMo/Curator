@@ -112,7 +112,7 @@ class FastTextLangId(DocumentFilter):
             raise ValueError(msg)
         try:
             score_lang = ast.literal_eval(score)
-        except (ValueError, SyntaxError, RecursionError) as exc:
+        except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
             msg = "Invalid language metadata"
             raise ValueError(msg) from exc
         if (

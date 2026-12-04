@@ -180,6 +180,8 @@ def test_keep_document_accepts_producer_metadata(score: float) -> None:
         "[2, 'en']",
         "[1e999, 'en']",
         "[0.9, None]",
+        "[0.9, {[]: 0}]",
+        "[0.9, {[]}]",
         str([0.9, "e" * 129]),
         "[" * 500 + "]" * 500,
         " " * 1025,
