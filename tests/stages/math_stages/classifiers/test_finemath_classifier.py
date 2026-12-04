@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from nemo_curator.stages.math.classifiers.finemath import (
+    CENTER_CROPPED_TEXT_FIELD,
     FINEMATH_MODEL_ID,
     MAX_SEQ_LENGTH,
     CenterCropTextStage,
@@ -250,7 +251,7 @@ class TestFineMathClassifier:
         # Check tokenizer stage
         tokenizer_stage = classifier.stages[1]
         assert tokenizer_stage.model_identifier == FINEMATH_MODEL_ID
-        assert tokenizer_stage.text_field == "text"
+        assert tokenizer_stage.text_field == CENTER_CROPPED_TEXT_FIELD
         assert tokenizer_stage.max_seq_length == MAX_SEQ_LENGTH
 
         # Check model stage
@@ -350,6 +351,32 @@ class TestFineMathClassifier:
         # [10.0, -5.0, 0.0, 5.0, 2.5, 4.9, 5.1] -> [5, 0, 0, 5, 2, 5, 5]
         expected_int = np.array([5, 0, 0, 5, 2, 5, 5])
         np.testing.assert_array_equal(result["finemath_int_scores"], expected_int)
+
+    def test_center_crop_keeps_full_text_in_output(self) -> None:
+        """Only the tokenizer input is center-cropped; the output keeps the original text."""
+        classifier = FineMathClassifier(center_crop_chars=5, sort_by_length=False)
+        crop_stage, tokenizer_stage, model_stage = classifier.decompose()
+
+        tokenized_texts = []
+
+        def batch_encode_plus(texts: list[str], **_kwargs) -> mock.Mock:
+            tokenized_texts.extend(texts)
+            return mock.Mock(
+                input_ids=np.ones((len(texts), 4), dtype=int), attention_mask=np.ones((len(texts), 4), dtype=int)
+            )
+
+        tokenizer_stage.tokenizer = mock.Mock(batch_encode_plus=batch_encode_plus)
+
+        long_text = "0123456789ABCDEFGHIJ"
+        batch = DocumentBatch(data=pd.DataFrame({"text": [long_text, "short"]}), dataset_name="test")
+        df = tokenizer_stage.process(crop_stage.process(batch)).to_pandas()
+        result = model_stage.create_output_dataframe(
+            df, {"finemath_scores": np.array([1.0, 2.0]), "finemath_int_scores": np.array([1, 2])}
+        )
+
+        assert tokenized_texts == ["56789ABCDE", "short"]
+        assert result["text"].tolist() == [long_text, "short"]
+        assert CENTER_CROPPED_TEXT_FIELD not in result.columns
 
     @pytest.mark.gpu
     def test_classify_math_documents(self, math_dataset: DocumentBatch) -> None:
