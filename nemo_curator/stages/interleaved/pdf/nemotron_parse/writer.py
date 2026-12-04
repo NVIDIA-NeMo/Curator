@@ -80,6 +80,19 @@ class PDFMergeAndWriteStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
         if self.merger.manifest_path is None:
             msg = "PDF merge and write requires a manifest-backed merger"
             raise ValueError(msg)
+        for stage, workers in ((self.merger, 1), (self.writer, None)):
+            if (
+                stage.resources != ProcessingStage.resources
+                or stage.runtime_env
+                or stage.batch_size != 1
+                or stage.num_workers_per_node() is not None
+                or stage.num_workers() != workers
+                or (
+                    stage is self.writer and stage.ray_stage_spec() != PDFPageParquetWriter.ray_stage_spec(self.writer)
+                )
+            ):
+                msg = f"{stage.name} has custom worker settings. Run the merger and writer as separate stages."
+                raise ValueError(msg)
 
     @property
     def required_finalizer(self) -> str | tuple[str, str, int | None, str]:

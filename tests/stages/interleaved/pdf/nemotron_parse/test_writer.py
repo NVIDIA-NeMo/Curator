@@ -13,6 +13,7 @@ from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import pdf, projected_ranges, stage_lifecycle
 
@@ -126,3 +127,24 @@ def test_pdf_writer_refuses_undeclared_columns(tmp_path: Path, document: Interle
 def test_pdf_output_requires_a_local_filesystem():
     with pytest.raises(ValueError, match="local filesystem"):
         PDFPageParquetWriter("memory://outputs")
+
+
+@pytest.mark.parametrize(
+    ("child", "settings"),
+    [
+        ("writer", {"resources": Resources(cpus=3), "runtime_env": {"env_vars": {"WRITER_MODE": "test"}}}),
+        ("writer", {"num_workers_per_node": 2}),
+        ("writer", {"batch_size": 2}),
+        ("writer", {"ray_stage_spec": {"ray_num_cpus": 0.5}}),
+        ("merger", {"num_workers": 2}),
+    ],
+)
+def test_combined_stage_refuses_child_worker_overrides(tmp_path: Path, child: str, settings: dict):
+    merger = PDFDocumentMergeStage(manifest_path=str(tmp_path / "manifest"))
+    writer = PDFPageParquetWriter(str(tmp_path / "out"))
+    if child == "writer":
+        writer = writer.with_(**settings)
+    else:
+        merger = merger.with_(**settings)
+    with pytest.raises(ValueError, match="custom worker settings"):
+        PDFMergeAndWriteStage(merger, writer)
