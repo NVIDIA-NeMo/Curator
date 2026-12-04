@@ -1,0 +1,284 @@
+{
+  "cjk_languages": [
+    "zh",
+    "zh-CN",
+    "ZH_tw",
+    "zh-Hant-TW",
+    "ja",
+    "ja-JP",
+    "JA_jp",
+    "yue",
+    "yue-HK",
+    "YUE_hant_HK",
+    "zh_Hant"
+  ],
+  "cjk_cases": [
+    {
+      "text": "你好，世界！你好吗？好：继续；结束。",
+      "expected": "你好，世界！你好吗？好：继续；结束。"
+    },
+    {
+      "text": "「你好」『世界』【测试】《书》〈篇〉（说明）〔注〕［例］｛例｝",
+      "expected": "「你好」『世界』【测试】《书》〈篇〉（说明）〔注〕［例］｛例｝"
+    },
+    {
+      "text": "“你好”‘世界’……继续——结束·下一句",
+      "expected": "“你好”‘世界’……继续——结束·下一句"
+    },
+    {
+      "text": "日本語、漢字。カタカナとひらがな！",
+      "expected": "日本語、漢字。カタカナとひらがな！"
+    },
+    {
+      "text": "中文，English 123。",
+      "expected": "中文，English 123。"
+    },
+    {
+      "text": "甲 ，乙 。丙 ！丁 ？戊 ：己 ；庚 、辛",
+      "expected": "甲，乙。丙！丁？戊：己；庚、辛"
+    },
+    {
+      "text": "「甲 」『乙 』（丙 ）【丁 】《戊 》〈己 〉〔庚 〕［辛 ］｛壬 ｝“癸 ”‘子 ’",
+      "expected": "「甲」『乙』（丙）【丁】《戊》〈己〉〔庚〕［辛］｛壬｝“癸”‘子’"
+    },
+    {
+      "text": "甲，，乙。。丙！！丁？？戊：：己；；庚、、辛",
+      "expected": "甲，乙。丙！丁？戊：己；庚、辛"
+    },
+    {
+      "text": "等等 ……继续……结束",
+      "expected": "等等……继续……结束"
+    },
+    {
+      "text": "真的吗？！好！！嗯……",
+      "expected": "真的吗？！好！嗯……"
+    },
+    {
+      "text": "我说don’t和we’re，然后“你好”‘世界’。",
+      "expected": "我说don't和we're，然后“你好”‘世界’。"
+    },
+    {
+      "text": "“don’t”与‘we’re’、中’文、l’été",
+      "expected": "“don't”与‘we're’、中’文、l’été"
+    },
+    {
+      "text": "中文[noise]测试(aside)结束{tag}。",
+      "expected": "中文测试结束。"
+    }
+  ],
+  "legacy_text": "“你好”，世界；测试。‘quoted’—end… note [noise] (aside) {tag} tiếng cũng naţiune; Πού?",
+  "legacy_cases": [
+    {
+      "language": "en",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "de",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "es",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "fr",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "it",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "pt",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "pl",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "cs",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "nl",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ro",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng națiune, Πού?"
+    },
+    {
+      "language": "hu",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "fi",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "lt",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "da",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "sv",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "lv",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "hr",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "et",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "sk",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "sl",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "mt",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "id",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "tl",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "fil",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "tr",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "vi",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "el",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune; Πού;"
+    },
+    {
+      "language": "ru",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "uk",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "bg",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "hi",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "mr",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "bn",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "as",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "pa",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "gu",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "or",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ta",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "te",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "kn",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ml",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "th",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ar",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ur",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "fa",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "he",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "ko",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": null,
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "unknown",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "en-US",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune, Πού?"
+    },
+    {
+      "language": "el-GR",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng naţiune; Πού;"
+    },
+    {
+      "language": "ro_RO",
+      "expected": "你好,世界,测试.'quoted'-end note tiếng cũng națiune, Πού?"
+    }
+  ]
+}
