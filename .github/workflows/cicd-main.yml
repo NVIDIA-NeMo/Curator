@@ -14,6 +14,8 @@
 
 name: CICD NeMo Curator
 on:
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: 0 0 * * *
   push:
@@ -62,6 +64,7 @@ jobs:
     if: |
       needs.pre-flight.outputs.is_ci_workload == 'false'
       && needs.pre-flight.outputs.docs_only == 'false'
+      && needs.pre-flight.outputs.is_merge_group != 'true'
     steps:
       - name: Running CI tests
         run: |
@@ -78,17 +81,21 @@ jobs:
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     environment: nemo-ci
+    permissions:
+      contents: read
     if: |
       (
         success()
         || needs.pre-flight.outputs.is_ci_workload == 'true'
         || needs.pre-flight.outputs.force_run_all == 'true'
+        || needs.pre-flight.outputs.is_merge_group == 'true'
       )
       && !cancelled()
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Report storage before cleanup
         run: bash .github/scripts/report_disk_usage.sh
       - name: Free up disk space on Ubuntu
@@ -152,26 +159,24 @@ jobs:
         success()
         || needs.pre-flight.outputs.is_ci_workload == 'true'
         || needs.pre-flight.outputs.force_run_all == 'true'
+        || needs.pre-flight.outputs.is_merge_group == 'true'
       )
       && !cancelled()
     runs-on: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
     environment: nemo-ci
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ vars.BOT_ID }}
-          private-key: ${{ secrets.BOT_KEY }}
+          persist-credentials: false
 
       - name: main
         uses: ./.github/actions/build-container
         with:
           container-registry: ${{ env.container-registry }}
           dockerfile-path: "./docker/Dockerfile"
-          PAT: ${{ steps.app-token.outputs.token }}
           repo-name: "Curator"
 
   cicd-gpu-test-matrix:
@@ -182,12 +187,17 @@ jobs:
         success()
         || needs.pre-flight.outputs.is_ci_workload == 'true'
         || needs.pre-flight.outputs.force_run_all == 'true'
+        || needs.pre-flight.outputs.is_merge_group == 'true'
       )
       && !cancelled()
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Verify all GPU tests are in gpu_test_groups.json
         run: python3 .github/scripts/check_gpu_test_coverage.py
       - name: Generate GPU test matrix from config
@@ -209,11 +219,14 @@ jobs:
     runs-on: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
     name: L0_Unit_Test_GPU-${{ matrix.gpu-test-group }}
     environment: nemo-ci
+    permissions:
+      contents: read
     if: |
       (
         success()
         || needs.pre-flight.outputs.is_ci_workload == 'true'
         || needs.pre-flight.outputs.force_run_all == 'true'
+        || needs.pre-flight.outputs.is_merge_group == 'true'
       )
       && !cancelled()
     steps:
@@ -221,12 +234,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ vars.BOT_ID }}
-          private-key: ${{ secrets.BOT_KEY }}
+          persist-credentials: false
 
       - name: main
         uses: ./.github/actions/test-template
@@ -234,7 +242,6 @@ jobs:
           script: L0_Unit_Test_GPU
           is_unit_test: "false"
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PAT: ${{ steps.app-token.outputs.token }}
           timeout: 40
           test-data-path: ${{ needs.pre-flight.outputs.test_data_path }}
           runner: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
@@ -254,10 +261,14 @@ jobs:
       )
       && !cancelled()
     runs-on: ubuntu-latest
-    permissions: write-all
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Get workflow result
         id: result
@@ -280,6 +291,8 @@ jobs:
           echo "code=$RESULT" | tee -a $GITHUB_OUTPUT
       - name: Checkout for GH CLI
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Remove label if not cancelled
         if: |
@@ -346,6 +359,8 @@ jobs:
         || needs.Nemo_CICD_Test.result == 'success'
       )
       && !cancelled()
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -358,6 +373,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Download coverage reports of current branch
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -389,7 +406,8 @@ jobs:
           verbose: true
           flags: ${{ matrix.flag }}
           fail_ci_if_error: true
-          base_sha: ${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').base.sha }}
+          base_sha: ${{ github.event.merge_group.base_sha || fromJSON(steps.get-pr-info.outputs.pr-info || '{}').base.sha }}
+          override_commit: ${{ github.event.merge_group.head_sha }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -401,10 +419,26 @@ jobs:
 
   codecov-placeholder:
     name: codecov/patch
-    needs: [pre-flight]
-    if: needs.pre-flight.outputs.docs_only == 'true'
+    needs: [pre-flight, Nemo_CICD_Test, Coverage]
+    # Merge groups have no single PR patch; require the tests and coverage uploads instead.
+    if: |
+      always()
+      && !cancelled()
+      && needs.pre-flight.result == 'success'
+      && (
+        needs.pre-flight.outputs.docs_only == 'true'
+        || needs.pre-flight.outputs.is_merge_group == 'true'
+      )
     runs-on: ubuntu-latest
     steps:
-      - name: codecov_placeholder
+      - name: Check coverage requirements
+        env:
+          DOCS_ONLY: ${{ needs.pre-flight.outputs.docs_only }}
+          TEST_RESULT: ${{ needs.Nemo_CICD_Test.result }}
+          COVERAGE_RESULT: ${{ needs.Coverage.result }}
         run: |
-          echo "This is a placeholder status check for when no tests are ran but the codecov status is expected"
+          if [[ "$DOCS_ONLY" != "true" && ("$TEST_RESULT" != "success" || "$COVERAGE_RESULT" != "success") ]]; then
+            echo "Merge-group tests and coverage uploads must both succeed."
+            exit 1
+          fi
+          echo "Coverage requirements satisfied for this merge group or documentation-only change."

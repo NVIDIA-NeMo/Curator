@@ -363,134 +363,97 @@ class TestFilePartitioningStageGetters:
         assert parse_bytes_string_to_int("100") == 100  # No unit defaults to bytes
 
 
-def _make_tar_bytes(members: list[dict]) -> bytes:
-    """Build an in-memory tar archive from a list of member specs.
-
-    Each spec is a dict with keys:
-        name: archive path
-        kind: "file", "symlink", or "hardlink"
-        target: link target (for symlink/hardlink)
-        data: file content bytes (for file)
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tf:
-        for m in members:
-            info = tarfile.TarInfo(name=m["name"])
-            if m["kind"] == "file":
-                data = m.get("data", b"")
-                info.size = len(data)
-                tf.addfile(info, io.BytesIO(data))
-            elif m["kind"] == "symlink":
-                info.type = tarfile.SYMTYPE
-                info.linkname = m["target"]
-                tf.addfile(info)
-            elif m["kind"] == "hardlink":
-                info.type = tarfile.LNKTYPE
-                info.linkname = m["target"]
-                tf.addfile(info)
-    return buf.getvalue()
-
-
 class TestTarSafeExtract:
-    """Regression tests for symlink/hardlink path-traversal checks."""
+    @staticmethod
+    def extract(tmp_path: Path, members: list[tarfile.TarInfo], errorlevel: int = 1) -> None:
+        archive = tmp_path / "input.tar"
+        with tarfile.open(archive, "w") as tar:
+            for member in members:
+                tar.addfile(member, io.BytesIO(b"x") if member.isfile() else None)
+        with tarfile.open(archive, errorlevel=errorlevel) as tar:
+            tar_safe_extract(tar, str(tmp_path / "root"))
 
-    def test_safe_symlink_in_subdirectory(self, tmp_path: Path):
-        """A symlink whose target resolves inside the extraction root is allowed."""
-        data = _make_tar_bytes(
-            [
-                {"name": "subdir/data.txt", "kind": "file", "data": b"hello"},
-                {"name": "subdir/link.txt", "kind": "symlink", "target": "data.txt"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-            tar_safe_extract(tf, str(tmp_path))
-        assert (tmp_path / "subdir" / "link.txt").is_symlink()
-        assert (tmp_path / "subdir" / "link.txt").read_text() == "hello"
+    @staticmethod
+    def member(name: str, kind: bytes = tarfile.REGTYPE, target: str = "") -> tarfile.TarInfo:
+        member = tarfile.TarInfo(name)
+        member.type = kind
+        member.linkname = target
+        member.size = 1 if member.isfile() else 0
+        return member
 
-    def test_symlink_escape_via_parent_traversal(self, tmp_path: Path):
-        """A symlink that escapes the extraction root via ../ must be rejected."""
-        data = _make_tar_bytes(
-            [
-                {"name": "subdir/evil.txt", "kind": "symlink", "target": "../../etc/passwd"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Symlink target outside"):
-            tar_safe_extract(tf, str(tmp_path))
+    @pytest.mark.parametrize("errorlevel", [0, 1, 2])
+    def test_chained_symlinks(self, tmp_path: Path, errorlevel: int) -> None:
+        members = [self.member("a", tarfile.SYMTYPE, "."), self.member("a/b", tarfile.SYMTYPE, ".")]
+        members.append(self.member("a/b/../outside"))
+        # Patched tarfile versions may normalize the path instead of rejecting it.
+        try:
+            self.extract(tmp_path, members, errorlevel)
+        except ValueError as exc:
+            assert "outside" in str(exc)  # noqa: PT017
+        else:
+            assert (tmp_path / "root/outside").read_bytes() == b"x"
+        assert not (tmp_path / "outside").exists()
 
-    def test_symlink_shallow_escape(self, tmp_path: Path):
-        """A top-level symlink pointing to ../ must be rejected."""
-        data = _make_tar_bytes(
-            [
-                {"name": "escape.txt", "kind": "symlink", "target": "../secret"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Symlink target outside"):
-            tar_safe_extract(tf, str(tmp_path))
+    @pytest.mark.parametrize("directory_link", [True, False])
+    def test_preexisting_symlink(self, tmp_path: Path, directory_link: bool) -> None:
+        root = tmp_path / "root"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        if directory_link:
+            outside.mkdir()
+            (root / "link").symlink_to(outside, target_is_directory=True)
+            name = "link/file"
+        else:
+            outside.write_text("unchanged")
+            (root / "link").symlink_to(outside)
+            name = "link"
+        with pytest.raises(ValueError, match="outside"):
+            self.extract(tmp_path, [self.member(name)])
+        if directory_link:
+            assert list(outside.iterdir()) == []
+        else:
+            assert outside.read_text() == "unchanged"
 
-    def test_deep_nested_safe_symlink(self, tmp_path: Path):
-        """A symlink in a deep path that stays inside the root is allowed."""
-        data = _make_tar_bytes(
-            [
-                {"name": "a/b/c/real.txt", "kind": "file", "data": b"deep"},
-                {"name": "a/b/c/link.txt", "kind": "symlink", "target": "../../../a/b/c/real.txt"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-            tar_safe_extract(tf, str(tmp_path))
-        assert (tmp_path / "a" / "b" / "c" / "link.txt").read_text() == "deep"
+    @pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE])
+    def test_link_escape(self, tmp_path: Path, kind: bytes) -> None:
+        with pytest.raises(ValueError, match=r"outside|Symlink"):
+            self.extract(tmp_path, [self.member("nested/link", kind, "../../outside")])
+        assert not (tmp_path / "outside").exists()
 
-    def test_absolute_symlink_target_rejected(self, tmp_path: Path):
-        """A symlink with an absolute target path must be rejected."""
-        data = _make_tar_bytes(
-            [
-                {"name": "abs.txt", "kind": "symlink", "target": "/etc/passwd"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Absolute symlink target"):
-            tar_safe_extract(tf, str(tmp_path))
+    @pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE])
+    def test_special_member(self, tmp_path: Path, kind: bytes) -> None:
+        with pytest.raises(ValueError, match="Device"):
+            self.extract(tmp_path, [self.member("special", kind)])
+        assert not (tmp_path / "root/special").exists()
 
-    def test_safe_hardlink(self, tmp_path: Path):
-        """A hard link whose target is inside the archive root is allowed."""
-        data = _make_tar_bytes(
+    def test_safe_files_and_links(self, tmp_path: Path) -> None:
+        self.extract(
+            tmp_path,
             [
-                {"name": "original.txt", "kind": "file", "data": b"content"},
-                {"name": "link.txt", "kind": "hardlink", "target": "original.txt"},
-            ]
+                self.member("nested/file"),
+                self.member("nested/link", tarfile.SYMTYPE, "file"),
+                self.member("hardlink", tarfile.LNKTYPE, "nested/file"),
+            ],
         )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-            tar_safe_extract(tf, str(tmp_path))
-        assert (tmp_path / "link.txt").read_text() == "content"
+        for name in ["nested/file", "nested/link", "hardlink"]:
+            assert (tmp_path / "root" / name).read_bytes() == b"x"
 
-    def test_hardlink_escape_rejected(self, tmp_path: Path):
-        """A hard link targeting outside the archive root must be rejected."""
-        data = _make_tar_bytes(
-            [
-                {"name": "evil.txt", "kind": "hardlink", "target": "../outside.txt"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Hard link target outside"):
-            tar_safe_extract(tf, str(tmp_path))
+    @pytest.mark.parametrize("capability", ["data_filter", "LinkFallbackError"])
+    def test_missing_filter_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capability: str
+    ) -> None:
+        monkeypatch.delattr(tarfile, capability)
+        with pytest.raises(RuntimeError, match=r"requires.*data_filter"):
+            self.extract(tmp_path, [self.member("file")])
+        assert not (tmp_path / "root").exists()
 
-    def test_chained_symlink_escape_rejected(self, tmp_path: Path):
-        """A symlink inside an extracted symlinked directory must not escape the root."""
-        data = _make_tar_bytes(
-            [
-                {"name": "a", "kind": "symlink", "target": "."},
-                {"name": "a/link", "kind": "symlink", "target": "../secret"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Symlink target outside"):
-            tar_safe_extract(tf, str(tmp_path))
+    def test_link_fallback_is_filtered(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def unavailable_symlink(*_args: object) -> None:
+            raise OSError
 
-    def test_member_path_through_symlink_rejected(self, tmp_path: Path):
-        """A member path that leaves the root through an extracted symlink must be rejected."""
-        out = tmp_path / "out"
-        data = _make_tar_bytes(
-            [
-                {"name": "a", "kind": "symlink", "target": "."},
-                {"name": "a/../escaped.txt", "kind": "file", "data": b"x"},
-            ]
-        )
-        with tarfile.open(fileobj=io.BytesIO(data)) as tf, pytest.raises(ValueError, match="Path traversal attempt"):
-            tar_safe_extract(tf, str(out))
-        assert not (tmp_path / "escaped.txt").exists()
+        monkeypatch.setattr("os.symlink", unavailable_symlink)
+        members = [self.member("link", tarfile.SYMTYPE, "target"), self.member("target", tarfile.FIFOTYPE)]
+        with pytest.raises(ValueError, match="special file"):
+            self.extract(tmp_path, members, errorlevel=0)
+        assert not (tmp_path / "root/link").exists()
+        assert not (tmp_path / "root/target").exists()
