@@ -133,6 +133,7 @@ def test_basic_inference() -> None:
         "resampled_audio_filepath": _RESAMPLED_AUDIO_PATH,
         "source_lang": "en",
         "pred_text": "hello world",
+        "additional_notes": {stage.name: stage.model_id},
     }
     inferred_item = stage._adapter.transcribe_batch.call_args.args[0][0]
     assert set(inferred_item) == {
@@ -616,6 +617,35 @@ def test_supported_language_filter_skips_before_adapter_call() -> None:
     assert results[0].data["_skipme"] == "language_not_supported"
     assert results[0].data["additional_notes"]["ASR_inference"] == "skipped (unsupported language: pl)"
     assert results[0].data["additional_notes"]["pred_text"] == "lang_not_supported:pl"
+
+
+def test_supporting_stage_clears_an_earlier_unsupported_note_on_the_same_key() -> None:
+    # Routed pipelines run one ASR stage per language group on the same prediction key.
+    task = _make_task(source_lang="pl")
+    task.data["additional_notes"] = {"EarlierStage": "kept"}
+    english_only = _make_stage(supported_language_codes=["en"])
+    english_only.process_batch([task])
+    assert task.data["additional_notes"]["pred_text"] == "lang_not_supported:pl"
+
+    polish = _make_stage(supported_language_codes=["pl"])
+    polish._adapter.transcribe_batch.return_value = [ASRResult(text="dzien dobry")]
+    (result,) = polish.process_batch([task])
+
+    assert result.data["pred_text"] == "dzien dobry"
+    assert "pred_text" not in result.data["additional_notes"]
+    assert result.data["additional_notes"]["EarlierStage"] == "kept"
+
+
+def test_supporting_stage_keeps_a_note_that_is_not_an_unsupported_marker() -> None:
+    task = _make_task(source_lang="en")
+    task.data["additional_notes"] = {"pred_text": "manually reviewed"}
+    stage = _make_stage(supported_language_codes=["en"])
+    stage._adapter.transcribe_batch.return_value = [ASRResult(text="hello")]
+
+    (result,) = stage.process_batch([task])
+
+    assert result.data["additional_notes"]["pred_text"] == "manually reviewed"
+    assert result.data["additional_notes"][stage.name] == stage.model_id
 
 
 def test_supported_language_filter_annotates_missing_language() -> None:
@@ -1230,7 +1260,8 @@ def test_real_nemo_batch_preserves_language_and_serializable_output(resident: bo
     assert "waveform" not in result[0].data
     assert "_skipme" not in result[0].data
     assert json.loads(json.dumps(result[0].data))["pred_text"] == result[0].data["pred_text"]
-    assert rh.build_contract(stage).writes.data_keys == ["pred_text", "language"]
+    assert result[0].data["additional_notes"] == {stage.name: "nvidia/stt_en_fastconformer_ctc_large"}
+    assert rh.build_contract(stage).writes.data_keys == ["pred_text", "additional_notes", "language"]
 
 
 @rh.pytest.mark.parametrize("kind", ["pyannote", "whisperx", "sortformer"])

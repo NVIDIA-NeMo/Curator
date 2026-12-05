@@ -26,7 +26,7 @@ import torch
 from huggingface_hub import snapshot_download
 from loguru import logger
 
-from nemo_curator.models.asr.base import ASRResult
+from nemo_curator.models.asr.base import OUTPUT_TRUNCATED_SKIP_REASON, ASRResult
 from nemo_curator.utils.vllm_utils import create_vllm_llm, merge_vllm_kwargs
 
 if TYPE_CHECKING:
@@ -116,6 +116,8 @@ class QwenOmniASRAdapter:
             message. ``audio_text`` matches Qwen's official ASR cookbook.
         max_output_tokens: maximum transcription tokens. Kept separate so the
             adapter remains the only source of ``SamplingParams.max_tokens``.
+            A transcript that stops at this cap (vLLM ``finish_reason='length'``)
+            comes back as empty text, skipped with ``OUTPUT_TRUNCATED_SKIP_REASON``.
         vllm_kwargs: engine settings forwarded to Curator's shared
             ``create_vllm_llm`` helper. ``model`` and ``revision`` have
             dedicated adapter fields, while ``tensor_parallel_size`` comes
@@ -258,7 +260,9 @@ class QwenOmniASRAdapter:
         """Run batched inference over per-task dicts.
 
         Skipped items (empty / unprocessable waveforms) round-trip as
-        ``ASRResult(text="", skipped=True)`` to preserve ordering.
+        ``ASRResult(text="", skipped=True)`` to preserve ordering. A transcript
+        that stopped at ``max_output_tokens`` is discarded the same way, with
+        ``OUTPUT_TRUNCATED_SKIP_REASON``.
         """
         if not items:
             return []
@@ -272,12 +276,11 @@ class QwenOmniASRAdapter:
                 raise ValueError(msg)
         waveforms = [it["waveform"] for it in items]
         languages = [it.get("language") for it in items]
-        pred_texts, skipped_indices = self._run_inference(waveforms, languages)
+        pred_texts, skipped_indices, truncated_indices = self._run_inference(waveforms, languages)
         return [
-            ASRResult(
-                text=pred,
-                skipped=(i in skipped_indices),
-            )
+            ASRResult(text="", skipped=True, skip_reason=OUTPUT_TRUNCATED_SKIP_REASON)
+            if i in truncated_indices
+            else ASRResult(text=pred, skipped=(i in skipped_indices))
             for i, pred in enumerate(pred_texts)
         ]
 
@@ -377,31 +380,44 @@ class QwenOmniASRAdapter:
             return ""
         return (getattr(sequences[0], "text", "") or "").strip()
 
+    @staticmethod
+    def _hit_token_cap(output: Any) -> bool:  # noqa: ANN401
+        sequences = getattr(output, "outputs", None) or []
+        return bool(sequences) and getattr(sequences[0], "finish_reason", None) == "length"
+
     def _infer_batch(
         self,
         inputs: list[dict[str, Any]],
         indices: list[int],
         n: int,
-    ) -> list[str]:
+    ) -> tuple[list[str], set[int]]:
         """Run one vLLM batch and scatter its texts back to input order.
 
         ``indices[k]`` is the position in the length-``n`` batch that
-        ``inputs[k]`` came from.
+        ``inputs[k]`` came from. Also returns the positions whose transcript
+        stopped at ``max_output_tokens``.
         """
         outputs = self._generate(inputs)
         texts: list[str] = [""] * n
+        truncated: set[int] = set()
         # strict=True: a count mismatch means a broken engine contract; fail
         # loud rather than silently emit empty text with skipped=False.
         for idx, out in zip(indices, outputs, strict=True):
             texts[idx] = self._first_output_text(out)
-        return texts
+            if self._hit_token_cap(out):
+                truncated.add(idx)
+        return texts, truncated
 
     def _run_inference(
         self,
         waveforms: list[np.ndarray],
         languages: list[str | None] | None = None,
-    ) -> tuple[list[str], set[int]]:
-        """Run batched inference on in-memory waveforms."""
+    ) -> tuple[list[str], set[int], set[int]]:
+        """Run batched inference on in-memory waveforms.
+
+        Returns the texts, the positions skipped in preparation, and the
+        positions whose transcript stopped at ``max_output_tokens``.
+        """
         n = len(waveforms)
 
         prepared = self._prepare_batch(waveforms, languages)
@@ -411,19 +427,17 @@ class QwenOmniASRAdapter:
 
         if not valid_inputs:
             logger.warning(f"All {n} audio samples in batch failed preprocessing")
-            return [""] * n, skipped_indices
+            return [""] * n, skipped_indices, set()
 
         if len(valid_inputs) < n:
             logger.warning(f"Skipped {n - len(valid_inputs)}/{n} corrupt audio samples")
 
-        pred_texts = self._infer_batch(valid_inputs, valid_indices, n)
-        empty_output_indices = {i for i in valid_indices if not pred_texts[i]}
-        if empty_output_indices:
-            skipped_indices.update(empty_output_indices)
+        pred_texts, truncated_indices = self._infer_batch(valid_inputs, valid_indices, n)
+        if truncated_indices:
             logger.warning(
-                "Skipping {}/{} audio samples with empty vLLM output",
-                len(empty_output_indices),
+                "{}/{} transcripts stopped at max_output_tokens={}; they are discarded and flagged",
+                len(truncated_indices),
                 len(valid_indices),
+                self.max_output_tokens,
             )
-
-        return pred_texts, skipped_indices
+        return pred_texts, skipped_indices, truncated_indices

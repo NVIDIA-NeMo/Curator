@@ -1,0 +1,34 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v3 Indic metadata; see ../README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/metadata
+
+documentation: |
+  Extract metadata and Opus speech clips from recordings (language ID: SpeechBrain + Indic
+  Transcribe + Whisper; VAD and SED on TensorRT engines). metadata.jsonl retains every metadata
+  result, including rejected/audit rows; the ASR stage reads it.
+
+stages:
+  - ${shared.manifest_reader}
+  - ${shared.resample_audio_stage}
+  - ${shared.inference_sortformer_stage}
+  - ${shared.v_a_d_segmentation_stage_tensorrt}
+  - ${shared.s_e_d_inference_stage_tensorrt}
+  - ${shared.s_e_d_postprocessing_stage}
+  - ${shared.speech_brain_lang_i_d}
+
+  - ${shared.indic_transcribe_lang_i_d}
+  - ${shared.whisper_lang_i_d_tertiary}
+  - ${shared.select_audio_language_stage}
+  - ${shared.audio_segment_writer_stage}
+  - ${shared.metadata_manifest_writer}

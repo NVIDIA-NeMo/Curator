@@ -64,7 +64,6 @@ def main() -> None:
         "nemo_curator.models.audio.lid.whisper",
         "nemo_curator.stages.audio.text_filtering",
         "nemo_curator.config.run",
-        "benchmarking.scripts.audio_indic_asr_benchmark",
         "benchmarking.scripts.utils",
         "torchcodec.decoders",
         "onnxruntime",

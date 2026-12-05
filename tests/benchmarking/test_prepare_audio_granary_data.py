@@ -1,0 +1,73 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+from datasets import Audio, Dataset, Features
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarking" / "data_prep"))
+
+from prepare_audio_granary_data import longest_rows, stage_dataset
+
+
+def _parquet(path: Path, seconds: list[float]) -> str:
+    clips = []
+    for s in seconds:
+        buffer = io.BytesIO()
+        sf.write(buffer, np.zeros(int(s * 16000), dtype=np.int16), 16000, format="WAV")
+        clips.append({"bytes": buffer.getvalue(), "path": None})
+    Dataset.from_dict({"audio": clips}, features=Features({"audio": Audio(decode=False)})).to_parquet(path)
+    return str(path)
+
+
+def test_longest_rows_take_the_longest_until_the_share_is_reached() -> None:
+    assert longest_rows([3.0, 10.0, 5.0, 10.0], 12.0) == [1, 3]
+    assert longest_rows([3.0, 10.0], 0.0) == []
+
+
+def test_each_source_supplies_an_equal_share_of_its_longest_recordings(tmp_path: Path) -> None:
+    sources = [_parquet(tmp_path / "a.parquet", [1.0, 3.0, 2.0]), _parquet(tmp_path / "b.parquet", [2.0, 0.5])]
+    output = tmp_path / "staged"
+    stage_dataset(output, 4 / 3600, sources, cache_dir=str(tmp_path / "cache"))
+    rows = [json.loads(line) for line in (output / "manifest.jsonl").read_text().splitlines()]
+    assert [(row["audio_item_id"][-8:], row["duration"]) for row in rows] == [("-0000001", 3.0), ("-0000000", 2.0)]
+    assert [sf.info(row["audio_filepath"]).duration for row in rows] == [3.0, 2.0]
+    assert all(row["audio_filepath"].endswith(".wav") for row in rows)
+    with pytest.raises(RuntimeError, match="hours requested"):
+        stage_dataset(output, 6 / 3600, sources, cache_dir=str(tmp_path / "cache"))
+    with pytest.raises(RuntimeError, match="staged from"):
+        stage_dataset(output, 3 / 3600, sources[:1], cache_dir=str(tmp_path / "cache"))
+    stage_dataset(output, 4 / 3600, sources[::-1], cache_dir=str(tmp_path / "cache"))  # same sources: reused
+
+
+def test_a_source_short_of_its_share_writes_no_manifest(tmp_path: Path) -> None:
+    source = _parquet(tmp_path / "a.parquet", [1.0])
+    with pytest.raises(RuntimeError, match="hours needed"):
+        stage_dataset(tmp_path / "staged", 2 / 3600, [source], cache_dir=str(tmp_path / "cache"))
+    assert not (tmp_path / "staged" / "manifest.jsonl").exists()
+
+
+def test_sources_with_the_same_path_inside_their_repositories_are_rejected(tmp_path: Path) -> None:
+    source = _parquet(tmp_path / "a.parquet", [1.0])
+    with pytest.raises(ValueError, match="must differ"):
+        stage_dataset(tmp_path / "staged", 1 / 3600, [source, source], cache_dir=str(tmp_path / "cache"))
+    assert not (tmp_path / "staged" / "manifest.jsonl").exists()

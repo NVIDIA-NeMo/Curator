@@ -55,6 +55,11 @@ _DEFAULT_INDIC_LANGUAGES: frozenset[str] = frozenset(
     }
 )
 
+# SpeechBrain and Whisper have no code for these Indic languages, so the three models can never agree on them.
+_DEFAULT_INDIC_TRANSCRIBE_ONLY_LANGUAGES: frozenset[str] = frozenset(
+    {"or", "brx", "doi", "kok", "ks", "mai", "mni", "sat"}
+)
+
 _MISSING_PREDICTIONS = "skipped due to missing langID predictions."
 _MISSING_WHISPER = "skipped due to missing or empty whisper langID prediction."
 _DISAGREEMENT = "skipped due to disagreement between langID models."
@@ -79,10 +84,9 @@ def _set_note(data: dict[str, Any], key: str, value: Any, notes_key: str) -> Non
 
 @dataclass
 class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
-    """Apply the reference ensemble precedence policy to JSON-safe LID results.
+    """Apply the ensemble precedence policy to JSON-safe LID results.
 
-    The stable component IDs are configurable, while their defaults preserve
-    the reference pipeline's exact names. Results are removed after selection
+    The stable component IDs are configurable. Results are removed after selection
     because their model-specific confidence values have served their routing
     purpose; the chosen confidence remains under ``notes_key``.
 
@@ -97,9 +101,12 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
     is one of this selector's own three rejection reasons. An unrelated skip
     reason belongs to another pipeline stage and is intentionally preserved.
 
-    Precedence is: missing results; unconditional Whisper English; missing or
-    empty Whisper; three-way primary/Indic Transcribe/Whisper agreement; primary/Whisper
-    agreement for non-Indic languages; disagreement.
+    Precedence is: missing results; Indic Transcribe's answer when it is in
+    ``indic_transcribe_only_languages`` and the primary and Whisper both answer
+    a language in ``indic_languages``; unconditional Whisper English; missing or
+    empty Whisper; three-way primary/Indic Transcribe/Whisper agreement on a
+    language in ``indic_languages``; primary/Whisper agreement for non-Indic
+    languages; disagreement.
     """
 
     results_key: str = "lid"
@@ -112,6 +119,9 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
     indic_transcribe_model_id: str = "IndicTranscribeLangID"
     whisper_model_id: str = "WhisperLangID"
     indic_languages: frozenset[str] = field(default_factory=lambda: _DEFAULT_INDIC_LANGUAGES)
+    indic_transcribe_only_languages: frozenset[str] = field(
+        default_factory=lambda: _DEFAULT_INDIC_TRANSCRIBE_ONLY_LANGUAGES, kw_only=True
+    )
 
     name: str = "SelectBestLIDPrediction"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
@@ -154,10 +164,12 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
         if len(set(model_ids)) != len(model_ids):
             msg = "SelectAudioLanguageStage model IDs must be distinct"
             raise ValueError(msg)
-        if not all(isinstance(language, str) and language for language in self.indic_languages):
-            msg = "SelectAudioLanguageStage.indic_languages must contain only non-empty strings"
-            raise ValueError(msg)
-        self.indic_languages = frozenset(self.indic_languages)
+        for field_name in ("indic_languages", "indic_transcribe_only_languages"):
+            languages = getattr(self, field_name)
+            if not all(isinstance(language, str) and language for language in languages):
+                msg = f"SelectAudioLanguageStage.{field_name} must contain only non-empty strings"
+                raise ValueError(msg)
+            setattr(self, field_name, frozenset(languages))
 
     def inputs(self) -> tuple[list[str], list[str]]:
         # ``results_key`` is optional by design: upstream terminal skips and
@@ -183,7 +195,7 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
             cardinality="1:1",
         )
 
-    def process(self, task: AudioTask) -> AudioTask:
+    def process(self, task: AudioTask) -> AudioTask:  # noqa: PLR0911 - one return per precedence rule
         raw_results = task.data.get(self.results_key, {})
         if not isinstance(raw_results, dict):
             msg = f"task.data[{self.results_key!r}] must be a mapping, got {type(raw_results).__name__}"
@@ -205,6 +217,16 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
         canary = predictions.get(self.indic_transcribe_model_id)
         whisper = predictions.get(self.whisper_model_id)
 
+        if (
+            primary is not None
+            and canary is not None
+            and whisper is not None
+            and primary.language in self.indic_languages
+            and canary.language in self.indic_transcribe_only_languages
+            and whisper.language in self.indic_languages
+        ):
+            return self._accept(task, canary, f"used {canary.tag}, recovery Indic language (all models Indic).")
+
         if whisper is not None and whisper.language == "en":
             return self._accept(task, whisper, f"used {whisper.tag}, English language.")
 
@@ -221,6 +243,7 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
             and canary is not None
             and canary.language == primary.language
             and whisper.language == primary.language
+            and canary.language in self.indic_languages
         ):
             return self._accept(task, canary, f"used {canary.tag}, agreement between all 3 langID models.")
 
@@ -252,7 +275,7 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
                 raise ValueError(msg)
             if not isinstance(raw, dict):
                 msg = f"Invalid LID result: {raw}"
-                raise ValueError(msg)  # noqa: TRY004 - preserve the reference selector's public error type
+                raise ValueError(msg)  # noqa: TRY004 - keep the public ValueError type
             try:
                 language = raw["language"]
                 confidence = raw["confidence"]
