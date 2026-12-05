@@ -34,16 +34,21 @@ from nemo_curator.tasks import DocumentBatch
 
 FINEMATH_MODEL_ID = "HuggingFaceTB/finemath-classifier"
 MAX_SEQ_LENGTH = 512
+# Column that holds the center-cropped text fed to the tokenizer; dropped from the output
+CENTER_CROPPED_TEXT_FIELD = "_finemath_center_cropped_text"
 
 
 class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     """
     Pre-tokenization stage that center-crops the text field to a fixed number
     of characters to keep central context.
+
+    The cropped text is written to ``output_field``, which defaults to ``text_field``.
     """
 
-    def __init__(self, text_field: str = "text", center_crop_chars: int = 10_000):
+    def __init__(self, text_field: str = "text", center_crop_chars: int = 10_000, output_field: str | None = None):
         self.text_field = text_field
+        self.output_field = output_field or text_field
         self.center_crop_chars = max(0, int(center_crop_chars))
         self.name = format_name_with_suffix(FINEMATH_MODEL_ID, suffix="_center_crop")
 
@@ -51,7 +56,7 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return ["data"], [self.text_field]
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], [self.text_field]
+        return ["data"], [self.output_field]
 
     @staticmethod
     def _mid_slice(s: str, n: int) -> str:
@@ -62,7 +67,7 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
         if self.text_field in df.columns and self.center_crop_chars > 0:
-            df[self.text_field] = (
+            df[self.output_field] = (
                 df[self.text_field].astype(str).map(lambda t: self._mid_slice(t, self.center_crop_chars))
             )
 
@@ -144,7 +149,10 @@ class FineMathModelStage(ModelStage):
         }
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
-        df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
+        columns_to_drop = [INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
+        if CENTER_CROPPED_TEXT_FIELD in df_cpu.columns:
+            columns_to_drop.append(CENTER_CROPPED_TEXT_FIELD)
+        df_cpu = df_cpu.drop(columns=columns_to_drop)
         df_cpu[self.float_score_column] = collected_output[self.float_score_column]
         df_cpu[self.int_score_column] = collected_output[self.int_score_column]
         return df_cpu
@@ -171,15 +179,24 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         super().__init__()
         stages: list[ProcessingStage] = []
 
+        tokenizer_text_field = self.text_field
         if self.center_crop_chars is not None and self.center_crop_chars > 0:
-            stages.append(CenterCropTextStage(text_field=self.text_field, center_crop_chars=self.center_crop_chars))
+            # Crop into a separate column so the output keeps the full document text
+            tokenizer_text_field = CENTER_CROPPED_TEXT_FIELD
+            stages.append(
+                CenterCropTextStage(
+                    text_field=self.text_field,
+                    center_crop_chars=self.center_crop_chars,
+                    output_field=tokenizer_text_field,
+                )
+            )
 
         stages.extend(
             [
                 TokenizerStage(
                     model_identifier=FINEMATH_MODEL_ID,
                     cache_dir=self.cache_dir,
-                    text_field=self.text_field,
+                    text_field=tokenizer_text_field,
                     max_chars=self.max_chars,
                     max_seq_length=self.max_seq_length,
                     padding_side=DEBERTA_TOKENIZER_PADDING_SIDE,
