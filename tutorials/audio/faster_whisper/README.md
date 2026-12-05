@@ -7,8 +7,11 @@ results to JSONL. It composes `ManifestReader`, `ResampleAudioStage`, the generi
 
 The defaults reproduce the eligible-sample inference contract in
 [`nkoluguri/integration-test`](https://github.com/nithinraok/Curator/tree/1e2d639946f28dfd289a0a9456480385d4480c28):
-beam size 5, built-in VAD enabled, timestamps disabled, and one forced language
-code per sample.
+beam size 5, built-in VAD enabled, and one forced language code per sample.
+Timestamp decoding is enabled: audio longer than Whisper's 30 s window is
+decoded window by window, and without timestamps Faster-Whisper jumps a fixed
+30 s after each window, dropping words that were not finished before the
+boundary.
 
 ## Requirements
 
@@ -71,7 +74,7 @@ revision for node prefetch and worker model loading.
 | CPU compute type | `int8` |
 | Beam size | `5` |
 | Faster-Whisper VAD | Enabled |
-| Timestamps | Disabled |
+| Timestamp decoding | Enabled (only text is written) |
 | Prediction field | `asr_prediction` |
 | Adapter extras field | `asr_extras` |
 
