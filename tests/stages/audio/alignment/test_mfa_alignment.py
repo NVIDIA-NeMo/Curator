@@ -35,6 +35,7 @@ from praatio import textgrid
 from nemo_curator.backends.ray_actor_pool.utils import calculate_optimal_actors_for_resources
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.xenna import XennaExecutor
+from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.alignment.mfa_alignment import (
     _MFA_CACHE_MARKER_NAME,
     MFAAlignmentStage,
@@ -47,6 +48,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 MODULE = "nemo_curator.stages.audio.alignment.mfa_alignment"
+_REAL_CHECK_RUNTIME = MFAAlignmentStage._check_runtime
+
+
+@pytest.fixture(autouse=True)
+def _mfa_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests mock the mfa subprocess; test_setup_checks_mfa_runtime covers the real check."""
+    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", lambda _self: None)
 
 
 def _populate_models(root: Path) -> None:
@@ -149,6 +157,51 @@ def _patch_mfa_subprocess(stage: MFAAlignmentStage, **kwargs: object):  # noqa: 
     ``Popen`` (with its own process group) to support timeout + killpg.
     """
     return patch.object(stage, "_run_mfa_subprocess", **kwargs)
+
+
+def test_ray_stage_spec_keeps_base_keys(tmp_path: Path) -> None:
+    assert _make_stage(tmp_path).ray_stage_spec() == {"is_fanout_stage": False, "is_actor_stage": True}
+
+
+def test_mfa_alignment_is_agent_ready(tmp_path: Path) -> None:
+    stage = _make_stage(tmp_path)
+    stage.setup()
+    with _patch_mfa_subprocess(stage, return_value=subprocess.CompletedProcess([], 0, "", "")):
+        assert_agent_ready(
+            stage,
+            lambda: _make_task(_make_wav(tmp_path)),
+            expected_cardinality="1:1",
+            available_keys={"audio_filepath", "text", "speaker", "duration"},
+        )
+
+
+def test_reuse_key_tracks_resolved_model_files(tmp_path: Path) -> None:
+    from nemo_curator.stages.audio.audio_agent.artifacts import model_version
+
+    root = tmp_path / "mfa_root"
+    params = {"output_dir": str(tmp_path / "output"), "mfa_root_dir": str(root)}
+
+    def key() -> str:
+        return model_version(params, stage_ref="MFAAlignmentStage")
+
+    assert key() != key()  # unresolved models never match a stored result
+    _populate_models(root)
+    first = key()
+    assert first == key()
+    (root / "pretrained_models/acoustic/english_us_arpa.zip").write_bytes(b"retrained")
+    assert key() != first
+    (root / "pretrained_models/g2p/english_us_arpa.zip").unlink()
+    assert key() == key()  # running without G2P is a known input
+
+
+def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", _REAL_CHECK_RUNTIME)
+    with pytest.raises(FileNotFoundError, match="MFA executable"):
+        _make_stage(tmp_path, mfa_command=str(tmp_path / "no-mfa")).setup()
+    with pytest.raises(FileNotFoundError, match="models are missing"):
+        _make_stage(tmp_path, mfa_command=sys.executable).setup()
+    _populate_models(tmp_path / "mfa_root")
+    _make_stage(tmp_path, mfa_command=sys.executable).setup()
 
 
 class TestMFAAlignmentStage:

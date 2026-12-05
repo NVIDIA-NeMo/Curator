@@ -263,6 +263,30 @@ def _data_filter_inputs(params: dict[str, Any]) -> dict[str, str]:
     return inputs
 
 
+def _mfa_model_inputs(params: dict[str, Any]) -> dict[str, str]:
+    """Bind the acoustic model, dictionary and G2P files MFA resolves from names or paths."""
+    try:
+        from nemo_curator.stages.audio.alignment.mfa_alignment import MFAAlignmentStage
+
+        stage = MFAAlignmentStage(**params)
+        root = Path(stage._effective_mfa_root)
+        resolved = {
+            key: stage._resolve_model(root, category, model, extension) if model else None
+            for key, model, category, extension in (
+                ("acoustic_model", stage.acoustic_model, "acoustic", "zip"),
+                ("dictionary", stage.dictionary, "dictionary", "dict"),
+            )
+        }
+        g2p = stage._g2p_model_path(root) if stage.g2p_model else None
+    except Exception:  # noqa: BLE001 - unresolved models cannot certify a reusable prefix
+        return {"mfa_models": _model_input_digest(None)}
+    inputs = {key: _model_input_digest(None if path is None else str(path)) for key, path in resolved.items()}
+    if stage.g2p_model:
+        # Without the file MFA runs with no G2P, a known input; the key changes once it appears.
+        inputs["g2p_model"] = _model_input_digest(str(g2p)) if g2p is not None else "absent"
+    return inputs
+
+
 def model_version(params: dict[str, Any], *, stage_ref: str | None = None) -> str:  # noqa: C901
     """Bind model inputs and stage-owned configuration files to reuse identity."""
     from nemo_curator.stages.audio.audio_agent._capabilities import configured_values, io_for
@@ -298,6 +322,8 @@ def model_version(params: dict[str, Any], *, stage_ref: str | None = None) -> st
         local_inputs.update(_sortformer_bundle_inputs(params.get("adapter_kwargs")))
     if stage_ref == "AudioDataFilterStage":
         local_inputs.update(_data_filter_inputs(params))
+    if stage_ref == "MFAAlignmentStage":
+        local_inputs.update(_mfa_model_inputs(params))
     local_inputs.update(
         {
             key: _model_input_digest(os.path.expanduser(value) if isinstance(value, str) else None)
