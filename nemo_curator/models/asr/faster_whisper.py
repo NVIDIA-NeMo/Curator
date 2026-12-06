@@ -81,7 +81,11 @@ class FasterWhisperASR:
     compute_type: str = "float16"
     beam_size: int = 5
     vad_filter: bool = True
-    without_timestamps: bool = True
+    # Keep timestamps on: Faster-Whisper decodes 30 s windows, and without timestamp tokens it
+    # moves a fixed 30 s ahead after each window, dropping any words the model had not yet
+    # written before the boundary. With timestamps the next window starts at the end of the
+    # last complete segment.
+    without_timestamps: bool = False
     cpu_compute_type: str = "int8"
     _model: Any | None = field(default=None, init=False, repr=False)
 

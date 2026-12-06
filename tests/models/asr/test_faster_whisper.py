@@ -219,7 +219,7 @@ def test_adapter_calls_reference_transcribe_contract_sequentially_per_audio() ->
             "language": expected_language,
             "beam_size": 5,
             "vad_filter": True,
-            "without_timestamps": True,
+            "without_timestamps": False,
         }
 
 
