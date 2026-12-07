@@ -75,6 +75,7 @@ def record_failed_tasks() -> None:
     """Write one attempt-scoped manifest after any FailedTask is detected."""
     manifest_dir = os.environ.get(FAILED_TASKS_DIR_ENV_VAR)
     if not manifest_dir:
+        # TODO: Add additional logic to check `if checkpoint_path is not None` here
         if SlurmArrayConfig.from_env() is not None:
             msg = (
                 f"A FailedTask was emitted in a Slurm array run but {FAILED_TASKS_DIR_ENV_VAR} is not set "
