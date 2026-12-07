@@ -5,13 +5,13 @@ This tutorial reads a NeMo-style audio manifest, normalizes each file to a
 results to JSONL. It composes `ManifestReader`, `ResampleAudioStage`, the generic
 `ASRStage` configured with `FasterWhisperASR`, and `ManifestWriterStage`.
 
-The defaults reproduce the eligible-sample inference contract in
-[`nkoluguri/integration-test`](https://github.com/nithinraok/Curator/tree/1e2d639946f28dfd289a0a9456480385d4480c28):
-beam size 5, built-in VAD enabled, and one forced language code per sample.
-Timestamp decoding is enabled: audio longer than Whisper's 30 s window is
-decoded window by window, and without timestamps Faster-Whisper jumps a fixed
-30 s after each window, dropping words that were not finished before the
-boundary.
+The defaults follow the eligible-sample inference contract in
+[`nkoluguri/integration-test`](https://github.com/nithinraok/Curator/tree/1e2d639946f28dfd289a0a9456480385d4480c28)
+(beam size 5, built-in VAD enabled, one forced language code per sample) with
+one deliberate change: timestamp decoding is enabled here, while the reference
+disables it. Audio longer than Whisper's 30 s window is decoded window by
+window, and without timestamps Faster-Whisper jumps a fixed 30 s after each
+window, dropping words that were not finished before the boundary.
 
 ## Requirements
 
