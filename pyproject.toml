@@ -109,12 +109,13 @@ deduplication_cuda13 = [
 ]
 
 audio_common = [
-    # ASR/diarization stack pulls x86_64-only transitives (kaldialign cp313, torchcodec) — gate to x86_64 Linux
+    # ASR and diarization wheels are available on both supported Linux architectures.
     "pyloudnorm",
-    "nemo_toolkit[asr]>=2.7.2; platform_machine == 'x86_64' and platform_system != 'Darwin'",
+    "wget",
+    "nemo_toolkit[asr]>=2.7.2; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "soundfile>=0.12.0",
     "torchaudio",
-    "torchcodec; platform_machine == 'x86_64' and platform_system != 'Darwin'",
+    "torchcodec; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "onnx>=1.19.0",
     "silero-vad",
     "librosa",
@@ -125,10 +126,11 @@ audio_common = [
     "speechbrain>=1.1.0,<2.0; platform_machine == 'x86_64' and platform_system != 'Darwin'",
     "transformers>=4.57.6,<5.0",
     "accelerate>=1.12.0",
-    "nemo_text_processing; platform_machine == 'x86_64' and platform_system != 'Darwin'",  # pulls pynini, which ships x86_64-only wheels and fails to build on aarch64
+    # ARM builds Pynini from source after docker/common/install_openfst.sh.
+    "nemo_text_processing; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "opencc-python-reimplemented",
-    "pyannote-audio>=4.0.0; platform_machine == 'x86_64' and platform_system != 'Darwin'",
-    "whisperx>=3.8.4; platform_machine == 'x86_64' and platform_system != 'Darwin'",
+    "pyannote-audio>=4.0.0; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+    "whisperx>=3.8.4; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     # NOTE: chatterbox-tts is intentionally NOT declared here. It hard-pins
     # transformers==5.2.0 and torch==2.6.0 (0.1.4-0.1.6 pin transformers==4.46.3),
     # all incompatible with Curator's transformers>=4.56,<5.0 / torch==2.11.0.
@@ -137,6 +139,10 @@ audio_common = [
     # isolated Ray runtime_env that pip-installs chatterbox into its own
     # virtualenv (see nemo_curator/stages/audio/tts/chatterbox_tts.py).
 ]
+audio_simulation = [
+    "fastmss==0.1.0; sys_platform == 'linux'",
+]
+
 audio_cpu = [
     "nemo_curator[audio_common]",
     "onnxruntime>=1.20.1,<1.24",
@@ -150,6 +156,7 @@ audio_cuda13 = [
     # CTranslate2 wheels still load CUDA 12 cuBLAS for Faster-Whisper.
     "nvidia-cublas-cu12>=12.8,<13; platform_system == 'Linux' and platform_machine == 'x86_64'",
     "onnxruntime-gpu>=1.27,<2; platform_machine == 'x86_64'",
+    "onnxruntime>=1.20.1,<1.24; platform_system == 'Linux' and platform_machine == 'aarch64'", # SIGMOS supports CPU inference when CUDA provider wheels are unavailable.
     # Do not use qwen-asr[vllm], whose vLLM 0.14.0 pin conflicts with Curator's shared vLLM version.
     "qwen-asr==0.0.6; platform_machine == 'x86_64' and platform_system != 'Darwin'",
     "qwen-omni-utils>=0.0.9",
@@ -391,7 +398,7 @@ override-dependencies = [
     "torch==2.11.0; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')", # Match vLLM's CUDA requirements; Linux resolves to cu130 via tool.uv.sources
     "torchaudio==2.11.0; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')", # Match torch==2.11.0
     "torchvision==0.26.0; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')", # Match torch==2.11.0
-    "torchcodec~=0.11.0; platform_machine == 'x86_64' and platform_system != 'Darwin'", # TorchCodec 0.11 matches torch 2.11; TorchCodec does not declare a torch dependency, so enforce the ABI-compatible series across direct and transitive requirements; satisfies pyannote-audio's >=0.7.0 floor; x86_64-only since aarch64 lacks wheels
+    "torchcodec~=0.11.0; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')", # TorchCodec 0.11 matches the torch 2.11 override on both architectures.
     "nixl-cu13>=0.10.0; platform_system == 'Linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",  # Use the CUDA 13 backend on both supported Linux architectures.
     "xgrammar>=0.1.32", # Override vllm's ==0.1.29 pin to address CVE GHSA-7rgv-gqhr-fxg3 (DoS via multi-layer nesting)
     "pyarrow>=19,<24", # Matches RAPIDS/cuDF; overrides data-designer==1.0.1's pyarrow>=24 requirement
@@ -414,6 +421,7 @@ url = "https://wheels.vllm.ai/0.22.0/cu130"
 explicit = true
 
 [tool.uv.sources]
+fastmss = { git = "https://github.com/popcornell/FastMSS.git", rev = "43cdb64fe9ffd2b1b844009ab8ad7eaf7cd1fd80" }
 torch = [
     { index = "pytorch", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')" },
     { index = "pypi", marker = "sys_platform == 'darwin' or (platform_machine != 'x86_64' and platform_machine != 'aarch64')" },
@@ -427,7 +435,7 @@ torchvision = [
     { index = "pypi", marker = "sys_platform == 'darwin' or (platform_machine != 'x86_64' and platform_machine != 'aarch64')" },
 ]
 
-# Audio decoding uses CPU TorchCodec; CUDA wheels require NPP even in CPU extras.
+# Use PyPI TorchCodec; audio setup checks native decoding compatibility.
 torchcodec = [
     { index = "pypi", extra = "audio-common" },
 ]
