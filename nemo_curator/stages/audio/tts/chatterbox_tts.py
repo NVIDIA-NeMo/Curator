@@ -183,6 +183,16 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
             a voice from a dataset. In this mode each row requires utterance_id, speaker,
             text and its reference path. The utterance ID seeds exaggeration. Invalid
             prompts and synthesis failures raise, so failed rows cannot enter alignment.
+        utterance_id_key: Input identifier used to seed per-utterance synthesis.
+        speaker_key: Input speaker identifier.
+        text_key: Input transcript in manifest mode and fallback transcript for conversation turns.
+        utterance_key: Turn transcript in conversation mode. Manifest mode copies the input text here.
+        conversation_id_key: Input conversation identifier used when assigning voices from a dataset.
+        audio_filepath_key: Output path of the synthesized WAV.
+        duration_key: Output duration of the synthesized WAV in seconds.
+        reference_voice_key: Output identifier of the voice used for synthesis.
+        waveform_key: Resident input waveform cleared when the generated WAV replaces it.
+        sample_rate_key: Resident input sample rate cleared together with the waveform.
         min_reference_duration: Minimum prompt duration in seconds for manifest references.
         language: ISO 639-1 language code, or ``None`` for English-only model.
         device: Torch device string.
@@ -213,7 +223,7 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
     # ``ChatterboxTTSStage(...).with_(runtime_env={})``.
     runtime_env: ClassVar[dict[str, Any] | None] = _CHATTERBOX_RUNTIME_ENV
 
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913, PLR0915
         self,
         output_audio_dir: str,
         reference_voices_dataset: str | None = None,
@@ -233,10 +243,30 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         *,
         reference_audio_key: str | None = None,
         min_reference_duration: float = 0.0,
+        utterance_id_key: str = "utterance_id",
+        speaker_key: str = "speaker",
+        text_key: str = "text",
+        utterance_key: str = "utterance",
+        conversation_id_key: str = "conversation_id",
+        audio_filepath_key: str = "audio_filepath",
+        duration_key: str = "duration",
+        reference_voice_key: str = "reference_voice",
+        waveform_key: str = "waveform",
+        sample_rate_key: str = "sample_rate",
     ):
         super().__init__()
 
         self._configure_references(reference_voices_dataset, reference_audio_key, min_reference_duration)
+        self.utterance_id_key = utterance_id_key
+        self.speaker_key = speaker_key
+        self.text_key = text_key
+        self.utterance_key = utterance_key
+        self.conversation_id_key = conversation_id_key
+        self.audio_filepath_key = audio_filepath_key
+        self.duration_key = duration_key
+        self.reference_voice_key = reference_voice_key
+        self.waveform_key = waveform_key
+        self.sample_rate_key = sample_rate_key
         self.output_audio_dir = (
             str(Path(output_audio_dir).expanduser().resolve()) if reference_audio_key is not None else output_audio_dir
         )
@@ -309,14 +339,14 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         fallback when ``utterance`` is absent.
         """
         if self.reference_audio_key is not None:
-            return [], ["utterance_id", "speaker", "text", self.reference_audio_key]
-        return [], ["conversation_id", "speaker", "utterance"]
+            return [], [self.utterance_id_key, self.speaker_key, self.text_key, self.reference_audio_key]
+        return [], [self.conversation_id_key, self.speaker_key, self.utterance_key]
 
     def outputs(self) -> tuple[list[str], list[str]]:
         """Data keys added to each task."""
-        keys = ["audio_filepath", "duration", "reference_voice"]
+        keys = [self.audio_filepath_key, self.duration_key, self.reference_voice_key]
         if self.reference_audio_key is not None:
-            keys.append("utterance")
+            keys.append(self.utterance_key)
         return [], keys
 
     def setup_on_node(
@@ -981,11 +1011,11 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
                 audio_data, audio_sr = sf.read(audio_path)
         duration = len(audio_data) / audio_sr
 
-        task.data["audio_filepath"] = audio_path
-        task.data["duration"] = duration
-        task.data["reference_voice"] = ref_id
-        task.data.pop("waveform", None)
-        task.data.pop("sample_rate", None)
+        task.data[self.audio_filepath_key] = audio_path
+        task.data[self.duration_key] = duration
+        task.data[self.reference_voice_key] = ref_id
+        task.data.pop(self.waveform_key, None)
+        task.data.pop(self.sample_rate_key, None)
         logger.info(f"[TTS] {conversation_id[:8]}/{speaker}: {duration:.2f}s -> {filename}")
 
     def _synthesize_manifest_utterance(self, task: AudioTask, reference_key: str) -> None:
@@ -994,22 +1024,29 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
             if not isinstance(data.get(key), str) or not data[key].strip():
                 msg = f"Utterance synthesis requires nonempty {key}"
                 raise ValueError(msg)
+        utterance_id, speaker, text = data[self.utterance_id_key], data[self.speaker_key], data[self.text_key]
         reference = str(Path(data[reference_key]).expanduser().resolve())
         data[reference_key] = reference
         if sf.info(reference).duration < self.min_reference_duration:
             msg = f"Reference is shorter than {self.min_reference_duration} seconds: {reference}"
             raise ValueError(msg)
-        data["utterance"] = data["text"]
         # A failed synthesis must never pass an input recording on to alignment.
-        for key in ("audio_filepath", "duration", "waveform", "sample_rate", "reference_voice"):
+        for key in (
+            self.audio_filepath_key,
+            self.duration_key,
+            self.waveform_key,
+            self.sample_rate_key,
+            self.reference_voice_key,
+        ):
             data.pop(key, None)
+        data[self.utterance_key] = text
         self._synthesize_to_task(
             task,
-            text=data["text"].strip(),
-            speaker=data["speaker"],
-            conversation_id=data["utterance_id"],
+            text=text.strip(),
+            speaker=speaker,
+            conversation_id=utterance_id,
             reference_wav=reference,
-            ref_id=data["speaker"],
+            ref_id=speaker,
             ref_content_hash=self._hash_file_content(reference),
         )
 
@@ -1020,12 +1057,12 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
                 self._synthesize_manifest_utterance(task, self.reference_audio_key)
                 continue
             data = task.data
-            text = data.get("utterance") or data.get("text", "")
+            text = data.get(self.utterance_key) or data.get(self.text_key, "")
             if not text or not text.strip():
                 logger.warning(f"Skipping task {task.task_id}: no text")
                 continue
-            speaker = data.get("speaker", "unknown")
-            conversation_id = data.get("conversation_id", "unknown")
+            speaker = data.get(self.speaker_key, "unknown")
+            conversation_id = data.get(self.conversation_id_key, "unknown")
             try:
                 reference_wav, ref_id = self._assign_reference(speaker, conversation_id)
                 self._synthesize_to_task(

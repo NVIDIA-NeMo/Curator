@@ -3,6 +3,7 @@
 
 """Exercise manifest references through Chatterbox generation and cache I/O."""
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
@@ -108,3 +109,52 @@ def test_empty_synthesis_is_not_published(stage: ChatterboxTTSStage, tmp_path: P
     with pytest.raises(RuntimeError, match="TTS failed"):
         stage.process_batch([job(tmp_path)])
     assert not list((tmp_path / "tts").glob("*.wav"))
+
+
+def test_manifest_keys_can_be_remapped_through_synthesis(stage: ChatterboxTTSStage, tmp_path: Path):
+    prompt = Path(job(tmp_path).data["reference_audio"])
+    remapped = ChatterboxTTSStage(
+        output_audio_dir=stage.output_audio_dir,
+        reference_audio_key="prompt",
+        utterance_id_key="clip_id",
+        speaker_key="narrator",
+        text_key="script",
+        utterance_key="spoken",
+        audio_filepath_key="wav",
+        duration_key="seconds",
+        reference_voice_key="voice_id",
+        waveform_key="samples",
+        sample_rate_key="rate",
+        device="cpu",
+    )
+    remapped.model = stage.model
+    assert remapped.inputs() == ([], ["clip_id", "narrator", "script", "prompt"])
+    assert remapped.outputs() == ([], ["wav", "seconds", "voice_id", "spoken"])
+    data = {
+        "clip_id": "sample_01",
+        "narrator": "voice_01",
+        "script": "New transcript",
+        "prompt": prompt.name,
+        "samples": [0],
+        "rate": 16000,
+        "audio_filepath": "original.wav",
+        "duration": 8,
+    }
+    result = remapped.process_batch([AudioTask(data=data)])[0].data
+    kwargs = remapped.model.generate.call_args.kwargs
+    assert kwargs["audio_prompt_path"] == str(prompt)
+    assert result["spoken"] == result["script"] == "New transcript"
+    assert result["voice_id"] == result["narrator"] == "voice_01"
+    assert Path(result["wav"]).is_file()
+    assert result["seconds"] == 1
+    assert result["audio_filepath"] == "original.wav"
+    assert result["duration"] == 8
+    assert "samples" not in result
+    assert "rate" not in result
+    sidecar = json.loads(Path(result["wav"]).with_suffix(".json").read_text())
+    assert sidecar["conversation_id"] == "sample_01"
+    assert sidecar["text"] == "New transcript"
+
+    invalid = AudioTask(data={key: value for key, value in data.items() if key != "clip_id"})
+    with pytest.raises(ValueError, match="clip_id"):
+        remapped.process_batch([invalid])

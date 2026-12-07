@@ -15,6 +15,9 @@ from omegaconf import OmegaConf
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml
 from nemo_curator.stages.audio.alignment import MFAAlignmentStage
 from nemo_curator.stages.audio.preprocessing.diarization import (
+    DiarizationJobManifestStage,
+    DiarizationRecipesStage,
+    DiarizationSourceExportStage,
     export_cutset,
     prepare_jobs,
     prepare_recipes,
@@ -22,7 +25,7 @@ from nemo_curator.stages.audio.preprocessing.diarization import (
     write_rows,
 )
 from nemo_curator.stages.audio.simulation import FastMSSManifestReaderStage, FastMSSSimulationStage
-from nemo_curator.tasks import AudioTask, FileGroupTask
+from nemo_curator.tasks import AudioTask, EmptyTask, FileGroupTask
 
 
 @pytest.fixture
@@ -361,3 +364,36 @@ def test_preparation_configs_run_on_ray_data(catalogs: tuple[Path, Path], aligne
     assert len(read_rows(jobs)) == 6
     assert json.loads((corpus / "sources.json").read_text())["utterances"] == {"tts": 4}
     assert [OmegaConf.load(recipes / f"{n}spk.yaml").n_meetings for n in range(1, 5)] == [1, 3, 6, 10]
+
+
+def test_preparation_stage_contracts_and_cards(catalogs: tuple[Path, Path], aligned_manifest: Path, tmp_path: Path):
+    from nemo_curator.stages.audio import agent
+    from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
+    from nemo_curator.stages.audio.audio_agent.card_conformance import check_card
+    from nemo_curator.stages.audio.audio_agent.index import get_index
+
+    texts, voices = catalogs
+    jobs, corpus, recipes = tmp_path / "jobs.jsonl", tmp_path / "corpus", tmp_path / "recipes"
+    stages = [
+        (DiarizationJobManifestStage(str(texts), str(voices), str(jobs), "direct"), "output", False),
+        (DiarizationSourceExportStage(str(aligned_manifest), str(corpus)), "output_dir", True),
+        (DiarizationRecipesStage(str(corpus), str(recipes), augment=False), "output_dir", False),
+    ]
+    for stage, destination, needs_ffmpeg in stages:
+        name = type(stage).__name__
+        card = get_index().card(name)
+        assert not check_card(name, card)
+        assert destination in card["io"]["outputs"]
+        static = agent.describe_stage(name)
+        contract = assert_agent_ready(stage, fixture_factory=EmptyTask, expected_cardinality="1:1")
+        assert static.gates == contract.gates
+        assert contract.gates.writes_to_disk
+        assert contract.gates.output_path_params == [destination]
+        assert contract.gates.per_row_independent is False
+        assert contract.gates.requires_ffmpeg is needs_ffmpeg
+        assert contract.accepts_task_type == "EmptyTask"
+        assert contract.produces_task_type == "FileGroupTask"
+        assert not contract.wrappable
+    assert len(read_rows(jobs)) == 6
+    assert (corpus / "paper_train.jsonl.gz").is_file()
+    assert sorted(p.name for p in recipes.glob("*.yaml")) == [f"{n}spk.yaml" for n in range(1, 5)]

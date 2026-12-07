@@ -9,11 +9,12 @@ import random
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import soundfile as sf
 from omegaconf import OmegaConf
 
+from nemo_curator.stages.audio._agent._agent_ready import AgentReady, Gates, StageContract, StaticHints
 from nemo_curator.stages.audio.tagging import ResampleAudioStage
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask, EmptyTask, FileGroupTask
@@ -328,8 +329,21 @@ def prepare_recipes(  # noqa: PLR0913
 
 
 @dataclass
-class DiarizationJobManifestStage(ProcessingStage[EmptyTask, FileGroupTask]):
-    """Write a JSONL manifest pairing text and voice references for synthesis."""
+class DiarizationJobManifestStage(AgentReady, ProcessingStage[EmptyTask, FileGroupTask]):
+    """Pair text and reference catalogs and return one FileGroupTask containing the jobs JSONL path.
+
+    Each manifest row identifies a synthesis job, its source utterance, and the assigned voice.
+
+    Args:
+        texts: JSONL catalog of utterance IDs and transcripts.
+        references: JSONL catalog of speakers and their voice prompts.
+        output: New jobs JSONL file.
+        strategy: One of direct, cross-lingual or target-domain.
+        seed: Seed for pairing text and references.
+        utterances_per_speaker: Number of distinct texts to sample per speaker in a sampling strategy.
+        languages: Optional language labels to select from the voice catalog.
+        include_test_references: Allow held-out references in the voice pool.
+    """
 
     texts: str
     references: str
@@ -341,6 +355,20 @@ class DiarizationJobManifestStage(ProcessingStage[EmptyTask, FileGroupTask]):
     include_test_references: bool = False
     name = "DiarizationJobManifest"
     is_resumable = False
+
+    AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
+        gates=Gates(writes_to_disk=True, output_path_params=["output"], per_row_independent=False),
+        error_policy="fail",
+    )
+
+    def describe(self) -> StageContract:
+        return StageContract(
+            cardinality="1:1",
+            preserves_upstream_keys=False,
+            wrappable=False,
+            gates=self.AGENT_STATIC.gates,
+            error_policy=self.AGENT_STATIC.error_policy,
+        )
 
     def process(self, task: EmptyTask) -> FileGroupTask:
         output = Path(self.output)
@@ -358,8 +386,17 @@ class DiarizationJobManifestStage(ProcessingStage[EmptyTask, FileGroupTask]):
 
 
 @dataclass
-class DiarizationSourceExportStage(ProcessingStage[EmptyTask, FileGroupTask]):
-    """Export a 16 kHz Lhotse CutSet from synthetic and optional real aligned manifests."""
+class DiarizationSourceExportStage(AgentReady, ProcessingStage[EmptyTask, FileGroupTask]):
+    """Export aligned synthetic and optional real utterances as a mono 16 kHz Lhotse CutSet.
+
+    The single output task contains the CutSet path. The export also writes source counts and
+    any resampled WAVs under output_dir. Word timings retain their source times in seconds.
+
+    Args:
+        synthetic: Aligned JSONL for synthesized speech with recording paths and word CTMs.
+        output_dir: Destination for the CutSet, source counts and resampled audio.
+        real: Optional aligned real-speech JSONL using the same schema.
+    """
 
     synthetic: str
     output_dir: str
@@ -367,14 +404,44 @@ class DiarizationSourceExportStage(ProcessingStage[EmptyTask, FileGroupTask]):
     name = "DiarizationSourceExport"
     is_resumable = False
 
+    AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
+        gates=Gates(
+            writes_to_disk=True, output_path_params=["output_dir"], per_row_independent=False, requires_ffmpeg=True
+        ),
+        error_policy="fail",
+    )
+
+    def describe(self) -> StageContract:
+        return StageContract(
+            cardinality="1:1",
+            preserves_upstream_keys=False,
+            wrappable=False,
+            gates=self.AGENT_STATIC.gates,
+            error_policy=self.AGENT_STATIC.error_policy,
+        )
+
     def process(self, task: EmptyTask) -> FileGroupTask:
         summary = export_cutset(Path(self.synthetic), Path(self.output_dir), Path(self.real) if self.real else None)
         return FileGroupTask(dataset_name=task.dataset_name, data=[summary["cutset"]])
 
 
 @dataclass
-class DiarizationRecipesStage(ProcessingStage[EmptyTask, FileGroupTask]):
-    """Write the one- through four-speaker meeting recipes for an exported corpus."""
+class DiarizationRecipesStage(AgentReady, ProcessingStage[EmptyTask, FileGroupTask]):
+    """Write one- through four-speaker recipes and return their paths in one FileGroupTask.
+
+    The four YAML files configure meeting generation for the exported corpus. Audio is
+    generated later when the simulation stage runs them.
+
+    Args:
+        corpus_dir: Directory holding the exported training CutSet.
+        output_dir: Destination for the four YAML files.
+        musan_root: Root containing the noise and music directories used for augmentation.
+        count_unit: Base meeting count, multiplied by 1, 3, 6 and 10 for the four recipes.
+        duration: Target meeting length in seconds.
+        seed: Base simulation seed, offset by the number of speakers.
+        augment: Enable background noise and room reverberation in the recipes.
+        min_utterances: Minimum utterances per eligible speaker.
+    """
 
     corpus_dir: str
     output_dir: str
@@ -386,6 +453,20 @@ class DiarizationRecipesStage(ProcessingStage[EmptyTask, FileGroupTask]):
     min_utterances: int = 5
     name = "DiarizationRecipes"
     is_resumable = False
+
+    AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
+        gates=Gates(writes_to_disk=True, output_path_params=["output_dir"], per_row_independent=False),
+        error_policy="fail",
+    )
+
+    def describe(self) -> StageContract:
+        return StageContract(
+            cardinality="1:1",
+            preserves_upstream_keys=False,
+            wrappable=False,
+            gates=self.AGENT_STATIC.gates,
+            error_policy=self.AGENT_STATIC.error_policy,
+        )
 
     def process(self, task: EmptyTask) -> FileGroupTask:
         paths = prepare_recipes(
