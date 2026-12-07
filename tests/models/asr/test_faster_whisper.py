@@ -219,8 +219,31 @@ def test_adapter_calls_reference_transcribe_contract_sequentially_per_audio() ->
             "language": expected_language,
             "beam_size": 5,
             "vad_filter": True,
-            "without_timestamps": False,
+            "without_timestamps": True,
         }
+
+
+@pytest.mark.parametrize(
+    ("seconds", "adapter_kwargs", "expected"),
+    [
+        (30.0, {}, True),
+        (30.0 + 1 / 16_000, {}, False),
+        (40.0, {"without_timestamps": True}, True),
+        (5.0, {"timestamps_min_duration_s": 0.0}, False),
+    ],
+)
+def test_adapter_uses_timestamps_only_above_the_configured_duration(
+    seconds: float, adapter_kwargs: dict[str, object], expected: bool
+) -> None:
+    adapter = FasterWhisperASR(**adapter_kwargs)
+    adapter._model = MagicMock()
+    adapter._model.transcribe.return_value = (iter([]), object())
+    item = _item()
+    item["waveform"] = np.zeros(round(seconds * 16_000), dtype=np.float32)
+
+    adapter.transcribe_batch([item])
+
+    assert adapter._model.transcribe.call_args.kwargs["without_timestamps"] is expected
 
 
 @pytest.mark.parametrize(
