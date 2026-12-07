@@ -156,6 +156,7 @@ class FasterWhisperASR:
                 vad_filter=self.vad_filter,
                 without_timestamps=self.without_timestamps,
             )
-            text = " ".join(segment.text for segment in segments).strip()
+            # Segment texts carry their own leading space (none in CJK), as in Whisper's full-text decode.
+            text = "".join(segment.text for segment in segments).strip()
             results.append(ASRResult(text=text, extras={"language_code": language}))
         return results
