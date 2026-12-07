@@ -9,7 +9,7 @@ The included example compares jusText and Trafilatura web-text extractions. The 
 You need a Linux machine with one or more NVIDIA GPUs. From a Curator source checkout, install both CUDA extras and add `pip`, which the local server's Ray workers need and `uv` environments do not include by default:
 
 ```bash
-uv sync --extra text_cuda12 --extra sdg_cuda12 --all-groups
+uv sync --extra text_cuda13 --extra sdg_cuda13 --all-groups
 source .venv/bin/activate
 uv pip install pip
 ```
