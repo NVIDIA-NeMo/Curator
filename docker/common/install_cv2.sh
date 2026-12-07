@@ -107,6 +107,16 @@ constraints = list(uv["constraint-dependencies"])
 with suppress(PackageNotFoundError):
     constraints.append(f"numpy=={version('numpy')}")
 
+requirements = list(project["project"]["optional-dependencies"]["cv2"])
+repair_options = []
+try:
+    from fsspec.parquet import open_parquet_files  # noqa: F401
+except ImportError:
+    # Constraints alone do not request an upgrade of an incompatible installed FSSpec.
+    print("Repairing missing FSSpec parquet API within Curator-under-test constraints.", file=sys.stderr)
+    requirements.append("fsspec")
+    repair_options = ["--upgrade-package", "fsspec"]
+
 with tempfile.TemporaryDirectory() as directory:
     constraints_path = Path(directory) / "constraints.txt"
     constraints_path.write_text("\n".join(constraints) + "\n")
@@ -116,7 +126,7 @@ with tempfile.TemporaryDirectory() as directory:
         [
             "uv", "--no-config", "pip", "install", "--no-sources", "--python", sys.executable,
             "--constraint", str(constraints_path), "--override", str(overrides_path),
-            *project["project"]["optional-dependencies"]["cv2"],
+            *repair_options, *requirements,
         ],
         check=True,
     )
