@@ -1,0 +1,18 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+backend: ray_data
+execution_mode: batch
+synthetic: ???
+output_dir: ???
+real: null
+stages:
+  - _target_: nemo_curator.stages.audio.preprocessing.diarization.DiarizationSourceExportStage
+    synthetic: ${synthetic}
+    output_dir: ${output_dir}
+    real: ${real}

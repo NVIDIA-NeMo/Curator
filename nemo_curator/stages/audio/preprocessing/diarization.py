@@ -3,11 +3,11 @@
 
 """Prepare utterance jobs, aligned Lhotse inputs and paper simulation shards."""
 
-import argparse
 import hashlib
 import json
 import random
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,7 +15,8 @@ import soundfile as sf
 from omegaconf import OmegaConf
 
 from nemo_curator.stages.audio.tagging import ResampleAudioStage
-from nemo_curator.tasks import AudioTask
+from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.tasks import AudioTask, EmptyTask, FileGroupTask
 
 MIX_SAMPLE_RATE = 16000
 MIN_REFERENCE_SECONDS = 5
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 
 def _alignment_path_base(row: dict, directory: Path) -> Path:
-    """Locate the launch directory recorded by older MFA manifests with relative output paths."""
+    """Locate the launch directory when MFA records paths relative to it."""
     ctm = Path(row.get("ctm_filepath") or "")
     if "mfa_skipped" in row and not ctm.is_absolute() and "ctms" in ctm.parts:
         for parent in directory.parents:
@@ -326,40 +327,75 @@ def prepare_recipes(  # noqa: PLR0913
     return paths
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    jobs = sub.add_parser("jobs")
-    for flag in ("texts", "references", "output"):
-        jobs.add_argument(f"--{flag}", type=Path, required=True)
-    jobs.add_argument("--strategy", choices=["direct", "cross-lingual", "target-domain"], required=True)
-    jobs.add_argument("--seed", type=int, default=42)
-    jobs.add_argument("--utterances-per-speaker", type=int)
-    jobs.add_argument("--languages", nargs="+")
-    jobs.add_argument("--include-test-references", action="store_true")
-    export = sub.add_parser("export")
-    export.add_argument("--synthetic", type=Path, required=True)
-    export.add_argument("--real", type=Path)
-    export.add_argument("--output-dir", type=Path, required=True)
-    recipes = sub.add_parser("recipes")
-    recipes.add_argument("--corpus-dir", type=Path, required=True)
-    recipes.add_argument("--output-dir", type=Path, required=True)
-    recipes.add_argument("--musan-root", type=Path)
-    recipes.add_argument("--count-unit", type=int, default=4000)
-    recipes.add_argument("--duration", type=float, default=90)
-    recipes.add_argument("--seed", type=int, default=42)
-    recipes.add_argument("--no-augmentation", action="store_true")
-    recipes.add_argument("--min-utterances", type=int, default=5)
-    args = vars(parser.parse_args())
-    command = args.pop("command")
-    if command == "jobs":
-        print(prepare_jobs(**args), "jobs")
-    elif command == "export":
-        print(json.dumps(export_cutset(**args), indent=2))
-    else:
-        args["augment"] = not args.pop("no_augmentation")
-        print("\n".join(map(str, prepare_recipes(**args))))
+@dataclass
+class DiarizationJobManifestStage(ProcessingStage[EmptyTask, FileGroupTask]):
+    """Write a JSONL manifest pairing text and voice references for synthesis."""
+
+    texts: str
+    references: str
+    output: str
+    strategy: str
+    seed: int = 42
+    utterances_per_speaker: int | None = None
+    languages: list[str] | None = None
+    include_test_references: bool = False
+    name = "DiarizationJobManifest"
+    is_resumable = False
+
+    def process(self, task: EmptyTask) -> FileGroupTask:
+        output = Path(self.output)
+        prepare_jobs(
+            Path(self.texts),
+            Path(self.references),
+            output,
+            self.strategy,
+            self.seed,
+            self.utterances_per_speaker,
+            self.languages,
+            self.include_test_references,
+        )
+        return FileGroupTask(dataset_name=task.dataset_name, data=[str(output.resolve())])
 
 
-if __name__ == "__main__":
-    main()
+@dataclass
+class DiarizationSourceExportStage(ProcessingStage[EmptyTask, FileGroupTask]):
+    """Export a 16 kHz Lhotse CutSet from synthetic and optional real aligned manifests."""
+
+    synthetic: str
+    output_dir: str
+    real: str | None = None
+    name = "DiarizationSourceExport"
+    is_resumable = False
+
+    def process(self, task: EmptyTask) -> FileGroupTask:
+        summary = export_cutset(Path(self.synthetic), Path(self.output_dir), Path(self.real) if self.real else None)
+        return FileGroupTask(dataset_name=task.dataset_name, data=[summary["cutset"]])
+
+
+@dataclass
+class DiarizationRecipesStage(ProcessingStage[EmptyTask, FileGroupTask]):
+    """Write the one- through four-speaker meeting recipes for an exported corpus."""
+
+    corpus_dir: str
+    output_dir: str
+    musan_root: str | None = None
+    count_unit: int = 4000
+    duration: float = 90
+    seed: int = 42
+    augment: bool = True
+    min_utterances: int = 5
+    name = "DiarizationRecipes"
+    is_resumable = False
+
+    def process(self, task: EmptyTask) -> FileGroupTask:
+        paths = prepare_recipes(
+            Path(self.corpus_dir),
+            Path(self.output_dir),
+            Path(self.musan_root) if self.musan_root else None,
+            count_unit=self.count_unit,
+            duration=self.duration,
+            seed=self.seed,
+            augment=self.augment,
+            min_utterances=self.min_utterances,
+        )
+        return FileGroupTask(dataset_name=task.dataset_name, data=[str(path.resolve()) for path in paths])

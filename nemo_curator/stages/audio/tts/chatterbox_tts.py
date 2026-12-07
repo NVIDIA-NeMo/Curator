@@ -25,6 +25,7 @@ import os
 import shutil
 import tempfile
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
@@ -178,6 +179,11 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         reference_voices_dataset: Root path containing reference audio.
             Supports ``wavs/<dialog>/<speaker>.wav`` layout (with optional
             ``rttms/`` siblings) and MLS layout ``<spk>/<book>/<seg>.flac``.
+        reference_audio_key: Use the prompt WAV in this manifest field instead of assigning
+            a voice from a dataset. In this mode each row requires utterance_id, speaker,
+            text and its reference path. The utterance ID seeds exaggeration. Invalid
+            prompts and synthesis failures raise, so failed rows cannot enter alignment.
+        min_reference_duration: Minimum prompt duration in seconds for manifest references.
         language: ISO 639-1 language code, or ``None`` for English-only model.
         device: Torch device string.
         cache_dir: HuggingFace cache directory for Chatterbox model weights.
@@ -210,7 +216,7 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
     def __init__(  # noqa: PLR0913
         self,
         output_audio_dir: str,
-        reference_voices_dataset: str,
+        reference_voices_dataset: str | None = None,
         language: str | None = None,
         device: str = "cuda",
         cache_dir: str | None = None,
@@ -224,11 +230,16 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         top_p: float = 1.0,
         normalize_audio: bool = True,
         normalize_level: float = -20.0,
+        *,
+        reference_audio_key: str | None = None,
+        min_reference_duration: float = 0.0,
     ):
         super().__init__()
 
-        self.output_audio_dir = output_audio_dir
-        self.reference_voices_dataset = reference_voices_dataset
+        self._configure_references(reference_voices_dataset, reference_audio_key, min_reference_duration)
+        self.output_audio_dir = (
+            str(Path(output_audio_dir).expanduser().resolve()) if reference_audio_key is not None else output_audio_dir
+        )
         self.language = language
         self.device = device
         self.cache_dir = cache_dir
@@ -280,17 +291,33 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         self._prev_attn_env: str | None = None
         self._llama_cfg_restore: list[tuple[dict, Any]] = []
 
+    def _configure_references(self, dataset: str | None, manifest_key: str | None, min_duration: float) -> None:
+        if (manifest_key is None) == (dataset is None):
+            msg = "Specify exactly one of reference_voices_dataset and reference_audio_key"
+            raise ValueError(msg)
+        if not math.isfinite(min_duration) or min_duration < 0:
+            msg = "min_reference_duration must be finite and nonnegative"
+            raise ValueError(msg)
+        self.reference_voices_dataset = dataset
+        self.reference_audio_key = manifest_key
+        self.min_reference_duration = min_duration
+
     def inputs(self) -> tuple[list[str], list[str]]:
         """Required task data keys.
 
         The transcript is read from ``utterance``; ``text`` is accepted as a
         fallback when ``utterance`` is absent.
         """
+        if self.reference_audio_key is not None:
+            return [], ["utterance_id", "speaker", "text", self.reference_audio_key]
         return [], ["conversation_id", "speaker", "utterance"]
 
     def outputs(self) -> tuple[list[str], list[str]]:
         """Data keys added to each task."""
-        return [], ["audio_filepath", "duration", "reference_voice"]
+        keys = ["audio_filepath", "duration", "reference_voice"]
+        if self.reference_audio_key is not None:
+            keys.append("utterance")
+        return [], keys
 
     def setup_on_node(
         self,
@@ -321,7 +348,8 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         os.makedirs(self.output_audio_dir, exist_ok=True)
         self._init_temp_dir()
         self._load_model()
-        self._load_reference_audio_files()
+        if self.reference_audio_key is None:
+            self._load_reference_audio_files()
 
     def teardown(self) -> None:
         """Release model, restore global state, and clean up temp files."""
@@ -907,78 +935,108 @@ class ChatterboxTTSStage(ProcessingStage[AudioTask, AudioTask]):
         msg = f"[{self.name}] is a GPU/batched inference stage. Use process_batch() instead."
         raise NotImplementedError(msg)
 
+    def _synthesize_to_task(  # noqa: PLR0913
+        self,
+        task: AudioTask,
+        *,
+        text: str,
+        speaker: str,
+        conversation_id: str,
+        reference_wav: str,
+        ref_id: str,
+        ref_content_hash: str,
+    ) -> None:
+        """Publish or reuse the cached WAV and attach its metadata to the task."""
+        exaggeration = self._get_exaggeration(conversation_id)
+
+        manifest = self._cache_manifest(
+            conversation_id=conversation_id,
+            speaker=speaker,
+            text=text,
+            ref_id=ref_id,
+            ref_content_hash=ref_content_hash,
+            exaggeration=exaggeration,
+        )
+        filename = self._output_filename(manifest)
+        audio_path = os.path.join(self.output_audio_dir, filename)
+        # Keep the lock file: unlinking it could let concurrent actors
+        # lock different inodes for the same cache key.
+        with FileLock(f"{audio_path}.lock"):
+            cached = self._read_cached_audio_if_valid(audio_path, manifest)
+            if cached is not None and (self.reference_audio_key is None or cached[0].size):
+                audio_data, audio_sr = cached
+            else:
+                audio_data = self._generate_turn_audio(text, reference_wav, conversation_id)
+                if self.reference_audio_key is not None and (audio_data is None or not audio_data.size):
+                    msg = f"TTS failed for utterance {conversation_id}"
+                    raise RuntimeError(msg)
+                if audio_data is None:
+                    # Keep failed outputs immutable without caching a transient failure.
+                    stem = os.path.splitext(audio_path)[0]
+                    audio_path = f"{stem}.failed-{uuid.uuid4().hex}.wav"
+                    sf.write(audio_path, np.zeros(self.sample_rate * 2), self.sample_rate)
+                else:
+                    self._publish_cache_entry(audio_path, audio_data, manifest)
+                # Report metadata from the published artifact, just as cache hits do.
+                audio_data, audio_sr = sf.read(audio_path)
+        duration = len(audio_data) / audio_sr
+
+        task.data["audio_filepath"] = audio_path
+        task.data["duration"] = duration
+        task.data["reference_voice"] = ref_id
+        task.data.pop("waveform", None)
+        task.data.pop("sample_rate", None)
+        logger.info(f"[TTS] {conversation_id[:8]}/{speaker}: {duration:.2f}s -> {filename}")
+
+    def _synthesize_manifest_utterance(self, task: AudioTask, reference_key: str) -> None:
+        data = task.data
+        for key in self.inputs()[1]:
+            if not isinstance(data.get(key), str) or not data[key].strip():
+                msg = f"Utterance synthesis requires nonempty {key}"
+                raise ValueError(msg)
+        reference = str(Path(data[reference_key]).expanduser().resolve())
+        data[reference_key] = reference
+        if sf.info(reference).duration < self.min_reference_duration:
+            msg = f"Reference is shorter than {self.min_reference_duration} seconds: {reference}"
+            raise ValueError(msg)
+        data["utterance"] = data["text"]
+        # A failed synthesis must never pass an input recording on to alignment.
+        for key in ("audio_filepath", "duration", "waveform", "sample_rate", "reference_voice"):
+            data.pop(key, None)
+        self._synthesize_to_task(
+            task,
+            text=data["text"].strip(),
+            speaker=data["speaker"],
+            conversation_id=data["utterance_id"],
+            reference_wav=reference,
+            ref_id=data["speaker"],
+            ref_content_hash=self._hash_file_content(reference),
+        )
+
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
-        """Generate audio for a batch of conversation turns.
-
-        Each turn is synthesised independently (TTS is autoregressive and
-        not easily vectorised), but batching allows the model to stay warm
-        across turns and avoids repeated setup overhead.
-        """
-        if len(tasks) == 0:
-            return []
-
-        output_tasks: list[AudioTask] = []
+        """Generate independent utterances or conversation turns with a shared warm model."""
         for task in tasks:
+            if self.reference_audio_key is not None:
+                self._synthesize_manifest_utterance(task, self.reference_audio_key)
+                continue
             data = task.data
-
             text = data.get("utterance") or data.get("text", "")
             if not text or not text.strip():
                 logger.warning(f"Skipping task {task.task_id}: no text")
-                output_tasks.append(task)
                 continue
-
-            text = text.strip()
             speaker = data.get("speaker", "unknown")
             conversation_id = data.get("conversation_id", "unknown")
-
             try:
-                # Reference selection includes file I/O and RTTM preprocessing,
-                # so it belongs inside the per-task boundary as much as cache I/O.
                 reference_wav, ref_id = self._assign_reference(speaker, conversation_id)
-                ref_content_hash = self._reference_content_hash(speaker, conversation_id)
-                exaggeration = self._get_exaggeration(conversation_id)
-
-                manifest = self._cache_manifest(
-                    conversation_id=conversation_id,
+                self._synthesize_to_task(
+                    task,
+                    text=text.strip(),
                     speaker=speaker,
-                    text=text,
+                    conversation_id=conversation_id,
+                    reference_wav=reference_wav,
                     ref_id=ref_id,
-                    ref_content_hash=ref_content_hash,
-                    exaggeration=exaggeration,
+                    ref_content_hash=self._reference_content_hash(speaker, conversation_id),
                 )
-                filename = self._output_filename(manifest)
-                audio_path = os.path.join(self.output_audio_dir, filename)
-                # Keep the lock file: unlinking it could let concurrent actors
-                # lock different inodes for the same cache key.
-                with FileLock(f"{audio_path}.lock"):
-                    cached = self._read_cached_audio_if_valid(audio_path, manifest)
-                    if cached is not None:
-                        audio_data, audio_sr = cached
-                    else:
-                        audio_data = self._generate_turn_audio(text, reference_wav, conversation_id)
-                        if audio_data is None:
-                            # Keep failed outputs immutable without caching a transient failure.
-                            stem = os.path.splitext(audio_path)[0]
-                            audio_path = f"{stem}.failed-{uuid.uuid4().hex}.wav"
-                            sf.write(audio_path, np.zeros(self.sample_rate * 2), self.sample_rate)
-                        else:
-                            self._publish_cache_entry(audio_path, audio_data, manifest)
-                        # Report metadata from the published artifact, just as cache hits do.
-                        audio_data, audio_sr = sf.read(audio_path)
-            except Exception as e:  # noqa: BLE001 -- isolate a bad reference/record to one task
+            except Exception as e:  # noqa: BLE001 -- isolate a bad conversation turn
                 logger.error(f"TTS processing failed for task {task.task_id}: {e}")
-                output_tasks.append(task)
-                continue
-
-            duration = len(audio_data) / audio_sr
-
-            task.data["audio_filepath"] = audio_path
-            task.data["duration"] = duration
-            task.data["reference_voice"] = ref_id
-            task.data.pop("waveform", None)
-            task.data.pop("sample_rate", None)
-            output_tasks.append(task)
-
-            logger.info(f"[TTS] {conversation_id[:8]}/{speaker}: {duration:.2f}s -> {filename}")
-
-        return output_tasks
+        return tasks

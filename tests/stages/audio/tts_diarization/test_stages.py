@@ -1,8 +1,9 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise the per-utterance adapter through native generation and cache I/O."""
+"""Exercise manifest references through Chatterbox generation and cache I/O."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,19 +12,28 @@ import pytest
 import soundfile as sf
 import torch
 
+from nemo_curator.stages.audio.tts import ChatterboxTTSStage
 from nemo_curator.tasks import AudioTask
-from tutorials.audio.tts_diarization.stages import PaperChatterboxTTSStage
 
 
 @pytest.fixture
-def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PaperChatterboxTTSStage:
-    output = tmp_path / "tts"
-    output.mkdir()
+def stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ChatterboxTTSStage]:
     monkeypatch.chdir(tmp_path)
-    tts = PaperChatterboxTTSStage(output_audio_dir="tts", exaggeration=[0.5, 1.0], device="cpu")
+    tts = ChatterboxTTSStage(
+        output_audio_dir="tts",
+        reference_audio_key="reference_audio",
+        min_reference_duration=5,
+        exaggeration=[0.5, 1.0],
+        device="cpu",
+    )
     tts.model = Mock(sr=24000)
     tts.model.generate.return_value = torch.sin(torch.arange(24000).reshape(1, -1) * 0.1) * 0.2
-    return tts
+    monkeypatch.setattr(tts, "_load_model", lambda: None)
+    tts.setup()
+    try:
+        yield tts
+    finally:
+        tts.teardown()
 
 
 def job(tmp_path: Path, utterance: str = "first") -> AudioTask:
@@ -44,12 +54,14 @@ def job(tmp_path: Path, utterance: str = "first") -> AudioTask:
     )
 
 
-def test_preassigned_reference_and_verified_cache_preserve_provenance(stage: PaperChatterboxTTSStage, tmp_path: Path):
+def test_preassigned_reference_and_verified_cache_preserve_provenance(stage: ChatterboxTTSStage, tmp_path: Path):
     result = stage.process_batch([job(tmp_path)])[0]
     assert Path(result.data["audio_filepath"]).is_absolute()
     assert result.data["duration"] == 1
     assert result.data["source_duration"] == 12
+    assert result.data["utterance"] == result.data["text"]
     assert result.data["chapter_id"] == "chapter"
+    assert result.data["reference_audio"] == str(tmp_path / "reference.wav")
     assert "conversation_id" not in result.data
     kwargs = stage.model.generate.call_args.kwargs
     assert kwargs["audio_prompt_path"] == str(tmp_path / "reference.wav")
@@ -67,14 +79,14 @@ def test_preassigned_reference_and_verified_cache_preserve_provenance(stage: Pap
     assert changed.data["audio_filepath"] != result.data["audio_filepath"]
 
 
-def test_each_utterance_gets_its_own_stable_exaggeration(stage: PaperChatterboxTTSStage, tmp_path: Path):
+def test_each_utterance_gets_its_own_stable_exaggeration(stage: ChatterboxTTSStage, tmp_path: Path):
     stage.process_batch([job(tmp_path, "first"), job(tmp_path, "second")])
     draws = [call.kwargs["exaggeration"] for call in stage.model.generate.call_args_list]
     assert draws[0] != draws[1]
     assert draws == [stage._get_exaggeration("first"), stage._get_exaggeration("second")]
 
 
-def test_failed_generation_cannot_return_original_audio_or_silence(stage: PaperChatterboxTTSStage, tmp_path: Path):
+def test_failed_generation_cannot_return_original_audio_or_silence(stage: ChatterboxTTSStage, tmp_path: Path):
     stage.model.generate.side_effect = RuntimeError("synthesis failed")
     task = job(tmp_path)
     with pytest.raises(RuntimeError, match="TTS failed"):
@@ -83,9 +95,16 @@ def test_failed_generation_cannot_return_original_audio_or_silence(stage: PaperC
     assert not list((tmp_path / "tts").glob("*.wav"))
 
 
-def test_short_reference_is_rejected_before_generation(stage: PaperChatterboxTTSStage, tmp_path: Path):
+def test_short_reference_is_rejected_before_generation(stage: ChatterboxTTSStage, tmp_path: Path):
     task = job(tmp_path)
     sf.write(tmp_path / "reference.wav", np.zeros(16000 * 4), 16000)
     with pytest.raises(ValueError, match="shorter than"):
         stage.process_batch([task])
     stage.model.generate.assert_not_called()
+
+
+def test_empty_synthesis_is_not_published(stage: ChatterboxTTSStage, tmp_path: Path):
+    stage.model.generate.return_value = torch.empty(1, 0)
+    with pytest.raises(RuntimeError, match="TTS failed"):
+        stage.process_batch([job(tmp_path)])
+    assert not list((tmp_path / "tts").glob("*.wav"))

@@ -15,7 +15,8 @@ device: cuda
 stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${input_manifest}
-  - _target_: tutorials.audio.tts_diarization.stages.PaperChatterboxTTSStage
+  - _target_: nemo_curator.stages.audio.tts.ChatterboxTTSStage
+    reference_audio_key: reference_audio
     output_audio_dir: ${output_dir}/audio
     min_reference_duration: 5.0
     language: null

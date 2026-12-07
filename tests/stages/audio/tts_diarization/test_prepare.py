@@ -12,11 +12,17 @@ import soundfile as sf
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
-from nemo_curator.config.run import create_pipeline_from_yaml
+from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml
 from nemo_curator.stages.audio.alignment import MFAAlignmentStage
+from nemo_curator.stages.audio.preprocessing.diarization import (
+    export_cutset,
+    prepare_jobs,
+    prepare_recipes,
+    read_rows,
+    write_rows,
+)
 from nemo_curator.stages.audio.simulation import FastMSSManifestReaderStage, FastMSSSimulationStage
 from nemo_curator.tasks import AudioTask, FileGroupTask
-from tutorials.audio.tts_diarization.prepare import export_cutset, prepare_jobs, prepare_recipes, read_rows, write_rows
 
 
 @pytest.fixture
@@ -181,14 +187,13 @@ def test_relative_handoffs_survive_a_change_of_working_directory(
     aligned_manifest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     rows = [json.loads(line) for line in aligned_manifest.read_text().splitlines()]
-    keys = ("audio_filepath", "textgrid_filepath", "rttm_filepath", "ctm_filepath")
-    assert all(Path(row[key]).is_absolute() for row in rows for key in keys)
-    # Earlier MFA manifests included the launch-relative output directory on each path.
-    legacy = aligned_manifest.with_name("previous.jsonl")
-    write_rows(legacy, [{**row, **{key: str(Path(row[key]).relative_to(tmp_path)) for key in keys}} for row in rows])
+    assert rows[0]["audio_filepath"] == "speaker0.wav"
+    assert Path(rows[0]["ctm_filepath"]).parent == Path("run/aligned/ctms/batch")
     monkeypatch.chdir(tmp_path.parent)
-    assert read_rows(legacy) == read_rows(aligned_manifest)
-    assert export_cutset(legacy, tmp_path / "legacy-corpus")["utterances"] == {"tts": 4}
+    resolved = read_rows(aligned_manifest)
+    assert Path(resolved[0]["audio_filepath"]) == tmp_path / "speaker0.wav"
+    assert Path(resolved[0]["ctm_filepath"]).is_file()
+    assert export_cutset(aligned_manifest, tmp_path / "corpus")["utterances"] == {"tts": 4}
 
 
 @pytest.mark.parametrize("invalid", ["skipped", "outside", "unordered", "stereo"])
@@ -337,3 +342,22 @@ def test_stage_yamls_instantiate_with_shared_runner(tmp_path: Path, name: str):
             cfg[key] = str(tmp_path / key)
         pipeline = create_pipeline_from_yaml(cfg, log_config=False)
     assert pipeline is not None
+
+
+def test_preparation_configs_run_on_ray_data(catalogs: tuple[Path, Path], aligned_manifest: Path, tmp_path: Path):
+    config_dir = Path(__file__).resolve().parents[4] / "tutorials/audio/tts_diarization/configs"
+    texts, references = catalogs
+    jobs, corpus, recipes = tmp_path / "jobs.jsonl", tmp_path / "corpus", tmp_path / "recipes"
+    steps = {
+        "jobs": [f"texts={texts}", f"references={references}", f"output={jobs}", "strategy=direct"],
+        "export": [f"synthetic={aligned_manifest}", f"output_dir={corpus}"],
+        "recipes": [f"corpus_dir={corpus}", f"output_dir={recipes}", "augment=false", "count_unit=1"],
+    }
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
+        for name, overrides in steps.items():
+            cfg = compose(config_name=name, overrides=overrides)
+            pipeline = create_pipeline_from_yaml(cfg, log_config=False)
+            pipeline.run(executor=create_executor_from_yaml(cfg))
+    assert len(read_rows(jobs)) == 6
+    assert json.loads((corpus / "sources.json").read_text())["utterances"] == {"tts": 4}
+    assert [OmegaConf.load(recipes / f"{n}spk.yaml").n_meetings for n in range(1, 5)] == [1, 3, 6, 10]

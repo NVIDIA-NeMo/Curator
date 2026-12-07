@@ -20,7 +20,7 @@ Choose a strategy by deciding whose voices you want to hear. All three generate 
 
 For cross-lingual generation, **MLS3** uses 404 French, German and Spanish speakers. **CL8** uses 567 speakers across Dutch, Italian, French, German, Polish, Portuguese, Spanish and Russian. The Russian clips come from RuLS.
 
-For target-domain experiments, supply the full reference catalog with split and microphone channel. If a speaker has any test clip, the default job builder excludes all clips from that speaker, including train and dev clips. It checks speaker IDs before applying the language filter. Use `--include-test-references` to include those speakers in a test-inclusive experiment.
+For target-domain experiments, supply the full reference catalog with split and microphone channel. If a speaker has any test clip, the default job builder excludes all clips from that speaker, including train and dev clips. It checks speaker IDs before applying the language filter. Use `include_test_references=true` to include those speakers in a test-inclusive experiment.
 
 ## Set up
 
@@ -52,22 +52,22 @@ In `references.jsonl`, give each speaker a clean, single-speaker clip of at leas
 {"speaker":"mls_fr_142","reference_audio":"/data/references/mls_fr_142.wav","language":"fr","split":"train","channel":"close-talk"}
 ```
 
-This example draws 125 distinct texts per eligible reference speaker. For a smaller experiment, pass `--utterances-per-speaker` with a value no larger than your text pool. Use a fresh run directory.
+This example draws 125 distinct texts per eligible reference speaker. For a smaller experiment, pass `utterances_per_speaker` with a value no larger than your text pool. Use a fresh run directory.
 
 ```bash
-RUN=run/mls3
+RUN="$PWD/run/mls3"
 CONFIG=../../tutorials/audio/tts_diarization/configs
 
-python -m tutorials.audio.tts_diarization.prepare jobs \
-  --texts /data/texts.jsonl --references /data/references.jsonl \
-  --strategy cross-lingual --languages fr de es --seed 42 \
-  --output "$RUN/jobs.jsonl"
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name jobs \
+  texts=/data/texts.jsonl references=/data/references.jsonl \
+  strategy=cross-lingual 'languages=[fr,de,es]' seed=42 \
+  output="$RUN/jobs.jsonl"
 
 python nemo_curator/config/run.py --config-path "$CONFIG" --config-name tts \
   input_manifest="$RUN/jobs.jsonl" output_dir="$RUN/tts"
 ```
 
-Chatterbox writes a 24 kHz WAV per utterance, normalized to −20 dB. Sampling temperature is 0.8 and classifier-free guidance is 0.5. Exaggeration is sampled per utterance from 0.5–1.0. For direct cloning, use a matching speaker catalog, select `--strategy direct`, omit the language filter, and pass `'exaggeration=[0.5,0.7]'` to the TTS command.
+Chatterbox writes a 24 kHz WAV per utterance, normalized to −20 dB. Sampling temperature is 0.8 and classifier-free guidance is 0.5. Exaggeration is sampled per utterance from 0.5–1.0. For direct cloning, use a matching speaker catalog, select `strategy=direct`, omit the language filter, and pass `'exaggeration=[0.5,0.7]'` to the TTS command.
 
 ## 2. Align each utterance with its text
 
@@ -82,12 +82,12 @@ MFA aligns the transcript to the generated WAV. Its TextGrid contains word bound
 ## 3. Export 16 kHz sources and mix meetings
 
 ```bash
-python -m tutorials.audio.tts_diarization.prepare export \
-  --synthetic "$RUN/aligned/aligned.jsonl" --output-dir "$RUN/corpus"
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name export \
+  synthetic="$RUN/aligned/aligned.jsonl" output_dir="$RUN/corpus"
 
-python -m tutorials.audio.tts_diarization.prepare recipes \
-  --corpus-dir "$RUN/corpus" --output-dir "$RUN/recipes" \
-  --musan-root /data/musan --count-unit 4000 --seed 42
+python nemo_curator/config/run.py --config-path "$CONFIG" --config-name recipes \
+  corpus_dir="$RUN/corpus" output_dir="$RUN/recipes" \
+  musan_root=/data/musan count_unit=4000 seed=42
 
 python nemo_curator/config/run.py --config-path "$CONFIG" --config-name simulate \
   recipes_dir="$RUN/recipes" output_dir="$RUN/simulated" \
@@ -96,13 +96,13 @@ python nemo_curator/config/run.py --config-path "$CONFIG" --config-name simulate
 
 The export command uses Curator's `ResampleAudioStage` on each mono source whose rate differs from 16 kHz. The Lhotse cuts point to the converted samples, and CTM boundaries keep their original times in seconds. Already-aligned mono 16 kHz sources can be used directly.
 
-For real speech plus TTS, add `--real /data/real_aligned.jsonl` to the export command. Real speech needs the same speaker, transcript and CTM fields. To prepare it, convert original recordings to mono WAV and run step 2 on their transcripts. The simulator selects eligible speakers uniformly and samples their cuts. The proportion of real and synthetic turns depends on your speaker and utterance pools.
+For real speech plus TTS, add `real=/data/real_aligned.jsonl` to the export command. Real speech needs the same speaker, transcript and CTM fields. To prepare it, convert original recordings to mono WAV and run step 2 on their transcripts. The simulator selects eligible speakers uniformly and samples their cuts. The proportion of real and synthetic turns depends on your speaker and utterance pools.
 
 **Meeting duration is a target.** FastMSS aims for 90 seconds, finishes the current utterance, and continues until every selected speaker has appeared. A meeting can exceed 90 seconds. Use the measured `duration` in the output manifest for cropping or budgeting.
 
 The four recipes generate one-, two-, three- and four-speaker meetings in a **1:3:6:10** ratio. Multi-speaker recipes use the CALLHOME hold, switch, interruption and backchannel probabilities of 0.15, 0.21, 0.44 and 0.20. Single-speaker turns always stay with the same voice. FastMSS samples utterances to build each meeting, so the final turns can repeat and differ from input order. MUSAN noise or music and simulated room reverberation each have an independent 50% chance of being applied.
 
-With `--count-unit 4000`, the four shards request 4,000, 12,000, 24,000 and 40,000 meetings, or 2,000 nominal hours at the target duration. For a first run, replace the recipe options `--musan-root /data/musan --count-unit 4000` with `--count-unit 1 --duration 2 --no-augmentation --min-utterances 1`. This makes 20 short meetings and requires at least four eligible speakers. For a two-speaker-only run, set `'stages.0.config_paths=run/mls3/recipes/2spk.yaml'` on the simulation command. Save the effective configurations with your output because FastMSS also uses process IDs when seeding workers.
+With `count_unit=4000`, the four shards request 4,000, 12,000, 24,000 and 40,000 meetings, or 2,000 nominal hours at the target duration. For a first run, replace the recipe options `musan_root=/data/musan count_unit=4000` with `count_unit=1 duration=2 augment=false min_utterances=1`. This makes 20 short meetings and requires at least four eligible speakers. For a two-speaker-only run, set `"stages.0.config_paths=$RUN/recipes/2spk.yaml"` on the simulation command. Save the effective configurations with your output because FastMSS also uses process IDs when seeding workers.
 
 ## Outputs and handoff to training
 
