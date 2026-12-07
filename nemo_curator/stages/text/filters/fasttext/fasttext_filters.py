@@ -12,12 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import os
 
 import fasttext
 import numpy as np
 
 from nemo_curator.stages.text.filters.doc_filter import DocumentFilter
+
+_MAX_LANG_METADATA_LENGTH = 1024
+_MAX_LANG_LABEL_LENGTH = 128
+_LANG_METADATA_FIELDS = 2
+_MAX_LANG_PROBABILITY = 1.0001
 
 
 class FastTextQualityFilter(DocumentFilter):
@@ -94,13 +100,33 @@ class FastTextLangId(DocumentFilter):
         return str([score, lang_code])
 
     def keep_document(self, score: float | str) -> bool:
-        if isinstance(score, str):
-            score_lang = eval(score)  # noqa: S307
-            score = score_lang[0]
-            lang = score_lang[1].casefold()
-        else:
+        """Filter serialized ``[probability, language]`` metadata.
+
+        Invalid metadata raises ValueError; non-string input raises TypeError.
+        """
+        if not isinstance(score, str):
             msg = "score must be a string convertible to list"
             raise TypeError(msg)
+        if len(score) > _MAX_LANG_METADATA_LENGTH:
+            msg = "Language metadata exceeds 1024 characters"
+            raise ValueError(msg)
+        try:
+            score_lang = ast.literal_eval(score)
+        except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
+            msg = "Invalid language metadata"
+            raise ValueError(msg) from exc
+        if (
+            not isinstance(score_lang, list)
+            or len(score_lang) != _LANG_METADATA_FIELDS
+            or type(score_lang[0]) not in (int, float)
+            # FastText probabilities may slightly exceed 1 due to its numerical approximation.
+            or not 0 <= score_lang[0] <= _MAX_LANG_PROBABILITY
+            or not isinstance(score_lang[1], str)
+            or len(score_lang[1]) > _MAX_LANG_LABEL_LENGTH
+        ):
+            msg = "Expected [finite probability, language label] metadata"
+            raise ValueError(msg)
+        score, lang = score_lang[0], score_lang[1].casefold()
         if self._lang_code:
             lang_filter = self._lang_code.casefold()
             if "_" in lang_filter:
