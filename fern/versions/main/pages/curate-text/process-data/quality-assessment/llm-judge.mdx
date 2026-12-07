@@ -386,23 +386,23 @@ Before you run the workflow, confirm the following requirements:
 - The `etcd` and `nats-server` binaries on your `PATH`. The local Dynamo server starts both. The NeMo Curator container includes them; in a source environment outside the container, install them with [`docker/common/install_etcd_nats.sh`](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh), or point Dynamo at existing services with `etcd_endpoint` and `nats_url` under `dynamo_server`.
 - `pip` in the active Python environment. Ray workers started by the local server need it, and environments created by `uv` do not include it. Run `uv pip install pip` after installing the extras if the run fails with `No module named pip`.
 
-Install both CUDA extras. `text_cuda12` provides the text-curation dependencies, including the optional FastText language gate. `sdg_cuda12` provides NeMo Data Designer and the local inference server.
+Install both CUDA extras. `text_cuda13` provides the text-curation dependencies, including the optional FastText language gate. `sdg_cuda13` provides NeMo Data Designer and the local inference server.
 
 For a package installation, use Curator's text dependency override file:
 
 ```bash
-curl -O https://raw.githubusercontent.com/NVIDIA-NeMo/Curator/main/requirements/text_cuda12-overrides.txt
+curl -O https://raw.githubusercontent.com/NVIDIA-NeMo/Curator/main/requirements/text_cuda13-overrides.txt
 uv pip install \
-  --override text_cuda12-overrides.txt \
-  --torch-backend cu129 \
-  --extra-index-url https://wheels.vllm.ai/0.22.0/cu129 \
-  "nemo-curator[text_cuda12,sdg_cuda12]"
+  --override text_cuda13-overrides.txt \
+  --torch-backend cu130 \
+  --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+  "nemo-curator[text_cuda13,sdg_cuda13]"
 ```
 
 If you are working from a Curator source checkout instead, run:
 
 ```bash
-uv sync --extra text_cuda12 --extra sdg_cuda12 --all-groups
+uv sync --extra text_cuda13 --extra sdg_cuda13 --all-groups
 source .venv/bin/activate
 ```
 
