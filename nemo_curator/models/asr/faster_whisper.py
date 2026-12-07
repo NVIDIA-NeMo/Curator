@@ -81,11 +81,13 @@ class FasterWhisperASR:
     compute_type: str = "float16"
     beam_size: int = 5
     vad_filter: bool = True
-    # Keep timestamps on: Faster-Whisper decodes 30 s windows, and without timestamp tokens it
-    # moves a fixed 30 s ahead after each window, dropping any words the model had not yet
-    # written before the boundary. With timestamps the next window starts at the end of the
-    # last complete segment.
+    # Faster-Whisper decodes 30 s windows. Without timestamp tokens it moves a fixed 30 s ahead after
+    # each window, dropping words not yet written before the boundary, so longer audio is decoded with
+    # timestamps unless without_timestamps is True. Audio of at most timestamps_min_duration_s is always
+    # decoded without them: in one window, timestamps can finish a sentence cut off at the clip's end
+    # with words that were never spoken.
     without_timestamps: bool = False
+    timestamps_min_duration_s: float = 30.0
     cpu_compute_type: str = "int8"
     _model: Any | None = field(default=None, init=False, repr=False)
 
@@ -154,7 +156,8 @@ class FasterWhisperASR:
                 language=language,
                 beam_size=self.beam_size,
                 vad_filter=self.vad_filter,
-                without_timestamps=self.without_timestamps,
+                without_timestamps=self.without_timestamps
+                or waveform.size <= self.timestamps_min_duration_s * _TARGET_SAMPLE_RATE,
             )
             # Segment texts carry their own leading space (none in CJK), as in Whisper's full-text decode.
             text = "".join(segment.text for segment in segments).strip()
