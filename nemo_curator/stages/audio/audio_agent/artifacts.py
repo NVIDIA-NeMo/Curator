@@ -267,8 +267,9 @@ def _mfa_model_inputs(params: dict[str, Any]) -> dict[str, str]:
     """Bind the acoustic model, dictionary and G2P files MFA resolves from names or paths."""
     try:
         from nemo_curator.stages.audio.alignment.mfa_alignment import MFAAlignmentStage
+        from nemo_curator.stages.audio.audio_agent.recipe import EXECUTION_KNOB_PARAMS
 
-        stage = MFAAlignmentStage(**params)
+        stage = MFAAlignmentStage(**{k: v for k, v in params.items() if k not in EXECUTION_KNOB_PARAMS})
         root = Path(stage._effective_mfa_root)
         resolved = {
             key: stage._resolve_model(root, category, model, extension) if model else None

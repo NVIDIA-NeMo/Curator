@@ -911,7 +911,7 @@ def _check_source_rows(ctx: CheckContext) -> CheckResult:
                 f"{len(failures)} manifest row(s) would be rejected by {ref}: " + "; ".join(failures[:3]),
                 stage_index=1,
                 stage=ref,
-                fix="correct those rows (each message names the field), or point the reader at a manifest in the form this stage reads",
+                fix="correct those rows (each message names the field), point the reader at a manifest in the form this stage reads, or use a fresh output directory for a row whose destination already exists",
                 escalate_to="user",
             )
         ]

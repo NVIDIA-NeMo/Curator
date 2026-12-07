@@ -91,8 +91,10 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
     Unsafe IDs and malformed turn structures raise ``ValueError`` before
     writes. Unreadable/empty audio, inconsistent sample rates, existing output
     destinations and write failures filter the whole conversation (``[]``),
-    leaving the input task unchanged. Artifacts are built in a temporary
-    directory and published together. Use a fresh output root for reruns.
+    leaving the input task unchanged. After ``prepare_on_driver`` (the audio
+    agent's managed run) an existing destination raises instead. Artifacts are
+    built in a temporary directory and published together. Use a fresh output
+    root for reruns.
 
     Args:
         output_conversations_dir: Root for complete conversation directories.
@@ -162,8 +164,13 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
             if not math.isfinite(value) or value < 0:
                 msg = f"{key} must be finite and nonnegative"
                 raise ValueError(msg)
+        keys = self.outputs()[1]
+        if len(set(keys)) != len(keys):
+            msg = f"Output keys must be distinct, got {keys}"
+            raise ValueError(msg)
         self.output_conversations_dir = Path(self.output_conversations_dir).expanduser().resolve()
         self._rng = random.Random()  # noqa: S311
+        self._driver_prepared = False
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], [self.conversation_id_key, self.turns_key]
@@ -199,8 +206,16 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
         )
 
     def validate_input_row(self, row: dict[str, Any]) -> None:
-        """Raise ``ValueError`` for a manifest row ``process`` would reject; reads no files."""
-        self._validate_conversation(row)
+        """Raise ``ValueError`` for a manifest row ``process`` would reject, including an existing destination."""
+        conversation_id, _ = self._validate_conversation(row)
+        try:
+            self._require_fresh_destination(self.output_conversations_dir / conversation_id)
+        except FileExistsError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def prepare_on_driver(self, **_run_context: object) -> None:
+        """Make an existing destination fail the run, so its staged manifest never replaces the published one."""
+        self._driver_prepared = True
 
     def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
         conversation_id, entries = self._validate_conversation(task.data)
@@ -227,7 +242,9 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
                 )
                 self._require_fresh_destination(destination)
                 staging.rename(destination)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            if self._driver_prepared and isinstance(exc, FileExistsError):
+                raise
             logger.exception(f"Failed to merge conversation {conversation_id}")
             return []
         task.data.clear()

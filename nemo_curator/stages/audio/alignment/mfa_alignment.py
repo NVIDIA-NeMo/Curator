@@ -201,6 +201,10 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if not math.isfinite(self.align_timeout_seconds) or self.align_timeout_seconds <= 0:
             msg = f"align_timeout_seconds must be positive, got {self.align_timeout_seconds}"
             raise ValueError(msg)
+        keys = self.outputs()[1]  # enabled outputs only
+        if len(set(keys)) != len(keys):
+            msg = f"Output keys must be distinct, got {keys}"
+            raise ValueError(msg)
 
         # Reserve CPUs proportional to the -j jobs MFA forks, so Ray/Xenna
         # don't schedule this as a one-CPU task while MFA itself uses

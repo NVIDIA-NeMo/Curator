@@ -179,7 +179,8 @@ def test_reuse_key_tracks_resolved_model_files(tmp_path: Path) -> None:
     from nemo_curator.stages.audio.audio_agent.artifacts import model_version
 
     root = tmp_path / "mfa_root"
-    params = {"output_dir": str(tmp_path / "output"), "mfa_root_dir": str(root)}
+    # Execution settings travel in recipe params but are not constructor arguments.
+    params = {"output_dir": str(tmp_path / "output"), "mfa_root_dir": str(root), "num_workers": 2, "runtime_env": {}}
 
     def key() -> str:
         return model_version(params, stage_ref="MFAAlignmentStage")
@@ -192,6 +193,12 @@ def test_reuse_key_tracks_resolved_model_files(tmp_path: Path) -> None:
     assert key() != first
     (root / "pretrained_models/g2p/english_us_arpa.zip").unlink()
     assert key() == key()  # running without G2P is a known input
+
+
+def test_rejects_duplicate_enabled_output_keys(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="must be distinct"):
+        _make_stage(tmp_path, rttm_filepath_key="textgrid_filepath")
+    _make_stage(tmp_path, rttm_filepath_key="textgrid_filepath", create_rttm=False)
 
 
 def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

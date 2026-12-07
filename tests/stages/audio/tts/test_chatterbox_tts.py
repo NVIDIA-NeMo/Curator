@@ -348,6 +348,10 @@ class TestChatterboxTTSStage:
         with pytest.raises(ValueError, match="would be removed with the resident waveform"):
             _build_stage(output_dir, ref_dataset, **keys)
 
+    def test_rejects_duplicate_output_keys(self, output_dir: str, ref_dataset: str) -> None:
+        with pytest.raises(ValueError, match="must be distinct"):
+            _build_stage(output_dir, ref_dataset, duration_key="audio_filepath")
+
     def test_subclass_class_attributes_apply_and_static_contract_needs_gpu(
         self, output_dir: str, ref_dataset: str
     ) -> None:

@@ -331,6 +331,22 @@ def test_symlink_destination_is_refused(tmp_path: Path) -> None:
     assert list(outside.iterdir()) == []
 
 
+def test_prepared_run_fails_on_existing_destination(tmp_path: Path) -> None:
+    stage = _stage(tmp_path)
+    assert isinstance(stage.process(_parent([_turn(tmp_path)])), AudioTask)
+    with pytest.raises(ValueError, match="already exists"):
+        stage.validate_input_row(_parent([_turn(tmp_path)]).data)
+    assert stage.process(_parent([_turn(tmp_path)])) == []  # native callers keep skipping
+    stage.prepare_on_driver()
+    with pytest.raises(FileExistsError):
+        stage.process(_parent([_turn(tmp_path)]))
+
+
+def test_rejects_duplicate_output_keys(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="must be distinct"):
+        MergeConversationSDPStage(str(tmp_path / "output"), duration_key="audio_filepath")
+
+
 @pytest.mark.parametrize("failure", ["audio", "seglst"])
 def test_write_failure_does_not_publish_partial_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
