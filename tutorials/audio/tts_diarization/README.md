@@ -96,7 +96,9 @@ python nemo_curator/config/run.py --config-path "$CONFIG" --config-name simulate
 
 The export command uses Curator's `ResampleAudioStage` on each mono source whose rate differs from 16 kHz. The Lhotse cuts point to the converted samples, and CTM boundaries keep their original times in seconds. Already-aligned mono 16 kHz sources can be used directly.
 
-For real speech plus TTS, add `real=/data/real_aligned.jsonl` to the export command. Real speech needs the same speaker, transcript and CTM fields. To prepare it, convert original recordings to mono WAV and run step 2 on their transcripts. The simulator selects eligible speakers uniformly and samples their cuts. The proportion of real and synthetic turns depends on your speaker and utterance pools.
+For real speech plus TTS, convert the original recordings to mono WAV, run step 2 on their transcripts, and add `real=/data/real_aligned.jsonl` to the export command. If the real manifest contains WAV paths relative to the directory where you launched MFA, pass that directory as `real_audio_base_dir`. For example, if MFA ran in `/data/librispeech` and aligned `train/123.wav`, use `real_audio_base_dir=/data/librispeech` even when `aligned.jsonl` and the CTMs are stored elsewhere. You can omit this option if the WAV paths are absolute or relative to `aligned.jsonl`.
+
+The simulator selects eligible speakers uniformly and samples their cuts. The proportion of real and synthetic turns depends on your speaker and utterance pools.
 
 **Meeting duration is a target.** FastMSS aims for 90 seconds, finishes the current utterance, and continues until every selected speaker has appeared. A meeting can exceed 90 seconds. Use the measured `duration` in the output manifest for cropping or budgeting.
 

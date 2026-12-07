@@ -38,8 +38,8 @@ def _alignment_path_base(row: dict, directory: Path) -> Path:
     return directory
 
 
-def read_rows(path: Path) -> list[dict]:
-    """Read JSONL and resolve audio/annotation paths relative to its directory."""
+def read_rows(path: Path, *, audio_base_dir: Path | None = None) -> list[dict]:
+    """Read JSONL paths, optionally resolving relative audio_filepath values from a known directory."""
     rows = []
     directory = path.resolve().parent
     with path.open(encoding="utf-8") as stream:
@@ -51,10 +51,12 @@ def read_rows(path: Path) -> list[dict]:
             for key in ("audio_filepath", "reference_audio", "ctm_filepath", "rttm_filepath", "textgrid_filepath"):
                 if row.get(key):
                     p = Path(row[key]).expanduser()
-                    candidate = directory / p
-                    if legacy_base != directory and not candidate.is_file():
-                        candidate = legacy_base / p
-                    row[key] = str(candidate.resolve())
+                    base = directory
+                    if key == "audio_filepath" and audio_base_dir is not None:
+                        base = audio_base_dir
+                    elif legacy_base != directory and not (directory / p).is_file():
+                        base = legacy_base
+                    row[key] = str((base / p).resolve())
             rows.append(row)
     return rows
 
@@ -236,7 +238,9 @@ def source_cut(row: dict, kind: str, resampler: ResampleAudioStage) -> "MonoCut"
     )
 
 
-def export_cutset(synthetic: Path, output_dir: Path, real: Path | None = None) -> dict:
+def export_cutset(
+    synthetic: Path, output_dir: Path, real: Path | None = None, *, real_audio_base_dir: Path | None = None
+) -> dict:
     """Export aligned sources with word timings, preserving speaker identities."""
     from lhotse import CutSet
 
@@ -250,10 +254,10 @@ def export_cutset(synthetic: Path, output_dir: Path, real: Path | None = None) -
     resampler.setup_on_node()
     cuts, counts = [], Counter()
     ids = set()
-    for kind, manifest in (("tts", synthetic), ("real", real)):
+    for kind, manifest, audio_base_dir in (("tts", synthetic, None), ("real", real, real_audio_base_dir)):
         if manifest is None:
             continue
-        for row in read_rows(manifest):
+        for row in read_rows(manifest, audio_base_dir=audio_base_dir):
             cut = source_cut(row, kind, resampler)
             if cut.id in ids:
                 msg = "Duplicate source utterance"
@@ -396,11 +400,13 @@ class DiarizationSourceExportStage(AgentReady, ProcessingStage[EmptyTask, FileGr
         synthetic: Aligned JSONL for synthesized speech with recording paths and word CTMs.
         output_dir: Destination for the CutSet, source counts and resampled audio.
         real: Optional aligned real-speech JSONL using the same schema.
+        real_audio_base_dir: Directory from which MFA read relative WAV paths in the real manifest.
     """
 
     synthetic: str
     output_dir: str
     real: str | None = None
+    real_audio_base_dir: str | None = None
     name = "DiarizationSourceExport"
     is_resumable = False
 
@@ -421,7 +427,12 @@ class DiarizationSourceExportStage(AgentReady, ProcessingStage[EmptyTask, FileGr
         )
 
     def process(self, task: EmptyTask) -> FileGroupTask:
-        summary = export_cutset(Path(self.synthetic), Path(self.output_dir), Path(self.real) if self.real else None)
+        summary = export_cutset(
+            Path(self.synthetic),
+            Path(self.output_dir),
+            Path(self.real) if self.real else None,
+            real_audio_base_dir=Path(self.real_audio_base_dir) if self.real_audio_base_dir else None,
+        )
         return FileGroupTask(dataset_name=task.dataset_name, data=[summary["cutset"]])
 
 

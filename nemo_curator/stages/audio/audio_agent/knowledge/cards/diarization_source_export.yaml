@@ -7,6 +7,7 @@ resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: io}
 params_of_note:
   synthetic: "Required aligned JSONL with a speaker, transcript, mono recording and nonempty CTM word timings per utterance."
   real: "Optional aligned real-speech JSONL using the same fields."
+  real_audio_base_dir: "Directory where MFA was launched if real WAV paths are relative to it."
 io:
   dependency_params: [synthetic, real]
   outputs:

@@ -199,6 +199,53 @@ def test_relative_handoffs_survive_a_change_of_working_directory(
     assert export_cutset(aligned_manifest, tmp_path / "corpus")["utterances"] == {"tts": 4}
 
 
+@pytest.mark.parametrize("manifest_relative_ctm", [False, True])
+def test_real_wav_paths_use_mfa_launch_directory(
+    aligned_manifest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest_relative_ctm: bool
+):
+    from lhotse import CutSet
+
+    launch_dir = tmp_path / "real-recordings"
+    launch_dir.mkdir()
+    wav = launch_dir / "real.wav"
+    sf.write(wav, np.zeros(16000), 16000)
+    output_dir = tmp_path / "real-aligned"
+    alignment = MFAAlignmentStage(output_dir=str(output_dir), copy_models_to_local=False)
+    alignment.setup()
+    monkeypatch.chdir(launch_dir)
+    task = AudioTask(data={"audio_filepath": wav.name, "speaker": "real", "text": "hello world"})
+    stem = alignment._preflight_task(task, {})
+    grid = aligned_manifest.parent / "textgrids/batch/speaker0.TextGrid"
+    alignment._handle_successful_textgrid(stem, task, grid, "batch")
+    assert task.data["audio_filepath"] == wav.name
+    ctm = Path(task.data["ctm_filepath"])
+    assert ctm.is_absolute()
+    if manifest_relative_ctm:
+        task.data["ctm_filepath"] = str(ctm.relative_to(output_dir))
+    manifest = output_dir / "aligned.jsonl"
+    write_rows(manifest, [task.data])
+    # Both locations contain a valid WAV. Only the launch directory holds the one MFA aligned.
+    sf.write(output_dir / wav.name, np.ones(16000) * 0.5, 16000)
+    monkeypatch.chdir(tmp_path.parent)
+
+    config_dir = Path(__file__).resolve().parents[4] / "tutorials/audio/tts_diarization/configs"
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
+        cfg = compose(
+            config_name="export",
+            overrides=[
+                f"synthetic={aligned_manifest}",
+                f"real={manifest}",
+                f"real_audio_base_dir={launch_dir}",
+                f"output_dir={tmp_path / 'corpus'}",
+            ],
+        )
+        stage = create_pipeline_from_yaml(cfg, log_config=False).stages[0]
+    [cutset] = stage.process(EmptyTask()).data
+    [real] = [cut for cut in CutSet.from_file(cutset) if cut.custom["source_kind"] == "real"]
+    assert Path(real.recording.sources[0].source) == wav
+    assert [word.symbol for word in real.supervisions[0].alignment["word"]] == ["hello", "world"]
+
+
 @pytest.mark.parametrize("invalid", ["skipped", "outside", "unordered", "stereo"])
 def test_export_rejects_unaligned_or_invalid_sources(aligned_manifest: Path, tmp_path: Path, invalid: str):
     rows = read_rows(aligned_manifest)[:1]

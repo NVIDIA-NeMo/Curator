@@ -11,8 +11,10 @@ execution_mode: batch
 synthetic: ???
 output_dir: ???
 real: null
+real_audio_base_dir: null
 stages:
   - _target_: nemo_curator.stages.audio.preprocessing.diarization.DiarizationSourceExportStage
     synthetic: ${synthetic}
     output_dir: ${output_dir}
     real: ${real}
+    real_audio_base_dir: ${real_audio_base_dir}
