@@ -549,8 +549,7 @@ Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` 
 | `transport` | Effective request timeout, retry count, and retry base delay. |
 | `projection` | `schema="pdf-page-budget.v1"` and the effective `min_crop_px`. To opt in to [partial recovery](#recover-partial-pages), add `"page_recovery": "strict-v1"`. |
 
-Workers verify the contract against the installed [parser](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/extraction.py)
-and [runtime](https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/interleaved/pdf/nemotron_parse/page_budget.py). Verify the served model artifacts independently.
+Workers compare the installed parser and effective runtime settings with this contract. Verify the served model artifacts independently.
 
 ```bash
 python tutorials/interleaved/nemotron_parse_pdf/main.py \
