@@ -39,26 +39,25 @@ New stages and data sources expand audio, text, and multimodal curation.
 Four new in-process automatic speech recognition (ASR) adapters expand the adapter surface for `ASRStage`:
 
 - **`QwenOmniASRAdapter`**: Qwen-Omni in-process transcription added in [#1967](https://github.com/NVIDIA-NeMo/Curator/pull/1967).
-- **`QwenASRAdapter`**: Qwen3-ASR in-process transcription added in [#2257](https://github.com/NVIDIA-NeMo/Curator/pull/2257).
+- **`Qwen3ASRAdapter`**: Qwen3-ASR in-process transcription added in [#2257](https://github.com/NVIDIA-NeMo/Curator/pull/2257).
 - **`NeMoASRAdapter`**: NeMo FastConformer family transcription added in [#2254](https://github.com/NVIDIA-NeMo/Curator/pull/2254).
-- **`FasterWhisperASR`**: Faster-Whisper in-process transcription added in [#2271](https://github.com/NVIDIA-NeMo/Curator/pull/2271).
+- **`FasterWhisperASRAdapter`**: Faster-Whisper in-process transcription added in [#2271](https://github.com/NVIDIA-NeMo/Curator/pull/2271).
 
 Refer to [ASR Inference](/curate-audio/process-data/asr-inference) for adapter configuration and resource requirements.
 
 #### Audio Transcript Processing Stages
 
-Four new stages extend the audio transcript processing pipeline documented in [Audio Text Integration](/curate-audio/process-data/text-integration):
+Three new stages extend the audio transcript processing pipeline documented in [Audio Text Integration](/curate-audio/process-data/text-integration):
 
 - **`SelectBestPredictionStage`**: Compares predictions from multiple ASR adapters and writes the highest-scoring prediction to a configurable output key ([#2266](https://github.com/NVIDIA-NeMo/Curator/pull/2266)).
-- **`WhisperHallucinationStage`**: Rule-based hallucination filtering for ASR output, including language-aware long-word thresholding ([#2258](https://github.com/NVIDIA-NeMo/Curator/pull/2258)).
-- **`RegexSubstitutionStage`** and **`AbbreviationConcatStage`**: Rule-based text normalization for ASR output ([#2267](https://github.com/NVIDIA-NeMo/Curator/pull/2267)).
+- **`WhisperHallucinationStage`** and **`TranscriptNormalizationStage`**: Rule-based hallucination filtering and text normalization for ASR output, including language-aware long-word thresholding ([#2258](https://github.com/NVIDIA-NeMo/Curator/pull/2258), [#2267](https://github.com/NVIDIA-NeMo/Curator/pull/2267)).
 
 #### Sound Event Detection
 
 Two new stages add sound event detection to audio pipelines:
 
-- **`SEDInferenceStage`**: Runs inference to detect sound events within audio segments ([#2260](https://github.com/NVIDIA-NeMo/Curator/pull/2260)).
-- **`SEDPostprocessingStage`**: Applies postprocessing to raw detection outputs, including filtering and formatting ([#2261](https://github.com/NVIDIA-NeMo/Curator/pull/2261)).
+- **`SoundEventDetectionStage`**: Runs inference to detect sound events within audio segments ([#2260](https://github.com/NVIDIA-NeMo/Curator/pull/2260)).
+- **`SoundEventPostprocessingStage`**: Applies postprocessing to raw detection outputs, including filtering and formatting ([#2261](https://github.com/NVIDIA-NeMo/Curator/pull/2261)).
 
 #### LLM Judge Evaluation Suite
 

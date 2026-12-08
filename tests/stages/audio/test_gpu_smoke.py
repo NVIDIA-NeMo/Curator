@@ -40,10 +40,13 @@ pytestmark = pytest.mark.gpu
 
 
 def _run(stage: ProcessingStage, task: AudioTask) -> list[AudioTask]:
-    stage.setup_on_node()
-    stage.setup()
-    out = stage.process_batch([task])
-    return [t for item in out for t in (item if isinstance(item, list) else [item])]
+    try:
+        stage.setup_on_node()
+        stage.setup()
+        out = stage.process_batch([task])
+        return [t for item in out for t in (item if isinstance(item, list) else [item])]
+    finally:
+        stage.teardown()  # frees the model before the next test in this process
 
 
 @pytest.mark.parametrize(
@@ -102,7 +105,8 @@ def _hindi_task(wav_filepath: Path) -> AudioTask:
 
 def test_indic_conformer_hybrid(wav_filepath: Path) -> None:
     (out,) = _run(InferenceIndicConformerHybridStage(), _hindi_task(wav_filepath))
-    assert isinstance(out.data["asr_prediction"], str)
+    assert out.data["asr_prediction"].strip()
+    assert not out.data.get("_skipme")
 
 
 @pytest.mark.skipif(
@@ -111,4 +115,5 @@ def test_indic_conformer_hybrid(wav_filepath: Path) -> None:
 def test_indic_transcribe(wav_filepath: Path) -> None:
     stage = InferenceIndicTranscribeStage(engine_dir=os.environ["INDIC_TRANSCRIBE_ENGINE_DIR"])
     (out,) = _run(stage, _hindi_task(wav_filepath))
-    assert isinstance(out.data["asr_prediction"], str)
+    assert out.data["asr_prediction"].strip()
+    assert not out.data.get("_skipme")
