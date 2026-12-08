@@ -50,7 +50,7 @@ Pass exactly one of `pdf_dir`, `zip_base_dir`, or `jsonl_base_dir` so the prepro
 Use an existing [vLLM endpoint](#usage) or let [Dynamo](#curator-managed-dynamo) start one replica per Ray-visible GPU and manage its lifecycle.
 Both routes batch requests across tasks through `NemotronParseHTTPClientStage`.
 
-For managed serving, start with four HTTP workers per GPU and 32 concurrent pages per worker.
+For managed serving, start with four HTTP workers per GPU and 32 concurrent pages per worker. When serving and page-task streaming share a Ray cluster, size `--client-num-workers` to leave CPU capacity for postprocessing and writing.
 On eight H100s, raising concurrency to 64 gave little additional throughput and increased request latency.
 Recheck throughput, failures and memory on the target corpus and GPUs.
 
@@ -202,7 +202,7 @@ These are reader defaults. The Parse 3.5 and PNG reuse options are keyword-only,
 | `url_field` | str | `"url"` | Manifest field for the source URL passthrough. |
 | `inference_server_endpoint` | str \| None | `None` | OpenAI-compatible endpoint. Set this to use the recommended HTTP stage instead of in-process inference. |
 | `inference_server_model_name` | str \| None | `None` | Served model name; defaults to `model_path`. |
-| `inference_server_client_num_workers` | int | `4` | Fixed HTTP stage workers. Set to `4 * num_gpus` for production. |
+| `inference_server_client_num_workers` | int | `4` | Fixed HTTP stage workers. On a shared Ray cluster, leave CPU capacity for serving, postprocessing, and writing. |
 | `inference_server_request_timeout_s` | float | `300.0` | Per-page HTTP request timeout. |
 | `inference_server_max_retries` | int | `3` | Outer Curator retries for errors its client recognizes as rate limits or connection failures; separate from OpenAI SDK retries. |
 | `inference_server_reuse_encoded_images` | bool | `False` | Reuse verified PNG bytes for served Parse 3.5 single-pass full-page requests; see [PNG reuse](#reuse-rendered-png-bytes). |
