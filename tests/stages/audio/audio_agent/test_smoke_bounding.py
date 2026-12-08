@@ -507,6 +507,32 @@ def test_direct_and_composite_split_writers_are_isolated(
     assert captured and all(not os.path.exists(path) for path in captured)  # noqa: PT018
 
 
+def test_merging_writer_is_isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"conversation_id":"c1","turns":[]}\n', encoding="utf-8")
+    final = tmp_path / "merged"
+    captured: list[str] = []
+    _stub_smoke_runtime(
+        monkeypatch,
+        lambda _source: None,
+        lambda stages: captured.append(os.fspath(stages[1].output_conversations_dir)),
+    )
+    result = _verb_smoke.smoke(
+        {
+            "stages": [
+                {"ref": "ManifestReader", "params": {"manifest_path": str(source)}},
+                {"ref": "MergeConversationSDPStage", "params": {"output_conversations_dir": str(final)}},
+            ]
+        },
+        sample=1,
+    )
+
+    assert result.get("ran") is True, result
+    assert captured
+    assert not Path(captured[0]).is_relative_to(final)
+    assert not final.exists()
+
+
 def test_unknown_disk_writer_fails_the_future_stage_guard(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
