@@ -120,3 +120,19 @@ def test_invalid_input_fails_before_managed_serving(
     if page_mode:
         assert entry_point.output.exists() == (fault == "existing-output")
     assert entry_point.hooks.mock_calls == []
+
+
+@pytest.mark.parametrize(("payload", "message"), [("{}", "resolved pdf-page-extraction.v1"), ("{", "Expecting")])
+def test_invalid_extraction_config_rejected_before_gpu_discovery(
+    entry_point: SimpleNamespace, tmp_path: Path, capsys: pytest.CaptureFixture, payload: str, message: str
+):
+    config = tmp_path / "invalid-extraction.json"
+    config.write_text(payload)
+
+    with pytest.raises(SystemExit) as error:
+        entry_point.invoke(nemotron_parse_path=tmp_path / "model", page_budget_extraction_config=config)
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert entry_point.hooks.mock_calls == []
+    assert not entry_point.output.exists()

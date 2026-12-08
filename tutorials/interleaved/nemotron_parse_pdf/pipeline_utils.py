@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import validate_extraction_config
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.utils.operation_utils import make_named_temporary_file
@@ -49,6 +50,14 @@ def validate_output_directory(output_dir: str | Path, *, require_fresh: bool = F
     probe_dir.mkdir(parents=True, exist_ok=True)
     with make_named_temporary_file(target_dir=probe_dir, prefix=".curator-write-check-") as probe:
         probe.write_bytes(b"\0")
+
+
+def _read_extraction_config(path: str) -> dict:
+    try:
+        return validate_extraction_config(json.loads(Path(path).read_text()))
+    except (OSError, ValueError) as exc:
+        msg = f"{path}: {exc}"
+        raise argparse.ArgumentTypeError(msg) from exc
 
 
 def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
@@ -79,6 +88,8 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--max-pdfs", type=int, default=None, help="Limit total PDFs (for testing)")
     parser.add_argument(
         "--page-budget-extraction-config",
+        type=_read_extraction_config,
+        metavar="FILE",
         help="Resolved served extraction JSON required with --pages-per-task; records identities, not tuning overrides",
     )
     parser.add_argument("--dpi", type=int, default=300, help="PDF rendering resolution")
@@ -164,6 +175,9 @@ def create_page_budget_executor(args: argparse.Namespace) -> BaseExecutor | None
     if args.executor not in {"ray-data", "ray_data"}:
         msg = "--pages-per-task requires the Ray Data executor"
         raise ValueError(msg)
+    if args.page_budget_extraction_config is None:
+        msg = "--pages-per-task requires --page-budget-extraction-config"
+        raise ValueError(msg)
 
     from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 
@@ -184,14 +198,6 @@ def create_nemotron_parse_pdf_pipeline(
     """
     stream_page_tasks = getattr(args, "stream_page_tasks", False)
     pages_per_task = getattr(args, "pages_per_task", None)
-    page_budget = pages_per_task is not None
-    extraction_config = None
-    if page_budget:
-        config_path = getattr(args, "page_budget_extraction_config", None)
-        if not config_path:
-            msg = "--pages-per-task requires --page-budget-extraction-config"
-            raise ValueError(msg)
-        extraction_config = json.loads(Path(config_path).read_text())
     reader = NemotronParsePDFReader(
         manifest_path=args.manifest,
         zip_base_dir=args.zip_base_dir,
@@ -200,7 +206,7 @@ def create_nemotron_parse_pdf_pipeline(
         model_path=args.model_path,
         pdfs_per_task=args.pdfs_per_task,
         pages_per_task=pages_per_task,
-        page_budget_extraction_config=extraction_config,
+        page_budget_extraction_config=args.page_budget_extraction_config if pages_per_task is not None else None,
         max_pdfs=args.max_pdfs,
         dpi=args.dpi,
         raster_max_size=tuple(getattr(args, "raster_max_size", DEFAULT_RASTER_MAX_SIZE)),

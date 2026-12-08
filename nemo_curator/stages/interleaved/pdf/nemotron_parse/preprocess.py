@@ -408,7 +408,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             return recover(indexes[:midpoint]) + recover(indexes[midpoint:])
 
         logger.warning(f"Recovering failed render window for {file_name}; preserving physical page slots")
-        return recover(requested, retry=False)
+        return recover(requested, retry=len(requested) == 1)
 
     def _failed_rows(self, entry: dict, sample_id: str, url: str, stage: str, message: str) -> list[dict]:
         failed = {

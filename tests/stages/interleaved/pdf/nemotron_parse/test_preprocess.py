@@ -122,6 +122,8 @@ def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_stage: Calla
     ("selection", "count", "attempts", "expected"),
     [
         (None, 4, [(None, "timeout"), ([0, 1], "ok"), ([2, 3], "ok")], [0, 1, 2, 3]),
+        ([0], None, [([0], "timeout"), ([0], "ok")], [0]),
+        ([0], None, [([0], "timeout"), ([0], "timeout")], [None]),
         (
             [0, 1, 2],
             None,
@@ -141,7 +143,14 @@ def test_manifest_selected_pages_only_preserve_physical_indexes(pdf_stage: Calla
             [None, None, 5, 1],
         ),
     ],
-    ids=["split-full-document", "one-page-times-out", "crashed-document-window", "crashed-selection-window"],
+    ids=[
+        "split-full-document",
+        "single-page-retry-succeeds",
+        "single-page-retry-times-out",
+        "one-page-times-out",
+        "crashed-document-window",
+        "crashed-selection-window",
+    ],
 )
 def test_render_recovery_keeps_each_physical_page(
     monkeypatch: pytest.MonkeyPatch,
