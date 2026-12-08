@@ -290,6 +290,10 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         if not isinstance(self.batch_size, Integral) or isinstance(self.batch_size, bool) or self.batch_size <= 0:
             msg = f"batch_size must be a positive integer, got {self.batch_size!r}"
             raise ValueError(msg)
+        max_gap = self.non_speaker_segment_max_length
+        if max_gap is not None and not 0 < max_gap < float("inf"):  # zero, negative or NaN would never end a gap
+            msg = f"non_speaker_segment_max_length must be positive and finite, got {max_gap!r}"
+            raise ValueError(msg)
         if not self.store_segments and self.rttm_out_dir is None and not self.fanout:
             msg = "store_segments=False requires rttm_out_dir so diarization is not discarded"
             raise ValueError(msg)
@@ -772,6 +776,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             self.skip_if_output_exists
             and (self.num_speakers_key is None or self.num_speakers_key in task.data)
             and (not self.store_segments or self.diar_segments_key in task.data)
+            and (self.overlap_segments_key is None or self.overlap_segments_key in task.data)
             and not self.fanout
             and not (isinstance(notes, dict) and self.name in notes)
         )
@@ -849,7 +854,10 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             rttm_root = Path(self.rttm_out_dir).expanduser().resolve()
             task.data[self.rttm_filepath_key] = Path(path).relative_to(rttm_root).as_posix()
         if self.non_speaker_segment_max_length is not None:
-            duration = float(task.data.get(self.duration_key, audio_seconds))
+            # Resident audio may be cropped, so only file input takes the manifest duration.
+            duration = (
+                audio_seconds if self._uses_resident(task) else float(task.data.get(self.duration_key, audio_seconds))
+            )
             if not np.isfinite(duration):
                 duration = max((float(segment["end"]) for segment in segments), default=0.0)
             add_non_speaker_segments(segments, duration, self.non_speaker_segment_max_length)

@@ -34,7 +34,7 @@ from nemo_curator.tasks import AudioTask
 
 _MODEL_ID = "nvidia/stt_en_fastconformer_ctc_large"
 _SAMPLE_RATE = 16_000
-_FIXTURE_PATH = Path(__file__).parents[2] / "fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav"
+_FIXTURE_PATH = Path(__file__).parents[3] / "fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav"
 
 
 def _item(samples: int = _SAMPLE_RATE, *, sample_rate: int = _SAMPLE_RATE) -> dict[str, object]:

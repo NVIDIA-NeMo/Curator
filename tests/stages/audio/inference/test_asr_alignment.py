@@ -118,6 +118,22 @@ def test_nested_file_mode_transcribes_each_split_then_joins(tmp_path: Path) -> N
     assert "split_metadata" not in task.data
 
 
+def test_nested_file_mode_decodes_splits_in_bounded_groups(tmp_path: Path) -> None:
+    stage = _stage(nested_key="split_metadata", max_audio_sec_per_actor=2.0, max_inference_duration_s=2.0)
+    events: list[str] = []
+    transcribe = stage._adapter.transcribe_batch
+    stage._load_audio = lambda path: events.append("load") or (sf.read(path, dtype="float32")[0], _SR)
+    stage._adapter.transcribe_batch = lambda items: events.append("call") or transcribe(items)
+    splits = [{"resampled_audio_filepath": _wav(tmp_path / f"{i}.wav", 1.0)} for i in range(4)]
+
+    stage.process_batch(
+        [AudioTask(data={"split_metadata": splits[:2]}), AudioTask(data={"split_metadata": splits[2:]})]
+    )
+
+    assert events == ["load", "load", "call", "load", "load", "call"]  # never all four splits in memory at once
+    assert [split["pred_text"] for split in splits] == ["hello 1.0"] * 4
+
+
 def test_nested_slice_mode_skips_short_segments_and_offsets_words() -> None:
     stage = _stage(
         input_residency="waveform",

@@ -33,7 +33,7 @@ from nemo_curator.tasks import AudioTask
 
 _MODEL_ID = "Qwen/Qwen3-ASR-0.6B"
 _SAMPLE_RATE = 16_000
-_FIXTURE_PATH = Path(__file__).parents[2] / "fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav"
+_FIXTURE_PATH = Path(__file__).parents[3] / "fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav"
 
 
 def _item(

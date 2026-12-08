@@ -224,6 +224,32 @@ def test_resume_uses_key_presence_for_empty_result() -> None:
     assert adapter.items == []
 
 
+def test_resume_requires_the_overlap_list_when_enabled() -> None:
+    stage = InferenceSortformerStage(
+        waveform_key="waveform",
+        input_residency="waveform",
+        skip_if_output_exists=True,
+        overlap_segments_key="overlap_segments",
+    )
+    adapter = _RecordingAdapter()
+    stage._adapter = adapter
+    task = _waveform_task("partial", 160)
+    task.data.update({"diar_segments": [], "num_speakers": 0})
+
+    stage.process_batch([task])
+    assert [item["task_id"] for item in adapter.items] == ["partial"]
+    assert task.data["overlap_segments"] == []
+    adapter.items = []
+    stage.process_batch([task])
+    assert adapter.items == []  # an empty overlap list still counts as complete
+
+
+@pytest.mark.parametrize("max_length", [0.0, -1.0, float("nan"), float("inf")])
+def test_rejects_non_speaker_lengths_that_never_end_a_gap(max_length: float) -> None:
+    with pytest.raises(ValueError, match="non_speaker_segment_max_length"):
+        InferenceSortformerStage(non_speaker_segment_max_length=max_length)
+
+
 def test_read_error_passes_through_without_adapter_call() -> None:
     stage = InferenceSortformerStage(waveform_key="waveform", input_residency="waveform")
     adapter = _RecordingAdapter()

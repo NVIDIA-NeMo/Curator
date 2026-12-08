@@ -54,7 +54,7 @@ def test_resident_count_output_preserves_audio_for_asr(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("residency", ["waveform", "auto"])
-def test_non_speaker_fill_uses_duration_field_then_audio_length(
+def test_non_speaker_fill_covers_the_resident_waveform_not_its_duration_field(
     residency: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     audio_path = tmp_path / "fallback.wav"
@@ -72,7 +72,7 @@ def test_non_speaker_fill_uses_duration_field_then_audio_length(
     with_duration = stage.process_batch(
         [AudioTask(data={**common, "waveform": waveform, "sample_rate": rh._SAMPLE_RATE, "duration": 2.0})]
     )[0]
-    assert with_duration.data["segments"][-1]["end"] == pytest.approx(2.0)
+    assert with_duration.data["segments"][-1]["end"] == pytest.approx(1.2)  # a cropped waveform keeps its length
 
 
 def test_rttm_contains_speech_and_overlap_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

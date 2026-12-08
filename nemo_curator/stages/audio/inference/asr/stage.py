@@ -50,6 +50,8 @@ from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from nemo_curator.tasks import AudioTask
 
 _MONO_DIMENSIONS = 1
@@ -149,7 +151,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     in ``task.data[nested_key]`` instead of the task audio and writes
     ``pred_text_key`` (and ``words_key``) into that mapping. With
     ``nested_audio="file"`` each mapping supplies its own ``audio_filepath_key``
-    (e.g. ``split_metadata`` from ``SplitLongAudioStage``); with
+    (e.g. ``split_metadata`` from ``SplitLongAudioStage``), and the files are
+    decoded and transcribed in groups of about ``max_audio_sec_per_actor``
+    seconds (by header duration); with
     ``nested_audio="slice"`` each mapping's ``start``/``end`` seconds select a
     slice of the task audio, mappings shorter than ``min_nested_duration_s``
     are left untouched, and word times are shifted to the task timeline.
@@ -555,14 +559,37 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             msg = "Adapter not initialized - setup() was not called"
             raise RuntimeError(msg)
         planned = [planned_item for task in tasks for planned_item in self._nested_items(task)]
-        if not planned:
-            return tasks
-        results = self.run_inference([item for item, _entry, _offset in planned])
-        for (_item, entry, offset), result in zip(planned, results, strict=True):
-            entry[self.pred_text_key] = result.text
-            if self.words_key is not None:
-                entry[self.words_key] = _shift_words(result.extras.get("words", []), offset)
+        for group in self._nested_groups(planned):
+            results = self.run_inference([item for item, _entry, _offset in group])
+            for (_item, entry, offset), result in zip(group, results, strict=True):
+                entry[self.pred_text_key] = result.text
+                if self.words_key is not None:
+                    entry[self.words_key] = _shift_words(result.extras.get("words", []), offset)
         return tasks
+
+    def _nested_groups(
+        self, planned: list[tuple[dict[str, Any], dict[str, Any], float]]
+    ) -> Iterator[list[tuple[dict[str, Any], dict[str, Any], float]]]:
+        """Yield nested files in groups of about ``max_audio_sec_per_actor`` seconds; each group is decoded at once."""
+        if self.nested_audio != "file":
+            if planned:
+                yield planned  # slices view task audio that is already loaded
+            return
+        import soundfile
+
+        group: list[tuple[dict[str, Any], dict[str, Any], float]] = []
+        seconds = 0.0
+        for planned_item in planned:
+            group.append(planned_item)
+            try:
+                seconds += soundfile.info(planned_item[0]["audio_filepath"]).duration
+            except Exception:  # noqa: BLE001
+                seconds += self.max_audio_sec_per_actor  # unprobed: run_inference reports it; keep it in its own group
+            if seconds >= self.max_audio_sec_per_actor:
+                yield group
+                group, seconds = [], 0.0
+        if group:
+            yield group
 
     def _nested_items(self, task: AudioTask) -> list[tuple[dict[str, Any], dict[str, Any], float]]:
         """Return ``(adapter item, target mapping, time offset)`` for one task's nested mappings."""
