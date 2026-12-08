@@ -42,9 +42,8 @@ def _render_scale_to_fit(page: Any, base_scale: float, max_wh: tuple[int, int] |
     """Return the render scale capped so the output fits within max_wh pixels.
 
     Mirrors NeMo-Retriever's ``_compute_render_scale_to_fit``: uses the
-    standard fit-to-box formula min(target_w/page_w, target_h/page_h) and
-    clamps to a minimum of 1e-3 to avoid degenerate renders.  When max_wh is
-    None the base_scale is returned unchanged.
+    standard fit-to-box formula min(target_w/page_w, target_h/page_h).
+    When max_wh is None the base_scale is returned unchanged.
     """
     if max_wh is None:
         return base_scale
@@ -54,7 +53,7 @@ def _render_scale_to_fit(page: Any, base_scale: float, max_wh: tuple[int, int] |
     page_w, page_h = float(page.get_width()), float(page.get_height())
     if page_w <= 0.0 or page_h <= 0.0:
         return base_scale
-    fit_scale = max(min(target_w / page_w, target_h / page_h), 1e-3)
+    fit_scale = min(target_w / page_w, target_h / page_h)
     return min(base_scale, fit_scale)
 
 

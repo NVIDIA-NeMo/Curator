@@ -65,6 +65,12 @@ def test_failure_retention_does_not_rebind_existing_positional_stage_name():
     assert not stage.retain_failures
 
 
+def test_legacy_whole_pdf_does_not_require_a_page_count(monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes):
+    monkeypatch.setattr(preprocess, "pdf_page_count", Mock(side_effect=AssertionError("unexpected extra PDF open")))
+    images = preprocess.PDFPreprocessStage()._render_with_timeout(three_page_pdf, "three.pdf")
+    assert len(images) == 3
+
+
 def test_unopened_document_keeps_integer_page_numbers(pdf_stage: Callable):
     task = manifest_task({"file_name": "missing.pdf"}, {"file_name": "three.pdf"})
     table = pdf_stage().process(task).to_pyarrow()

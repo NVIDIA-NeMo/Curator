@@ -154,6 +154,11 @@ class TestImageToBytes:
 
 
 class TestRenderPdfPages:
+    def test_fits_large_page_to_single_pixel(self):
+        pdf = blank_pdf([(5000, 8000)])
+        (image,) = render_pdf_pages(pdf, max_size=(1, 1))
+        assert image.size == (1, 1)
+
     def test_keep_failed_preserves_physical_page_indexes(self, monkeypatch: pytest.MonkeyPatch):
         pdf = blank_pdf([(100, 100)] * 3)
         page = Image.new("RGB", (10, 10))

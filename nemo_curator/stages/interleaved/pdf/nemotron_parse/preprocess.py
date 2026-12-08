@@ -257,7 +257,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         }
         if self._check_blank:
             options["check_blank"] = True
-        count_pages = page_indices is None or expected_page_count is not None
+        count_pages = expected_page_count is not None or (self.retain_failures and page_indices is None)
         if self.persistent_rendering and os.name == "posix":
             if self._persistent_renderer is None:
                 self._persistent_renderer = PersistentPdfRenderer()
