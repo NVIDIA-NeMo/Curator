@@ -110,7 +110,9 @@ def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
         pytest.param(remote_capacity(1, 0), id="zero-gpus"),
         pytest.param(remote_capacity(1, -1), id="negative-gpus"),
         pytest.param({**remote_capacity(1, 1), "client_num_workers": 0}, id="external-zero-client-workers"),
-        pytest.param({"nemotron_parse_path": "parse-model", "client_num_workers": -1}, id="managed-negative-client-workers"),
+        pytest.param(
+            {"nemotron_parse_path": "parse-model", "client_num_workers": -1}, id="managed-negative-client-workers"
+        ),
     ],
 )
 def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple, settings: dict):
