@@ -227,13 +227,30 @@ def test_prepacked_pdf_source_processes_each_seed_in_its_configured_batch(
 
 
 @pytest.mark.usefixtures("shared_ray_client")
+@pytest.mark.parametrize("actor_source", [False, True])
 def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_without_repartition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actor_source: bool
 ):
     manifest = write_manifest(tmp_path, [pdf(f"{i}.pdf", 5) for i in range(6)])
     on_driver = _page_reader(manifest).decompose_and_apply_with()[0]
     on_driver.is_source_stage = True
-    in_worker = on_driver.with_(ray_stage_spec={"ray_num_cpus": 0.5})
+    slurm_worker_env = {
+        "env_vars": {
+            "NEMO_CURATOR_SLURM_ARRAY_ENABLED": "1",
+            "SLURM_ARRAY_TASK_ID": "0",
+            "SLURM_ARRAY_TASK_COUNT": "2",
+        },
+    }
+    if actor_source:
+        in_worker = on_driver.with_(
+            ray_stage_spec={
+                "is_actor_stage": True,
+                "ray_num_cpus": 0.5,
+                "ray_remote_args": {"ray_remote_args_fn": lambda: {"runtime_env": slurm_worker_env}},
+            },
+        )
+    else:
+        in_worker = on_driver.with_(ray_stage_spec={"ray_num_cpus": 0.5}, runtime_env=slurm_worker_env)
     seeds, plans, delivered = {}, {}, {}
     for placement, source in {"driver": on_driver, "worker": in_worker}.items():
         runner = PDFPageExecutor()
@@ -254,9 +271,10 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
             for task in sorted(tasks, key=lambda task: task._metadata["partition_index"])
         ]
 
+    kind = "Actor" if actor_source else "Task"
     assert plans["worker"].split(" -> ")[:3] == [
         "InputDataBuffer[Input]",
-        "TaskPoolMapOperator[MapBatches(PDFPartitioningStageTask)]",
+        f"{kind}PoolMapOperator[MapBatches(PDFPartitioningStage{kind})]",
         "TaskPoolMapOperator[StreamingRepartition[num_rows_per_block=1,strict=False]]",
     ]
     assert plans["driver"] == "InputDataBuffer[Input] -> TaskPoolMapOperator[MapBatches(PassThroughStageTask)]"

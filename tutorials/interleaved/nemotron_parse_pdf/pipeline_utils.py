@@ -201,9 +201,8 @@ def create_nemotron_parse_pdf_pipeline(
 ) -> Pipeline:
     """Build the PDF pipeline, optionally using an inference server.
 
-    For an inference-server deployment, use four HTTP client workers per
-    serving GPU and start with ``args.inference_batch_size=32``. Tune request
-    concurrency on the target hardware and corpus.
+    For an inference-server deployment, start with ``args.inference_batch_size=32``.
+    Size the HTTP worker pool alongside available Ray CPUs and serving resources.
     """
     stream_page_tasks = getattr(args, "stream_page_tasks", False)
     pages_per_task = getattr(args, "pages_per_task", None)

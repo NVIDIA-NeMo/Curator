@@ -42,6 +42,25 @@ def _add_document_key(batch: dict[str, Any]) -> dict[str, Any]:
     return {"item": batch["item"], "pdf_document_id": keys}
 
 
+class _PDFPageSourceAdapter(RayDataStageAdapter):
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        # A pre-started Ray cluster may inherit Slurm array settings that differ from the driver.
+        def complete_manifest_options(options: dict[str, Any]) -> dict[str, Any]:
+            runtime_env = dict(options.get("runtime_env") or {})
+            env_vars = {**(runtime_env.get("env_vars") or {}), SLURM_ARRAY_ENABLED_ENV_VAR: "0"}
+            return {**options, "runtime_env": {**runtime_env, "env_vars": env_vars}}
+
+        if (remote_args_fn := kwargs.get("ray_remote_args_fn")) is not None:
+
+            def complete_manifest_remote_args() -> dict[str, Any]:
+                remote = remote_args_fn()
+                return complete_manifest_options(remote) if "runtime_env" in remote else remote
+
+            kwargs["ray_remote_args_fn"] = complete_manifest_remote_args
+
+        return super()._map_batches(dataset, fn, complete_manifest_options(kwargs))
+
+
 class _PDFDocumentGroupAdapter(RayDataStageAdapter):
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
         keyed = dataset.map_batches(_add_document_key, batch_format="numpy")
@@ -209,6 +228,8 @@ class PDFPageExecutor(RayDataExecutor):
         return tasks
 
     def _stage_adapter(self, stage: ProcessingStage) -> RayDataStageAdapter:
+        if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None:
+            return _PDFPageSourceAdapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, PDFMergeAndWriteStage):
             return _PDFStreamingMergeAdapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, PDFDocumentMergeStage):
