@@ -14,7 +14,6 @@ from collections import deque
 from typing import TYPE_CHECKING, Any
 
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 
 if TYPE_CHECKING:
@@ -272,8 +271,6 @@ class EarlyAdmissionStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             msg = "Rendered parent metadata disagrees with its admitted physical pages"
             raise RuntimeError(msg)
         rows = [parsed[key] for key in renderer_order]
-        if self.renderer.reuse_encoded_images:
-            rendered._metadata[PNG_METADATA_KEY] = png_batch_provenance(row.get("binary_content") for row in rows)
         result = self.inference._finish_parse_task(rendered, rows, started, includes_rendering=True)
         self._log_metrics(self.inference._consume_custom_metrics())
         self._log_metrics({f"render.{name}": value for name, value in buffer.render_metrics.items()})

@@ -40,7 +40,7 @@ from PIL import Image
 from nemo_curator.models.client.llm_client import GenerationConfig
 from nemo_curator.models.client.openai_client import AsyncOpenAIClient
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import has_png_batch_provenance
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, has_png_batch_provenance
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     check_task_extraction_identity,
@@ -1034,6 +1034,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         metadata["proc_size"] = list(self.proc_size)
         metadata["model_path"] = self.model_path or self.model_name
         if self.parse_mode is not None:
+            metadata.pop(PNG_METADATA_KEY, None)
             metadata["parse_mode"] = self.parse_mode
         metadata["inference_server_endpoint"] = self.endpoint
 

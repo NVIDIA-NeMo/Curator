@@ -24,6 +24,7 @@ from PIL import Image
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFRenderAheadAdapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
@@ -247,6 +248,7 @@ def test_completed_range_starts_http_before_sibling_and_retains_parent(
 
     assert actual.to_pyarrow().equals(baseline.to_pyarrow())
     assert actual._metadata == baseline._metadata
+    assert PNG_METADATA_KEY not in actual._metadata
     assert fused._custom_metrics["num_valid_pages"] == 2
     assert fused._custom_metrics["num_error_pages"] == 1
     assert fused._custom_metrics["image_reuse_count"] == 2
