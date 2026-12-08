@@ -92,16 +92,7 @@ class StagePerfStats:
 
     def to_dict(self) -> dict[str, float | int]:
         """Convert the stats to a dictionary."""
-        # Keep the public metric schema independent of internal accounting IDs,
-        # including records unpickled from before measurement IDs were added.
-        return {
-            "stage_name": self.stage_name,
-            "process_time": self.process_time,
-            "actor_idle_time": self.actor_idle_time,
-            "input_data_size_mb": self.input_data_size_mb,
-            "num_items_processed": self.num_items_processed,
-            "custom_metrics": dict(self.custom_metrics),
-        }
+        return attrs.asdict(self, filter=attrs.filters.exclude("_measurement_id"))
 
     def items(self) -> list[tuple[str, float | int]]:
         """Returns (metric_name, metric_value) pairs

@@ -18,8 +18,7 @@
 
 Reuses the pipeline and argparser from
 tutorials/interleaved/nemotron_parse_pdf/pipeline_utils.py with comprehensive
-metrics collection. The tutorial's Dynamo and direct-vLLM reproduction runners
-use this module for their shared Parse throughput and output metrics.
+metrics collection.
 """
 
 import argparse
@@ -29,7 +28,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from inference_server_utils import InferenceServerBackend, parse_json_object
 from loguru import logger
@@ -41,6 +40,7 @@ sys.path.insert(0, str(REPO_ROOT / "tutorials" / "interleaved" / "nemotron_parse
 from pipeline_utils import (
     create_nemotron_parse_pdf_argparser,
     create_nemotron_parse_pdf_pipeline,
+    create_page_budget_executor,
     validate_manifest_path,
     validate_output_directory,
 )
@@ -48,9 +48,6 @@ from pipeline_utils import (
 from nemo_curator.backends.utils import get_available_cpu_gpu_resources
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
 from nemo_curator.tasks.utils import TaskPerfUtils
-
-if TYPE_CHECKING:
-    from nemo_curator.backends.base import BaseExecutor
 
 
 def _safe_div(numerator: float, denominator: float) -> float:
@@ -211,18 +208,8 @@ def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> In
     return server_type
 
 
-def _create_benchmark_executor(args: argparse.Namespace) -> "BaseExecutor":
-    if args.executor != "ray_data" or args.pages_per_task is None:
-        return setup_executor(args.executor)
-    from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
-
-    return PDFPageExecutor()
-
-
 def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     """Run the Nemotron-Parse PDF benchmark and collect metrics."""
-    executor = _create_benchmark_executor(args)
-
     output_dir = Path(args.output_dir).absolute()
     if args.pages_per_task is None:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -249,6 +236,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     output_tasks: list = []
 
     try:
+        executor = create_page_budget_executor(args) or setup_executor(args.executor)
         server_type = _validate_benchmark_inputs(args, output_dir)
         if server_type is not None:
             if args.backend != "vllm":

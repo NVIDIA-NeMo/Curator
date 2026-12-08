@@ -19,6 +19,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor, _prepack_source
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
@@ -65,6 +66,35 @@ def test_page_budget_stages_reject_incompatible_backends(tmp_path: Path, executo
         if executor is RayDataExecutor:
             with pytest.raises(TypeError, match="requires PDFPageExecutor"):
                 executor().execute([stage])
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_slurm_array_requires_a_complete_pdf_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, streaming: bool
+):
+    manifest = write_manifest(tmp_path, [pdf("a.pdf", 4)])
+    source = PDFPartitioningStage(manifest_path=str(manifest), pages_per_task=2)
+    stages = [
+        source,
+        PDFDocumentMergeStage(manifest_path=str(manifest) if streaming else None),
+        page_validator(manifest),
+    ]
+    execute = Mock(return_value=[])
+    monkeypatch.setattr(RayDataExecutor, "execute", execute)
+    monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "0")
+    monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", "2")
+    with pytest.raises(ValueError, match="complete document manifest"):
+        PDFPageExecutor().execute(stages)
+    with pytest.raises(ValueError, match="complete document manifest"):
+        PDFPageExecutor().execute([source])
+    execute.assert_not_called()
+
+    monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", "1")
+    PDFPageExecutor().execute(stages)
+    monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", "2")
+    monkeypatch.setenv("NEMO_CURATOR_SLURM_ARRAY_ENABLED", "0")
+    PDFPageExecutor().execute(stages)
+    assert execute.call_count == 2
 
 
 @pytest.mark.parametrize("option", ["max_restarts", "max_task_retries", "num_workers"])

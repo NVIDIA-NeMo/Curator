@@ -1,168 +1,111 @@
-# PDF Extraction Pipeline using Nemotron-Parse
+# PDF Extraction Pipeline using Nemotron Parse 3.5
 
-Run these examples from the Curator checkout. The tutorial writes text, tables and
-images to interleaved Parquet. `main.py` defaults to served Nemotron Parse 3.5 in
-single-pass mode. The reader API and `inprocess.py` retain their v1.2 defaults.
+Convert PDFs into interleaved Parquet with text, tables, and images in reading
+order. The served tutorial runs Nemotron Parse 3.5 in single-pass mode by default.
 
 ## Setup
 
-From the checkout, use `uv pip install -e ".[interleaved_cpu,text_cpu,cv2]"`, including inside the Curator container. Then follow the [client parser installation](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35) for your server's model revision.
-
-## Run the tutorial
-
-For an existing endpoint, follow the [manifest and runnable `main.py` example](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#usage). Filenames are relative to `--pdf-dir`. The client starts four workers with 32 concurrent pages each.
-For [managed Dynamo](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo), give both `--model-path` and `--nemotron-parse-path` the complete local model directory. It starts one replica and four HTTP workers per Ray-visible GPU.
-
-For served v1.2, use `--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
-For local v1.2 inference:
+From the Curator checkout, install the tutorial dependencies in your active Python
+environment:
 
 ```bash
-uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
-uv pip install albumentations==2.0.8  # required by the model's remote processor code
-uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
-    --manifest manifest.jsonl \
-    --pdf-dir /path/to/pdfs \
-    --output-dir /path/to/output \
-    --backend vllm \
-    --enforce-eager
+uv pip install -e ".[interleaved_cpu,text_cpu,cv2]"
 ```
 
 ## Served Nemotron Parse 3.5
 
-For a packaged client, use `uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"` in place of the editable install in [Setup](#setup).
-For external vLLM, optional DFlash2, or the matching Dynamo chat processor and template, see the [serving guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35).
+Install the client parser from the same model revision as your server. The
+[serving guide](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#served-nemotron-parse-35)
+covers the model package, external vLLM, and managed Dynamo. For an installed
+Curator package, use `uv pip install "nemo-curator[interleaved_cpu,text_cpu,cv2]"`
+in place of the editable install.
 
-### Optional page-based tasking
+## Run the tutorial
 
-To pack up to 64 selected pages per task, add `--parse-mode single --executor ray-data --pages-per-task 64 --page-budget-extraction-config extraction.json` to the [endpoint command](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#usage).
-Use a counted, versioned manifest and a fresh output directory shared by all writers and the validating driver. Record the effective parser, model, request, rendering and output settings in the config.
-Add `--overlap-rendering --stream-page-tasks` to publish documents as their ranges complete.
-[Manifest and extraction config](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking) · [Streaming](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks)
+Create `manifest.jsonl` with one filename per line, relative to your PDF source:
 
-### Optional PNG reuse
+```jsonl
+{"file_name": "document.pdf"}
+```
 
-For served single-pass mode, `--reuse-encoded-images` reuses verified producer
-PNGs and falls back to normal encoding for other inputs.
-[PNG verification and counters](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#reuse-rendered-png-bytes)
+Run the pipeline against your existing Parse 3.5 endpoint. Set the model name
+to the name reported by the server's `/v1/models` endpoint.
+
+```bash
+python tutorials/interleaved/nemotron_parse_pdf/main.py \
+    --manifest manifest.jsonl \
+    --pdf-dir /path/to/pdfs \
+    --output-dir /path/to/output \
+    --inference-server-endpoint http://parse-server:8000/v1 \
+    --inference-server-model-name nemotron-parse
+```
+
+The external client starts four workers with up to 32 concurrent requests per
+worker. Set `--client-num-workers` and `--inference-batch-size` for your workload.
+
+For [Curator-managed Dynamo](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#curator-managed-dynamo),
+replace the two endpoint options with `--model-path /path/to/model
+--nemotron-parse-path /path/to/model`. Dynamo starts one replica per Ray-visible
+GPU, and the client defaults to four workers per GPU. On a Slurm-backed Ray
+cluster, run the tutorial once with `RAY_ADDRESS` set to your job's Ray head.
+Use shared paths for the manifest, PDFs, and output, and make the matching
+client package available on the workers. For managed serving, the local model
+and template paths must also be available on the serving nodes.
+
+### Page-based tasks and streaming
+
+For a counted, versioned manifest, add `--pages-per-task 64
+--page-budget-extraction-config extraction.json` and select a fresh output
+directory. Use single-pass mode and the Ray Data executor. Add
+`--overlap-rendering --stream-page-tasks` to render the next task while the
+current requests finish and write each PDF as soon as its ranges are complete.
+The driver checks the final output against the manifest. See
+[page-based tasking](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
+and [streaming limits](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks).
+
+### Parse v1.2
+
+For served v1.2, add
+`--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
+For local v1.2 validation, use `inprocess.py` with the legacy environment:
+
+```bash
+uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
+uv pip install albumentations==2.0.8
+uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
+    --manifest manifest.jsonl \
+    --pdf-dir /path/to/pdfs \
+    --output-dir /path/to/output-v12 \
+    --backend vllm
+```
 
 ## Input formats
 
-The pipeline supports three input formats selected by a mutually exclusive flag:
+Choose one PDF source.
 
-| Flag | Description |
-|------|-------------|
-| `--pdf-dir PATH` | Flat directory of `.pdf` files |
-| `--zip-base-dir PATH` | CC-MAIN-style numbered zip archives |
-| `--jsonl-base-dir PATH` | GitHub-style JSONL with base64-encoded PDFs |
+| Flag | Input |
+|------|-------|
+| `--pdf-dir` | Directory of PDFs |
+| `--zip-base-dir` | CC-MAIN-style numbered ZIP archives |
+| `--jsonl-base-dir` | JSONL files containing base64-encoded PDFs |
 
-For subsets, use `selected_page_indices` in
-a single-PDF manifest record. [Examples and ordering](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#select-a-page-subset)
+## Output
 
-## Output schema
-
-Each row in the output parquet is one **document element** in reading order:
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `sample_id` | string | PDF filename without extension |
-| `position` | int | Element index within document |
-| `modality` | string | `text`, `image`, `table`, or `metadata` |
-| `content_type` | string | `text/markdown`, `text/html`, `image/png`, or `application/json` |
-| `text_content` | string | Extracted text (Markdown; served tables use HTML) |
-| `binary_content` | bytes | PNG bytes for image elements |
-| `page_number` | int | Source page (0-indexed) |
-| `url` | string | Source URL from manifest |
-
-**Read the output:**
+Each row represents a document element. Use `page_number` for the zero-based
+physical page, `position` for reading order, and `modality` to identify text,
+tables, images, and metadata. Served 3.5 tables use HTML in `text_content`.
+Image rows contain PNG bytes in `binary_content`.
 
 ```python
+from pathlib import Path
+
 import pandas as pd
 
-df = pd.read_parquet("output/my_doc.parquet")
-print(df[["modality", "content_type", "text_content"]].head(10))
-
-# All text
-text_blocks = df[df["modality"] == "text"]["text_content"].tolist()
-
-# All images
-from PIL import Image
-import io
-images = [Image.open(io.BytesIO(b)) for b in df[df["modality"] == "image"]["binary_content"]]
+path = next(Path("/path/to/output").glob("*.parquet"))
+rows = pd.read_parquet(path)
+print(rows[["page_number", "modality", "text_content"]].head())
 ```
 
-## Key options
-
-Use `main.py --help` for all CLI flags. The reference covers
-[parsing modes](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#parsing-modes-and-failures),
-[rendering and timeout recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#render-timeout),
-[repetition detection](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stop-repeated-output) and
-[partial-page recovery](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#recover-partial-pages).
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--backend` | `vllm` | In-process engine (`inprocess.py` only); also supports `hf`. |
-| `--enforce-eager` | off | Disable vLLM CUDA graph capture |
-| `--max-num-seqs` | 64 | Max concurrent sequences for vLLM |
-| `--inference-batch-size` | 32 (`main.py`), 4 (`inprocess.py`) | Concurrent requests per HTTP worker, or pages per in-process HF pass |
-| `--pdfs-per-task` | 10 | PDFs batched per processing task |
-| `--max-pdfs` | — | Cap total PDFs (for testing) |
-| `--dpi` | 300 | PDF rendering resolution |
-| `--max-pages` | 50 | Max pages per PDF |
-| `--text-in-pic` | off | Predict text inside images on v1.2 |
-
-## Reproducing the Parse 3.5 serving benchmarks
-
-These recipes use eight B200s on CUDA 13. For other hardware, start with `main.py` or the [generic benchmark](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#benchmarking), which accepts independent remote replica and physical GPU counts.
-
-### Prerequisites
-
-Install Curator’s PDF dependencies, the model package, vLLM, Dynamo, Ray and `aiohttp` in the CUDA 13 environment. The Linux launchers use Bash, `setsid`, `nvidia-smi` and `curl`. Managed Dynamo also needs `etcd` and `nats-server` on `PATH`.
-The direct launchers accept eight distinct indexes or eight full UUIDs in `CUDA_VISIBLE_DEVICES`, in order. An unset variable selects 0–7 on a dedicated eight-GPU node. Empty, partial and invalid assignments fail.
-
-Set the input and output paths once for the recipes below:
-
-```bash
-export CURATOR_ROOT=/path/to/Curator
-export PYTHON=/path/to/cuda13-env/bin/python
-export ROOT=/path/to/results
-export MODEL=/path/to/Nemotron-3.5-Parse
-export MANIFEST=/path/to/manifest.jsonl
-export PDF_DIR=/path/to/pdfs
-cd "$CURATOR_ROOT"
-```
-
-The shell launchers default to the checkout containing them and its `.venv-parse35-cuda13/bin/python`.
-
-### Managed Dynamo: uncapped DC10K
-
-```bash
-"$PYTHON" tutorials/interleaved/nemotron_parse_pdf/run_dynamo_uncapped.py \
-  --curator-root "$CURATOR_ROOT" --python "$PYTHON" \
-  --manifest "$MANIFEST" --pdf-dir "$PDF_DIR" --model-path "$MODEL" \
-  --output-root "$ROOT" --run-name dc10k-reproduction-01 --eager-mode both
-```
-
-`both` launches separate processes for graph (`off`) and eager (`on`) mode. Choose a fresh run name without path separators for each repeat.
-The runner uses CUDA 13 (`cu130`), one Dynamo replica per GPU, 16 HTTP workers, four concurrent requests per worker, 16 PDFs per task and an effectively uncapped page limit. vLLM controls memory separately with `gpu_memory_utilization=0.45` and an 8-GiB KV cache per replica.
-
-### Direct vLLM: eight-GPU corpus
-
-Run `tutorials/interleaved/nemotron_parse_pdf/run_8gpu.sh` for two vLLM replicas per GPU, started in two waves behind a round-robin proxy on port 8000. It uses 36 HTTP workers, concurrency 64, 16 PDFs per task, 300 DPI and a 50-page cap.
-
-### Direct vLLM: capped and uncapped DC10K
-
-Place `manifest-capped50.jsonl` and `manifest-uncapped-window50.jsonl` under `ROOT`. Run `tutorials/interleaved/nemotron_parse_pdf/run_extractions.sh both`, or select `capped50` or `uncapped`.
-
-### Creating and running the 100x corpus
-
-```bash
-tutorials/interleaved/nemotron_parse_pdf/create_x100_dataset.sh /path/to/source-corpus /path/to/repeated-corpus
-```
-
-The builder creates independent physical copies and checks PDF and manifest counts. Point `PDF_DIR` and `MANIFEST` at the repeated corpus, set a fresh `ROOT` and run `tutorials/interleaved/nemotron_parse_pdf/run_8gpu_x100_direct.sh`.
-
-### Outputs and timing boundaries
-
-Both recipes save Parquet, command logs, 1 Hz per-GPU samples and a JSON summary. Direct vLLM times the tutorial command after its endpoints are ready. Dynamo times the pipeline call and records server startup separately with `topology.json`. Both windows include rendering and writing. Dynamo checks readiness by served model name. Check each worker’s log when comparing warmed runs.
-
-Sampling failures, command failures and zero successful pages fail the run. Check retained page errors and inventory before using the results. After an interrupted managed run, check for surviving experiment-owned Dynamo, vLLM, etcd and NATS processes before restarting.
+Run `main.py --help` for all options. See the
+[PDF pipeline reference](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx)
+for raster settings, recovery, and the hardware-independent benchmark.

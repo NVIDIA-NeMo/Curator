@@ -14,7 +14,8 @@ from nemo_curator.core.serve.dynamo.infra import engine_kwargs_to_cli_flags
 from nemo_curator.tasks.file_group import FileGroupTask
 from nemo_curator.utils.performance_utils import StagePerfStats
 
-TUTORIAL = Path(__file__).parents[2] / "tutorials/interleaved/nemotron_parse_pdf"
+REPO_ROOT = Path(__file__).parents[2]
+TUTORIAL = REPO_ROOT / "tutorials/interleaved/nemotron_parse_pdf"
 
 
 def completed_pdf(path: str | Path, *, process_time: float = 0.0, **metrics: int) -> FileGroupTask:
@@ -30,7 +31,7 @@ def completed_pdf(path: str | Path, *, process_time: float = 0.0, **metrics: int
 
 def load_benchmark(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(TUTORIAL))
-    monkeypatch.syspath_prepend(str(TUTORIAL.parents[2] / "benchmarking/scripts"))
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "benchmarking/scripts"))
     return importlib.import_module("nemotron_parse_pdf_benchmark")
 
 

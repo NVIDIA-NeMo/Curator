@@ -22,9 +22,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import argparse
 
+    from nemo_curator.backends.base import BaseExecutor
+
 from pipeline_utils import (
     create_nemotron_parse_pdf_argparser,
     create_nemotron_parse_pdf_pipeline,
+    create_page_budget_executor,
     validate_manifest_path,
     validate_output_directory,
 )
@@ -40,6 +43,10 @@ def main() -> None:
     parser.set_defaults(inference_batch_size=32)
     parser.add_argument("--executor", choices=["ray-data", "xenna"], default="ray-data")
     args = parser.parse_args()
+    try:
+        executor = create_page_budget_executor(args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if args.repetition_detection is not None and args.inference_server_endpoint is None:
         parser.error("--repetition-detection requires an external vLLM --inference-server-endpoint")
@@ -60,6 +67,7 @@ def main() -> None:
             args.inference_server_endpoint,
             args.inference_server_model_name or args.model_path,
             args.client_num_workers or 4,
+            executor=executor,
         )
         return
 
@@ -83,26 +91,30 @@ def main() -> None:
     )
 
     with server:
-        _run_pipeline(args, server.endpoint, model_name, args.client_num_workers or 4 * num_gpus)
+        _run_pipeline(args, server.endpoint, model_name, args.client_num_workers or 4 * num_gpus, executor=executor)
 
 
-def _run_pipeline(args: argparse.Namespace, endpoint: str, model_name: str, client_num_workers: int) -> None:
+def _run_pipeline(
+    args: argparse.Namespace,
+    endpoint: str,
+    model_name: str,
+    client_num_workers: int,
+    *,
+    executor: BaseExecutor | None = None,
+) -> None:
     pipeline = create_nemotron_parse_pdf_pipeline(
         args,
         inference_server_endpoint=endpoint,
         inference_server_model_name=model_name,
         inference_server_client_num_workers=client_num_workers,
     )
-    if args.executor == "xenna":
-        from nemo_curator.backends.xenna import XennaExecutor
+    if executor is None:
+        if args.executor == "xenna":
+            from nemo_curator.backends.xenna import XennaExecutor
 
-        executor = XennaExecutor()
-    elif getattr(args, "pages_per_task", None) is not None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
-
-        executor = PDFPageExecutor()
-    else:
-        executor = RayDataExecutor()
+            executor = XennaExecutor()
+        else:
+            executor = RayDataExecutor()
     output_tasks = pipeline.run(executor)
     if args.parse_mode is not None:
         valid_pages = TaskPerfUtils.get_aggregated_stage_stat(

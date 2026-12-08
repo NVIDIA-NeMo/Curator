@@ -32,6 +32,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAn
 from nemo_curator.utils.operation_utils import make_named_temporary_file
 
 if TYPE_CHECKING:
+    from nemo_curator.backends.base import BaseExecutor
     from nemo_curator.stages.base import ProcessingStage
 
 
@@ -175,6 +176,19 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--url-field", default="url", help="JSONL field for source URL")
 
     return parser
+
+
+def create_page_budget_executor(args: argparse.Namespace) -> BaseExecutor | None:
+    """Select the page executor before starting inference serving."""
+    if args.pages_per_task is None:
+        return None
+    if args.executor not in {"ray-data", "ray_data"}:
+        msg = "--pages-per-task requires the Ray Data executor"
+        raise ValueError(msg)
+
+    from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+
+    return PDFPageExecutor()
 
 
 def create_nemotron_parse_pdf_pipeline(

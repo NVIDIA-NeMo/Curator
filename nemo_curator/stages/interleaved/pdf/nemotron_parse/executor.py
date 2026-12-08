@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
+from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_inventory_scope
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
@@ -93,13 +94,26 @@ class PDFPageExecutor(RayDataExecutor):
             msg = "PDF driver validation must follow all distributed stages"
             raise ValueError(msg)
         merges = [stage for stage in stages if isinstance(stage, (PDFDocumentMergeStage, PDFMergeAndWriteStage))]
+        page_sources = [
+            stage for stage in stages if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None
+        ]
+        if (
+            (page_sources or merges or validators)
+            and (array := resolve_slurm_array_config(is_source_stage=True))
+            and (array.total_shards != 1 or array.shard_index != array.minimum_shard_index)
+        ):
+            msg = (
+                "Page-budget PDF processing requires a complete document manifest for each run. "
+                "Give each array job its own manifest and output directory and set "
+                f"{SLURM_ARRAY_ENABLED_ENV_VAR}=0."
+            )
+            raise ValueError(msg)
         if merges:
             scopes = {scope for stage in validators for scope in (stage.finalizes, stage.finalizes_scope)}
             required = {stage.required_finalizer for stage in merges}
             required.update(
                 output_inventory_scope(stage.manifest_path, stage.max_pdfs, stage.file_name_field)
-                for stage in stages
-                if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None
+                for stage in page_sources
             )
             if required - scopes:
                 msg = "Required final driver validation is missing for the selected PDF manifest"

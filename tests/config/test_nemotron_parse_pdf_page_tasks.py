@@ -13,6 +13,8 @@ from unittest.mock import Mock
 import pytest
 
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+from tests.backends.utils import capture_logs
 from tests.config._parse_pdf_cli import completed_pdf, invoke_pdf, load_benchmark, load_tutorial, page_task_options
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import write_manifest
 
@@ -42,9 +44,9 @@ def entry_point(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
     def invoke(*options: str, page_mode: bool = True, source: Path = manifest, **settings) -> int | None:
         flags = page_task_options(tmp_path / "extraction.json") if page_mode else []
         if not tutorial:
-            flags.extend(["--benchmark-results-path", str(tmp_path / "results")])
+            flags.extend(["--benchmark-results-path", str(tmp_path / "results"), "--executor", "ray_data"])
             if not page_mode:
-                flags.extend(["--num-replicas", "1", "--executor", "ray_data"])
+                flags.extend(["--num-replicas", "1"])
         return invoke_pdf(module, monkeypatch, output, *flags, *options, manifest=source, pdf_dir=tmp_path, **settings)
 
     return SimpleNamespace(tutorial=tutorial, output=output, invoke=invoke, hooks=hooks, report=report)
@@ -61,6 +63,8 @@ def test_page_task_entry_points_require_fresh_output(entry_point: SimpleNamespac
     with pytest.raises(FileExistsError, match="already exists") if raises else nullcontext():
         entry_point.invoke(*options)
     assert entry_point.hooks.run.call_count == int(not existing_output)
+    if not existing_output:
+        assert isinstance(entry_point.hooks.run.call_args.args[0], PDFPageExecutor)
     assert entry_point.output.is_dir()
 
 
@@ -76,7 +80,6 @@ def test_page_task_entry_points_require_fresh_output(entry_point: SimpleNamespac
 )
 def test_invalid_input_fails_before_managed_serving(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
     entry_point: SimpleNamespace,
     mode: str,
     fault: str,
@@ -103,8 +106,9 @@ def test_invalid_input_fails_before_managed_serving(
         with pytest.raises(error, match=message):
             invoke()
     else:
-        assert invoke() == 1
-        assert re.search(message, caplog.text)
+        with capture_logs() as logs:
+            assert invoke() == 1
+        assert re.search(message, logs.getvalue())
     if not entry_point.tutorial:
         results = entry_point.report.call_args.args[0]
         assert not results["metrics"]["is_success"]

@@ -10,9 +10,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.config._parse_pdf_cli import completed_pdf, load_benchmark, pdf_args
-
-ROOT = Path(__file__).parents[2]
+from tests.config._parse_pdf_cli import REPO_ROOT, completed_pdf, load_benchmark, pdf_args
 
 
 @pytest.fixture
@@ -91,6 +89,10 @@ def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
     "settings",
     [
         pytest.param({}, id="missing-model"),
+        pytest.param(
+            {"executor": "xenna", "pages_per_task": 64, "nemotron_parse_path": "parse-model"},
+            id="page-budget-on-xenna",
+        ),
         pytest.param(managed_guard(None), id="automatic-guard"),
         pytest.param(managed_guard("dynamo"), id="dynamo-guard"),
         pytest.param(managed_guard("ray-serve"), id="ray-serve-guard"),
@@ -154,7 +156,7 @@ def test_explicit_legacy_benchmark_retains_inprocess_path(benchmark: tuple):
 
 def test_pinned_legacy_regressions_explicitly_select_their_original_mode(benchmark: tuple):
     module, *_ = benchmark
-    config = yaml.safe_load((ROOT / "benchmarking/benchmarks.yaml").read_text())
+    config = yaml.safe_load((REPO_ROOT / "benchmarking/benchmarks.yaml").read_text())
     entries = [e for e in config["entries"] if e["script"] == "nemotron_parse_pdf_benchmark.py"]
     assert len(entries) == 4
     for entry in entries:

@@ -165,6 +165,10 @@ def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
             ["--nemotron-parse-path", "parse-model", "--repetition-detection", "128", "200"],
             "external vLLM --inference-server-endpoint",
         ),
+        (
+            ["--nemotron-parse-path", "parse-model", "--pages-per-task", "64", "--executor", "xenna"],
+            "--pages-per-task requires the Ray Data executor",
+        ),
     ],
 )
 def test_invalid_serving_config_fails_before_gpu_discovery(
@@ -176,12 +180,14 @@ def test_invalid_serving_config_fails_before_gpu_discovery(
         invoke(tmp_path / "out", *flags, manifest="missing.jsonl")
     assert message in capsys.readouterr().err
     main.get_available_cpu_gpu_resources.assert_not_called()
-    if "--repetition-detection" in flags:
+    if "--repetition-detection" in flags or "--pages-per-task" in flags:
         assert not (tmp_path / "out").exists()
 
 
-def test_managed_parse_mode_starts_model_server(tmp_path: Path, served_main: tuple):
+@pytest.mark.parametrize("available_gpus", [1, 2, 12])
+def test_managed_parse_mode_starts_one_replica_per_ray_gpu(tmp_path: Path, served_main: tuple, available_gpus: int):
     main, invoke = served_main
+    main.get_available_cpu_gpu_resources.return_value = (14, available_gpus)
     model_path = str(tmp_path / "parse35")
     invoke(
         tmp_path,
@@ -195,12 +201,12 @@ def test_managed_parse_mode_starts_model_server(tmp_path: Path, served_main: tup
         model_path=model_path,
         model_name=model_path,
         backend="dynamo",
-        num_replicas=2,
+        num_replicas=available_gpus,
         engine_kwargs={"max_num_seqs": 128},
         nemotron_parse_path=model_path,
     )
     _, endpoint, model, workers = main._run_pipeline.call_args.args
-    assert (endpoint, model, workers) == ("http://managed/v1", model_path, 8)
+    assert (endpoint, model, workers) == ("http://managed/v1", model_path, 4 * available_gpus)
 
 
 @pytest.mark.parametrize(
