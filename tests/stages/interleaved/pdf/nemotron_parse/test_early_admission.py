@@ -13,9 +13,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
+from importlib.util import find_spec
 from itertools import count
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -205,12 +206,14 @@ class AdmissionRun:
 
 
 @pytest.fixture
-def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> AdmissionRun:
-    config = served_extraction_config(pytest.importorskip("nemotron_parse.inference"))
+def run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_endpoint: SimpleNamespace, parse_package: ModuleType
+) -> AdmissionRun:
+    config = served_extraction_config(parse_package)
     for name in ("red", "blue"):
         with Image.new("RGB", (40, 25), name) as image:
             image.save(tmp_path / f"{name}.pdf")
-    return AdmissionRun(tmp_path, monkeypatch, request.getfixturevalue("http_endpoint"), config)
+    return AdmissionRun(tmp_path, monkeypatch, http_endpoint, config)
 
 
 def _render_threads() -> list[threading.Thread]:
@@ -559,6 +562,7 @@ def test_render_left_by_a_call_that_never_ran_is_discarded(run: AdmissionRun) ->
     assert sorted(owner[page] for page in served) == [2, 2, 2]
 
 
+@pytest.mark.skipif(find_spec("nemotron_parse") is None, reason="Requires real parser finish-reason handling")
 def test_page_the_server_stops_for_repetition_is_a_counted_failure_beside_its_task_s_other_pages(
     run: AdmissionRun,
 ) -> None:

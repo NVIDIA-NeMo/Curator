@@ -235,6 +235,7 @@ def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> Non
 
 @pytest.mark.parametrize("persistent", [False, True])
 def test_recovery_marks_only_verified_blank_renders(persistent: bool) -> None:
+    pytest.importorskip("pypdfium2")
     # PDF text rendering mode 3 draws invisible text on the second page.
     pdf = b"""%PDF-1.4
 1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj
