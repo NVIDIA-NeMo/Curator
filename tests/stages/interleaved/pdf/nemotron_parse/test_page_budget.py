@@ -1,7 +1,6 @@
 # Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import copy
 
 import pytest
 
@@ -63,8 +62,10 @@ def test_page_mode_selects_the_full_document_or_explicit_selection():
         ("transport", "max_retries", 5),
     ],
 )
-def test_effective_extraction_changes_change_output_identity(section: str, key: str, value: str | dict):
-    config = copy.deepcopy(page_fixtures.TEST_EXTRACTION_CONFIG)
+def test_effective_extraction_changes_change_output_identity(
+    extraction_contract: dict, section: str, key: str, value: str | dict
+):
+    config = extraction_contract
     config[section][key] = value
     assert output_version({"pdf_extraction_config": config}) != page_fixtures.TEST_OUTPUT_VERSION
 

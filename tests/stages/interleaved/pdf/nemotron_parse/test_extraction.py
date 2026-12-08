@@ -29,14 +29,16 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
 
 
 @pytest.fixture
-def contracted_client(monkeypatch: pytest.MonkeyPatch) -> inference.NemotronParseHTTPClientStage:
+def contracted_client(
+    monkeypatch: pytest.MonkeyPatch, extraction_contract: dict
+) -> inference.NemotronParseHTTPClientStage:
     settings = parser_stand_in.GenerationSettings(temperature=0.2, max_tokens=8744)
     monkeypatch.setattr(parser_stand_in, "GenerationSettings", lambda: settings)
     monkeypatch.setitem(sys.modules, "nemotron_parse", ModuleType("nemotron_parse"))
     monkeypatch.setitem(sys.modules, "nemotron_parse.inference", parser_stand_in)
     monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
     monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
-    config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
+    config = extraction_contract
     config["request"] = fullpage_request("served-alias", parser_stand_in.PROMPT, asdict(settings))
     return inference.NemotronParseHTTPClientStage(
         endpoint="http://unused/v1",
@@ -110,10 +112,10 @@ def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
         asyncio.run(contracted_client._parse_pages([{"binary_content": b"unused"}]))
 
 
-def test_render_contract_checks_final_harness_settings_before_work():
+def test_render_contract_checks_final_harness_settings_before_work(extraction_contract: dict):
     from nemo_curator.backends.ray_data.utils import is_actor_stage
 
-    config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
+    config = extraction_contract
     config["render"]["timeout_s"] = 600
     reader = page_reader(manifest_path="unused.jsonl", page_budget_extraction_config=config)
     renderer = reader._preprocessor

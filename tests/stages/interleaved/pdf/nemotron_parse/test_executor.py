@@ -48,8 +48,8 @@ def _page_reader(manifest: Path) -> NemotronParsePDFReader:
     return page_reader(manifest_path=str(manifest), pages_per_task=4, overlap_rendering=True, stream_page_tasks=True)
 
 
-def test_driver_validation_must_follow_distributed_stages(tmp_path: Path):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
+def test_driver_validation_must_follow_distributed_stages(single_pdf_manifest: Path):
+    manifest = single_pdf_manifest
     with pytest.raises(ValueError, match="must follow"):
         PDFPageExecutor().execute([page_validator(manifest), PDFDocumentMergeStage()])
 
@@ -98,9 +98,8 @@ def test_real_ray_page_stages_refuse_a_backend_that_skips_node_setup(tmp_path: P
     assert not list((tmp_path / "out").glob("*.parquet"))
 
 
-def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
-    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path, single_pdf_stages: list[ProcessingStage]):
+    merger, writer, validator = single_pdf_stages
     # A resumed run would replay ranges into a merger that no longer holds their siblings.
     for stages in ([merger, writer, validator], [PDFMergeAndWriteStage(merger, writer), validator]):
         with pytest.raises(ValueError, match="not marked resumable"):
@@ -108,9 +107,10 @@ def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path):
     assert not list((tmp_path / "out").glob("*.parquet"))
 
 
-def test_page_executor_admits_its_stages_only_for_its_own_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
-    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+def test_page_executor_admits_its_stages_only_for_its_own_run(
+    single_pdf_stages: list[ProcessingStage], monkeypatch: pytest.MonkeyPatch
+):
+    merger, writer, validator = single_pdf_stages
     fused = PDFMergeAndWriteStage(merger, writer)
     admitted = Mock(side_effect=lambda *_: [fused.setup_on_node(), validator.require_page_executor()])
     monkeypatch.setattr(RayDataExecutor, "execute", admitted)
@@ -153,8 +153,8 @@ def test_slurm_array_requires_a_complete_pdf_manifest(
 
 
 @pytest.mark.parametrize("option", ["max_restarts", "max_task_retries", "num_workers"])
-def test_streaming_merge_rejects_replay_or_multiple_workers(tmp_path: Path, option: str):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
+def test_streaming_merge_rejects_replay_or_multiple_workers(single_pdf_manifest: Path, option: str):
+    manifest = single_pdf_manifest
     merger = PDFDocumentMergeStage(manifest_path=str(manifest))
     if option == "num_workers":
         merger = merger.with_(num_workers=2)
@@ -216,10 +216,9 @@ def test_pdf_source_with_worker_settings_runs_in_the_distributed_plan(
 
 @pytest.mark.parametrize(("batch_size", "sizes"), [(None, [1, 1, 1]), (2, [2, 1])])
 def test_prepacked_pdf_source_processes_each_seed_in_its_configured_batch(
-    tmp_path: Path, batch_size: int | None, sizes: list[int]
+    single_pdf_manifest: Path, batch_size: int | None, sizes: list[int]
 ):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
-    source = _page_reader(manifest).decompose_and_apply_with()[0]
+    source = _page_reader(single_pdf_manifest).decompose_and_apply_with()[0]
     source.batch_size = batch_size
     source.process_batch = Mock(wraps=source.process_batch)
     seeds = [EmptyTask() for _ in range(3)]
@@ -330,6 +329,11 @@ def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]
     ]
 
 
+@pytest.fixture
+def single_pdf_stages(tmp_path: Path, single_pdf_manifest: Path) -> list[ProcessingStage]:
+    return _page_output_stages(tmp_path, single_pdf_manifest)
+
+
 @pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize(
     ("missing", "error", "message"),
@@ -395,9 +399,10 @@ def test_grouped_merge_requires_validation_of_the_source_selection(tmp_path: Pat
         PDFPageExecutor().execute([source, PDFDocumentMergeStage(), page_validator(manifest, max_pdfs=1)])
 
 
-def test_explicit_merger_and_default_writer_stay_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
-    merger, writer, _ = _page_output_stages(tmp_path, manifest)
+def test_explicit_merger_and_default_writer_stay_separate(
+    single_pdf_stages: list[ProcessingStage], monkeypatch: pytest.MonkeyPatch
+):
+    merger, writer, _ = single_pdf_stages
     distributed = Mock(return_value=[])
     monkeypatch.setattr(RayDataExecutor, "_execute_stages", distributed)
     PDFPageExecutor()._execute_stages([merger, writer], [EmptyTask()])

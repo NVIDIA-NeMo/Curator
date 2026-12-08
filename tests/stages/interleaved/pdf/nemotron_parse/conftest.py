@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
+import copy
 import importlib
 import importlib.util
 import json
@@ -15,6 +16,20 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture
+def single_pdf_manifest(tmp_path: Path) -> Path:
+    from tests.stages.interleaved.pdf.nemotron_parse.utils import pdf, write_manifest
+
+    return write_manifest(tmp_path, [pdf("a.pdf")])
+
+
+@pytest.fixture
+def extraction_contract() -> dict:
+    from tests.stages.interleaved.pdf.nemotron_parse.utils import TEST_EXTRACTION_CONFIG
+
+    return copy.deepcopy(TEST_EXTRACTION_CONFIG)
 
 
 @pytest.fixture
