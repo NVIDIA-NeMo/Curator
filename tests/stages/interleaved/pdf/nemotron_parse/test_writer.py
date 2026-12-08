@@ -15,7 +15,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPU
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import pdf, projected_ranges, stage_lifecycle
+from tests.stages.interleaved.pdf.nemotron_parse.utils import pdf, projected_ranges, stage_lifecycle
 
 
 @pytest.fixture

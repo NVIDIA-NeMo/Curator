@@ -39,7 +39,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPre
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TABLE,
     chat_request_spec,
     manifest_task,

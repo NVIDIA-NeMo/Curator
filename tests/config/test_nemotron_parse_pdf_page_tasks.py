@@ -15,8 +15,13 @@ import pytest
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from tests.backends.utils import capture_logs
-from tests.config._parse_pdf_cli import completed_pdf, invoke_pdf, load_benchmark, load_tutorial, page_task_options
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import write_manifest
+from tests.stages.interleaved.pdf.nemotron_parse.utils import write_manifest
+from tests.utils.nemotron_parse_pdf_helpers import (
+    completed_pdf,
+    invoke_pdf,
+    load_benchmark,
+    load_tutorial,
+)
 
 
 @pytest.fixture(params=["main", "benchmark"])
@@ -42,7 +47,7 @@ def entry_point(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(module, "create_nemotron_parse_inference_server", hooks.server)
 
     def invoke(*options: str, page_mode: bool = True, source: Path = manifest, **settings) -> int | None:
-        flags = page_task_options(tmp_path / "extraction.json") if page_mode else []
+        flags = request.getfixturevalue("page_task_flags").copy() if page_mode else []
         if not tutorial:
             flags.extend(["--benchmark-results-path", str(tmp_path / "results"), "--executor", "ray_data"])
             if not page_mode:

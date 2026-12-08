@@ -27,7 +27,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
-from tests.config._parse_pdf_cli import invoke_pdf, load_tutorial, page_task_options, pdf_args
+from tests.utils.nemotron_parse_pdf_helpers import invoke_pdf, load_tutorial, pdf_args
 
 
 @pytest.fixture
@@ -48,11 +48,6 @@ def parse_args(pipeline_utils: ModuleType, tmp_path: Path):
 @pytest.fixture
 def served_pipeline(pipeline_utils: ModuleType) -> Callable:
     return partial(pipeline_utils.create_nemotron_parse_pdf_pipeline, inference_server_endpoint="http://served/v1")
-
-
-@pytest.fixture
-def page_mode(tmp_path: Path) -> list[str]:
-    return page_task_options(tmp_path / "contract.json")
 
 
 @pytest.fixture
@@ -111,10 +106,10 @@ def test_tutorial_model_and_serve_mode(served_pipeline: Callable, parse_args: Ca
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_stream_page_tasks_switches_only_the_requested_pipeline(
-    served_pipeline: Callable, parse_args: Callable, page_mode: list[str], tmp_path: Path, stream: bool
+    served_pipeline: Callable, parse_args: Callable, page_task_flags: list[str], tmp_path: Path, stream: bool
 ):
     options = ["--overlap-rendering", "--stream-page-tasks"] if stream else ["--overlap-rendering"]
-    args = parse_args(*page_mode, *options, output=tmp_path / "output")
+    args = parse_args(*page_task_flags, *options, output=tmp_path / "output")
     pipeline = served_pipeline(args)
     pipeline.build()
     if stream:
@@ -136,18 +131,18 @@ def test_stream_page_tasks_switches_only_the_requested_pipeline(
 
 
 def test_repetition_detection_flag_reaches_the_http_stage(
-    served_pipeline: Callable, parse_args: Callable, page_mode: list[str], tmp_path: Path
+    served_pipeline: Callable, parse_args: Callable, page_task_flags: list[str], tmp_path: Path
 ):
     def guard(name: str, *flags: str) -> tuple[int, ...] | None:
         args = parse_args(*flags, output=tmp_path / name)
         return served_pipeline(args).stages[0]._inference.repetition_detection
 
-    assert guard("unset", *page_mode) is None
-    assert guard("set", *page_mode, "--repetition-detection", "128", "200") == (128, 200)
-    assert guard("minimum", *page_mode, "--repetition-detection", "128", "200", "8") == (128, 200, 8)
+    assert guard("unset", *page_task_flags) is None
+    assert guard("set", *page_task_flags, "--repetition-detection", "128", "200") == (128, 200)
+    assert guard("minimum", *page_task_flags, "--repetition-detection", "128", "200", "8") == (128, 200, 8)
     for refused in (("128", "1"), ("128",), ("128", "200", "8", "1")):
         with pytest.raises(ValueError, match="repetition_detection must be"):
-            guard("refused", *page_mode, "--repetition-detection", *refused)
+            guard("refused", *page_task_flags, "--repetition-detection", *refused)
     with pytest.raises(ValueError, match="Repetition detection requires served Parse"):
         guard("unrecorded", "--repetition-detection", "128", "200")
 

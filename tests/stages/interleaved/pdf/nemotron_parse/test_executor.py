@@ -27,7 +27,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAn
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch, Task
 from tests.backends.utils import capture_logs
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_output_writer,
     page_reader,
     page_validator,

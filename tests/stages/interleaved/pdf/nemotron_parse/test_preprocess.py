@@ -41,7 +41,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import RenderCancelledError
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, manifest_task, partition
+from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, manifest_task, partition
 
 
 @pytest.fixture(scope="module")

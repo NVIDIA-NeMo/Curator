@@ -11,7 +11,7 @@ from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParque
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import page_output_writer, pdf, projected_ranges
+from tests.stages.interleaved.pdf.nemotron_parse.utils import page_output_writer, pdf, projected_ranges
 
 
 def test_heterogeneous_document_files_can_be_read_together(tmp_path: Path):

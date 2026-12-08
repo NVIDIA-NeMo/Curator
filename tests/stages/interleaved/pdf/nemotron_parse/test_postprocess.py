@@ -32,7 +32,7 @@ from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils
 from nemo_curator.utils.performance_utils import StagePerfStats
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_output_writer,
     page_validator,
     parsed_pages,

@@ -44,7 +44,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     render_pdf_pages,
     resolve_cc_pdf_zip_path,
 )
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf
+from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf
 
 
 class TestParseNemotronOutput:

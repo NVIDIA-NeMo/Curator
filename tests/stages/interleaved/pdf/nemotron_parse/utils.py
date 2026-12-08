@@ -1,7 +1,7 @@
 # Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared PDF, served-parser and page-budget test fixtures."""
+"""Shared PDF, served-parser and page-budget test helpers."""
 
 import base64
 import io

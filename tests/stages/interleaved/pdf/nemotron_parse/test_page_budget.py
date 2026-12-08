@@ -10,7 +10,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     output_version,
     selected_pages,
 )
-from tests.stages.interleaved.pdf.nemotron_parse import _page_budget_helpers as page_fixtures
+from tests.stages.interleaved.pdf.nemotron_parse import utils as page_fixtures
 
 
 def test_document_identity_is_independent_of_task_layout_and_manifest_metadata():

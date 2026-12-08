@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf
+from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf
 
 
 def _empty_task() -> EmptyTask:

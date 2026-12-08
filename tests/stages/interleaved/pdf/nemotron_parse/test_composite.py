@@ -34,7 +34,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks.utils import TaskPerfUtils
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_EXTRACTION_CONFIG,
     page_output_writer,
     page_reader,

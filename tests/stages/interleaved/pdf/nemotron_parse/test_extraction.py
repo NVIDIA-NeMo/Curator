@@ -20,8 +20,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse import _parser_stand_in as parser_stand_in
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse import parser_stand_in
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_EXTRACTION_CONFIG,
     fullpage_request,
     page_reader,

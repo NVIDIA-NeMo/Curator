@@ -25,7 +25,7 @@ def parse_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[M
         root = tmp_path / "parser"
         (root / "nemotron_parse").mkdir(parents=True)
         (root / "nemotron_parse" / "__init__.py").touch()
-        shutil.copy(Path(__file__).with_name("_parser_stand_in.py"), root / "nemotron_parse" / "inference.py")
+        shutil.copy(Path(__file__).with_name("parser_stand_in.py"), root / "nemotron_parse" / "inference.py")
         (root / "nemotron_parse-0.dist-info").mkdir()
         (root / "nemotron_parse-0.dist-info" / "METADATA").write_text(
             "Metadata-Version: 2.1\nName: nemotron-parse\nVersion: 0\n"
@@ -56,7 +56,7 @@ def rendered_pdfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable:
 @pytest.fixture
 def http_endpoint():
     """Exercise real SDK sockets, response decoding, retries and keep-alive."""
-    from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TABLE, chat_request_spec
+    from tests.stages.interleaved.pdf.nemotron_parse.utils import TABLE, chat_request_spec
 
     state = SimpleNamespace(
         requests=[],

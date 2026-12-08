@@ -28,7 +28,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFRende
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_reader,
     pdf,
     request_colour,

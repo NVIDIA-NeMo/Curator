@@ -22,7 +22,7 @@ import pytest
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import blank_pdf, stage_lifecycle
+from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, stage_lifecycle
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
 RasterSignature = tuple[list[bytes | None], bool, int | None]

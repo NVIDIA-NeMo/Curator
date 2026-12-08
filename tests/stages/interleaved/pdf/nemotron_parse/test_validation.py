@@ -14,7 +14,7 @@ import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import validation
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_OUTPUT_VERSION,
     edit_page_rows,
     page_output_writer,

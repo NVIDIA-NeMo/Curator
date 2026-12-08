@@ -3,7 +3,6 @@
 
 import importlib
 import importlib.util
-import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -71,10 +70,3 @@ def invoke_pdf(
     module: ModuleType, monkeypatch: pytest.MonkeyPatch, output: Path, *options: str, **settings
 ) -> int | None:
     return invoke_cli(module, monkeypatch, *pdf_args(output, *options, **settings))
-
-
-def page_task_options(config: Path) -> list[str]:
-    from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import TEST_EXTRACTION_CONFIG
-
-    config.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    return cli_options(pages_per_task=64, page_budget_extraction_config=config)

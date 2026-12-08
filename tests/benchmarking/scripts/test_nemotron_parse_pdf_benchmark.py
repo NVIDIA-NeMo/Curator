@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from tests.config._parse_pdf_cli import REPO_ROOT, completed_pdf, load_benchmark, pdf_args
+from tests.utils.nemotron_parse_pdf_helpers import REPO_ROOT, completed_pdf, load_benchmark, pdf_args
 
 
 @pytest.fixture

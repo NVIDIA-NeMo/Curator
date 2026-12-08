@@ -17,7 +17,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import ident
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.tasks import InterleavedBatch
-from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     edit_page_rows,
     parsed_pages,
     partition,
