@@ -641,7 +641,7 @@ The generic benchmark uses the tutorial's model and parser defaults. Pass a loca
 The pinned v1.2 regression configurations pass `--legacy-parse` and resolve `--model-path` to the local v1.2 checkpoint.
 
 For external serving, declare the actual positive replica and GPU counts.
-The benchmark sizes the client pool from `--num-replicas × --inference-server-client-workers-per-replica` and uses `--inference-server-num-gpus` to normalize throughput.
+The benchmark sizes the client pool from `--num-replicas × --inference-server-client-workers-per-replica` unless you set `--client-num-workers`. It records the effective worker count and uses `--inference-server-num-gpus` to normalize remote throughput.
 It does not probe the client GPUs or verify the remote topology. For two replicas on one remote GPU:
 
 ```bash
@@ -662,7 +662,7 @@ Check per-replica worker logs when comparing warm throughput. Dynamo readiness c
 ## Best Practices
 
 - **Use serving for Parse 3.5**: keep one model replica per GPU and four HTTP workers per GPU. Start at 32 concurrent requests per worker, then benchmark any change on the target GPU and corpus. Retain in-process vLLM and HF for small Parse v1.2 validation runs or debugging.
-- **Cap `max_pages` for outliers**: very long PDFs (1000+ pages) can dominate runtime. The default 50 pages handles most academic papers and articles; raise to 200+ for book-length sources.
+- **Use page-based tasking for complete long PDFs.** Whole-PDF mode defaults to the first 50 pages. Page-based tasking processes the selected pages in bounded ranges.
 - **Tune `pdfs_per_task` for parallelism**: smaller values (5–10) parallelize better across many GPUs; larger values (20–50) reduce per-task overhead on smaller clusters.
 - **Set `enforce_eager=True` in restricted environments**: vLLM's torch.compile path can fail on certain hosts. Disabling compilation trades throughput for compatibility.
 - **Pair with interleaved filters**: PDF parsing produces noisy output. Chain with the [Interleaved Filters](/curate-text/process-data/interleaved/filters) (blur, CLIP score) to drop low-quality samples before training.

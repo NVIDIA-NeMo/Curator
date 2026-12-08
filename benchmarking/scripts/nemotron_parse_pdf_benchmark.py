@@ -83,6 +83,16 @@ def _external_server_topology(args: argparse.Namespace) -> tuple[int, int]:
     return num_replicas, num_gpus
 
 
+def _server_client_workers(args: argparse.Namespace, num_replicas: int) -> int:
+    workers = getattr(args, "client_num_workers", None)
+    if workers is None:
+        workers = args.inference_server_client_workers_per_replica * num_replicas
+    if workers < 1:
+        msg = "Set a positive --client-num-workers or --inference-server-client-workers-per-replica."
+        raise ValueError(msg)
+    return workers
+
+
 def _sample_ids_from_table(data: Any) -> set[str]:
     """Pull sample ids from an in-memory Arrow table, if that is what the task carries."""
     if data is None or not hasattr(data, "column"):
@@ -242,12 +252,9 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             if args.backend != "vllm":
                 msg = f"--inference-server-type requires --backend=vllm, got {args.backend!r}."
                 raise ValueError(msg)  # noqa: TRY301
-            if args.inference_server_client_workers_per_replica < 1:
-                msg = "--inference-server-client-workers-per-replica must be at least 1"
-                raise ValueError(msg)  # noqa: TRY301
             num_replicas = _resolve_num_replicas(args.num_replicas)
             num_inference_gpus = num_replicas
-            inference_stage_parallelism = args.inference_server_client_workers_per_replica * num_replicas
+            inference_stage_parallelism = _server_client_workers(args, num_replicas)
             model_name = args.model_id or args.model_path
             server_engine_kwargs = parse_json_object(args.engine_kwargs, argument="--engine-kwargs")
             if args.enforce_eager:
@@ -282,7 +289,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             )
         elif external_endpoint is not None:
             num_replicas, num_inference_gpus = _external_server_topology(args)
-            inference_stage_parallelism = args.inference_server_client_workers_per_replica * num_replicas
+            inference_stage_parallelism = _server_client_workers(args, num_replicas)
             pipeline = create_nemotron_parse_pdf_pipeline(
                 args,
                 inference_server_endpoint=external_endpoint,
@@ -354,6 +361,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "inference_server_type": server_type,
             "num_replicas": num_replicas,
             "num_inference_gpus": num_inference_gpus,
+            "inference_server_client_num_workers": inference_stage_parallelism if served else None,
             "inference_server_client_workers_per_replica": (
                 args.inference_server_client_workers_per_replica if served else None
             ),

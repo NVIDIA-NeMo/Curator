@@ -39,33 +39,41 @@ def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
     return module, args, pipeline, build, server, factory, probe
 
 
-def test_default_benchmark_routes_parse35_to_managed_dynamo(benchmark: tuple, tmp_path: Path):
+@pytest.mark.parametrize("workers", [None, 3])
+def test_default_benchmark_routes_parse35_to_managed_dynamo(benchmark: tuple, tmp_path: Path, workers: int | None):
     module, args, pipeline, build, server, factory, _ = benchmark
     args.nemotron_parse_path = str(tmp_path / "parse35")
+    args.client_num_workers = workers
     result = module.run_nemotron_parse_pdf_benchmark(args)
     assert factory.call_args.kwargs["backend"] == "dynamo"
     assert factory.call_args.kwargs["nemotron_parse_path"] == args.nemotron_parse_path
     assert factory.call_args.kwargs["model_path"] == "nvidia/Nemotron-3.5-Parse"
     assert build.call_args.args[0].parse_mode == "single"
     assert build.call_args.kwargs["inference_server_endpoint"] == server.endpoint
+    assert build.call_args.kwargs["inference_server_client_num_workers"] == (workers or 4)
     assert result["params"]["parse_mode"] == "single"
+    assert result["params"]["inference_server_client_num_workers"] == (workers or 4)
     pipeline.run.assert_called_once()
     server.start.assert_called_once()
     server.stop.assert_called_once()
 
 
-@pytest.mark.parametrize("limits", [None, [128, 200], [128, 200, 8]])
-def test_external_endpoint_does_not_launch_or_stop_a_server(benchmark: tuple, limits: list[int] | None):
+@pytest.mark.parametrize(("limits", "workers"), [(None, None), ([128, 200], None), ([128, 200, 8], 3)])
+def test_external_endpoint_does_not_launch_or_stop_a_server(
+    benchmark: tuple, limits: list[int] | None, workers: int | None
+):
     module, args, pipeline, build, server, factory, probe = benchmark
     args.inference_server_endpoint = "http://native/v1"
     args.inference_server_model_name = "served-name"
     args.inference_server_num_gpus = 1
     args.repetition_detection = limits
+    args.client_num_workers = workers
     result = module.run_nemotron_parse_pdf_benchmark(args)
     assert build.call_args.kwargs["inference_server_endpoint"] == "http://native/v1"
     assert build.call_args.kwargs["inference_server_model_name"] == "served-name"
-    assert build.call_args.kwargs["inference_server_client_num_workers"] == 4
+    assert build.call_args.kwargs["inference_server_client_num_workers"] == (workers or 4)
     assert result["params"]["inference_server_endpoint"] == "http://native/v1"
+    assert result["params"]["inference_server_client_num_workers"] == (workers or 4)
     assert result["params"]["repetition_detection"] == limits
     pipeline.run.assert_called_once()
     factory.assert_not_called()
@@ -101,6 +109,8 @@ def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
         pytest.param(remote_capacity(0, 1), id="zero-replicas"),
         pytest.param(remote_capacity(1, 0), id="zero-gpus"),
         pytest.param(remote_capacity(1, -1), id="negative-gpus"),
+        pytest.param({**remote_capacity(1, 1), "client_num_workers": 0}, id="external-zero-client-workers"),
+        pytest.param({"nemotron_parse_path": "parse-model", "client_num_workers": -1}, id="managed-negative-client-workers"),
     ],
 )
 def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple, settings: dict):
