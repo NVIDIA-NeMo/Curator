@@ -117,6 +117,15 @@ def test_preserve_by_value_ge() -> None:
     assert len(stage.process_batch([AudioTask(data={"v": 11})])) == 1
 
 
+def test_preserve_by_value_operator_is_its_name_and_still_callable() -> None:
+    stage = PreserveByValueStage(input_value_key="v", target_value=50, operator="le")
+    assert stage.operator == "le"
+    assert stage.operator.__name__ == "le"
+    assert stage.operator(30, 50) is True
+    assert pickle.loads(pickle.dumps(stage)).operator(60, 50) is False  # noqa: S301 - only locally serialized stage objects
+    assert stage in {stage}
+
+
 def test_preserve_by_value_contract_accepts_float_targets_and_exposes_policy() -> None:
     from nemo_curator.stages.audio._agent._agent_registry import stage_params
 

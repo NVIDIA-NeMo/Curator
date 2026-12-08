@@ -356,8 +356,8 @@ def _smoke_write_issues(  # noqa: C901
             continue
         for param in adapter:
             value = getattr(stage, param, None)
-            if not isinstance(value, str) or not _inside_smoke_root(
-                value,
+            if not isinstance(value, (str, os.PathLike)) or not _inside_smoke_root(
+                os.fspath(value),
                 output_root,
             ):
                 issues.append(f"{name}.{param}: output is not inside temporary smoke storage")

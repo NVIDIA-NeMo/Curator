@@ -561,6 +561,26 @@ class TestSampleRateFollowsThePipeline:
         assert "48000" in warnings[0]["message"]
 
 
+@pytest.mark.parametrize(("path_field", "refused"), [("synthetic_wav", True), ("audio_filepath", False)])
+def test_merge_turn_fields_are_checked_before_scheduling(tmp_path: Path, path_field: str, refused: bool) -> None:
+    manifest = tmp_path / "turns.jsonl"
+    # The WAV does not exist: the check reads only the row, never the audio.
+    turn = {"speaker": "a", "turn_index": 0, path_field: str(tmp_path / "absent.wav")}
+    manifest.write_text(json.dumps({"conversation_id": "c1", "turns": [turn]}) + "\n")
+    recipe = {
+        "stages": [
+            {"ref": "ManifestReader", "params": {"manifest_path": str(manifest)}},
+            {"ref": "MergeConversationSDPStage", "params": {"output_conversations_dir": str(tmp_path / "merged")}},
+        ]
+    }
+    verdict = validate(recipe, data=str(manifest))
+    issues = [i for i in verdict["issues"] if i["code"] == "source_schema_mismatch"]
+    assert bool(issues) is refused
+    if refused:
+        assert verdict["runnable"] is False
+        assert "line 1: Each turn requires a nonempty audio_filepath string" in issues[0]["message"]
+
+
 class TestSourceSchemaHonesty:
     """A manifest whose columns cannot satisfy the stages must not validate as sound."""
 
