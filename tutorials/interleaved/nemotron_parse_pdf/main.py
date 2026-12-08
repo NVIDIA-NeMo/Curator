@@ -52,6 +52,8 @@ def main() -> None:
         parser.error("--repetition-detection requires an external vLLM --inference-server-endpoint")
     if args.reuse_encoded_images and args.parse_mode != "single":
         parser.error("--reuse-encoded-images requires --parse-mode single")
+    if args.client_num_workers is not None and args.client_num_workers < 1:
+        parser.error("--client-num-workers must be at least 1")
 
     args.output_dir = os.path.abspath(args.output_dir)
     if args.pages_per_task is None:

@@ -157,6 +157,14 @@ def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
     [
         (["--parse-mode", "single"], "requires --inference-server-endpoint or --nemotron-parse-path"),
         (
+            ["--inference-server-endpoint", "http://served/v1", "--client-num-workers", "0"],
+            "--client-num-workers must be at least 1",
+        ),
+        (
+            ["--nemotron-parse-path", "parse-model", "--client-num-workers", "-1"],
+            "--client-num-workers must be at least 1",
+        ),
+        (
             ["--nemotron-parse-path", "parse-model", "--repetition-detection", "128", "200"],
             "external vLLM --inference-server-endpoint",
         ),
@@ -175,7 +183,7 @@ def test_invalid_serving_config_fails_before_gpu_discovery(
         invoke(tmp_path / "out", *flags, manifest="missing.jsonl")
     assert message in capsys.readouterr().err
     main.get_available_cpu_gpu_resources.assert_not_called()
-    if "--repetition-detection" in flags or "--pages-per-task" in flags:
+    if any(flag in flags for flag in ("--repetition-detection", "--pages-per-task", "--client-num-workers")):
         assert not (tmp_path / "out").exists()
 
 
