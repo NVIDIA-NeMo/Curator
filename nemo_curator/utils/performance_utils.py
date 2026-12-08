@@ -92,7 +92,8 @@ class StagePerfStats:
 
     def to_dict(self) -> dict[str, float | int]:
         """Convert the stats to a dictionary."""
-        return attrs.asdict(self, filter=attrs.filters.exclude("_measurement_id"))
+        # A predicate, because older attrs releases ignore a field name given to filters.exclude.
+        return attrs.asdict(self, filter=lambda field, _: field.name != "_measurement_id")
 
     def items(self) -> list[tuple[str, float | int]]:
         """Returns (metric_name, metric_value) pairs
