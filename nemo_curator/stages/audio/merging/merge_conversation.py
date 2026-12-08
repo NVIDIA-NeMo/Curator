@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import random
@@ -92,7 +93,8 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
     writes. Unreadable/empty audio, inconsistent sample rates, existing output
     destinations and write failures filter the whole conversation (``[]``),
     leaving the input task unchanged. After ``prepare_on_driver`` (the audio
-    agent's managed run) an existing destination raises instead. Artifacts are
+    agent's managed run) an existing destination raises instead, including one
+    another worker publishes while this conversation is being merged. Artifacts are
     built in a temporary directory and published together. Use a fresh output
     root for reruns.
 
@@ -243,7 +245,10 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
                 self._require_fresh_destination(destination)
                 staging.rename(destination)
         except (OSError, RuntimeError, ValueError) as exc:
-            if self._driver_prepared and isinstance(exc, FileExistsError):
+            # ENOTEMPTY: another worker published this conversation between the final check and rename().
+            if self._driver_prepared and (
+                isinstance(exc, FileExistsError) or getattr(exc, "errno", None) == errno.ENOTEMPTY
+            ):
                 raise
             logger.exception(f"Failed to merge conversation {conversation_id}")
             return []

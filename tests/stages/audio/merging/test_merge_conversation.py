@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import itertools
 import json
 from pathlib import Path
@@ -340,6 +341,24 @@ def test_prepared_run_fails_on_existing_destination(tmp_path: Path) -> None:
     stage.prepare_on_driver()
     with pytest.raises(FileExistsError):
         stage.process(_parent([_turn(tmp_path)]))
+
+
+def test_prepared_run_fails_when_another_worker_publishes_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rename = Path.rename
+
+    def publish_first(self: Path, target: Path) -> Path:
+        (Path(target) / "speakers").mkdir(parents=True)  # another worker wins after the final check
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", publish_first)
+    stage = _stage(tmp_path)
+    assert stage.process(_parent([_turn(tmp_path)], "native")) == []  # native callers keep skipping
+    stage.prepare_on_driver()
+    with pytest.raises(OSError, match="not empty") as raised:
+        stage.process(_parent([_turn(tmp_path)], "prepared"))
+    assert raised.value.errno == errno.ENOTEMPTY
 
 
 def test_rejects_duplicate_output_keys(tmp_path: Path) -> None:
