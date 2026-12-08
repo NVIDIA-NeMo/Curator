@@ -567,7 +567,7 @@ In a custom pipeline, pass the same contract to `PDFPartitioningStage`, use `PDF
 
 Page-budget PDF extraction requires the complete document ranges for each run. To use a multi-job Slurm array, assign each job a document-level manifest and its own output directory, then set `NEMO_CURATOR_SLURM_ARRAY_ENABLED=0` to disable Curator's automatic task sharding.
 
-All writers and the driver need the same fresh, absolute output path. Shared storage such as NFS works. Verify its backing device for SSD benchmarks and expose input, model and template paths on workers.
+All writers and the driver need the same fresh, absolute output path. Shared storage such as NFS works. Expose input, model and template paths on workers.
 
 The PDF page writer rejects unknown output columns and uses `os.replace` to publish each completed write at the lowercase SHA-256 filename supplied by regrouping. The last concurrent replacement wins. Interrupted runs can leave temporary or published files. Consume output after final validation succeeds.
 
