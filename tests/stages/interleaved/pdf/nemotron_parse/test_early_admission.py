@@ -24,7 +24,7 @@ from PIL import Image
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.ray_data import adapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _early_admission, _pdf_renderer, inference
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._render_ahead import PDFRenderAheadAdapter
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFRenderAheadAdapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.tasks import EmptyTask, FileGroupTask

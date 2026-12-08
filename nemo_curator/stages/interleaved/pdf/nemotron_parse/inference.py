@@ -41,10 +41,10 @@ from nemo_curator.models.client.llm_client import GenerationConfig
 from nemo_curator.models.client.openai_client import AsyncOpenAIClient
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import has_png_batch_provenance
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     check_task_extraction_identity,
+    parser_package_identity,
     validate_boolean_flags,
     validate_extraction_config,
 )

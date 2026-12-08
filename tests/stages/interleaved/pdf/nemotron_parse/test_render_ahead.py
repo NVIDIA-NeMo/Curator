@@ -8,7 +8,7 @@ from ray import cloudpickle
 from ray.data import ActorPoolStrategy, Dataset
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._render_ahead import PDFRenderAheadAdapter
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFRenderAheadAdapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.resources import Resources

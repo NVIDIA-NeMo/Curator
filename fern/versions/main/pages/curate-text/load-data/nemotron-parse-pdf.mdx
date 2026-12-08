@@ -542,7 +542,7 @@ Supply the `pdf-page-extraction.v1` contract as `page_budget_extraction_config` 
 
 | Section | Required identity or effective settings |
 | --- | --- |
-| `parser` | Installed parser `version` and Python-source inventory `source_sha256`; obtain these with `parser_package_identity()`. |
+| `parser` | Installed parser `version` and Python-source inventory `source_sha256`; obtain these with `parser_package_identity()` from the `page_budget` module. |
 | `model` | Immutable `revision` and `artifacts_sha256` for the served checkpoint, supplied from the server's verified artifact inventory. |
 | `request` | Exact served `model`, `stage="fullpage"`, prompt, and normalized generation settings. |
 | `render` | Effective DPI, processing size, timeout, recovery budget, retry timeout, and attempt limit. For a nondefault raster cap, include `raster_max_size` as `[width, height]`. |

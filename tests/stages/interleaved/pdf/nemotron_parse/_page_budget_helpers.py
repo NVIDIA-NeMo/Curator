@@ -20,8 +20,7 @@ from PIL import Image
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.extraction import parser_package_identity
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version, parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes

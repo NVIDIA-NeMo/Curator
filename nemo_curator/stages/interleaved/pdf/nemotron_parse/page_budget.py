@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -89,6 +91,24 @@ def validate_extraction_config(config: dict[str, Any] | None) -> dict[str, Any]:
         msg = "Extraction request must include model, prompt and generation settings"
         raise ValueError(msg)
     return json.loads(json.dumps(config, sort_keys=True, allow_nan=False))
+
+
+def parser_package_identity() -> dict[str, str]:
+    """Bind the distribution version and ordered Python source inventory."""
+    spec = importlib.util.find_spec("nemotron_parse")
+    if spec is None or spec.origin is None:
+        msg = "The nemotron-parse package is required for page-budget extraction identity"
+        raise ValueError(msg)
+    root = Path(spec.origin).parent
+    digest = hashlib.sha256()
+    sources = sorted(root.rglob("*.py"))
+    if not sources:
+        msg = "Cannot attest nemotron-parse: its Python source inventory is empty"
+        raise ValueError(msg)
+    for path in sources:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return {"version": importlib.metadata.version("nemotron-parse"), "source_sha256": digest.hexdigest()}
 
 
 def identity_digest(value: Any) -> str:  # noqa: ANN401
@@ -210,11 +230,6 @@ def ordered_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> l
             msg = f"Page provenance does not match document {chunk['document_id']}"
             raise ValueError(msg)
     return [by_number[number] for number in expected]
-
-
-def validate_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> None:
-    """Verify a chunk's identity and page membership without modifying its rows."""
-    ordered_chunk_pages(chunk, pages)
 
 
 def output_version(metadata: dict[str, Any]) -> str:

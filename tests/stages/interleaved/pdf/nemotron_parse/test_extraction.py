@@ -13,14 +13,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from nemo_curator.stages.interleaved.pdf.nemotron_parse import extraction, inference
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference, page_budget
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse import _parser_stand_in
+from tests.stages.interleaved.pdf.nemotron_parse import _parser_stand_in as parser_stand_in
 from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
     TEST_EXTRACTION_CONFIG,
     fullpage_request,
@@ -30,14 +30,14 @@ from tests.stages.interleaved.pdf.nemotron_parse._page_budget_helpers import (
 
 @pytest.fixture
 def contracted_client(monkeypatch: pytest.MonkeyPatch) -> inference.NemotronParseHTTPClientStage:
-    settings = _parser_stand_in.GenerationSettings(temperature=0.2, max_tokens=8744)
-    monkeypatch.setattr(_parser_stand_in, "GenerationSettings", lambda: settings)
+    settings = parser_stand_in.GenerationSettings(temperature=0.2, max_tokens=8744)
+    monkeypatch.setattr(parser_stand_in, "GenerationSettings", lambda: settings)
     monkeypatch.setitem(sys.modules, "nemotron_parse", ModuleType("nemotron_parse"))
-    monkeypatch.setitem(sys.modules, "nemotron_parse.inference", _parser_stand_in)
+    monkeypatch.setitem(sys.modules, "nemotron_parse.inference", parser_stand_in)
     monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
     monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
     config = copy.deepcopy(TEST_EXTRACTION_CONFIG)
-    config["request"] = fullpage_request("served-alias", _parser_stand_in.PROMPT, asdict(settings))
+    config["request"] = fullpage_request("served-alias", parser_stand_in.PROMPT, asdict(settings))
     return inference.NemotronParseHTTPClientStage(
         endpoint="http://unused/v1",
         model_name="served-alias",
@@ -130,14 +130,14 @@ def test_render_contract_checks_final_harness_settings_before_work():
 def test_parser_identity_changes_with_code_and_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     init = tmp_path / "__init__.py"
     init.write_text("# same parser\n")
-    monkeypatch.setattr(extraction.importlib.util, "find_spec", lambda _name: SimpleNamespace(origin=str(init)))
-    monkeypatch.setattr(extraction.importlib.metadata, "version", lambda _name: "1.0")
-    original = extraction.parser_package_identity()
+    monkeypatch.setattr(page_budget.importlib.util, "find_spec", lambda _name: SimpleNamespace(origin=str(init)))
+    monkeypatch.setattr(page_budget.importlib.metadata, "version", lambda _name: "1.0")
+    original = page_budget.parser_package_identity()
     init.write_text("# changed parser\n")
-    assert extraction.parser_package_identity()["source_sha256"] != original["source_sha256"]
+    assert page_budget.parser_package_identity()["source_sha256"] != original["source_sha256"]
     init.write_text("# same parser\n")
-    monkeypatch.setattr(extraction.importlib.metadata, "version", lambda _name: "1.1")
-    assert extraction.parser_package_identity() == {**original, "version": "1.1"}
+    monkeypatch.setattr(page_budget.importlib.metadata, "version", lambda _name: "1.1")
+    assert page_budget.parser_package_identity() == {**original, "version": "1.1"}
 
 
 @pytest.mark.parametrize("value", ["", "not-a-version", "z" * 64])
