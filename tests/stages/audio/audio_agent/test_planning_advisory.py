@@ -445,7 +445,7 @@ def _split_recipe(tmp_path: Path, *, output_dir: str | None, preference: dict | 
     )
     split: dict = {
         "ref": "SplitASRAlignJoinStage",
-        "params": {"segments_key": "diar_segments", "decoder_type": "rnnt"},
+        "params": {"segments_key": "diar_segments", "adapter_kwargs": {"decoder_type": "rnnt"}},
     }
     if output_dir is not None:
         split["params"]["output_dir"] = output_dir

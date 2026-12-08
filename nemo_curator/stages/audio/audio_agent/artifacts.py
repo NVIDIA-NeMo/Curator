@@ -321,13 +321,14 @@ def _card(stage_ref: str) -> dict[str, Any]:
         return {}
 
 
-def stage_trust(stage_ref: str) -> tuple[bool, int]:
+def stage_trust(stage_ref: str, adapter_target: str | None = None) -> tuple[bool, int]:
     """``(deterministic, ttl_sec)`` for a stage, from its capability card.
 
     A card sets ``deterministic: false`` when the same inputs can legitimately produce different
     output -- randomized internal chunking, unseeded sampling, a decode whose ties break by
     thread order. That does not make a stored result *wrong*, so it does not make the artifact
-    invalid; it means reusing it needs the user to say yes (:func:`caution_reasons`).
+    invalid; it means reusing it needs the user to say yes (:func:`caution_reasons`). The
+    configured adapter's ``adapter_capabilities`` entry may override the card-level flag.
 
     A TTL says the same inputs could legitimately yield different bytes later, which is true of a
     stage that FETCHES ITS DATA from the internet and not of one that downloads a pinned model --
@@ -337,6 +338,9 @@ def stage_trust(stage_ref: str) -> tuple[bool, int]:
     """
     card = _card(stage_ref)
     declared = card.get("deterministic")
+    adapter = (card.get("adapter_capabilities") or {}).get(adapter_target) if isinstance(adapter_target, str) else None
+    if isinstance(adapter, dict) and "deterministic" in adapter:
+        declared = adapter["deterministic"]
     ttl = int(card.get("artifact_ttl_sec") or 0)
     if not ttl and card.get("category") == "ingest" and _fetches_remotely(card):
         ttl = _DOWNLOAD_TTL_SEC
@@ -512,7 +516,7 @@ def plan_steps(recipe: Recipe, dataset_key: str) -> list[StepPlan]:
             # and ordinary single-input pipelines retain their existing keys.
             identity.append("untracked-audio-input")
         key = _h(*identity)
-        det, ttl = stage_trust(stage.ref)
+        det, ttl = stage_trust(stage.ref, stage.params.get("adapter_target"))
         prefix_deterministic = prefix_deterministic and det
         if ttl:
             prefix_ttl = min(prefix_ttl, ttl) if prefix_ttl else ttl

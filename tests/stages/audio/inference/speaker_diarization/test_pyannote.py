@@ -122,7 +122,6 @@ def test_process(wav_filepath: Path) -> None:
     """Diarize a real file with the tagging-tutorial configuration."""
     stage = InferenceSortformerStage(
         adapter_target=_PYANNOTE,
-        model_id="pyannote/speaker-diarization-3.1",
         audio_filepath_key="resampled_audio_filepath",
         diar_segments_key="segments",
         overlap_segments_key="overlap_segments",

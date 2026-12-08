@@ -80,6 +80,30 @@ VADSegmentationStage(
 
 For training data going to TTS, increase to **400–500 ms** to keep more natural prosody. For ASR transcription work, the default 300 ms is usually sufficient.
 
+## WhisperX VAD
+
+`VADSegmentationStage` also runs WhisperX's pyannote-based VAD through `WhisperXVADAdapter`, which replaces `WhisperXVADStage`. This configuration writes the same `vad_segments` list as `WhisperXVADStage`:
+
+```python
+from nemo_curator.stages.audio.segmentation import VADSegmentationStage
+from nemo_curator.stages.resources import Resources
+
+vad = VADSegmentationStage(
+    adapter_target="nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter",
+    adapter_kwargs={"hf_token": hf_token},  # only for a gated model
+    nested=True,
+    segments_key="vad_segments",
+    audio_filepath_key="resampled_audio_filepath",
+    input_residency="file",
+    keep_segment_waveform_in_task=False,
+    min_duration_sec=0.0,
+    max_duration_sec=40.0,
+    resources=Resources(gpus=1.0),
+)
+```
+
+With the stage defaults, `min_duration_sec=2.0` drops shorter chunks and `nested=False` emits one task per segment. Unlike `WhisperXVADStage`, a VAD failure on one file logs a warning and drops that row instead of failing the batch.
+
 ## Parameters
 
 | Parameter | Type | Default | Description |

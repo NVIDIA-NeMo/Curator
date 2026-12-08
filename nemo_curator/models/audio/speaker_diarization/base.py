@@ -58,8 +58,9 @@ class DiarizationResult:
 class DiarizationAdapter(Protocol):
     """Structural protocol implemented by speaker-diarization adapters.
 
-    Constructor contract: a stage creates an adapter with ``model_id``,
-    ``sample_rate``, and explicitly configured adapter keyword arguments.
+    Constructor contract: a stage creates an adapter with ``sample_rate``,
+    explicitly configured adapter keyword arguments, and ``model_id`` only when
+    one is configured, so ``model_id`` needs a default.
 
     ``diarize_batch`` receives canonical items in input order. Each item has
     either a contiguous mono, one-dimensional float32 ``waveform`` plus its

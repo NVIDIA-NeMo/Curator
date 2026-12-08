@@ -167,10 +167,11 @@ def test_a_mismatched_sample_rate_is_resampled_before_inference() -> None:
     librosa.resample.assert_called_once()
 
 
-def test_file_mode_loads_audio_for_the_adapter(tmp_path: Path) -> None:
+@pytest.mark.parametrize("waveform_key", ["waveform", None])  # None was the documented file mode
+def test_file_mode_loads_audio_for_the_adapter(tmp_path: Path, waveform_key: str | None) -> None:
     audio_path = tmp_path / "sample.wav"
     soundfile.write(audio_path, np.zeros(_SAMPLE_RATE, dtype=np.float32), _SAMPLE_RATE)
-    stage, adapter = _stage(input_residency="file")
+    stage, adapter = _stage(input_residency="file", waveform_key=waveform_key)
 
     (task,) = stage.process_batch([AudioTask(data={"audio_filepath": str(audio_path)})])
 

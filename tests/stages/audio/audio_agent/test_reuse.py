@@ -2804,6 +2804,10 @@ class TestNonDeterminismAsksRatherThanHides:
         # nobody has measured. A card claims non-determinism when someone has evidence for it.
         assert artifacts.stage_trust("InferenceSortformerStage")[0] is True
 
+    def test_an_adapter_entry_overrides_the_card_determinism(self) -> None:
+        pyannote = "nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter"
+        assert artifacts.stage_trust("InferenceSortformerStage", pyannote)[0] is False
+
 
 class TestArtifactKindComesFromTheOutput:
     """The kind picks the source stage that re-reads an artifact, so a guess routes work wrongly."""

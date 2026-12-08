@@ -135,7 +135,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=0.0))
 
     adapter_target: str = _DEFAULT_ADAPTER_TARGET
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     audio_filepath_key: str = "audio_filepath"
     duration_key: str = "duration"
     segments_key: str = "segments"

@@ -161,6 +161,12 @@ def test_invalid_options_are_rejected(kwargs: dict[str, Any], message: str) -> N
         VADSegmentationStage(**kwargs)
 
 
+def test_adapter_kwargs_stay_out_of_the_logged_stage_repr() -> None:
+    stage = VADSegmentationStage(adapter_kwargs={"hf_token": "hf_secret"})
+    assert "hf_secret" not in repr(stage)
+    assert "hf_secret" not in str(stage)
+
+
 def test_unlimited_max_duration_is_supported() -> None:
     stage = VADSegmentationStage(max_duration_sec=float("inf"))
 

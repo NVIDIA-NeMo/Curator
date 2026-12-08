@@ -118,7 +118,7 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
     skip_if_output_exists: bool = False
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     batch_size: int = 32
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=4.0))
     input_residency: InputResidency = field(default="file", kw_only=True)

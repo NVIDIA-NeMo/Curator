@@ -244,10 +244,45 @@ def test_resume_requires_the_overlap_list_when_enabled() -> None:
     assert adapter.items == []  # an empty overlap list still counts as complete
 
 
+def test_overlapped_turns_are_kept_without_an_overlap_field(tmp_path: Path) -> None:
+    result = DiarizationResult(
+        segments=[{"start": 0.0, "end": 0.5, "speaker": "A"}],
+        overlap_segments=[{"start": 0.5, "end": 1.0, "speaker": "B"}],
+    )
+    stage = InferenceSortformerStage(input_residency="waveform", rttm_out_dir=str(tmp_path))
+    stage._adapter = _RecordingAdapter(results=[result])
+    task = _waveform_task("mix", 16000)
+    stage.process_batch([task])
+    assert task.data["num_speakers"] == 2
+    assert "overlap_segments" not in task.data
+    assert " B " in (tmp_path / task.data["rttm_filepath"]).read_text()
+
+    fanout = InferenceSortformerStage(input_residency="waveform", fanout=True)
+    fanout._adapter = _RecordingAdapter(results=[result])
+    children = fanout.process_batch([_waveform_task("mix", 16000)])
+    assert [(child.data["start"], child.data["speaker"]) for child in children] == [(0.0, "A"), (0.5, "B")]
+
+
+def test_unset_model_id_keeps_the_adapter_default() -> None:
+    target = "nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter"
+    assert InferenceSortformerStage(adapter_target=target)._create_adapter().model_id == (
+        "pyannote/speaker-diarization-3.1"
+    )
+    assert InferenceSortformerStage(adapter_target=target, model_id="local/pipeline")._create_adapter().model_id == (
+        "local/pipeline"
+    )
+
+
 @pytest.mark.parametrize("max_length", [0.0, -1.0, float("nan"), float("inf")])
 def test_rejects_non_speaker_lengths_that_never_end_a_gap(max_length: float) -> None:
     with pytest.raises(ValueError, match="non_speaker_segment_max_length"):
         InferenceSortformerStage(non_speaker_segment_max_length=max_length)
+
+
+def test_adapter_kwargs_stay_out_of_the_logged_stage_repr() -> None:
+    stage = InferenceSortformerStage(adapter_kwargs={"hf_token": "hf_secret"})
+    assert "hf_secret" not in repr(stage)
+    assert "hf_secret" not in str(stage)
 
 
 def test_read_error_passes_through_without_adapter_call() -> None:

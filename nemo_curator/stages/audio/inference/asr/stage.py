@@ -40,7 +40,10 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StageContract,
     StaticHints,
 )
-from nemo_curator.stages.audio._agent._residency import InputResidency  # noqa: TC001 - agent catalog resolves it
+from nemo_curator.stages.audio._agent._residency import (
+    InputResidency,  # runtime import: the agent catalog resolves it
+    scoped_audio_io_specs,
+)
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.audio.model_input_segmentation import (
     plan_audio_segments,
@@ -190,7 +193,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
 
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
 
     resources: Resources = field(default_factory=lambda: Resources(gpus=1.0))
     batch_size: int = 32
@@ -357,8 +360,18 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             if self.input_residency == "waveform"
             else [self.audio_filepath_key]
         )
+        _, entry_reads, _, _ = scoped_audio_io_specs(
+            "file",
+            mode="segments",
+            audio_filepath_key=self.audio_filepath_key,
+            waveform_key=self.waveform_key,
+            sample_rate_key=self.sample_rate_key,
+            segments_key=self.nested_key,
+            output_keys=[],
+        )
         return StageContract(
             reads=IOSpec(data_keys=[self.nested_key, *([] if file_mode else audio_keys)]),
+            reads_one_of=entry_reads if file_mode else [],
             writes=IOSpec(),
             conditional_writes=[
                 ConditionalWrite(
@@ -607,7 +620,11 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             if not isinstance(entry, dict):
                 continue
             if self.nested_audio == "file":
-                planned.append(({**base, "audio_filepath": entry[self.audio_filepath_key]}, entry, 0.0))
+                path = entry.get(self.audio_filepath_key)
+                if not path:
+                    msg = f"ASRStage: a {self.nested_key!r} entry has no {self.audio_filepath_key!r} path"
+                    raise ValueError(msg)
+                planned.append(({**base, "audio_filepath": path}, entry, 0.0))
                 continue
             start, end = float(entry.get("start", 0)), float(entry.get("end", 0))
             if end - start < self.min_nested_duration_s:

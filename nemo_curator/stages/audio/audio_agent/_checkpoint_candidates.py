@@ -458,7 +458,7 @@ def _prefix_trust(recipe: Recipe, prefix: int) -> dict[str, Any]:
     ttl = 0
     low_trust: list[str] = []
     for stage in recipe.stages[:prefix]:
-        stage_det, stage_ttl = stage_trust(stage.ref)
+        stage_det, stage_ttl = stage_trust(stage.ref, stage.params.get("adapter_target"))
         deterministic = deterministic and stage_det
         if not stage_det:
             low_trust.append(stage.ref)

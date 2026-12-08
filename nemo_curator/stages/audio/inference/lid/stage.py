@@ -75,7 +75,8 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
         model_id: Stable key used for this model in the shared result mapping.
         tag: Ensemble role recorded with every result.
         sample_rate: Canonical adapter sample rate.
-        waveform_key: In-memory waveform key read for waveform/auto input.
+        waveform_key: In-memory waveform key read for waveform/auto input; unused
+            (and may be None) for file input.
         sample_rate_key: Source sample-rate key for in-memory waveforms.
         audio_filepath_key: File key read for file/auto input.
         results_key: Shared mapping populated by every ensemble component.
@@ -116,7 +117,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
     retry_skip_reasons: tuple[str, ...] = ()
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     batch_size: int = 16
     num_workers_override: int | None = None
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=4.0))
@@ -133,7 +134,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
             "adapter_target",
             "model_id",
             "tag",
-            "waveform_key",
+            *(("waveform_key",) if self.input_residency != "file" else ()),
             "sample_rate_key",
             "audio_filepath_key",
             "results_key",

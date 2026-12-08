@@ -1502,10 +1502,10 @@ def test_checkpoint_artifact_uses_cumulative_prefix_trust(tmp_path: Path, monkey
 
     real_stage_trust = artifacts.stage_trust
 
-    def trust(stage_ref: str) -> tuple[bool, int]:
+    def trust(stage_ref: str, adapter_target: str | None = None) -> tuple[bool, int]:
         if stage_ref == "GetAudioDurationStage":
             return False, 120
-        return real_stage_trust(stage_ref)
+        return real_stage_trust(stage_ref, adapter_target)
 
     monkeypatch.setattr(artifacts, "stage_trust", trust)
     published: list[artifacts.Artifact] = []

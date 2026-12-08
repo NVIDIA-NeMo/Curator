@@ -26,7 +26,8 @@ drift (the exact ``resample`` / ``audio_to_document`` failure class):
 * ``adapter_capabilities``, if present, maps configured adapter targets to a
   non-empty set of supported devices and covers every adapter named by a preset.
   Optional ``cpu_requires`` entries constrain adapter kwargs by an exact value
-  and declare the adapter default used when the kwarg is omitted.
+  and declare the adapter default used when the kwarg is omitted. An optional
+  boolean ``deterministic`` overrides the card-level flag for that adapter.
 * ``model_version`` is NOT required, even on a model stage: nothing compares it between runs,
   so demanding it only produced pin-shaped strings that were not pins. Say how far to trust it
   in ``verified`` instead.
@@ -61,7 +62,7 @@ _KNOWN_RESOURCE_KEYS = frozenset(
 _NUMERIC_RESOURCE_KEYS = frozenset({"cpus", "gpu_mem_gb", "host_mem_gb", "disk_expansion"})
 _KNOWN_BOUND = frozenset({"cpu", "gpu", "io"})
 _KNOWN_DEVICES = frozenset({"cpu", "cuda"})
-_ADAPTER_CAPABILITY_FIELDS = frozenset({"supported_devices", "cpu_requires"})
+_ADAPTER_CAPABILITY_FIELDS = frozenset({"supported_devices", "cpu_requires", "deterministic"})
 _VERIFIED_TIERS = frozenset({"mechanical", "measured", "best_guess"})
 _DIRECTIONS = frozenset({"higher_better", "lower_better"})
 _SEMANTIC_PROSE_FIELDS = frozenset({"meaning", "unit", "provenance", "scope", "propagation"})
@@ -766,7 +767,7 @@ def _cpu_requirement_violations(prefix: str, requirements: object, params: set[s
     return violations
 
 
-def _adapter_capability_violations(  # noqa: C901 - independent capability-schema field checks
+def _adapter_capability_violations(  # noqa: C901, PLR0912 - independent capability-schema field checks
     stage_id: str,
     card: dict[str, Any],
     params: set[str],
@@ -794,6 +795,8 @@ def _adapter_capability_violations(  # noqa: C901 - independent capability-schem
             violations.append(
                 f"{target_prefix} has unknown fields {unknown}; allowed: {sorted(_ADAPTER_CAPABILITY_FIELDS)}"
             )
+        if not isinstance(entry.get("deterministic", True), bool):
+            violations.append(f"{target_prefix}.deterministic must be a boolean")
         devices = entry.get("supported_devices")
         if not isinstance(devices, list) or not devices:
             violations.append(f"{target_prefix}.supported_devices must be a non-empty list")

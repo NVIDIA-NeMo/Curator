@@ -3,7 +3,7 @@ category: diarize
 summary: "Speaker diarization (who spoke when) with NVIDIA Sortformer; passthrough annotates with diar_segments and num_speakers by default, while fan-out emits one sliced in-memory waveform task per turn."
 tags: [needs_gpu, needs_internet_first_run, batch_only]
 model_id: "nvidia/diar_streaming_sortformer_4spk-v2.1"
-model_version: "nvidia/diar_streaming_sortformer_4spk-v2.1"   # stage default model_id
+model_version: "nvidia/diar_streaming_sortformer_4spk-v2.1"   # default adapter's model_id
 domain: {language: en, style: conversational}
 constraints:
   max_speakers: 4
@@ -15,6 +15,9 @@ adapter_capabilities:
       precision: {value: fp32, default: fp32}
   nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter:
     supported_devices: [cuda]
+  nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter:
+    supported_devices: [cpu, cuda]
+    deterministic: false   # long turns are cut into chunks of random length
 resource:
   cpus: 1.0
   gpu_mem_gb: 8.0   # default stage reservation; not a measured throughput estimate
@@ -40,7 +43,7 @@ params_of_note:
   audio_item_id_key: "Fallback source identity for resident fan-out when no session identity is supplied."
   adapter_target: Diarization adapter import path; the default is NeMoSortformerAdapter. TensorRTSortformerAdapter requires its configured local engine bundle.
   adapter_kwargs: Provider-specific options; consult the selected adapter's constructor.
-  overlap_segments_key: "Field for overlapped-speech turns from an overlap-detecting adapter (PyAnnoteDiarizationAdapter); None (default) omits them. With fanout they become children flagged by overlap_key."
+  overlap_segments_key: "Field for overlapped-speech turns from an overlap-detecting adapter (PyAnnoteDiarizationAdapter); None (default) leaves them off the manifest only: they still count toward num_speakers, go into the RTTM and, with fanout, become children (flagged by overlap_key only when this key is set)."
   global_speaker_ids: "Prefix labels with the recording identity (audio_item_id, speaker_id, source path stem, session name, or content hash) so they are unique across recordings."
   non_speaker_segment_max_length: "When set, fill uncovered time in diar_segments with speaker='no-speaker' rows of at most this many seconds (fan-out skips them)."
   model_id: Model identifier (Hugging Face repo id). Put a local checkpoint in adapter_kwargs.model_path and streaming knobs (chunk_len, fifo_len, spkcache_len, ...) in adapter_kwargs.

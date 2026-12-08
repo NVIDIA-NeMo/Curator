@@ -553,7 +553,8 @@ class SplitASRAlignJoinStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
             the timestamps).
         batch_size: Tasks per ASR ``process_batch`` call.
         max_audio_sec_per_actor: Padded audio seconds per adapter call.
-        max_inference_duration_s: Longer splits are transcribed in chunks.
+        max_inference_duration_s: Longer splits are transcribed in chunks. The default
+            matches ``suggested_max_len``, so each split is transcribed whole.
         text_key: Output key for predicted text.
         alignment_key: Output key for joined word alignments.
         segments_key: Key for the segments list in each manifest entry.
@@ -564,10 +565,10 @@ class SplitASRAlignJoinStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
     suggested_max_len: float = 3600.0
     min_len: float = 1.0
     model_id: str = "nvidia/parakeet-tdt_ctc-1.1b"
-    adapter_kwargs: dict[str, Any] = field(default_factory=_default_alignment_adapter_kwargs)
+    adapter_kwargs: dict[str, Any] = field(default_factory=_default_alignment_adapter_kwargs, repr=False)
     batch_size: int = 100
     max_audio_sec_per_actor: float = 3600.0
-    max_inference_duration_s: float = 2400.0
+    max_inference_duration_s: float = 3600.0
     text_key: str = "text"
     segments_key: str = "segments"
     name: str = "SplitASRAlignJoin"

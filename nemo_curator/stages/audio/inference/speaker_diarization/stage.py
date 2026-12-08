@@ -177,7 +177,8 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     Args:
         adapter_target: Import path of a class implementing
             :class:`DiarizationAdapter`.
-        model_id: Stable provider model ID passed to the adapter.
+        model_id: Stable provider model ID passed to the adapter. None keeps the
+            adapter's own default model.
         target_sample_rate: Sample rate presented to the adapter.
         waveform_key: Resident audio field read when ``input_residency`` is waveform or auto.
         input_residency: file (default), waveform, or auto (waveform when present, else file).
@@ -205,9 +206,9 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         end_key: End-time field inside each stored diarization interval.
         speaker_key: Recording-local speaker-label field inside each interval.
         overlap_segments_key: Field for intervals the adapter marked as overlapped
-            speech (for example PyAnnote); None leaves them out. Overlap labels
-            count toward ``num_speakers_key``; with fan-out they become children
-            flagged by ``overlap_key``.
+            speech (for example PyAnnote). Overlapped turns always count toward
+            ``num_speakers_key``, go into the RTTM and, with fan-out, become
+            children; this field also stores them on the manifest, and None skips that.
         overlap_key: Boolean fan-out child field set when ``overlap_segments_key`` is enabled.
         global_speaker_ids: Prefix every label with the recording identity
             (``audio_item_id_key``, ``speaker_id``, source path stem, session name,
@@ -224,7 +225,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=8.0))
 
     adapter_target: str = _DEFAULT_ADAPTER_TARGET
-    model_id: str = "nvidia/diar_streaming_sortformer_4spk-v2.1"
+    model_id: str | None = None
     target_sample_rate: int = 16000
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
@@ -238,7 +239,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     fail_on_audio_error: bool = False
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
 
     _: KW_ONLY
     session_name_key: str = "session_name"
@@ -367,7 +368,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         return cast(
             "DiarizationAdapter",
             adapter_cls(
-                model_id=self.model_id,
+                **({"model_id": self.model_id} if self.model_id is not None else {}),
                 sample_rate=self.target_sample_rate,
                 **self.adapter_kwargs,
             ),
@@ -493,7 +494,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                     ["HF_TOKEN"]
                     if self.adapter_target == _PYANNOTE_ADAPTER_TARGET
                     and not self.adapter_kwargs.get("hf_token")
-                    and not os.path.exists(os.path.expanduser(self.model_id))
+                    and not (self.model_id and os.path.exists(os.path.expanduser(self.model_id)))
                     else []
                 ),
                 lifecycle_side_effects=True,
@@ -569,18 +570,17 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         identity = json.dumps([self._export_session_name(task), source], ensure_ascii=False)
         return "source_" + hashlib.sha256(identity.encode()).hexdigest()
 
-    def _fanout_tasks(self, task: AudioTask) -> list[AudioTask]:
+    def _fanout_tasks(self, task: AudioTask, overlaps: list[dict[str, Any]]) -> list[AudioTask]:
         notes = task.data.get(self.notes_key)
         if task.data.get(self.read_error_key) or (isinstance(notes, dict) and self.name in notes):
             return []
         segments = [
-            segment
+            {**segment, self.overlap_key: False}
             for segment in task.data.get(self.diar_segments_key, [])
             if segment[self.speaker_key] != _NO_SPEAKER
         ]
-        if self.overlap_segments_key is not None:
-            segments = [{**segment, self.overlap_key: False} for segment in segments]
-            segments.extend({**segment, self.overlap_key: True} for segment in task.data[self.overlap_segments_key])
+        if overlaps or self.overlap_segments_key is not None:
+            segments.extend({**segment, self.overlap_key: True} for segment in overlaps)
             segments.sort(key=lambda segment: (segment[self.start_key], segment[self.end_key]))
         if not segments:
             return []
@@ -703,7 +703,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                 # adapter owns file decoding and may support a path or codec
                 # that soundfile cannot inspect, so preserve provider-native
                 # decoding and sort an unprobed item last.
-                logger.debug("Sortformer: could not probe task {} from {}: {}", task.task_id, source, exc)
+                logger.debug("{}: could not probe task {} from {}: {}", self.name, task.task_id, source, exc)
                 return {
                     "audio_filepath": str(task.data[self.audio_filepath_key]),
                     "audio_seconds": float("inf"),
@@ -712,7 +712,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             if self.fail_on_audio_error:
                 msg = f"Failed to prepare diarization audio for task {task.task_id} from {source}"
                 raise RuntimeError(msg) from exc
-            logger.warning("Sortformer: failed to prepare task {} from {}: {}", task.task_id, source, exc)
+            logger.warning("{}: failed to prepare task {} from {}: {}", self.name, task.task_id, source, exc)
             self._write_empty_error(task, "audio_load_error")
             return None
 
@@ -730,7 +730,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             if all("waveform" in item for item in items) or self.fail_on_audio_error:
                 raise
             if len(items) == 1:
-                logger.warning("Sortformer: adapter failed task {}: {}", items[0]["task_id"], exc)
+                logger.warning("{}: adapter failed task {}: {}", self.name, items[0]["task_id"], exc)
                 return [None]
             midpoint = len(items) // 2
             return self._diarize_items(items[:midpoint]) + self._diarize_items(items[midpoint:])
@@ -758,16 +758,21 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
 
         pending.sort(key=lambda value: (value[2]["audio_seconds"], value[0]))
         items = [value[2] for value in pending]
+        overlaps: dict[int, list[dict[str, Any]]] = {}
         if items:
             results = self._diarize_items(items)
-            for (_, task, item), result in zip(pending, results, strict=True):
+            for (index, task, item), result in zip(pending, results, strict=True):
                 if result is None:
                     self._write_empty_error(task, "audio_load_error")
                 else:
-                    self._write_result(task, result, item["audio_seconds"])
+                    overlaps[index] = self._write_result(task, result, item["audio_seconds"])
 
         if self.fanout:
-            return [child for task in tasks for child in self._fanout_tasks(task)]
+            return [
+                child
+                for index, task in enumerate(tasks)
+                for child in self._fanout_tasks(task, overlaps.get(index, []))
+            ]
         return tasks
 
     def _already_has_output(self, task: AudioTask) -> bool:
@@ -838,10 +843,11 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             for segment in segments
         ]
 
-    def _write_result(self, task: AudioTask, result: DiarizationResult, audio_seconds: float) -> None:
+    def _write_result(self, task: AudioTask, result: DiarizationResult, audio_seconds: float) -> list[dict[str, Any]]:
+        """Write the result to the task and return the keyed overlapped turns for fan-out."""
         prefix = f"{self._recording_identity(task)}_" if self.global_speaker_ids else ""
         segments = self._retained(result.segments, prefix)
-        overlaps = self._retained(result.overlap_segments, prefix) if self.overlap_segments_key is not None else []
+        overlaps = self._retained(result.overlap_segments, prefix)
         if self.num_speakers_key is not None:
             task.data[self.num_speakers_key] = len({str(segment["speaker"]) for segment in (*segments, *overlaps)})
         if self.rttm_out_dir is not None:
@@ -863,11 +869,13 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             add_non_speaker_segments(segments, duration, self.non_speaker_segment_max_length)
         if self.store_segments or self.fanout:
             task.data[self.diar_segments_key] = self._keyed(segments)
+        keyed_overlaps = self._keyed(overlaps)
         if self.overlap_segments_key is not None:
-            task.data[self.overlap_segments_key] = self._keyed(overlaps)
+            task.data[self.overlap_segments_key] = keyed_overlaps
         notes = task.data.get(self.notes_key)
         if isinstance(notes, dict):
             notes.pop(self.name, None)
+        return keyed_overlaps
 
     def _session_name(self, task: AudioTask) -> str:
         session_name = task.data.get(self.session_name_key)

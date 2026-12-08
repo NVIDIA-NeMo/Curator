@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from nemo_curator.models.audio.asr.base import ASRResult
@@ -132,6 +133,14 @@ def test_nested_file_mode_decodes_splits_in_bounded_groups(tmp_path: Path) -> No
 
     assert events == ["load", "load", "call", "load", "load", "call"]  # never all four splits in memory at once
     assert [split["pred_text"] for split in splits] == ["hello 1.0"] * 4
+
+
+def test_nested_file_mode_declares_and_requires_each_split_path() -> None:
+    stage = _stage(nested_key="split_metadata")
+
+    assert [spec.segment_data_keys for spec in stage.describe().reads_one_of] == [["resampled_audio_filepath"]]
+    with pytest.raises(ValueError, match="'split_metadata' entry has no 'resampled_audio_filepath' path"):
+        stage.process_batch([AudioTask(data={"split_metadata": [{"duration": 1.0}]})])
 
 
 def test_nested_slice_mode_skips_short_segments_and_offsets_words() -> None:

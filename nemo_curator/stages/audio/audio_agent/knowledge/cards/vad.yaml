@@ -11,6 +11,8 @@ adapter_capabilities:
     supported_devices: [cpu, cuda]
   nemo_curator.models.audio.vad.silero_tensorrt.TensorRTSileroVADAdapter:
     supported_devices: [cuda]
+  nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter:
+    supported_devices: [cpu, cuda]
 resource:
   cpus: 1.0
   gpu_mem_gb: 0.05  # measured on RTX 4090 (~0.03 GB reserved; Silero VAD is tiny)
@@ -80,7 +82,7 @@ comparison:
   language_support: "language-agnostic (speech-probability based; Silero supports 6000+ languages). (external)"
   latency_hint: "very light; CPU-friendly (<1 ms per chunk)"
   config_complexity: "low-medium (threshold + duration bounds)"
-  choose_when: "cheap, language-agnostic silence removal / utterance chunking. Select adapter_target=nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter for WhisperX's pyannote-based VAD, and also set resources.gpus=1: with the default resources.gpus=0 WhisperX runs on CPU."
+  choose_when: "cheap, language-agnostic silence removal / utterance chunking. Select adapter_target=nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter for WhisperX's pyannote-based VAD, and also set resources.gpus=1: with the default resources.gpus=0 WhisperX runs on CPU. WhisperXVADStage's output needs nested=True, segments_key=vad_segments, audio_filepath_key=resampled_audio_filepath, input_residency=file, keep_segment_waveform_in_task=false, min_duration_sec=0.0 (the default 2.0 drops shorter chunks) and max_duration_sec=40.0."
   known_limitations: "VAD only (no speaker labels); changes granularity to per-segment; writes segments, not a score"
 conflicts_with: []
 notes:

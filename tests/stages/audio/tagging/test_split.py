@@ -435,6 +435,12 @@ def test_split_asr_align_join_partial_adapter_kwargs_keep_timestamps() -> None:
     assert asr.adapter_kwargs == {"enable_local_attention": True, "decoder_type": "ctc", "timestamps": True}
 
 
+def test_split_asr_align_join_transcribes_each_default_split_whole() -> None:
+    splitter, asr, _ = SplitASRAlignJoinStage().decompose()
+
+    assert asr.max_inference_duration_s >= splitter.suggested_max_len  # no cut inside a split
+
+
 class TestJoinSplitAudioMetadataStage:
     """Tests for JoinSplitAudioMetadataStage."""
 

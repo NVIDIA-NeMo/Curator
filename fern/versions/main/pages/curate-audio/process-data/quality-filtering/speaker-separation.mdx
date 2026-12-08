@@ -115,12 +115,34 @@ This stage **does not fan out per speaker** — instead it writes a `diar_segmen
 
 Streaming-mode evaluation on **CallHome-eng0** (139 files) at the default settings: **6.2% macro DER**, **6.0% weighted DER** at a 0.25-second collar.
 
+### PyAnnote Diarization
+
+`PyAnnoteDiarizationAdapter` replaces `PyAnnoteDiarizationStage`. It handles more than four speakers and detects overlapped speech, and it needs a Hugging Face token with the pyannote model agreements accepted. This configuration writes the same `segments` and `overlap_segments` lists as `PyAnnoteDiarizationStage`:
+
+```python
+from nemo_curator.stages.resources import Resources
+
+pyannote = InferenceSortformerStage(
+    adapter_target="nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter",
+    adapter_kwargs={"hf_token": hf_token},
+    audio_filepath_key="resampled_audio_filepath",
+    diar_segments_key="segments",
+    overlap_segments_key="overlap_segments",
+    num_speakers_key=None,
+    global_speaker_ids=True,
+    non_speaker_segment_max_length=40.0,
+    resources=Resources(gpus=1.0),
+)
+```
+
+Overlapped turns always count toward `num_speakers`, go into the RTTM and become fan-out children; `overlap_segments_key` also stores them on the manifest. Set `rttm_out_dir` to write RTTM files. The adapter cuts long turns into chunks of random length, so reruns can differ.
+
 ### `InferenceSortformerStage` Parameters
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `adapter_target` | str | `NeMoSortformerAdapter` | Diarization adapter import path (also `TensorRTSortformerAdapter`, `PyAnnoteDiarizationAdapter`). |
-| `model_id` | str | `"nvidia/diar_streaming_sortformer_4spk-v2.1"` | Hugging Face model ID. |
+| `model_id` | str \| None | `None` | Model ID. `None` uses the adapter's default: `nvidia/diar_streaming_sortformer_4spk-v2.1` for Sortformer, `pyannote/speaker-diarization-3.1` for PyAnnote. |
 | `audio_filepath_key` | str | `"audio_filepath"` | Manifest key with the audio path. |
 | `diar_segments_key` | str | `"diar_segments"` | Output manifest key for the diarization segment list. |
 | `rttm_out_dir` | str \| None | `None` | Optional directory to write per-file RTTM. |
