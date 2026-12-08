@@ -18,7 +18,6 @@ import argparse
 import re
 import tomllib
 from collections.abc import Callable
-from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -82,26 +81,23 @@ def test_external_endpoint_does_not_start_managed_serving(tmp_path: Path, served
     assert args.executor == "xenna"
 
 
-@pytest.mark.parametrize("parse_mode", [None, "single", "double", "triple"])
-def test_zero_valid_page_check_applies_only_to_served_parse35(monkeypatch: pytest.MonkeyPatch, parse_mode: str | None):
+@pytest.mark.parametrize("parse_mode", ["single", "double", "triple"])
+def test_each_parse_mode_rejects_a_run_with_no_valid_pages(monkeypatch: pytest.MonkeyPatch, parse_mode: str):
     main = load_tutorial(monkeypatch, "main")
     pipeline = SimpleNamespace(run=Mock(return_value=[]))
     monkeypatch.setattr(main, "create_nemotron_parse_pdf_pipeline", Mock(return_value=pipeline))
     monkeypatch.setattr(main, "RayDataExecutor", Mock())
     args = SimpleNamespace(executor="ray-data", parse_mode=parse_mode)
-    with nullcontext() if parse_mode is None else pytest.raises(RuntimeError, match="no valid pages"):
+    with pytest.raises(RuntimeError, match="no valid pages"):
         main._run_pipeline(args, "http://served/v1", "model", 4)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_tutorial_model_and_serve_mode(served_pipeline: Callable, parse_args: Callable, legacy: bool):
-    model = "nvidia/NVIDIA-Nemotron-Parse-v1.2" if legacy else "nvidia/Nemotron-3.5-Parse"
-    mode = None if legacy else "single"
-    args = parse_args("--legacy-parse", "--model-path", model) if legacy else parse_args()
+def test_tutorial_uses_parse35_by_default(served_pipeline: Callable, parse_args: Callable):
+    args = parse_args()
     pipeline = served_pipeline(args)
     assert pipeline.stages[-1].on_materialize_error == "warn"
-    assert args.parse_mode == pipeline.stages[0]._inference.parse_mode == mode
-    assert args.model_path == pipeline.stages[0].model_path == model
+    assert args.parse_mode == pipeline.stages[0]._inference.parse_mode == "single"
+    assert args.model_path == pipeline.stages[0].model_path == "nvidia/Nemotron-3.5-Parse"
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -147,9 +143,10 @@ def test_repetition_detection_flag_reaches_the_http_stage(
         guard("unrecorded", "--repetition-detection", "128", "200")
 
 
-def test_tutorial_rejects_conflicting_parse_modes(parse_args: Callable):
+@pytest.mark.parametrize("flags", [("--legacy-parse",), ("--backend", "hf")])
+def test_tutorial_rejects_retired_legacy_options(parse_args: Callable, flags: tuple[str, ...]):
     with pytest.raises(SystemExit, match="2"):
-        parse_args("--legacy-parse", "--parse-mode", "single")
+        parse_args(*flags)
 
 
 @pytest.mark.parametrize(
@@ -241,37 +238,29 @@ def test_tutorial_encoded_image_reuse(served_pipeline: Callable, parse_args: Cal
     assert reader._inference.reuse_encoded_images is enabled
 
 
-@pytest.mark.parametrize(
-    ("parse_mode", "endpoint"),
-    [(None, "http://served/v1"), ("double", "http://served/v1"), ("triple", "http://served/v1"), ("single", None)],
-)
-def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_served_single_mode(
-    pipeline_utils: ModuleType, parse_args: Callable, parse_mode: str | None, endpoint: str | None
+@pytest.mark.parametrize("parse_mode", ["double", "triple"])
+def test_tutorial_pipeline_rejects_encoded_image_reuse_outside_single_mode(
+    served_pipeline: Callable, parse_args: Callable, parse_mode: str
 ):
-    options = ["--parse-mode", parse_mode] if parse_mode is not None else ["--legacy-parse"]
-    args = parse_args("--reuse-encoded-images", *options)
+    args = parse_args("--reuse-encoded-images", "--parse-mode", parse_mode)
     with pytest.raises(ValueError, match=r"Encoded image reuse requires served Parse 3\.5 single mode"):
-        pipeline_utils.create_nemotron_parse_pdf_pipeline(args, inference_server_endpoint=endpoint)
+        served_pipeline(args)
 
 
-def test_inprocess_rejects_served_mode_before_ray_and_runs_legacy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    module = load_tutorial(monkeypatch, "inprocess")
-    client = Mock()
-    monkeypatch.setattr(module, "RayClient", client)
-    with pytest.raises(SystemExit, match="2"):
-        invoke_pdf(module, monkeypatch, tmp_path, parse_mode="single")
-    client.assert_not_called()
-
-    build = Mock(return_value=Mock(**{"run.return_value": []}))
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
-    monkeypatch.setattr(module, "XennaExecutor", Mock())
-    monkeypatch.setattr(module, "create_nemotron_parse_pdf_pipeline", build)
-    invoke_pdf(module, monkeypatch, tmp_path)
-    args = build.call_args.args[0]
-    assert args.parse_mode is None
-    assert args.model_path == "nvidia/NVIDIA-Nemotron-Parse-v1.2"
-    client.return_value.start.assert_called_once()
-    client.return_value.stop.assert_called_once()
+def test_previous_tutorial_path_accepts_the_served_recipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served_main: tuple
+):
+    main, _ = served_main
+    launcher = load_tutorial(monkeypatch, "inprocess")
+    manifest = tmp_path / "input.jsonl"
+    manifest.touch()
+    invoke_pdf(
+        launcher, monkeypatch, tmp_path / "out", manifest=manifest, inference_server_endpoint="http://served/v1"
+    )
+    args, endpoint, model, _ = main._run_pipeline.call_args.args
+    assert (args.parse_mode, endpoint, model) == ("single", "http://served/v1", "nvidia/Nemotron-3.5-Parse")
+    main.get_available_cpu_gpu_resources.assert_not_called()
+    main.create_nemotron_parse_inference_server.assert_not_called()
 
 
 def test_output_write_probe_preserves_existing_files(pipeline_utils: ModuleType, tmp_path: Path):

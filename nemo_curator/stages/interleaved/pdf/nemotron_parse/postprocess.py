@@ -22,7 +22,6 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-import pandas as pd
 import pyarrow as pa
 from PIL import Image
 
@@ -40,29 +39,13 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
 )
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 
 @dataclass
 class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, InterleavedBatch]):
-    """CPU stage: parse raw model output and build the final interleaved schema.
+    """Project decoded Parse 3.5 blocks and page outcomes to interleaved rows.
 
-    Reads page images from ``binary_content`` and raw Nemotron-Parse output
-    from ``text_content``, then constructs one row per element (text, image,
-    table, metadata) in the interleaved schema.
-
-    Floater reordering (Pictures/Captions) is applied automatically for
-    Nemotron-Parse v1.1 and skipped for v1.2+, based on the ``model_path``
-    stored in task metadata by the inference stage.
-
-    Parameters
-    ----------
-    proc_size
-        Default model processor size ``(height, width)``.  Overridden at
-        runtime by ``task._metadata["proc_size"]`` when available.
-    min_crop_px
-        Minimum pixel dimension for image crops.  Smaller crops (typically
-        degenerate bboxes) are filtered out.
+    min_crop_px sets the minimum dimension for retained image crops.
     """
 
     proc_size: tuple[int, int] = (2048, 1664)
@@ -83,50 +66,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
     def process(self, task: InterleavedBatch) -> InterleavedBatch | list[InterleavedBatch] | None:
         if task._metadata.get("pdf_page_chunks"):
             return self._process_page_chunks(task)
-        if task._metadata.get("parse_mode") is not None:
-            return self._process_parse(task)
-        pages = task.to_pandas()
-        proc_size = tuple(task._metadata.get("proc_size", self.proc_size))
-        model_path = task._metadata.get("model_path", "")
-        reorder = "v1.1" in model_path
-
-        all_rows: list[dict[str, Any]] = []
-        for sample_id, sample_group in pages.groupby("sample_id", sort=False):
-            sorted_group = sample_group.sort_values("position")
-            url = str(sorted_group["url"].iloc[0])
-            pdf_name = str(sorted_group["pdf_name"].iloc[0])
-
-            page_images = [Image.open(io.BytesIO(b)) for b in sorted_group["binary_content"]]
-            page_outputs = [str(t) if t else "" for t in sorted_group["text_content"].tolist()]
-
-            all_rows.extend(
-                build_interleaved_rows(
-                    str(sample_id),
-                    url,
-                    pdf_name,
-                    page_images,
-                    page_outputs,
-                    proc_size,
-                    reorder_floaters=reorder,
-                    min_crop_px=self.min_crop_px,
-                    page_numbers=sorted_group["position"].tolist(),
-                )
-            )
-
-        if not all_rows:
-            return None
-
-        final_df = pd.DataFrame(all_rows)
-        for col in INTERLEAVED_SCHEMA.names:
-            if col not in final_df.columns:
-                final_df[col] = None
-
-        return InterleavedBatch(
-            dataset_name=task.dataset_name,
-            data=pa.Table.from_pandas(final_df, preserve_index=False),
-            _metadata=task._metadata,
-            _stage_perf=task._stage_perf,
-        )
+        return self._process_parse(task)
 
     def _process_page_chunks(self, task: InterleavedBatch) -> list[InterleavedBatch]:
         if task._metadata.get("parse_mode") != "single":
@@ -235,8 +175,6 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                 common["pdf_name"],
                 [image],
                 [blocks],
-                (image.height, image.width),
-                reorder_floaters=False,
                 min_crop_px=self.min_crop_px,
                 page_numbers=[page["page_number"]],
                 include_metadata=False,

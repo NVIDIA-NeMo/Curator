@@ -24,7 +24,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL_PATH,
     NemotronParseHTTPClientStage,
-    NemotronParseInferenceStage,
     RepetitionDetection,
     _validate_repetition_detection,
 )
@@ -50,7 +49,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
     1. :class:`PDFPartitioningStage` — read manifest, create FileGroupTasks
     2. :class:`PDFPreprocessStage` — extract PDFs, render pages to images
-    3. :class:`NemotronParseInferenceStage` or :class:`NemotronParseHTTPClientStage` — model inference
+    3. :class:`NemotronParseHTTPClientStage` — served Parse 3.5 inference
     4. :class:`NemotronParsePostprocessStage` — parse output, align, crop
 
     Parameters
@@ -66,9 +65,9 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     model_path
         HuggingFace model ID or local path.
     backend
-        Inference backend: ``"vllm"`` (recommended) or ``"hf"``.
+        Historical reader argument. Use ``"vllm"`` with a served Parse 3.5 endpoint.
     pdfs_per_task
-        Number of PDFs per task in legacy mode; ignored when pages_per_task is set.
+        Number of PDFs per task when pages_per_task is unset.
     pages_per_task
         Opt-in page-only task budget. Pack across documents and split long PDFs
         without dropping pages. Requires served single mode and PDFPageExecutor.
@@ -87,15 +86,10 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         Stream tasks from the partitioner through document publication and validation.
         Requires overlap_rendering.
     max_pages
-        Legacy per-PDF page limit; page mode processes the full manifest selection.
+        Per-PDF page limit when pages_per_task is unset.
     inference_batch_size
-        Pages per GPU forward pass for HF, or maximum concurrent page requests
-        from each HTTP client worker for an inference server. Start with 32;
-        tune on the target hardware and corpus.
-    max_num_seqs
-        Maximum concurrent sequences (vLLM only).
-    text_in_pic
-        Whether to predict text inside pictures (v1.2+ prompt control).
+        Maximum concurrent page requests per HTTP client worker. Start with 32
+        and tune on the target hardware and corpus.
     min_crop_px
         Minimum pixel dimension for image crops.
     dataset_name
@@ -107,14 +101,11 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     url_field
         JSONL field containing the source URL.
     parse_mode
-        Opt in to the model package's served Parse 3.5 single, double or triple
-        pipeline. Requires inference_server_endpoint. Unset preserves v1.2.
+        Parse 3.5 parsing mode. Defaults to single and also supports double or triple.
     triple_regions
         Combine detector and full-page regions (union), or use detector alone.
     inference_server_endpoint
-        OpenAI-compatible inference server endpoint. A Dynamo-backed server is
-        the recommended production topology; when omitted, inference runs in
-        process.
+        Required OpenAI-compatible Parse 3.5 inference endpoint.
     inference_server_client_num_workers
         Fixed number of concurrent HTTP client stage workers. Use four times
         the number of inference GPUs.
@@ -160,7 +151,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     file_name_field: str = "file_name"
     file_names_field: str = "cc_pdf_file_names"
     url_field: str = "url"
-    parse_mode: str | None = field(default=None, kw_only=True)
+    parse_mode: str = field(default="single", kw_only=True)
     triple_regions: str = field(default="union", kw_only=True)
     inference_server_endpoint: str | None = None
     inference_server_model_name: str | None = None
@@ -174,25 +165,26 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         super().__init__()
         self._validate_overlap()
         validate_boolean_flags(inference_server_reuse_encoded_images=self.inference_server_reuse_encoded_images)
-        if self.inference_server_reuse_encoded_images and (
-            self.parse_mode != "single" or self.inference_server_endpoint is None
-        ):
+        if self.inference_server_reuse_encoded_images and self.parse_mode != "single":
             msg = "Encoded image reuse requires served Parse 3.5 single mode"
             raise ValueError(msg)
         self.inference_server_repetition_detection = _validate_repetition_detection(
             self.inference_server_repetition_detection, supported=self.pages_per_task is not None
         )
+        if not self.inference_server_endpoint:
+            msg = "Parse 3.5 requires inference_server_endpoint with an external or Dynamo-managed server"
+            raise ValueError(msg)
+        if self.backend != "vllm":
+            msg = "Parse 3.5 uses served inference. Supply an endpoint and remove the in-process backend"
+            raise ValueError(msg)
         if self.manifest_path is None:
             msg = "manifest_path is required"
             raise ValueError(msg)
-        if self.pages_per_task is not None and (self.parse_mode != "single" or self.inference_server_endpoint is None):
+        if self.pages_per_task is not None and self.parse_mode != "single":
             msg = "pages_per_task requires served Parse 3.5 single mode and PDFPageExecutor"
             raise ValueError(msg)
         if self.pages_per_task is not None:
             self.page_budget_extraction_config = validate_extraction_config(self.page_budget_extraction_config)
-        if self.parse_mode is not None and self.inference_server_endpoint is None:
-            msg = "parse_mode requires inference_server_endpoint"
-            raise ValueError(msg)
         self._partitioner = PDFPartitioningStage(
             manifest_path=self.manifest_path,
             pdfs_per_task=self.pdfs_per_task,
@@ -211,37 +203,24 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             raster_max_size=self.raster_max_size,
             persistent_rendering=self.persistent_rendering,
             max_pages=self.max_pages,
-            retain_failures=self.parse_mode is not None,
+            retain_failures=True,
             reuse_encoded_images=self.inference_server_reuse_encoded_images,
         )
-        if self.inference_server_endpoint is None:
-            self._inference = NemotronParseInferenceStage(
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                backend=self.backend,
-                inference_batch_size=self.inference_batch_size,
-                max_num_seqs=self.max_num_seqs,
-                max_tokens=self.max_tokens,
-                enforce_eager=self.enforce_eager,
-            )
-        else:
-            if self.inference_server_client_num_workers < 1:
-                msg = "inference_server_client_num_workers must be at least 1"
-                raise ValueError(msg)
-            self._inference = NemotronParseHTTPClientStage(
-                endpoint=self.inference_server_endpoint,
-                parse_mode=self.parse_mode,
-                triple_regions=self.triple_regions,
-                model_name=self.inference_server_model_name or self.model_path,
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                request_timeout_s=self.inference_server_request_timeout_s,
-                max_retries=self.inference_server_max_retries,
-                inference_batch_size=self.inference_batch_size,
-                max_tokens=self.max_tokens,
-                reuse_encoded_images=self.inference_server_reuse_encoded_images,
-                repetition_detection=self.inference_server_repetition_detection,
-            ).with_(num_workers=self.inference_server_client_num_workers)
+        if self.inference_server_client_num_workers < 1:
+            msg = "inference_server_client_num_workers must be at least 1"
+            raise ValueError(msg)
+        self._inference = NemotronParseHTTPClientStage(
+            endpoint=self.inference_server_endpoint,
+            parse_mode=self.parse_mode,
+            triple_regions=self.triple_regions,
+            model_name=self.inference_server_model_name or self.model_path,
+            model_path=self.model_path,
+            request_timeout_s=self.inference_server_request_timeout_s,
+            max_retries=self.inference_server_max_retries,
+            inference_batch_size=self.inference_batch_size,
+            reuse_encoded_images=self.inference_server_reuse_encoded_images,
+            repetition_detection=self.inference_server_repetition_detection,
+        ).with_(num_workers=self.inference_server_client_num_workers)
         self._postprocessor = NemotronParsePostprocessStage(
             min_crop_px=self.min_crop_px,
         )

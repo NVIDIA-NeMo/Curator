@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFReader
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MAX_TOKENS
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
@@ -70,12 +70,10 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--model-path",
-        default="nvidia/Nemotron-3.5-Parse",
+        default=DEFAULT_MODEL_PATH,
         help="HuggingFace model ID or local path",
     )
-    parser.add_argument(
-        "--pdfs-per-task", type=int, default=10, help="PDFs per task in legacy mode; ignored with --pages-per-task"
-    )
+    parser.add_argument("--pdfs-per-task", type=int, default=10, help="PDFs per task without --pages-per-task")
     parser.add_argument(
         "--pages-per-task",
         type=int,
@@ -112,23 +110,16 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         "--max-pages",
         type=int,
         default=50,
-        help="Legacy per-PDF page limit; page mode processes the complete manifest selection",
+        help="Per-PDF page limit without --pages-per-task",
     )
     parser.add_argument("--min-crop-size", type=int, default=10, help="Min pixel dimension for image crops")
-    parser.add_argument(
-        "--text-in-pic",
-        action="store_true",
-        help="Predict text inside pictures (v1.2+ only). Default: no text in pictures.",
-    )
-
     parser.add_argument(
         "--inference-batch-size",
         type=int,
         default=4,
-        help="Pages per HF GPU pass or maximum concurrent inference-server page requests",
+        help="Maximum concurrent page requests per HTTP client worker",
     )
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Max concurrent sequences (vLLM only)")
-    parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help="Maximum output tokens per page")
     parser.add_argument(
         "--enforce-eager",
         action="store_true",
@@ -136,15 +127,7 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         "depend on the runtime, hardware, and workload.",
     )
 
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--parse-mode", choices=["single", "double", "triple"], default="single")
-    mode.add_argument(
-        "--legacy-parse",
-        action="store_const",
-        const=None,
-        dest="parse_mode",
-        help="Use the v1.2 inference path; also set --model-path to the v1.2 model",
-    )
+    parser.add_argument("--parse-mode", choices=["single", "double", "triple"], default="single")
     parser.add_argument(
         "--nemotron-parse-path",
         default=None,
@@ -194,12 +177,11 @@ def create_page_budget_executor(args: argparse.Namespace) -> BaseExecutor | None
 def create_nemotron_parse_pdf_pipeline(
     args: argparse.Namespace,
     *,
-    inprocess_backend: str = "vllm",
-    inference_server_endpoint: str | None = None,
+    inference_server_endpoint: str,
     inference_server_model_name: str | None = None,
     inference_server_client_num_workers: int = 4,
 ) -> Pipeline:
-    """Build the PDF pipeline, optionally using an inference server.
+    """Build the PDF pipeline for a served Parse 3.5 endpoint.
 
     For an inference-server deployment, start with ``args.inference_batch_size=32``.
     Size the HTTP worker pool alongside available Ray CPUs and serving resources.
@@ -221,7 +203,6 @@ def create_nemotron_parse_pdf_pipeline(
         pdf_dir=args.pdf_dir,
         jsonl_base_dir=args.jsonl_base_dir,
         model_path=args.model_path,
-        backend=inprocess_backend,
         pdfs_per_task=args.pdfs_per_task,
         pages_per_task=pages_per_task,
         page_budget_extraction_config=extraction_config,
@@ -233,10 +214,6 @@ def create_nemotron_parse_pdf_pipeline(
         stream_page_tasks=stream_page_tasks,
         max_pages=args.max_pages,
         inference_batch_size=args.inference_batch_size,
-        max_num_seqs=args.max_num_seqs,
-        max_tokens=args.max_tokens,
-        text_in_pic=args.text_in_pic,
-        enforce_eager=args.enforce_eager,
         parse_mode=args.parse_mode,
         triple_regions=args.triple_regions,
         min_crop_px=args.min_crop_size,

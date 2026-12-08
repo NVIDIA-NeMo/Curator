@@ -67,21 +67,11 @@ When Dynamo and streaming share a Ray cluster, size `--client-num-workers` to
 leave CPU slots for serving, postprocessing, and writing. If inference starts
 and no PDFs are written, check Ray for pending postprocessing tasks.
 
-### Parse v1.2
+### Migrate an in-process invocation
 
-For served v1.2, add
-`--legacy-parse --model-path nvidia/NVIDIA-Nemotron-Parse-v1.2`.
-For local v1.2 validation, use `inprocess.py` with the legacy environment:
-
-```bash
-uv sync --extra interleaved_cuda13 --extra inference_server --extra cv2
-uv pip install albumentations==2.0.8
-uv run python tutorials/interleaved/nemotron_parse_pdf/inprocess.py \
-    --manifest manifest.jsonl \
-    --pdf-dir /path/to/pdfs \
-    --output-dir /path/to/output-v12 \
-    --backend vllm
-```
+`inprocess.py` forwards to the same served CLI as `main.py`. Replace
+`--backend` with the endpoint or managed Dynamo arguments above. Use the
+Parse 3.5 model and matching client package.
 
 ## Input formats
 

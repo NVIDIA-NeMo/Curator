@@ -142,10 +142,10 @@ datasets:
       path: "{datasets_path}/nemotron_parse_pdf/manifest.jsonl"
     - type: "pdf_dir"
       path: "{datasets_path}/nemotron_parse_pdf/pdfs"
-  - name: "nemotron_parse_pdf_model"
+  - name: "nemotron_parse_35_model"
     formats:
     - type: "files"
-      path: "{model_weights_path}/nemotron_parse/NVIDIA-Nemotron-Parse-v1.2"
+      path: "{model_weights_path}/nemotron_parse/Nemotron-3.5-Parse"
   # 1,800 fixed 15-minute bundles from pinned public CC-BY-4.0 LibriSpeech: 450 audio hours.
   - name: "audio_sortformer_librispeech_450h"
     formats:
@@ -1652,60 +1652,10 @@ entries:
         max_value: 716109
 
 
-  - name: nemotron_parse_pdf_xenna
-    enabled: true
-    script: nemotron_parse_pdf_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --executor=xenna
-      --manifest={dataset:nemotron_parse_pdf,manifest}
-      --pdf-dir={dataset:nemotron_parse_pdf,pdf_dir}
-      --output-dir={session_entry_dir}/scratch/output
-      --model-path={dataset:nemotron_parse_pdf_model,files}
-      --legacy-parse
-      --backend=vllm
-      --enforce-eager
-      --pdfs-per-task=20
-      --max-pdfs=1278
-      --max-pages=10
-      --max-num-seqs=64
-    timeout_s: 1200
-    requirements:
-      # Exact counts: the dataset is fixed and every file in it renders, so a
-      # correct run reproduces these precisely. Verified identical across three
-      # runs on both executors. Any drift means PDFs are being dropped, which is
-      # the failure this entry exists to catch.
-      - metric: num_pdfs_processed
-        exact_value: 1278
-      - metric: num_pages_processed
-        exact_value: 5794
-      # Throughput floors rather than exact values: wall-clock moves with cluster
-      # load. Observed 8.5-8.9 pages/s and 7166-7482 output tokens/s across both
-      # executors, so these sit ~15-18% below the slowest measurement -- tight
-      # enough to catch a real regression, loose enough not to flake.
-      # The token rate is asserted as well as the page rate so that swapping the
-      # inference backend (e.g. to Dynamo) has to preserve generation throughput,
-      # not just page throughput. It is a rate, not a count: exact token counts
-      # are not reproducible under dynamic batching.
-      - metric: throughput_pages_per_sec
-        min_value: 7.0
-      - metric: throughput_output_tokens_per_sec
-        min_value: 6000
-      # Total generated tokens, asserted as a band rather than an exact value.
-      # Dynamic batching shifts where the model emits EOS, so the count is not
-      # reproducible the way the page count is -- but it is stable to within 1%.
-      # Measured across 10 runs (both executors): 4,852,596 to 4,897,124, mean
-      # 4,872,307, total spread 0.91%. The band is +/-5% of that mean, ~10x the
-      # observed drift, so it will not flake but will still catch a change in
-      # what the model generates -- e.g. swapping the inference backend for one
-      # that is materially more or less verbose, which a throughput floor alone
-      # would miss.
-      - metric: num_output_tokens
-        min_value: 4630000
-        max_value: 5115000
-
-  - name: nemotron_parse_pdf_raydata
-    enabled: true
+  # Enable after the benchmark environment has the Parse 3.5 repository
+  # and has measured its requirement bands on the target hardware.
+  - name: nemotron_parse_35_pdf_inference_server_dynamo
+    enabled: false
     script: nemotron_parse_pdf_benchmark.py
     args: >-
       --benchmark-results-path={session_entry_dir}
@@ -1713,116 +1663,16 @@ entries:
       --manifest={dataset:nemotron_parse_pdf,manifest}
       --pdf-dir={dataset:nemotron_parse_pdf,pdf_dir}
       --output-dir={session_entry_dir}/scratch/output
-      --model-path={dataset:nemotron_parse_pdf_model,files}
-      --legacy-parse
-      --backend=vllm
-      --enforce-eager
-      --pdfs-per-task=20
-      --max-pdfs=1278
-      --max-pages=10
-      --max-num-seqs=64
-    timeout_s: 1200
-    requirements:
-      # Exact counts: the dataset is fixed and every file in it renders, so a
-      # correct run reproduces these precisely. Verified identical across three
-      # runs on both executors. Any drift means PDFs are being dropped, which is
-      # the failure this entry exists to catch.
-      - metric: num_pdfs_processed
-        exact_value: 1278
-      - metric: num_pages_processed
-        exact_value: 5794
-      # Throughput floors rather than exact values: wall-clock moves with cluster
-      # load. Observed 8.5-8.9 pages/s and 7166-7482 output tokens/s across both
-      # executors, so these sit ~15-18% below the slowest measurement -- tight
-      # enough to catch a real regression, loose enough not to flake.
-      # The token rate is asserted as well as the page rate so that swapping the
-      # inference backend (e.g. to Dynamo) has to preserve generation throughput,
-      # not just page throughput. It is a rate, not a count: exact token counts
-      # are not reproducible under dynamic batching.
-      - metric: throughput_pages_per_sec
-        min_value: 7.0
-      - metric: throughput_output_tokens_per_sec
-        min_value: 6000
-      # Total generated tokens, asserted as a band rather than an exact value.
-      # Dynamic batching shifts where the model emits EOS, so the count is not
-      # reproducible the way the page count is -- but it is stable to within 1%.
-      # Measured across 10 runs (both executors): 4,852,596 to 4,897,124, mean
-      # 4,872,307, total spread 0.91%. The band is +/-5% of that mean, ~10x the
-      # observed drift, so it will not flake but will still catch a change in
-      # what the model generates -- e.g. swapping the inference backend for one
-      # that is materially more or less verbose, which a throughput floor alone
-      # would miss.
-      - metric: num_output_tokens
-        min_value: 4630000
-        max_value: 5115000
-
-  - name: nemotron_parse_pdf_inference_server_ray_serve
-    enabled: true
-    script: nemotron_parse_pdf_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --executor=ray_data
-      --manifest={dataset:nemotron_parse_pdf,manifest}
-      --pdf-dir={dataset:nemotron_parse_pdf,pdf_dir}
-      --output-dir={session_entry_dir}/scratch/output
-      --model-path={dataset:nemotron_parse_pdf_model,files}
-      --legacy-parse
-      --model-id=nvidia/NVIDIA-Nemotron-Parse-v1.2
-      --backend=vllm
-      --inference-server-type=ray-serve
-      --inference-server-client-workers-per-replica=4
-      --inference-batch-size=32
-      --enforce-eager
-      --pdfs-per-task=20
-      --max-pdfs=1278
-      --max-pages=10
-    timeout_s: 1800
-    requirements:
-      - metric: num_pdfs_processed
-        exact_value: 1278
-      - metric: num_pages_processed
-        exact_value: 5794
-      - metric: throughput_pages_per_sec
-        min_value: 7.0
-      - metric: throughput_output_tokens_per_sec
-        min_value: 6000
-      - metric: num_output_tokens
-        min_value: 4630000
-        max_value: 5115000
-
-  - name: nemotron_parse_pdf_inference_server_dynamo
-    enabled: true
-    script: nemotron_parse_pdf_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --executor=ray_data
-      --manifest={dataset:nemotron_parse_pdf,manifest}
-      --pdf-dir={dataset:nemotron_parse_pdf,pdf_dir}
-      --output-dir={session_entry_dir}/scratch/output
-      --model-path={dataset:nemotron_parse_pdf_model,files}
-      --legacy-parse
-      --model-id=nvidia/NVIDIA-Nemotron-Parse-v1.2
-      --backend=vllm
+      --model-path={dataset:nemotron_parse_35_model,files}
+      --nemotron-parse-path={dataset:nemotron_parse_35_model,files}
       --inference-server-type=dynamo
       --inference-server-client-workers-per-replica=4
       --inference-batch-size=32
-      --enforce-eager
       --pdfs-per-task=20
       --max-pdfs=1278
       --max-pages=10
     timeout_s: 1800
-    requirements:
-      - metric: num_pdfs_processed
-        exact_value: 1278
-      - metric: num_pages_processed
-        exact_value: 5794
-      - metric: throughput_pages_per_sec
-        min_value: 7.0
-      - metric: throughput_output_tokens_per_sec
-        min_value: 6000
-      - metric: num_output_tokens
-        min_value: 4630000
-        max_value: 5115000
+
   # CPU-only; the 8-GPU runtime target does not apply.
   - name: alm_pipeline_xenna
     enabled: true

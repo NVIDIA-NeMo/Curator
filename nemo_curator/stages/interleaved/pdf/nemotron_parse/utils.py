@@ -24,7 +24,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import zipfile
 from typing import Any
 
@@ -170,80 +169,6 @@ def image_to_bytes(image: Image.Image, fmt: str = "PNG") -> bytes:
     return buf.getvalue()
 
 
-def parse_nemotron_output(raw_text: str) -> list[dict[str, Any]]:
-    """Parse Nemotron-Parse raw output into structured elements.
-
-    Each element is a dict with keys ``class``, ``text``, and ``bbox``
-    (normalized [x1, y1, x2, y2]).
-    """
-    elements: list[dict[str, Any]] = []
-    pattern = re.compile(
-        r"<x_([\d.]+)><y_([\d.]+)>"
-        r"(.*?)"
-        r"<x_([\d.]+)><y_([\d.]+)>"
-        r"<class_([^>]+)>",
-        re.DOTALL,
-    )
-    for match in pattern.finditer(raw_text):
-        x1, y1 = float(match.group(1)), float(match.group(2))
-        x2, y2 = float(match.group(4)), float(match.group(5))
-        cls = match.group(6)
-        text = re.sub(r"<[^>]+>", "", match.group(3)).strip()
-        bbox = [x1, y1, x2, y2]
-        if text or cls == "Picture":
-            elements.append({"class": cls, "text": text, "bbox": bbox})
-
-    if not elements and raw_text.strip():
-        cleaned = re.sub(r"<[^>]+>", "", raw_text).strip()
-        if cleaned:
-            elements.append({"class": "Text", "text": cleaned, "bbox": None})
-    return elements
-
-
-def build_canvas(page_img: Image.Image, proc_size: tuple[int, int]) -> Image.Image:
-    """Replicate the model processor's resize-then-center-pad to build the canvas.
-
-    This lets us crop bboxes directly in the model's coordinate space.
-    """
-    try:
-        import cv2
-    except ImportError as e:
-        raise ImportError(_CV2_INSTALL_HINT) from e
-    import numpy as np
-
-    proc_h, proc_w = proc_size
-    orig_w, orig_h = page_img.size
-    arr = np.asarray(page_img)
-
-    ar = orig_w / orig_h
-    new_h, new_w = orig_h, orig_w
-    if new_h > proc_h:
-        new_h = proc_h
-        new_w = int(new_h * ar)
-    if new_w > proc_w:
-        new_w = proc_w
-        new_h = int(new_w / ar)
-
-    if (new_w, new_h) != (orig_w, orig_h):
-        arr = cv2.resize(arr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-
-    pad_h = max(0, proc_h - arr.shape[0])
-    pad_w = max(0, proc_w - arr.shape[1])
-    if pad_h > 0 or pad_w > 0:
-        pad_top = pad_h // 2
-        pad_bottom = pad_h - pad_top
-        pad_left = pad_w // 2
-        pad_right = pad_w - pad_left
-        arr = np.pad(
-            arr,
-            ((pad_top, pad_bottom), (pad_left, pad_right), (0, 0)),
-            mode="constant",
-            constant_values=255,
-        )
-
-    return Image.fromarray(arr)
-
-
 def crop_to_bbox(
     canvas: Image.Image,
     bbox: list[float] | None,
@@ -268,98 +193,6 @@ def crop_to_bbox(
     return canvas.crop((x0, y0, x1, y1))
 
 
-def _bbox_center_y(bbox: list[float] | None) -> float:
-    if bbox is None:
-        return 0.0
-    return (bbox[1] + bbox[3]) / 2.0
-
-
-def _pair_pictures_and_captions(
-    floaters: list[dict[str, Any]],
-) -> list[list[dict[str, Any]]]:
-    """Group each Caption with its nearest Picture by bbox proximity."""
-    pictures = [(i, f) for i, f in enumerate(floaters) if f["class"] == "Picture"]
-    captions = [(i, f) for i, f in enumerate(floaters) if f["class"] == "Caption"]
-
-    pic_taken: set[int] = set()
-    cap_to_pic: dict[int, int] = {}
-
-    for ci, cap in captions:
-        cap_y = _bbox_center_y(cap.get("bbox"))
-        best_pi = None
-        best_dist = float("inf")
-        for pi, pic in pictures:
-            if pi in pic_taken:
-                continue
-            dist = abs(_bbox_center_y(pic.get("bbox")) - cap_y)
-            if dist < best_dist:
-                best_dist = dist
-                best_pi = pi
-        if best_pi is not None:
-            cap_to_pic[ci] = best_pi
-            pic_taken.add(best_pi)
-
-    groups: list[list[dict[str, Any]]] = []
-    used_caps: set[int] = set(cap_to_pic.keys())
-
-    for pi, pic in pictures:
-        group = [pic]
-        matched_cap = [(ci, cap) for ci, cap in captions if cap_to_pic.get(ci) == pi]
-        for _ci, cap in matched_cap:
-            group.append(cap)
-        groups.append(group)
-
-    for ci, cap in captions:
-        if ci not in used_caps:
-            groups.append([cap])
-
-    groups.sort(key=lambda g: _bbox_center_y(g[0].get("bbox")))
-    return groups
-
-
-def interleave_floaters(
-    anchored: list[dict[str, Any]],
-    floaters: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Insert floater elements (Pictures/Captions) next to the closest anchor.
-
-    Anchored elements keep their original model output order.  Pictures and
-    Captions are first paired, then each pair is inserted after the anchored
-    element whose bbox center-y is closest.
-
-    This is needed for Nemotron-Parse v1.1 which emits Picture/Caption at the
-    end of the page output rather than in reading order.  v1.2+ outputs them
-    in correct reading order so this reordering can be skipped.
-    """
-    if not floaters:
-        return list(anchored)
-    if not anchored:
-        result: list[dict[str, Any]] = []
-        for group in _pair_pictures_and_captions(floaters):
-            result.extend(group)
-        return result
-
-    groups = _pair_pictures_and_captions(floaters)
-    anchor_ys = [_bbox_center_y(e.get("bbox")) for e in anchored]
-
-    insert_map: dict[int, list[list[dict[str, Any]]]] = {}
-    for group in groups:
-        gy = _bbox_center_y(group[0].get("bbox"))
-        best_idx = min(range(len(anchor_ys)), key=lambda i: abs(anchor_ys[i] - gy))
-        insert_map.setdefault(best_idx, []).append(group)
-
-    for groups_at_idx in insert_map.values():
-        groups_at_idx.sort(key=lambda g: _bbox_center_y(g[0].get("bbox")))
-
-    result = []
-    for i, elem in enumerate(anchored):
-        result.append(elem)
-        if i in insert_map:
-            for group in insert_map[i]:
-                result.extend(group)
-    return result
-
-
 def build_metadata_row(sample_id: str, url: str, pdf_name: str, num_pages: int, **details: Any) -> dict[str, Any]:  # noqa: ANN401
     """Return the document-level metadata row, which always sits at position -1."""
     return {
@@ -382,9 +215,7 @@ def build_interleaved_rows(  # noqa: PLR0913
     url: str,
     pdf_name: str,
     page_images: list[Image.Image],
-    page_outputs: list[str | list[dict]],
-    proc_size: tuple[int, int] = (2048, 1664),
-    reorder_floaters: bool = True,
+    page_outputs: list[list[dict]],
     min_crop_px: int = DEFAULT_MIN_CROP_PX,
     *,
     page_numbers: list[int] | None = None,
@@ -397,10 +228,7 @@ def build_interleaved_rows(  # noqa: PLR0913
         url: Source URL of the PDF.
         pdf_name: Original PDF filename.
         page_images: Rendered page images.
-        page_outputs: Raw output per page, or decoded Parse 3.5 blocks in original image coordinates.
-        proc_size: Model processor's expected (height, width).
-        reorder_floaters: If True, re-insert Pictures/Captions in reading order
-            (needed for v1.1).  If False, preserve raw model output order (v1.2+).
+        page_outputs: Decoded Parse 3.5 blocks in original image coordinates.
         min_crop_px: Minimum pixel dimension for image crops.
         page_numbers: PDF page index of each image. Defaults to ``0..n-1``.
         include_metadata: Include a document header when projecting whole documents.
@@ -409,39 +237,27 @@ def build_interleaved_rows(  # noqa: PLR0913
 
     position = 0
     numbers = range(len(page_images)) if page_numbers is None else page_numbers
-    for page_num, page_img, raw_output in zip(numbers, page_images, page_outputs, strict=True):
-        served = isinstance(raw_output, list)
-        canvas = page_img if served else build_canvas(page_img, proc_size)
-        elements = raw_output if served else parse_nemotron_output(raw_output)
-        text_key = "content" if served else "text"
-
-        if reorder_floaters:
-            anchored = [e for e in elements if e["class"] not in ("Picture", "Caption")]
-            floaters = [e for e in elements if e["class"] in ("Picture", "Caption")]
-            ordered = interleave_floaters(anchored, floaters)
-        else:
-            ordered = elements
-
-        for elem in ordered:
+    for page_num, page_img, elements in zip(numbers, page_images, page_outputs, strict=True):
+        for elem in elements:
             cls = elem["class"]
-            bbox = elem["bbox"] if served else elem.get("bbox")
+            bbox = elem["bbox"]
             source_ref = json.dumps({"page": page_num, "bbox": bbox})
 
             if cls == "Picture":
                 modality, content_type = "image", "image/png"
-                cropped = crop_to_bbox(canvas, bbox, proc_size, min_crop_px)
+                cropped = crop_to_bbox(page_img, bbox, (page_img.height, page_img.width), min_crop_px)
                 if cropped is None:
                     continue
                 binary = image_to_bytes(cropped)
-                if cropped is not canvas:
+                if cropped is not page_img:
                     cropped.close()
-                text = elem[text_key] if served else elem.get(text_key)
+                text = elem["content"]
             elif cls == "Table":
-                modality, content_type = "table", "text/html" if served else "text/markdown"
-                binary, text = None, elem[text_key]
+                modality, content_type = "table", "text/html"
+                binary, text = None, elem["content"]
             else:
                 modality, content_type = "text", "text/markdown"
-                binary, text = None, elem[text_key]
+                binary, text = None, elem["content"]
 
             rows.append(
                 {

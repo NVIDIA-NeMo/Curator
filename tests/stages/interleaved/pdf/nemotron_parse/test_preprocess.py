@@ -40,8 +40,9 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
     png_batch_provenance,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import RenderCancelledError
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import ExtractionConfigMismatchError
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, manifest_task, partition
+from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, manifest_task, page_reader, partition
 
 
 @pytest.fixture(scope="module")
@@ -415,3 +416,20 @@ def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_stage: Cal
     with pytest.raises(RenderCancelledError, match="cancelled"):
         pdf_stage()._process(task, range_sink=cancel_after_delivery, cancel_event=cancel_event)
     assert [row["page_number"] for batch in batches for row in batch] == [0, 1, 2]
+
+
+def test_render_contract_checks_final_harness_settings_before_work(extraction_contract: dict):
+    from nemo_curator.backends.ray_data.utils import is_actor_stage
+
+    config = extraction_contract
+    config["render"]["timeout_s"] = 600
+    reader = page_reader(manifest_path="unused.jsonl", page_budget_extraction_config=config)
+    renderer = reader._preprocessor
+    assert not is_actor_stage(renderer)
+    with pytest.raises(ExtractionConfigMismatchError, match="rendering"):
+        renderer._check_extraction_settings()
+    renderer._RENDER_TIMEOUT_S = 600
+    renderer._check_extraction_settings()
+    renderer._RENDER_TIMEOUT_S = 601
+    with pytest.raises(ExtractionConfigMismatchError, match="rendering"):
+        renderer.process(FileGroupTask(dataset_name="test", data=[]))

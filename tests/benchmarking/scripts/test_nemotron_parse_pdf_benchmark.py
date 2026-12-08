@@ -103,7 +103,6 @@ def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
         ),
         pytest.param(managed_guard(None), id="automatic-guard"),
         pytest.param(managed_guard("dynamo"), id="dynamo-guard"),
-        pytest.param(managed_guard("ray-serve"), id="ray-serve-guard"),
         pytest.param(remote_capacity(None, 1), id="missing-replicas"),
         pytest.param(remote_capacity(1, None), id="missing-gpus"),
         pytest.param(remote_capacity(0, 1), id="zero-replicas"),
@@ -164,23 +163,26 @@ def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
     probe.assert_not_called()
 
 
-def test_explicit_legacy_benchmark_retains_inprocess_path(benchmark: tuple):
-    module, args, pipeline, build, _, factory, probe = benchmark
-    args.parse_mode = None
-    args.model_path = "nvidia/NVIDIA-Nemotron-Parse-v1.2"
-    module.run_nemotron_parse_pdf_benchmark(args)
-    assert build.call_args.kwargs == {"inprocess_backend": "vllm"}
-    pipeline.run.assert_called_once()
-    factory.assert_not_called()
-    probe.assert_called_once()
-
-
-def test_pinned_legacy_regressions_explicitly_select_their_original_mode(benchmark: tuple):
+def test_registered_parse35_benchmark_and_gb200_override_agree(benchmark: tuple):
     module, *_ = benchmark
     config = yaml.safe_load((REPO_ROOT / "benchmarking/benchmarks.yaml").read_text())
-    entries = [e for e in config["entries"] if e["script"] == "nemotron_parse_pdf_benchmark.py"]
-    assert len(entries) == 4
-    for entry in entries:
-        args, _ = module.create_nemotron_parse_pdf_argparser().parse_known_args(shlex.split(entry["args"]))
-        assert args.parse_mode is None
-        assert args.model_path == "{dataset:nemotron_parse_pdf_model,files}"
+    profile = yaml.safe_load((REPO_ROOT / "benchmarking/4xGB200-64CPU.yaml").read_text())
+    (entry,) = [e for e in config["entries"] if e.get("script") == "nemotron_parse_pdf_benchmark.py"]
+    (override,) = [e for e in profile["entries"] if "nemotron_parse" in e["name"]]
+    assert override["name"] == entry["name"]
+    assert entry["enabled"] is False
+    assert "requirements" not in entry
+    args = module.create_benchmark_argparser().parse_args(shlex.split(entry["args"]))
+    model = "{dataset:nemotron_parse_35_model,files}"
+    assert (args.parse_mode, args.inference_server_type) == ("single", "dynamo")
+    assert (args.model_path, args.nemotron_parse_path) == (model, model)
+    assert any(dataset["name"] == "nemotron_parse_35_model" for dataset in config["datasets"])
+
+
+@pytest.mark.parametrize("flags", [("--legacy-parse",), ("--inference-server-type", "ray-serve")])
+def test_benchmark_rejects_retired_serving_options(benchmark: tuple, tmp_path: Path, flags: tuple[str, ...]):
+    module, *_ = benchmark
+    with pytest.raises(SystemExit, match="2"):
+        module.create_benchmark_argparser().parse_args(
+            pdf_args(tmp_path, *flags, benchmark_results_path=tmp_path / "results")
+        )

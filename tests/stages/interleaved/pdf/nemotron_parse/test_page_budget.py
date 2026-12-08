@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import page_budget
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     document_identity,
     output_version,
@@ -83,3 +87,16 @@ def test_ignored_arguments_and_task_layout_do_not_change_extraction_identity():
 def test_unresolved_extraction_identity_fails_closed():
     with pytest.raises(ValueError, match="resolved"):
         output_version({"pdf_parser_config": {"max_tokens": 8744}})
+
+
+def test_parser_identity_changes_with_code_and_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    init = tmp_path / "__init__.py"
+    init.write_text("# same parser\n")
+    monkeypatch.setattr(page_budget.importlib.util, "find_spec", lambda _name: SimpleNamespace(origin=str(init)))
+    monkeypatch.setattr(page_budget.importlib.metadata, "version", lambda _name: "1.0")
+    original = page_budget.parser_package_identity()
+    init.write_text("# changed parser\n")
+    assert page_budget.parser_package_identity()["source_sha256"] != original["source_sha256"]
+    init.write_text("# same parser\n")
+    monkeypatch.setattr(page_budget.importlib.metadata, "version", lambda _name: "1.1")
+    assert page_budget.parser_package_identity() == {**original, "version": "1.1"}

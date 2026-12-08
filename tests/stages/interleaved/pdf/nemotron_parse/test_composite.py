@@ -46,12 +46,12 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     write_manifest,
 )
 
-_legacy_reader = partial(NemotronParsePDFReader, "input.jsonl", None, "pdfs", None, "legacy-model", "vllm")
+_positional_reader = partial(NemotronParsePDFReader, "input.jsonl", None, "pdfs", None, DEFAULT_MODEL_PATH, "vllm")
 PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
 
 
 def test_served_options_do_not_rebind_existing_positional_endpoint():
-    reader = _legacy_reader(
+    reader = _positional_reader(
         10,
         None,
         300,
@@ -73,15 +73,23 @@ def test_served_options_do_not_rebind_existing_positional_endpoint():
     assert reader.inference_server_endpoint == "http://unused/v1"
     assert reader._inference.model_name == "served-model"
     assert reader._inference.num_workers() == 8
-    assert reader.parse_mode is None
+    assert reader.parse_mode == "single"
 
 
 @pytest.mark.parametrize(
     ("options", "error", "message"),
     [
         ({"parse_mode": "single"}, ValueError, "requires inference_server_endpoint"),
-        ({"parse_mode": "single", "inference_server_reuse_encoded_images": True}, ValueError, PNG_REUSE_MODE_ERROR),
-        ({"inference_server_reuse_encoded_images": 1}, TypeError, "must be a boolean"),
+        (
+            {"parse_mode": "single", "inference_server_reuse_encoded_images": True},
+            ValueError,
+            "requires inference_server_endpoint",
+        ),
+        (
+            {"inference_server_endpoint": "http://unused/v1", "inference_server_reuse_encoded_images": 1},
+            TypeError,
+            "must be a boolean",
+        ),
     ],
 )
 def test_reader_rejects_invalid_serving_options_without_an_endpoint(options: dict, error: type, message: str):
@@ -97,9 +105,10 @@ def test_served_modes_keep_default_model_and_client_workers():
     assert reader._inference.triple_regions == "detector"
     assert reader._preprocessor.retain_failures
     assert reader._inference.ray_stage_spec() == {"is_actor_stage": True}
-    legacy = reader_with_manifest(inference_server_endpoint="http://unused/v1")
-    assert not legacy._preprocessor.retain_failures
-    assert legacy._inference.ray_stage_spec() == {"is_actor_stage": False}
+    default = reader_with_manifest(inference_server_endpoint="http://unused/v1")
+    assert default._inference.parse_mode == "single"
+    assert default._preprocessor.retain_failures
+    assert default._inference.ray_stage_spec() == {"is_actor_stage": True}
 
 
 def test_encoded_image_reuse_wires_both_stages_without_changing_execution_controls():
@@ -137,13 +146,13 @@ def test_page_budget_keeps_http_capacity_and_adds_nonresumable_merge():
     assert not reader.decompose()[-1].is_resumable
 
 
-def test_legacy_postprocess_graph_does_not_gain_a_fanout_boundary():
-    reader = reader_with_manifest()
+def test_whole_pdf_postprocessing_does_not_add_a_fanout_boundary():
+    reader = served_reader()
     assert reader._postprocessor.ray_stage_spec() == {"is_fanout_stage": False}
     assert "run_on_driver" not in reader.decompose_and_apply_with()[0].ray_stage_spec()
 
 
-def test_ignored_legacy_controls_do_not_change_page_mode_output_version():
+def test_pdf_task_controls_do_not_change_page_mode_output_version():
     first = page_reader(pdfs_per_task=1, max_pages=1)
     second = page_reader(pdfs_per_task=100, max_pages=500)
     assert first._partitioner._parser_config == second._partitioner._parser_config
@@ -156,8 +165,8 @@ def test_page_budget_rejects_the_default_executor_before_processing():
         pipeline.run()
 
 
-def test_page_budget_does_not_rebind_legacy_positional_reader_arguments():
-    reader = _legacy_reader(8, 17)
+def test_page_budget_does_not_rebind_positional_reader_arguments():
+    reader = _positional_reader(8, 17, inference_server_endpoint="http://unused/v1")
     assert reader.max_pdfs == reader._partitioner.max_pdfs == 17
     assert reader.pdfs_per_task == 8
     assert reader.pages_per_task is None

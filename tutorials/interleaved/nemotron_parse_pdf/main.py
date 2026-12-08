@@ -60,8 +60,8 @@ def main() -> None:
         os.makedirs(args.output_dir, exist_ok=True)
     validate_output_directory(args.output_dir, require_fresh=args.pages_per_task is not None)
 
-    if args.parse_mode is not None and args.inference_server_endpoint is None and args.nemotron_parse_path is None:
-        parser.error("--parse-mode requires --inference-server-endpoint or --nemotron-parse-path")
+    if args.inference_server_endpoint is None and not args.nemotron_parse_path:
+        parser.error("Parse 3.5 requires --inference-server-endpoint or --nemotron-parse-path")
     validate_manifest_path(args.manifest)
     if args.inference_server_endpoint is not None:
         _run_pipeline(
@@ -79,17 +79,16 @@ def main() -> None:
         parser.error("Dynamo serving requires at least one Ray-visible GPU")
 
     model_name = args.model_path
-    nemotron_parse_path = args.nemotron_parse_path if args.parse_mode is not None else None
-    engine_kwargs = {"enforce_eager": True} if args.enforce_eager else {}
-    if nemotron_parse_path is not None:
-        engine_kwargs["max_num_seqs"] = args.max_num_seqs
+    engine_kwargs = {"max_num_seqs": args.max_num_seqs}
+    if args.enforce_eager:
+        engine_kwargs["enforce_eager"] = True
     server = create_nemotron_parse_inference_server(
         model_path=args.model_path,
         model_name=model_name,
         backend="dynamo",
         num_replicas=num_gpus,
-        engine_kwargs=engine_kwargs or None,
-        nemotron_parse_path=nemotron_parse_path,
+        engine_kwargs=engine_kwargs,
+        nemotron_parse_path=args.nemotron_parse_path,
     )
 
     with server:
@@ -118,13 +117,12 @@ def _run_pipeline(
         else:
             executor = RayDataExecutor()
     output_tasks = pipeline.run(executor)
-    if args.parse_mode is not None:
-        valid_pages = TaskPerfUtils.get_aggregated_stage_stat(
-            output_tasks, "nemotron_parse_inference", "custom.num_valid_pages"
-        )
-        if valid_pages <= 0:
-            msg = "Parse 3.5 pipeline produced no valid pages; inspect the retained output errors"
-            raise RuntimeError(msg)
+    valid_pages = TaskPerfUtils.get_aggregated_stage_stat(
+        output_tasks, "nemotron_parse_inference", "custom.num_valid_pages"
+    )
+    if valid_pages <= 0:
+        msg = "Parse 3.5 pipeline produced no valid pages; inspect the retained output errors"
+        raise RuntimeError(msg)
 
 
 if __name__ == "__main__":

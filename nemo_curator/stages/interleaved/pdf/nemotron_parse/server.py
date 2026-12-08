@@ -27,14 +27,10 @@ from nemo_curator.core.serve import (
     DynamoServerConfig,
     DynamoVLLMModelConfig,
     InferenceServer,
-    RayServeModelConfig,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
-    DEFAULT_MODEL_PATH,
-    set_nemotron_parse_attention_backend,
-)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 
-NemotronParseServerBackend = Literal["ray-serve", "dynamo"]
+NemotronParseServerBackend = Literal["dynamo"]
 
 _DEFAULT_ENGINE_KWARGS: dict[str, Any] = {
     "trust_remote_code": True,
@@ -42,15 +38,17 @@ _DEFAULT_ENGINE_KWARGS: dict[str, Any] = {
     "limit_mm_per_prompt": {"image": 1},
     "enable_prefix_caching": False,
     "disable_hybrid_kv_cache_manager": False,
+    "tensor_parallel_size": 1,
+    "distributed_executor_backend": "uni",
+    "max_model_len": 16384,
+    "max_num_batched_tokens": 16384,
 }
 
 
 def _dynamo_options(
-    model_path: str, model_name: str | None, nemotron_parse_path: str | None, chat_processor: str
+    model_path: str, model_name: str | None, nemotron_parse_path: str, chat_processor: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     dynamo_kwargs: dict[str, Any] = {"enable_multimodal": True}
-    if nemotron_parse_path is None:
-        return {"trust_remote_code": True}, dynamo_kwargs
     router_kwargs: dict[str, Any] = {"dyn_chat_processor": chat_processor, "model_name": model_name or model_path}
     if chat_processor == "dynamo":
         # Native processing needs image placeholders in content arrays;
@@ -99,68 +97,39 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
     if dynamo_chat_processor not in ("dynamo", "vllm"):
         msg = f"Unsupported Dynamo chat processor: {dynamo_chat_processor}"
         raise ValueError(msg)
-    # Ray Serve runs the driver's vLLM, which is older than Parse 3.5 supports.
-    if nemotron_parse_path is not None and backend != "dynamo":
-        msg = f"nemotron_parse_path requires the dynamo backend, got {backend}"
+    if backend != "dynamo":
+        msg = f"Managed Parse 3.5 requires the dynamo backend, got {backend}"
+        raise ValueError(msg)
+    if not nemotron_parse_path:
+        msg = "Managed Parse 3.5 requires nemotron_parse_path to the local model repository"
         raise ValueError(msg)
 
-    resolved_engine_kwargs = _DEFAULT_ENGINE_KWARGS.copy()
-    packages = ["albumentations==2.0.8"]
-    worker_install: dict[str, Any] = {"packages": packages}
-    if nemotron_parse_path is not None:
-        resolved_engine_kwargs.update(
-            tensor_parallel_size=1,
-            distributed_executor_backend="uni",
-            max_model_len=16384,
-            max_num_batched_tokens=16384,
-        )
-        # The driver's OpenAI client can predate the response types vLLM's tool parsers import.
-        packages.extend(("openai>=3.37,<4", nemotron_parse_path))
-        # A Ray actor cloned from a CPU driver needs CUDA wheels for Parse's vLLM worker.
-        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-            if importlib.metadata.version("torch").endswith("+cpu"):
-                worker_install["uv_pip_install_options"] = [
-                    "--reinstall-package",
-                    "torch",
-                    "--reinstall-package",
-                    "torchvision",
-                ]
-    resolved_engine_kwargs.update(engine_kwargs or {})
-    model_kwargs = {
-        "model_identifier": model_path,
-        "model_name": model_name,
-        "engine_kwargs": resolved_engine_kwargs,
-        "runtime_env": {"uv": worker_install},
+    # The driver's OpenAI client can predate the response types vLLM's tool parsers import.
+    worker_install: dict[str, Any] = {
+        "packages": ["albumentations==2.0.8", "openai>=3.37,<4", nemotron_parse_path],
     }
+    # A Ray actor cloned from a CPU driver needs CUDA wheels for Parse's vLLM worker.
+    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+        if importlib.metadata.version("torch").endswith("+cpu"):
+            worker_install["uv_pip_install_options"] = [
+                "--reinstall-package",
+                "torch",
+                "--reinstall-package",
+                "torchvision",
+            ]
 
-    if backend == "dynamo":
-        router_kwargs, dynamo_kwargs = _dynamo_options(
-            model_path, model_name, nemotron_parse_path, dynamo_chat_processor
-        )
-        model = DynamoVLLMModelConfig(
-            **model_kwargs,
-            num_replicas=num_replicas,
-            dynamo_kwargs=dynamo_kwargs,
-        )
-        server_config = DynamoServerConfig(
-            request_plane="tcp",
-            router=DynamoRouterConfig(router_kwargs=router_kwargs),
-            subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": str(int(request_timeout_s))},
-        )
-        return InferenceServer(
-            models=[model],
-            backend=server_config,
-            health_check_timeout_s=health_check_timeout_s,
-        )
-    if backend == "ray-serve":
-        # Assumes the driver's GPU architecture matches the serving replicas;
-        # a CPU-only or heterogeneous driver cannot select their fallback.
-        set_nemotron_parse_attention_backend(resolved_engine_kwargs)
-        model = RayServeModelConfig(
-            **model_kwargs,
-            deployment_config={"num_replicas": num_replicas},
-        )
-        return InferenceServer(models=[model], health_check_timeout_s=health_check_timeout_s)
-
-    msg = f"Unsupported inference server backend: {backend}"
-    raise ValueError(msg)
+    router_kwargs, dynamo_kwargs = _dynamo_options(model_path, model_name, nemotron_parse_path, dynamo_chat_processor)
+    model = DynamoVLLMModelConfig(
+        model_identifier=model_path,
+        model_name=model_name,
+        engine_kwargs={**_DEFAULT_ENGINE_KWARGS, **(engine_kwargs or {})},
+        runtime_env={"uv": worker_install},
+        num_replicas=num_replicas,
+        dynamo_kwargs=dynamo_kwargs,
+    )
+    server_config = DynamoServerConfig(
+        request_plane="tcp",
+        router=DynamoRouterConfig(router_kwargs=router_kwargs),
+        subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": str(int(request_timeout_s))},
+    )
+    return InferenceServer(models=[model], backend=server_config, health_check_timeout_s=health_check_timeout_s)

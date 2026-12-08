@@ -28,9 +28,9 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from inference_server_utils import InferenceServerBackend, parse_json_object
+from inference_server_utils import parse_json_object
 from loguru import logger
 from utils import setup_executor, write_benchmark_results
 
@@ -198,26 +198,22 @@ def _log_inference_stage_rates(metrics: dict[str, float]) -> None:
         )
 
 
-def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> InferenceServerBackend | None:
+def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> Literal["dynamo"] | None:
     """Check inputs and resolve the serving mode before probing or starting the server."""
     validate_manifest_path(args.manifest)
     if args.pages_per_task is not None:
         validate_output_directory(output_dir, require_fresh=True)
-    server_type = args.inference_server_type
     if getattr(args, "repetition_detection", None) is not None and args.inference_server_endpoint is None:
         msg = "--repetition-detection requires an external vLLM --inference-server-endpoint"
         raise ValueError(msg)
-    if args.inference_server_endpoint is not None and server_type is not None:
+    if args.inference_server_endpoint is not None and args.inference_server_type is not None:
         msg = "Choose --inference-server-endpoint or --inference-server-type, not both"
         raise ValueError(msg)
-    if args.parse_mode is not None and args.inference_server_endpoint is None:
-        if args.nemotron_parse_path is None:
-            msg = "Parse 3.5 requires --inference-server-endpoint or --nemotron-parse-path"
-            raise ValueError(msg)
-        server_type = server_type or "dynamo"
-    if server_type is not None or args.inference_server_endpoint is not None:
-        _server_client_workers(args, 1)
-    return server_type
+    if args.inference_server_endpoint is None and not args.nemotron_parse_path:
+        msg = "Parse 3.5 requires --inference-server-endpoint or --nemotron-parse-path"
+        raise ValueError(msg)
+    _server_client_workers(args, 1)
+    return None if args.inference_server_endpoint is not None else "dynamo"
 
 
 def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]:
@@ -233,7 +229,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     num_inference_gpus = 0
     inference_stage_parallelism = 0
     server_engine_kwargs: dict[str, Any] | None = None
-    server_type: InferenceServerBackend | None = args.inference_server_type
+    server_type: Literal["dynamo"] | None = args.inference_server_type
     external_endpoint = args.inference_server_endpoint
     overlap_rendering = getattr(args, "overlap_rendering", False)
 
@@ -251,9 +247,6 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
         executor = create_page_budget_executor(args) or setup_executor(args.executor)
         server_type = _validate_benchmark_inputs(args, output_dir)
         if server_type is not None:
-            if args.backend != "vllm":
-                msg = f"--inference-server-type requires --backend=vllm, got {args.backend!r}."
-                raise ValueError(msg)  # noqa: TRY301
             num_replicas = _resolve_num_replicas(args.num_replicas)
             num_inference_gpus = num_replicas
             inference_stage_parallelism = _server_client_workers(args, num_replicas)
@@ -274,14 +267,13 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
                 engine_kwargs=server_engine_kwargs,
                 request_timeout_s=args.inference_server_request_timeout_s,
                 health_check_timeout_s=args.inference_server_health_timeout_s,
-                nemotron_parse_path=args.nemotron_parse_path if args.parse_mode is not None else None,
+                nemotron_parse_path=args.nemotron_parse_path,
             )
             server_engine_kwargs = inference_server.models[0].engine_kwargs
             inference_server.start()
             inference_server_startup_s = time.perf_counter() - server_start
             pipeline = create_nemotron_parse_pdf_pipeline(
                 args,
-                inprocess_backend=args.backend,
                 inference_server_endpoint=inference_server.endpoint,
                 inference_server_model_name=model_name,
                 inference_server_client_num_workers=inference_stage_parallelism,
@@ -289,7 +281,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             logger.info(
                 f"Inference server ready at {inference_server.endpoint} after {inference_server_startup_s:.2f}s"
             )
-        elif external_endpoint is not None:
+        else:
             num_replicas, num_inference_gpus = _external_server_topology(args)
             inference_stage_parallelism = _server_client_workers(args, num_replicas)
             pipeline = create_nemotron_parse_pdf_pipeline(
@@ -298,10 +290,6 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
                 inference_server_model_name=args.inference_server_model_name or args.model_id or args.model_path,
                 inference_server_client_num_workers=inference_stage_parallelism,
             )
-        else:
-            num_inference_gpus = _available_gpu_count()
-            inference_stage_parallelism = num_inference_gpus
-            pipeline = create_nemotron_parse_pdf_pipeline(args, inprocess_backend=args.backend)
 
         run_start_time = time.perf_counter()
         logger.info("Running Nemotron-Parse PDF pipeline...")
@@ -377,8 +365,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "repetition_detection": getattr(args, "repetition_detection", None),
             "max_pages": args.max_pages,
             "inference_batch_size": args.inference_batch_size,
-            "max_num_seqs": (server_engine_kwargs or {}).get("max_num_seqs") if served else args.max_num_seqs,
-            "max_tokens": args.max_tokens,
+            "max_num_seqs": (server_engine_kwargs or {}).get("max_num_seqs"),
             "enforce_eager": args.enforce_eager,
             "server_engine_kwargs": server_engine_kwargs,
         },
@@ -413,14 +400,14 @@ def create_benchmark_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend",
         default="vllm",
-        choices=["hf", "vllm"],
-        help="In-process inference backend; inference-server runs require vllm",
+        choices=["vllm"],
+        help="Inference server engine",
     )
     parser.add_argument(
         "--inference-server-type",
-        choices=["ray-serve", "dynamo"],
+        choices=["dynamo"],
         default=None,
-        help="Run PDF inference through a managed vLLM Ray Serve or Dynamo server; requires --backend=vllm",
+        help="Select Curator-managed Dynamo serving",
     )
     parser.add_argument(
         "--num-replicas",

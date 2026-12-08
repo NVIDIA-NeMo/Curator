@@ -19,49 +19,12 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment, StrictUndefined, Template, TemplateError
 
-from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, RayServeModelConfig
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.server import create_nemotron_parse_inference_server
 
 
-def test_dynamo_server_has_pdf_defaults_and_overrides() -> None:
-    server = create_nemotron_parse_inference_server(
-        model_path="/models/nemotron-parse",
-        model_name="nemotron-parse",
-        num_replicas=2,
-        engine_kwargs={"enforce_eager": True},
-        request_timeout_s=123,
-    )
-
-    model = server.models[0]
-    assert isinstance(model, DynamoVLLMModelConfig)
-    assert model.model_identifier == "/models/nemotron-parse"
-    assert model.model_name == "nemotron-parse"
-    assert model.num_replicas == 2
-    assert model.engine_kwargs["limit_mm_per_prompt"] == {"image": 1}
-    assert model.engine_kwargs["enforce_eager"] is True
-    assert "attention_backend" not in model.engine_kwargs
-    assert model.dynamo_kwargs == {"enable_multimodal": True}
-    assert model.runtime_env == {"uv": {"packages": ["albumentations==2.0.8"]}}
-    assert isinstance(server.backend, DynamoServerConfig)
-    assert server.backend.request_plane == "tcp"
-    assert server.backend.router.router_kwargs == {"trust_remote_code": True}
-    assert server.backend.subprocess_env == {"DYN_TCP_REQUEST_TIMEOUT": "123"}
-
-
-def test_ray_serve_server_uses_driver_attention_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("torch.cuda.is_available", lambda: True)
-    monkeypatch.setattr("torch.cuda.get_device_capability", lambda: (10, 0))
-    monkeypatch.setattr(
-        "nemo_curator.stages.interleaved.pdf.nemotron_parse.inference.importlib.metadata.version",
-        lambda _package: "0.22.0",
-    )
-    server = create_nemotron_parse_inference_server(backend="ray-serve", num_replicas=3)
-
-    model = server.models[0]
-    assert isinstance(model, RayServeModelConfig)
-    assert model.deployment_config == {"num_replicas": 3}
-    assert model.engine_kwargs["limit_mm_per_prompt"] == {"image": 1}
-    assert model.engine_kwargs["attention_backend"] == "TRITON_ATTN"
+def test_dynamo_server_requires_local_parse_package() -> None:
+    with pytest.raises(ValueError, match="requires nemotron_parse_path"):
+        create_nemotron_parse_inference_server()
 
 
 @pytest.mark.parametrize("num_replicas", [0, -1])
@@ -166,5 +129,5 @@ def test_parse_hub_identifier_is_not_a_frontend_local_path(tmp_path: Path) -> No
 
 
 def test_local_parse_model_rejects_ray_serve() -> None:
-    with pytest.raises(ValueError, match="nemotron_parse_path requires the dynamo backend"):
+    with pytest.raises(ValueError, match="requires the dynamo backend"):
         create_nemotron_parse_inference_server(backend="ray-serve", nemotron_parse_path="/models/parse35")

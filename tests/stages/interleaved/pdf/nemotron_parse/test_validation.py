@@ -14,6 +14,7 @@ import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import validation
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_OUTPUT_VERSION,
     edit_page_rows,
@@ -343,3 +344,9 @@ def test_stream_page_tasks_requires_a_boolean():
         validation.validate_page_budget_outputs(
             "unused.jsonl", [], expected_output_version=TEST_OUTPUT_VERSION, stream_page_tasks="false"
         )
+
+
+@pytest.mark.parametrize("value", ["", "not-a-version", "z" * 64])
+def test_invalid_finalizer_contract_is_rejected_at_construction(value: str):
+    with pytest.raises(ValueError, match="expected_output_version"):
+        PDFPageBudgetValidationStage(manifest_path="unused.jsonl", expected_output_version=value)

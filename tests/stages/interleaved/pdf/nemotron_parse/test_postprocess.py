@@ -27,7 +27,7 @@ from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import build_interleaved_rows, image_to_bytes
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils
@@ -40,7 +40,6 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     warn_writer,
 )
 
-LEGACY_TEXT = "<x_0.1><y_0.1>Hello<x_0.9><y_0.9><class_Text>"
 TOKEN_LIMIT_ERROR = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "cut off"})
 
 
@@ -73,29 +72,6 @@ def test_landscape_picture_crops_original_content_not_center_padding():
         assert crop.size == (1760, 1360)
         assert crop.getextrema() == ((0, 0), (0, 0), (255, 255))
     assert row["page_number"] == 4
-
-
-@pytest.mark.parametrize(
-    ("sample_id", "url", "positions"), [("legacy", "source", [0]), ("s", "u", [2, 0])], ids=["whole", "selected"]
-)
-def test_legacy_projection_preserves_rows_and_physical_pages(sample_id: str, url: str, positions: list[int]):
-    image = Image.new("RGB", (220, 170), "red")
-    png = image_to_bytes(image)
-    batch = page_batch(
-        sample_id,
-        [{"position": position, "binary_content": png, "text_content": LEGACY_TEXT} for position in positions],
-        model_path="nvidia/NVIDIA-Nemotron-Parse-v1.2",
-        url=url,
-    )
-    rows = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
-    if positions == [0]:
-        expected = build_interleaved_rows(
-            sample_id, url, f"{sample_id}.pdf", [image], [LEGACY_TEXT], reorder_floaters=False
-        )
-        assert rows == [{**row, "materialize_error": None} for row in expected]
-    text = [row for row in rows if row["modality"] == "text"]
-    assert [row["page_number"] for row in text] == sorted(positions)
-    assert [json.loads(row["source_ref"])["page"] for row in text] == sorted(positions)
 
 
 @pytest.mark.parametrize("parse_mode", ["single", "double", "triple"])

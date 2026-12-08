@@ -16,14 +16,16 @@
 
 import asyncio
 import base64
+import copy
 import io
 import json
+import sys
 import urllib.error
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pyarrow as pa
@@ -34,14 +36,21 @@ from PIL import Image
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    ExtractionConfigMismatchError,
+    output_version,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
+from tests.stages.interleaved.pdf.nemotron_parse import parser_stand_in
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TABLE,
+    TEST_EXTRACTION_CONFIG,
     chat_request_spec,
+    fullpage_request,
     manifest_task,
     stage_lifecycle,
     warn_writer,
@@ -61,7 +70,7 @@ served_client = partial(
 
 
 @pytest.mark.parametrize(
-    "tail", [(), (3, 1.0, 4, 8192, (2048, 1664), "legacy", Resources(cpus=2))], ids=["short", "full"]
+    "tail", [(), (3, 1.0, 4, 8192, (2048, 1664), "custom", Resources(cpus=2))], ids=["short", "full"]
 )
 def test_added_options_do_not_rebind_positional_client_arguments(tail: tuple):
     stage = inference.NemotronParseHTTPClientStage(
@@ -70,11 +79,32 @@ def test_added_options_do_not_rebind_positional_client_arguments(tail: tuple):
     assert stage.text_in_pic
     assert stage.task_prompt == "custom prompt"
     assert stage.request_timeout_s == 120.0
-    assert stage.parse_mode is None
+    assert stage.parse_mode == "single"
     assert stage.extraction_config is None
     if tail:
-        assert stage.name == "legacy"
+        assert stage.name == "custom"
         assert stage.resources.cpus == 2
+
+
+def test_original_inference_stage_name_constructs_a_served_parse35_stage():
+    client = inference.NemotronParseInferenceStage(endpoint="http://unused/v1", model_name="served")
+    assert isinstance(client, inference.NemotronParseHTTPClientStage)
+    assert client.parse_mode == "single"
+
+
+def test_original_inference_stage_rejects_an_offline_model_path():
+    with pytest.raises(ValueError, match="requires an HTTP inference endpoint"):
+        inference.NemotronParseInferenceStage("/models/parse", True)
+
+
+def test_requires_a_positive_inference_batch_size():
+    with pytest.raises(ValueError, match="inference_batch_size must be at least 1"):
+        served_client(inference_batch_size=0)
+
+
+def test_disallows_legacy_parse_mode():
+    with pytest.raises(ValueError, match="parse_mode must be single, double or triple"):
+        served_client(parse_mode=None)
 
 
 @pytest.fixture(autouse=True)
@@ -690,3 +720,87 @@ def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: Simp
 
     compare_reuse_modes(http_endpoint, ingest)
     assert len(http_endpoint.requests) == 4
+
+
+@pytest.fixture
+def contracted_client(
+    monkeypatch: pytest.MonkeyPatch, extraction_contract: dict
+) -> inference.NemotronParseHTTPClientStage:
+    settings = parser_stand_in.GenerationSettings(temperature=0.2, max_tokens=8744)
+    monkeypatch.setattr(parser_stand_in, "GenerationSettings", lambda: settings)
+    monkeypatch.setitem(sys.modules, "nemotron_parse", ModuleType("nemotron_parse"))
+    monkeypatch.setitem(sys.modules, "nemotron_parse.inference", parser_stand_in)
+    monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
+    monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
+    config = extraction_contract
+    config["request"] = fullpage_request("served-alias", parser_stand_in.PROMPT, asdict(settings))
+    return inference.NemotronParseHTTPClientStage(
+        endpoint="http://unused/v1",
+        model_name="served-alias",
+        model_path="/different/immutable/snapshot",
+        parse_mode="single",
+        extraction_config=config,
+    )
+
+
+@pytest.mark.parametrize("change", ["parser", "request", "transport"])
+def test_changed_effective_settings_fail_before_requests(
+    contracted_client: inference.NemotronParseHTTPClientStage, change: str
+):
+    if change == "parser":
+        contracted_client.extraction_config["parser"]["version"] = "wrong"
+    elif change == "request":
+        contracted_client.extraction_config["request"]["generation"]["temperature"] = 0.9
+    else:
+        contracted_client.request_timeout_s = 1
+    with pytest.raises(ExtractionConfigMismatchError):
+        contracted_client.setup()
+
+
+def test_repetition_detection_is_part_of_the_admitted_request(
+    contracted_client: inference.NemotronParseHTTPClientStage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    check = Mock()
+    monkeypatch.setattr(contracted_client, "_require_repetition_detection", check)
+    unguarded = copy.deepcopy(contracted_client.extraction_config)
+    guarded = copy.deepcopy(unguarded)
+    guarded["request"]["generation"]["extra_kwargs"]["extra_body"]["repetition_detection"] = {
+        "max_pattern_size": 128,
+        "min_count": 200,
+    }
+
+    explicit = copy.deepcopy(guarded)
+    explicit["request"]["generation"]["extra_kwargs"]["extra_body"]["repetition_detection"]["min_pattern_size"] = 1
+    assert len({output_version({"pdf_extraction_config": c}) for c in (unguarded, guarded, explicit)}) == 3
+
+    # Each worker accepts only the contract that records its own setting.
+    for setting, admitted, refused in (
+        (None, unguarded, guarded),
+        ((128, 200), guarded, unguarded),
+        ((128, 100), None, guarded),
+        ((128, 200, 1), explicit, guarded),
+        ((128, 200), None, explicit),
+        ((128, 200, 8), None, explicit),
+    ):
+        contracted_client.repetition_detection = setting
+        if admitted is not None:
+            contracted_client.extraction_config = copy.deepcopy(admitted)
+            contracted_client.setup()
+        contracted_client.extraction_config = copy.deepcopy(refused)
+        with pytest.raises(ExtractionConfigMismatchError, match="Effective served request"):
+            contracted_client.setup()
+    assert check.call_count == 2
+
+
+def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
+    monkeypatch: pytest.MonkeyPatch, contracted_client: inference.NemotronParseHTTPClientStage
+):
+    contracted_client.setup()
+    assert contracted_client._parser.model == "served-alias"
+
+    fail = Mock(side_effect=ExtractionConfigMismatchError("runtime request differs"))
+    monkeypatch.setattr(contracted_client, "_parse_image", fail)
+    monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_kwargs: SimpleNamespace())
+    with pytest.raises(ExtractionConfigMismatchError, match="runtime request"):
+        asyncio.run(contracted_client._parse_pages([{"binary_content": b"unused"}]))
