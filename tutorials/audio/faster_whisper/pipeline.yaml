@@ -175,7 +175,8 @@ stages:
       cpu_compute_type: int8
       beam_size: 5
       vad_filter: true
-      without_timestamps: true
+      without_timestamps: false
+      timestamps_min_duration_s: 30.0
 
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_path}

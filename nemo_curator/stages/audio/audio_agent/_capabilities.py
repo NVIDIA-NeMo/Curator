@@ -21,6 +21,7 @@ stage contracts remain authoritative for writes and their sandboxable locations.
 from __future__ import annotations
 
 import math
+import os
 from typing import Any
 
 _SOURCE_FIELDS = frozenset(
@@ -193,11 +194,12 @@ def output_paths(ref: str, params: dict[str, Any]) -> dict[str, str]:
         return {}
     inputs = set(binding.configured_paths)
     return {
-        name: value
+        name: path
         for name in names
-        if isinstance(value := getattr(resolved.instance, name, None), str)
-        and value
-        and (not inputs or canonical_source(value) not in inputs)
+        # A stage may store a configured location as a Path.
+        if isinstance(value := getattr(resolved.instance, name, None), (str, os.PathLike))
+        and (path := os.fspath(value))
+        and (not inputs or canonical_source(path) not in inputs)
     }
 
 

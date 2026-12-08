@@ -50,7 +50,10 @@ class AudioTask(Task[dict]):
 
     Args:
         data: Manifest entry dict (e.g. ``{"audio_filepath": "...", "text": "..."}``).
-        filepath_key: Optional key whose value is validated as an existing path.
+        filepath_key: Optional key whose value must be an existing local path.
+            :meth:`validate` runs on creation and logs a warning when the path is
+            missing. Remote URLs are not checked here: the stage that opens them
+            has the storage options, and tasks are rebuilt per segment.
     """
 
     task_id: str = ""
@@ -61,6 +64,7 @@ class AudioTask(Task[dict]):
     def __post_init__(self):
         if not isinstance(self.data, _AttrDict):
             self.data = _AttrDict(self.data)
+        super().__post_init__()
 
     @property
     def num_items(self) -> int:
@@ -70,7 +74,10 @@ class AudioTask(Task[dict]):
         """Validate the task data."""
         if self.filepath_key and self.filepath_key in self.data:
             path = self.data[self.filepath_key]
-            if not os.path.exists(path):
+            # A URL needs the reader's storage options, and a remote check would repeat per rebuilt task.
+            if isinstance(path, str) and "://" in path:
+                return True
+            if not isinstance(path, (str, os.PathLike)) or not os.path.exists(path):
                 logger.warning(f"File {path} does not exist")
                 return False
         return True

@@ -51,12 +51,15 @@ jobs:
 
   cuda-pre-flight:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       cuda_base_image: ${{ steps.cuda_config.outputs.base_image }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Extract CUDA config
         id: cuda_config
         run: |
@@ -72,6 +75,8 @@ jobs:
     if: needs.pre-flight.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     name: CPU Extras Individual - Install + Import (${{ matrix.installer }}) - Py3.13
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +85,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
@@ -187,9 +193,11 @@ jobs:
 
       - name: Save status for summary
         if: always()
+        env:
+          TEST_STATUS: ${{ steps.test.outputs.test_status || 'failure' }}
         run: |
           mkdir -p cpu-status
-          echo "${{ steps.test.outputs.test_status || 'failure' }}" > cpu-status/${{ matrix.installer }}_status.txt
+          echo "$TEST_STATUS" > cpu-status/${{ matrix.installer }}_status.txt
 
       - name: Upload status artifact
         if: always()
@@ -208,6 +216,8 @@ jobs:
     runs-on: linux-amd64-cpu16
     container:
       image: ${{ needs.cuda-pre-flight.outputs.cuda_base_image }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -225,6 +235,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
+          persist-credentials: false
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -243,7 +254,7 @@ jobs:
         run: |
           set -o pipefail
           INSTALLER="${{ matrix.installer }}"
-          GPU_EXTRAS=("cuda12" "deduplication_cuda12" "audio_cuda12" "audio_tensorrt" "image_cuda12" "inference_server" "text_cuda12")
+          GPU_EXTRAS=("cuda13" "deduplication_cuda13" "audio_cuda13" "audio_tensorrt" "image_cuda13" "inference_server" "text_cuda13")
           RESULTS=""
           FAILED=0
 
@@ -253,7 +264,7 @@ jobs:
             # Standard pip cannot resolve vLLM 0.22's numba==0.65.0 with
             # RAPIDS 25.10's numba<0.62 requirement. uv pip is tested below
             # with Curator's explicit override file.
-            if [ "$INSTALLER" = "pip" ] && [ "$extra" = "text_cuda12" ]; then
+            if [ "$INSTALLER" = "pip" ] && [ "$extra" = "text_cuda13" ]; then
               echo "⏭️ $extra: standard pip is not supported; use uv pip with the Curator override"
               RESULTS="$RESULTS\n| $extra | ⏭️ Not supported |"
               echo "::endgroup::"
@@ -268,7 +279,7 @@ jobs:
             else
               rm -rf .venv
               uv cache clean
-              if [ "$extra" = "text_cuda12" ]; then
+              if [ "$extra" = "text_cuda13" ]; then
                 uv venv --python 3.13
               fi
             fi
@@ -276,15 +287,18 @@ jobs:
             # Install
             if [ "$INSTALLER" = "pip" ]; then
               INSTALL_CMD="pip install --no-cache-dir \
-                --extra-index-url https://download.pytorch.org/whl/cu129 \
-                --extra-index-url https://wheels.vllm.ai/0.22.0/cu129 \
+                --extra-index-url https://download.pytorch.org/whl/cu130 \
+                --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+                --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
+                --extra-index-url https://developer.download.nvidia.com/compute/redist \
                 '.[$extra]'"
-            elif [ "$extra" = "text_cuda12" ]; then
+            elif [ "$extra" = "text_cuda13" ]; then
               INSTALL_CMD="uv pip install --no-cache \
-                --override requirements/text_cuda12-overrides.txt \
-                --torch-backend cu129 \
-                --extra-index-url https://wheels.vllm.ai/0.22.0/cu129 \
-                '.[text_cuda12]'"
+                --override requirements/text_cuda13-overrides.txt \
+                --torch-backend cu130 \
+                --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+                --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
+                '.[text_cuda13]'"
             else
               INSTALL_CMD="uv sync --locked --link-mode copy --extra $extra"
             fi
@@ -336,9 +350,11 @@ jobs:
 
       - name: Save status for summary
         if: always()
+        env:
+          TEST_STATUS: ${{ steps.test.outputs.test_status || 'failure' }}
         run: |
           mkdir -p gpu-status
-          echo "${{ steps.test.outputs.test_status || 'failure' }}" > gpu-status/${{ matrix.installer }}_status.txt
+          echo "$TEST_STATUS" > gpu-status/${{ matrix.installer }}_status.txt
 
       - name: Upload status artifact
         if: always()
@@ -439,14 +455,19 @@ jobs:
     if: needs.pre-flight.outputs.docs_only != 'true'
     runs-on: ${{ needs.pre-flight.outputs.runner_prefix }}
     name: "ALL Extras - Install + Import (uv) - Py3.13"
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Install ALL extras (uv)
         id: install
         shell: bash
+        env:
+          CUDA_BASE_IMAGE: ${{ needs.cuda-pre-flight.outputs.cuda_base_image }}
         run: |
           set -o pipefail
           echo "🚀 Installing ALL extras (uv, Py3.13) - Install + Import"
@@ -475,7 +496,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e UV_HTTP_TIMEOUT=300 \
-            ${{ needs.cuda-pre-flight.outputs.cuda_base_image }} \
+            "$CUDA_BASE_IMAGE" \
             bash /workspace/.run_install.sh; then
             echo "install_status=success" >> $GITHUB_OUTPUT
             echo "✅ INSTALL SUCCESS"
