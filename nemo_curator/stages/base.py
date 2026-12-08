@@ -42,7 +42,7 @@ from nemo_curator.tasks import Task
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from nemo_curator.backends.base import BaseExecutor, NodeInfo, WorkerMetadata
+    from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 
 X = TypeVar("X", bound=Task)  # Input task type
 Y = TypeVar("Y", bound=Task)  # Output task type
@@ -234,9 +234,6 @@ class ProcessingStage(ABC, Generic[X, Y], metaclass=StageMeta):
                 "use only one of num_workers, num_workers_per_node, or actor-pool sizing keys."
             )
             raise ValueError(msg)
-
-    def validate_executor(self, executor: BaseExecutor) -> None:
-        """Reject a backend that cannot implement the stage's execution semantics."""
 
     def validate_input(self, task: Task) -> bool:
         """Validate input task meets requirements.

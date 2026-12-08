@@ -124,6 +124,7 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
         raise RuntimeError(msg)
 
     def process_batch(self, tasks: list[InterleavedBatch]) -> list[InterleavedBatch]:
+        self.require_page_executor_on_worker()
         if len(tasks) == 0:
             return []
         if self.manifest_path is None:

@@ -13,6 +13,7 @@ import pytest
 import ray
 from ray.data import Dataset
 
+from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
 from nemo_curator.backends.ray_data.executor import RayDataExecutor
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
@@ -58,14 +59,68 @@ def test_page_merge_cannot_execute_without_final_validation():
         PDFPageExecutor().execute([PDFDocumentMergeStage()])
 
 
-@pytest.mark.parametrize("executor", [RayDataExecutor, XennaExecutor])
-def test_page_budget_stages_reject_incompatible_backends(tmp_path: Path, executor: type):
-    for stage in (PDFDocumentMergeStage(), page_validator(tmp_path / "manifest.jsonl")):
+@pytest.mark.usefixtures("shared_ray_client")
+@pytest.mark.parametrize("executor", [RayDataExecutor, RayActorPoolExecutor, XennaExecutor])
+@pytest.mark.parametrize("through_pipeline", [True, False])
+def test_real_ray_other_backends_reject_page_stages_before_publishing(
+    tmp_path: Path, executor: type, through_pipeline: bool
+):
+    manifest, chunks = projected_ranges(tmp_path, [pdf("long.pdf", 130), pdf("short.pdf", 3)])
+    del chunks[1]
+    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+
+    def run(stages: list[ProcessingStage]) -> list[Task] | None:
+        if through_pipeline:
+            return Pipeline(name="test", stages=stages).run(executor(), chunks)
+        return executor().execute(stages, initial_tasks=chunks)
+
+    # Without the final check, a backend that ran these stages would publish short.pdf and report success.
+    for stages in ([merger, writer], [PDFMergeAndWriteStage(merger, writer)], [PassThroughStage(), validator]):
         with pytest.raises(TypeError, match="requires PDFPageExecutor"):
-            Pipeline(name="test", stages=[stage]).run(executor())
-        if executor is RayDataExecutor:
-            with pytest.raises(TypeError, match="requires PDFPageExecutor"):
-                executor().execute([stage])
+            run(stages)
+    assert not list((tmp_path / "out").glob("*.parquet"))
+
+
+@pytest.mark.usefixtures("shared_ray_client")
+@pytest.mark.parametrize("stage", ["grouped-merger", "streaming-merger", "validator"])
+def test_real_ray_page_stages_refuse_a_backend_that_skips_node_setup(tmp_path: Path, stage: str):
+    manifest, chunks = projected_ranges(tmp_path, [pdf(f"{index}.pdf", 2) for index in range(5)])
+    del chunks[2]
+    writer = page_output_writer(tmp_path / "out")
+    if stage == "validator":
+        stages = [PassThroughStage(), page_validator(manifest)]
+    else:
+        stages = [PDFDocumentMergeStage(manifest_path=str(manifest) if stage == "streaming-merger" else None), writer]
+    # The test cluster has one node. Ignoring it leaves no node to run setup_on_node, and a task stage has no
+    # other setup, so the refusal has to come from the worker that receives the first batch.
+    with pytest.raises(ray.exceptions.RayError, match="requires PDFPageExecutor"):
+        RayDataExecutor(ignore_head_node=True).execute(stages, initial_tasks=chunks)
+    assert not list((tmp_path / "out").glob("*.parquet"))
+
+
+def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path):
+    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
+    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+    # A resumed run would replay ranges into a merger that no longer holds their siblings.
+    for stages in ([merger, writer, validator], [PDFMergeAndWriteStage(merger, writer), validator]):
+        with pytest.raises(ValueError, match="not marked resumable"):
+            Pipeline(name="test", stages=stages).run(PDFPageExecutor(), checkpoint_path=tmp_path / "checkpoint")
+    assert not list((tmp_path / "out").glob("*.parquet"))
+
+
+def test_page_executor_admits_its_stages_only_for_its_own_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = write_manifest(tmp_path, [pdf("a.pdf")])
+    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+    fused = PDFMergeAndWriteStage(merger, writer)
+    admitted = Mock(side_effect=lambda *_: [fused.setup_on_node(), validator.require_page_executor()])
+    monkeypatch.setattr(RayDataExecutor, "execute", admitted)
+    PDFPageExecutor().execute([fused, validator])
+    admitted.assert_called_once()
+    for stage in (merger, fused, validator):
+        with pytest.raises(TypeError, match="requires PDFPageExecutor"):
+            stage.setup_on_node()
+    with pytest.raises(TypeError, match="requires PDFPageExecutor"):
+        Pipeline(name="test", stages=[merger]).run()
 
 
 @pytest.mark.parametrize("streaming", [False, True])

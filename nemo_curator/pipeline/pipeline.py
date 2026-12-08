@@ -287,9 +287,6 @@ class Pipeline:
 
             executor = XennaExecutor()
 
-        for stage in self.stages:
-            stage.validate_executor(executor)
-
         from nemo_curator.core.serve import is_inference_server_active
 
         if is_inference_server_active():

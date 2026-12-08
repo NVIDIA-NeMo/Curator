@@ -282,6 +282,7 @@ class PDFPageBudgetValidationStage(PDFPageExecutionStage, ProcessingStage[FileGr
         raise RuntimeError(msg)
 
     def process_batch(self, tasks: list[FileGroupTask]) -> list[FileGroupTask]:
+        self.require_page_executor_on_worker()
         if any(not isinstance(task, FileGroupTask) for task in tasks):
             msg = "PDFPageBudgetValidationStage requires FileGroupTask outputs from a writer"
             raise TypeError(msg)

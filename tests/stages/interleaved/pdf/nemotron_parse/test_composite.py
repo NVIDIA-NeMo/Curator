@@ -149,11 +149,11 @@ def test_ignored_legacy_controls_do_not_change_page_mode_output_version():
     assert first._partitioner._parser_config == second._partitioner._parser_config
 
 
-def test_page_budget_rejects_other_executors_before_processing():
+def test_page_budget_rejects_the_default_executor_before_processing():
     pipeline = Pipeline(name="wrong_backend")
     pipeline.add_stage(page_reader(manifest_path="not-opened.jsonl"))
     with pytest.raises(TypeError, match="PDFPageExecutor"):
-        pipeline.run(executor=object())
+        pipeline.run()
 
 
 def test_page_budget_does_not_rebind_legacy_positional_reader_arguments():

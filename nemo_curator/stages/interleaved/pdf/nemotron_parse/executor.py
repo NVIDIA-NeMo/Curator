@@ -12,7 +12,10 @@ from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_inventory_scope
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PDFPageExecutionStage,
+    output_inventory_scope,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
@@ -126,7 +129,16 @@ class PDFPageExecutor(RayDataExecutor):
                     msg = "Streaming PDF merge requires one actor"
                     raise ValueError(msg)
                 _validate_merge_retries(spec.get("ray_remote_args") or {})
-        return super().execute(stages, initial_tasks)
+        # These stages refuse every other backend, which cannot keep a document whole or check the manifest.
+        admitted = [stage for stage in stages if isinstance(stage, PDFPageExecutionStage)]
+        admitted += [stage.merger for stage in stages if isinstance(stage, PDFMergeAndWriteStage)]
+        for stage in admitted:
+            stage._run_by_page_executor = True
+        try:
+            return super().execute(stages, initial_tasks)
+        finally:
+            for stage in admitted:
+                stage._run_by_page_executor = False
 
     def _execute_stages(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
         last = next(

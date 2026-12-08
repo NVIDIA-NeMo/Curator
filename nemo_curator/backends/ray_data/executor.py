@@ -65,9 +65,6 @@ class RayDataExecutor(BaseExecutor):
         if not stages:
             return []
 
-        for stage in stages:
-            stage.validate_executor(self)
-
         diagnostics_status = install_ray_data_diagnostics()
         if diagnostics_status is DiagnosticsInstallStatus.UNSUPPORTED:
             logger.warning(

@@ -11,10 +11,12 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import ray
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-    from nemo_curator.backends.base import BaseExecutor
+    from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 
 PAGE_BUDGET_SCHEMA = "pdf-page-budget.v1"
 EXTRACTION_CONFIG_SCHEMA = "pdf-page-extraction.v1"
@@ -25,12 +27,30 @@ PROVENANCE_FIELDS = ("document_id", "source_locator", "source_version", "selecti
 class PDFPageExecutionStage:
     """A stage that needs whole-document scheduling and manifest validation."""
 
-    def validate_executor(self, executor: BaseExecutor) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
+    # PDFPageExecutor sets this for the length of its run. A copy sent to a worker carries it.
+    _run_by_page_executor = False
 
-        if not isinstance(executor, PDFPageExecutor):
+    def require_page_executor(self) -> None:
+        if not self._run_by_page_executor:
             msg = f"{type(self).__name__} requires PDFPageExecutor"
             raise TypeError(msg)
+
+    def setup_on_node(
+        self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
+    ) -> None:
+        # The Ray backends set a stage up on each node before they dispatch any work.
+        self.require_page_executor()
+
+    def xenna_stage_spec(self) -> dict[str, Any]:
+        # Xenna, the default backend, reads this before it starts a worker.
+        self.require_page_executor()
+        return {}
+
+    def require_page_executor_on_worker(self) -> None:
+        # A backend can skip node setup, as Ray Data does for a task stage when it ignores the only node.
+        # Its worker still reaches the stage here. A direct call on the driver, as in a unit test, does not.
+        if ray.is_initialized() and ray.get_runtime_context().worker.mode == ray.WORKER_MODE:
+            self.require_page_executor()
 
 
 class ExtractionConfigMismatchError(ValueError):
