@@ -63,6 +63,10 @@ The driver checks the final output against the manifest. See
 [page-based tasking](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
 and [streaming limits](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks).
 
+When Dynamo and streaming share a Ray cluster, size `--client-num-workers` to
+leave CPU slots for serving, postprocessing, and writing. If inference starts
+and no PDFs are written, check Ray for pending postprocessing tasks.
+
 ### Parse v1.2
 
 For served v1.2, add
