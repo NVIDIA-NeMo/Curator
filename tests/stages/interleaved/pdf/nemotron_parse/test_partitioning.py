@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
+from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
@@ -106,3 +107,116 @@ def test_page_budget_does_not_rebind_legacy_positional_partitioner_arguments():
     assert (stage.max_pdfs, stage.dataset_name, stage.name) == (17, "dataset", "legacy")
     assert stage.resources.cpus == 2
     assert stage.pages_per_task is None
+
+
+class TestPDFPartitioningStage:
+    def test_worker_defaults(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(json.dumps({"file_name": "a.pdf"}) + "\n")
+
+        stage = PDFPartitioningStage(manifest_path=str(manifest))
+
+        assert stage.ray_stage_spec()[RayStageSpecKeys.IS_FANOUT_STAGE] is True
+        assert stage.num_workers() == 1
+        assert stage.xenna_stage_spec() == {}
+
+    def test_simple_manifest(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(
+            json.dumps({"file_name": "a.pdf", "url": "http://a"})
+            + "\n"
+            + json.dumps({"file_name": "b.pdf", "url": "http://b"})
+            + "\n"
+        )
+
+        stage = PDFPartitioningStage(
+            manifest_path=str(manifest),
+            pdfs_per_task=2,
+        )
+        tasks = stage.process(EmptyTask())
+        assert len(tasks) == 1
+        assert len(tasks[0].data) == 2
+
+    def test_cc_main_manifest_format(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(json.dumps({"cc_pdf_file_names": ["001.pdf", "002.pdf"], "url": "http://x"}) + "\n")
+
+        stage = PDFPartitioningStage(
+            manifest_path=str(manifest),
+            pdfs_per_task=5,
+        )
+        tasks = stage.process(EmptyTask())
+        assert len(tasks) == 1
+        entries = [json.loads(e) for e in tasks[0].data]
+        assert len(entries) == 2
+        assert entries[0]["file_name"] == "001.pdf"
+
+    def test_max_pdfs_limit(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        lines = [json.dumps({"file_name": f"{i}.pdf"}) for i in range(20)]
+        manifest.write_text("\n".join(lines) + "\n")
+
+        stage = PDFPartitioningStage(
+            manifest_path=str(manifest),
+            pdfs_per_task=5,
+            max_pdfs=7,
+        )
+        tasks = stage.process(EmptyTask())
+        total_pdfs = sum(len(t.data) for t in tasks)
+        assert total_pdfs == 7
+
+    def test_multiple_tasks(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        lines = [json.dumps({"file_name": f"{i}.pdf"}) for i in range(5)]
+        manifest.write_text("\n".join(lines) + "\n")
+
+        stage = PDFPartitioningStage(
+            manifest_path=str(manifest),
+            pdfs_per_task=2,
+        )
+        tasks = stage.process(EmptyTask())
+        assert len(tasks) == 3
+        assert len(tasks[0].data) == 2
+        assert len(tasks[2].data) == 1
+
+    def test_extra_fields_preserved_in_single_file_entry(self, tmp_path: Path):
+        """Extra fields like jsonl_file and byte_offset must be forwarded downstream."""
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(
+            json.dumps({"file_name": "a.pdf", "url": "http://a", "jsonl_file": "x.jsonl", "byte_offset": 42}) + "\n"
+        )
+        stage = PDFPartitioningStage(manifest_path=str(manifest), pdfs_per_task=5)
+        tasks = stage.process(EmptyTask())
+        assert len(tasks) == 1
+        entry = json.loads(tasks[0].data[0])
+        assert entry["jsonl_file"] == "x.jsonl"
+        assert entry["byte_offset"] == 42
+
+    def test_unrecognized_line_is_skipped(self, tmp_path: Path):
+        """Lines without file_name or cc_pdf_file_names should be skipped with a warning."""
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(json.dumps({"unknown_key": "value"}) + "\n" + json.dumps({"file_name": "b.pdf"}) + "\n")
+        stage = PDFPartitioningStage(manifest_path=str(manifest), pdfs_per_task=5)
+        tasks = stage.process(EmptyTask())
+        total = sum(len(t.data) for t in tasks)
+        assert total == 1
+        assert json.loads(tasks[0].data[0])["file_name"] == "b.pdf"
+
+    def test_duplicate_filenames_deduplicated(self, tmp_path: Path):
+        """dict.fromkeys deduplication should collapse repeated filenames."""
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text(json.dumps({"cc_pdf_file_names": ["a.pdf", "a.pdf", "b.pdf"], "url": "http://x"}) + "\n")
+        stage = PDFPartitioningStage(manifest_path=str(manifest), pdfs_per_task=5)
+        tasks = stage.process(EmptyTask())
+        entries = [json.loads(e) for e in tasks[0].data]
+        assert len(entries) == 2
+        assert entries[0]["file_name"] == "a.pdf"
+        assert entries[1]["file_name"] == "b.pdf"
+
+    def test_blank_lines_ignored(self, tmp_path: Path):
+        """Blank lines in the manifest should be silently skipped."""
+        manifest = tmp_path / "manifest.jsonl"
+        manifest.write_text("\n" + json.dumps({"file_name": "a.pdf"}) + "\n\n")
+        stage = PDFPartitioningStage(manifest_path=str(manifest), pdfs_per_task=5)
+        tasks = stage.process(EmptyTask())
+        assert sum(len(t.data) for t in tasks) == 1

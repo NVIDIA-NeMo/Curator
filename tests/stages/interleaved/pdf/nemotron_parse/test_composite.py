@@ -32,7 +32,9 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import Nemotro
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.resources import Resources
+from nemo_curator.tasks import EmptyTask
 from nemo_curator.tasks.utils import TaskPerfUtils
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_EXTRACTION_CONFIG,
@@ -152,10 +154,13 @@ def test_whole_pdf_postprocessing_does_not_add_a_fanout_boundary():
     assert "run_on_driver" not in reader.decompose_and_apply_with()[0].ray_stage_spec()
 
 
-def test_pdf_task_controls_do_not_change_page_mode_output_version():
-    first = page_reader(pdfs_per_task=1, max_pages=1)
-    second = page_reader(pdfs_per_task=100, max_pages=500)
-    assert first._partitioner._parser_config == second._partitioner._parser_config
+def test_pdf_task_controls_do_not_change_page_mode_output_version(single_pdf_manifest: Path):
+    versions = []
+    for pdfs_per_task, max_pages in ((1, 1), (100, 500)):
+        reader = page_reader(manifest_path=str(single_pdf_manifest), pdfs_per_task=pdfs_per_task, max_pages=max_pages)
+        (task,) = reader.decompose()[0].process(EmptyTask())
+        versions.append(output_version(task._metadata))
+    assert versions[0] == versions[1]
 
 
 def test_page_budget_rejects_the_default_executor_before_processing():
@@ -279,18 +284,21 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
         # Ray workers import the parser package from the driver's path.
         overrides = {"runtime_env": {"env_vars": {"PYTHONPATH": os.environ.get("PYTHONPATH", "")}}}
         reader.with_({reader._inference.name: overrides})
-        pipeline = Pipeline(
-            name=arm,
-            stages=[
-                reader,
-                page_output_writer(tmp_path / arm),
-                page_validator(
-                    manifest,
-                    expected_output_version=output_version({"pdf_extraction_config": config}),
-                    stream_page_tasks=reader.stream_page_tasks,
-                ),
-            ],
-        )
+        if arm == "streaming_persistent_reuse":
+            pipeline = build_pdf_pipeline(reader, str(tmp_path / arm))
+        else:
+            pipeline = Pipeline(
+                name=arm,
+                stages=[
+                    reader,
+                    page_output_writer(tmp_path / arm),
+                    page_validator(
+                        manifest,
+                        expected_output_version=output_version({"pdf_extraction_config": config}),
+                        stream_page_tasks=reader.stream_page_tasks,
+                    ),
+                ],
+            )
         tasks = pipeline.run(PDFPageExecutor())
         assert any(isinstance(stage, EarlyAdmissionStage) for stage in pipeline.stages) is bool(options)
         validation = tasks[0]._metadata["pdf_page_budget_validation"]
@@ -320,3 +328,26 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
     assert rendered_ahead["separate"] is None
     assert not rendered_ahead["overlap"]
     assert min(rendered_ahead["streaming"], rendered_ahead["streaming_persistent_reuse"]) > 0
+
+
+@pytest.mark.parametrize("override", [{"max_tokens": 17}, {"text_in_pic": True}])
+def test_reader_rejects_unsupported_parser_overrides(override: dict):
+    with pytest.raises(ValueError, match="model package"):
+        served_reader(**override)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"num_workers": 1},
+        {"num_workers_per_node": 1},
+        {"batch_size": 7},
+        {"batch_size": 1},
+        {"ray_stage_spec": {"max_workers": 2}},
+    ],
+)
+def test_overlap_rejects_conflicting_renderer_limits(override: dict):
+    reader = page_reader(overlap_rendering=True)
+    reader.with_({reader._preprocessor.name: override, reader._inference.name: {"batch_size": 2}})
+    with pytest.raises(ValueError, match="compatible renderer"):
+        reader.decompose_and_apply_with()

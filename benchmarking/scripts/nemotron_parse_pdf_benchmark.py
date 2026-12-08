@@ -132,10 +132,15 @@ def _sample_ids_from_metadata(task: Any) -> set[str]:
 def _count_unique_pdfs(output_tasks: list) -> int:
     """Count distinct source PDFs represented in the pipeline output.
 
-    Handles both shapes the pipeline emits: a materialized Arrow table carrying
+    Page mode validates versioned documents against the manifest. Other runs
+    can produce a materialized Arrow table carrying
     ``sample_id``, and the default parquet-writer output where the ids are only
     recoverable from ``_metadata['source_files']``.
     """
+    metadata = (getattr(output_tasks[0], "_metadata", None) or {}) if output_tasks else {}
+    if (validation := metadata.get("pdf_page_budget_validation")) is not None:
+        return validation["documents"]
+
     unique: set[str] = set()
     for task in output_tasks:
         ids = _sample_ids_from_table(getattr(task, "data", None))

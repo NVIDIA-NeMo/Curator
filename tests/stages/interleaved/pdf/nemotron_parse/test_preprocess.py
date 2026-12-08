@@ -14,6 +14,7 @@
 
 """Retain rendering failures only for the opted-in served pipeline."""
 
+import base64
 import io
 import json
 import multiprocessing
@@ -22,8 +23,10 @@ import queue
 import signal
 import threading
 import time
+import zipfile
 from collections.abc import Callable
 from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -433,3 +436,103 @@ def test_render_contract_checks_final_harness_settings_before_work(extraction_co
     renderer._RENDER_TIMEOUT_S = 601
     with pytest.raises(ExtractionConfigMismatchError, match="rendering"):
         renderer.process(FileGroupTask(dataset_name="test", data=[]))
+
+
+@pytest.mark.skipif(find_spec("pypdfium2") is None, reason="pypdfium2 not installed")
+class TestPDFPreprocessStage:
+    def test_pdf_dir_mode(self, tmp_path: Path):
+        pdf_dir = tmp_path / "pdfs"
+        pdf_dir.mkdir()
+        (pdf_dir / "test.pdf").write_bytes(blank_pdf([(100, 100)]))
+
+        task = manifest_task({"file_name": "test.pdf", "url": "http://test"})
+
+        stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir))
+        result = stage.process(task)
+        assert result is not None
+        result_df = result.to_pandas()
+        assert len(result_df) == 1
+        assert result_df["sample_id"].iloc[0] == "test"
+        assert result_df["modality"].iloc[0] == "page_image"
+        assert len(result_df["binary_content"].iloc[0]) > 0
+
+    def test_missing_pdf_returns_none(self, tmp_path: Path):
+        pdf_dir = tmp_path / "empty"
+        pdf_dir.mkdir()
+
+        task = manifest_task({"file_name": "missing.pdf"})
+
+        stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir))
+        result = stage.process(task)
+        assert result is None
+
+    def test_zip_mode(self, tmp_path: Path):
+        """PDFs extracted from CC-MAIN zip archives."""
+        zip_dir = tmp_path / "0000-0999"
+        zip_dir.mkdir(parents=True)
+        pdf_bytes = blank_pdf([(100, 100)])
+        with zipfile.ZipFile(zip_dir / "0001.zip", "w") as zf:
+            zf.writestr("0001234.pdf", pdf_bytes)
+
+        task = manifest_task({"file_name": "0001234.pdf", "url": "http://test"})
+        stage = preprocess.PDFPreprocessStage(zip_base_dir=str(tmp_path))
+        result = stage.process(task)
+        assert result is not None
+        assert len(result.to_pandas()) >= 1
+
+    def test_jsonl_mode_with_byte_offset(self, tmp_path: Path):
+        """PDFs decoded from base64 JSONL (GitHub-style) using byte_offset fast path."""
+        pdf_bytes = blank_pdf([(100, 100)])
+        content = base64.b64encode(pdf_bytes).decode()
+        line = json.dumps({"content": content}) + "\n"
+
+        jsonl_dir = tmp_path / "jsonl"
+        jsonl_dir.mkdir()
+        (jsonl_dir / "data.jsonl").write_bytes(line.encode())
+
+        task = manifest_task(
+            {"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "byte_offset": 0}
+        )
+        stage = preprocess.PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
+        result = stage.process(task)
+        assert result is not None
+        assert len(result.to_pandas()) >= 1
+
+    def test_jsonl_mode_with_line_idx(self, tmp_path: Path):
+        """PDFs decoded from base64 JSONL using legacy line_idx fallback path."""
+        pdf_bytes = blank_pdf([(100, 100)])
+        content = base64.b64encode(pdf_bytes).decode()
+        # Two lines; target is line 1
+        line0 = json.dumps({"content": base64.b64encode(b"other").decode()}) + "\n"
+        line1 = json.dumps({"content": content}) + "\n"
+
+        jsonl_dir = tmp_path / "jsonl"
+        jsonl_dir.mkdir()
+        (jsonl_dir / "data.jsonl").write_bytes((line0 + line1).encode())
+
+        # No byte_offset → falls back to line_idx scan
+        task = manifest_task(
+            {"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "line_idx": 1}
+        )
+        stage = preprocess.PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
+        result = stage.process(task)
+        assert result is not None
+
+    def test_no_mode_raises_value_error(self):
+        """When no source mode is configured, process() should raise ValueError."""
+        task = manifest_task({"file_name": "test.pdf"})
+        stage = preprocess.PDFPreprocessStage()
+        with pytest.raises(ValueError, match="One of"):
+            stage.process(task)
+
+
+def test_recovery_verifies_page_count_after_first_renderer_exits(
+    pdf_stage: Callable, three_page_pdf: bytes, monkeypatch: pytest.MonkeyPatch
+):
+    stage = pdf_stage()
+    render = stage._render_once
+    calls = Mock(side_effect=[([], True, None), render(three_page_pdf, [0], expected_page_count=2)])
+    monkeypatch.setattr(stage, "_render_once", calls)
+    with pytest.raises(ValueError, match="manifest=2, actual=3"):
+        stage._render_with_timeout(three_page_pdf, "three.pdf", [0, 1], expected_page_count=2)
+    assert calls.call_args.kwargs["expected_page_count"] == 2

@@ -73,11 +73,9 @@ served_client = partial(
     "tail", [(), (3, 1.0, 4, 8192, (2048, 1664), "custom", Resources(cpus=2))], ids=["short", "full"]
 )
 def test_added_options_do_not_rebind_positional_client_arguments(tail: tuple):
-    stage = inference.NemotronParseHTTPClientStage(
-        "http://unused/v1", "served", None, True, "custom prompt", 120.0, *tail
-    )
-    assert stage.text_in_pic
-    assert stage.task_prompt == "custom prompt"
+    stage = inference.NemotronParseHTTPClientStage("http://unused/v1", "served", None, False, None, 120.0, *tail)
+    assert not stage.text_in_pic
+    assert stage.task_prompt is None
     assert stage.request_timeout_s == 120.0
     assert stage.parse_mode == "single"
     assert stage.extraction_config is None
@@ -804,3 +802,9 @@ def test_contract_failure_is_fatal_not_an_ordinary_failed_page(
     monkeypatch.setattr(inference, "AsyncOpenAIClient", lambda **_kwargs: SimpleNamespace())
     with pytest.raises(ExtractionConfigMismatchError, match="runtime request"):
         asyncio.run(contracted_client._parse_pages([{"binary_content": b"unused"}]))
+
+
+@pytest.mark.parametrize("override", [{"max_tokens": 17}, {"text_in_pic": True}, {"task_prompt": "read this page"}])
+def test_served_client_rejects_overrides_owned_by_parser(override: dict):
+    with pytest.raises(ValueError, match="model package"):
+        served_client(**override)

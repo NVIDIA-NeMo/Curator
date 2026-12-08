@@ -10,6 +10,7 @@ import importlib.metadata
 import importlib.util
 import json
 import re
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -186,8 +187,11 @@ def admitted_documents(
     file_names_field: str | None = None,
 ) -> Iterator[tuple[dict[str, str], str, dict[str, Any]]]:
     """Check unique document and sample identities without changing the manifest items."""
+    if max_pdfs is not None and max_pdfs < 0:
+        msg = "max_pdfs must be nonnegative"
+        raise ValueError(msg)
     seen, samples = set(), set()
-    for entry in records:
+    for entry in islice(records, max_pdfs):
         if file_names_field is not None:
             if file_names_field in entry:
                 msg = "Page budgeting requires one counted, versioned PDF per manifest record"
@@ -195,8 +199,6 @@ def admitted_documents(
             if not entry.get(file_name_field):
                 msg = f"Page-budget manifest record lacks a nonempty {file_name_field!r}"
                 raise ValueError(msg)
-            if max_pdfs is not None and max_pdfs < 0:
-                break
         identity = document_identity(entry)
         key = identity["document_id"]
         sample = entry[file_name_field].rsplit(".", 1)[0]
@@ -206,8 +208,6 @@ def admitted_documents(
         seen.add(key)
         samples.add(sample)
         yield identity, sample, entry
-        if len(seen) == max_pdfs:
-            break
 
 
 def output_inventory_scope(

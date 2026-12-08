@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from nemo_curator.backends.utils import get_configured_actor_pool_sizing_keys
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
@@ -215,6 +216,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             triple_regions=self.triple_regions,
             model_name=self.inference_server_model_name or self.model_path,
             model_path=self.model_path,
+            max_tokens=self.max_tokens,
+            text_in_pic=self.text_in_pic,
             request_timeout_s=self.inference_server_request_timeout_s,
             max_retries=self.inference_server_max_retries,
             inference_batch_size=self.inference_batch_size,
@@ -267,16 +270,6 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         if projection != {"schema": "pdf-page-budget.v1", "min_crop_px": self.min_crop_px}:
             msg = "Page-budget extraction configuration does not match projection settings"
             raise ValueError(msg)
-        parser_fields = (
-            "model_path",
-            "parse_mode",
-            "triple_regions",
-            "dpi",
-            "max_tokens",
-            "text_in_pic",
-            "min_crop_px",
-        )
-        self._partitioner._parser_config = {name: getattr(self, name) for name in parser_fields}
 
     def decompose(self) -> list[ProcessingStage]:
         stages = [self._partitioner, self._preprocessor, self._inference, self._postprocessor]
@@ -303,6 +296,17 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             msg = "Overlapping rendering requires an HTTP inference actor"
             raise ValueError(msg)
         render_spec = renderer.ray_stage_spec()
+        if (
+            any(render_spec[key] != ray_spec.get(key) for key in get_configured_actor_pool_sizing_keys(render_spec))
+            or (renderer.num_workers() is not None and renderer.num_workers() != inference.num_workers())
+            or (
+                renderer.num_workers_per_node() is not None
+                and renderer.num_workers_per_node() != inference.num_workers_per_node()
+            )
+            or ("batch_size" in vars(renderer) and renderer.batch_size != inference.batch_size)
+        ):
+            msg = "Overlapping rendering requires compatible renderer and inference worker counts and batch sizes"
+            raise ValueError(msg)
         renderer_remote_args = render_spec.get("ray_remote_args") or {}
         inference_remote_args = ray_spec.get("ray_remote_args") or {}
         if any(

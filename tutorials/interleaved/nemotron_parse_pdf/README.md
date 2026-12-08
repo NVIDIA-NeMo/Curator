@@ -40,6 +40,8 @@ python tutorials/interleaved/nemotron_parse_pdf/main.py \
     --inference-server-model-name nemotron-parse
 ```
 
+This command processes up to 50 pages per PDF by default. Set `--max-pages` for a different limit, or use page-based tasks below to cover every selected page.
+
 The external client starts four workers with up to 32 concurrent requests per
 worker. Set `--client-num-workers` and `--inference-batch-size` for your workload.
 

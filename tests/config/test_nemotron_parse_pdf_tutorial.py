@@ -25,7 +25,6 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from tests.utils.nemotron_parse_pdf_helpers import invoke_pdf, load_tutorial, pdf_args
 
 
@@ -100,28 +99,10 @@ def test_tutorial_uses_parse35_by_default(served_pipeline: Callable, parse_args:
     assert args.model_path == pipeline.stages[0].model_path == "nvidia/Nemotron-3.5-Parse"
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_stream_page_tasks_switches_only_the_requested_pipeline(
-    served_pipeline: Callable, parse_args: Callable, page_task_flags: list[str], tmp_path: Path, stream: bool
+def test_stream_page_tasks_flag_requires_overlap(
+    served_pipeline: Callable, parse_args: Callable, page_task_flags: list[str]
 ):
-    options = ["--overlap-rendering", "--stream-page-tasks"] if stream else ["--overlap-rendering"]
-    args = parse_args(*page_task_flags, *options, output=tmp_path / "output")
-    pipeline = served_pipeline(args)
-    pipeline.build()
-    if stream:
-        source, client, _, sink, validator = pipeline.stages
-        assert isinstance(sink, PDFMergeAndWriteStage)
-        merge, writer = sink.merger, sink.writer
-    else:
-        source, client, _, merge, writer, validator = pipeline.stages
-    assert source._prefer_driver_as_source is stream
-    assert client.stream_page_tasks is stream
-    assert (merge.manifest_path is not None) is stream
-    assert writer.schema is not None
-    assert writer.mode == "error"
-    assert validator.stream_page_tasks is stream
-
-    args.stream_page_tasks, args.overlap_rendering = True, False
+    args = parse_args(*page_task_flags, "--stream-page-tasks")
     with pytest.raises(ValueError, match="requires overlap_rendering"):
         served_pipeline(args)
 

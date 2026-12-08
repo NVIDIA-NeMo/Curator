@@ -100,3 +100,10 @@ def test_parser_identity_changes_with_code_and_version(monkeypatch: pytest.Monke
     init.write_text("# same parser\n")
     monkeypatch.setattr(page_budget.importlib.metadata, "version", lambda _name: "1.1")
     assert page_budget.parser_package_identity() == {**original, "version": "1.1"}
+
+
+@pytest.mark.parametrize("options", [{}, {"file_names_field": "file_names"}])
+def test_manifest_limits_are_identical_for_partitioning_and_validation(single_pdf_manifest: Path, options: dict):
+    assert list(page_budget.iter_manifest_documents(str(single_pdf_manifest), 0, "file_name", **options)) == []
+    with pytest.raises(ValueError, match="max_pdfs"):
+        list(page_budget.iter_manifest_documents(str(single_pdf_manifest), -1, "file_name", **options))

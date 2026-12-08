@@ -186,3 +186,11 @@ def test_benchmark_rejects_retired_serving_options(benchmark: tuple, tmp_path: P
         module.create_benchmark_argparser().parse_args(
             pdf_args(tmp_path, *flags, benchmark_results_path=tmp_path / "results")
         )
+
+
+def test_count_versioned_documents_from_final_validation(benchmark: tuple):
+    module, *_ = benchmark
+    tasks = [completed_pdf("first.parquet"), completed_pdf("second.parquet")]
+    for task in tasks:
+        task._metadata["pdf_page_budget_validation"] = {"documents": 2}
+    assert module._count_unique_pdfs(tasks) == 2

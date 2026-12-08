@@ -85,7 +85,6 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     pages_per_task: int | None = field(default=None, kw_only=True)
     name: str = "pdf_partitioning"
     resources: Resources = field(default_factory=_partition_resources)
-    _parser_config: dict = field(default_factory=dict, init=False, repr=False)
     _extraction_config: dict = field(default_factory=dict, init=False, repr=False)
     _reader_source: bool = field(default=False, init=False, repr=False)
 
@@ -119,6 +118,11 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
 
     def _parse_manifest(self) -> list[str]:
         """Read manifest and return list of JSON-serialized entries."""
+        if self.max_pdfs is not None and self.max_pdfs < 0:
+            msg = "max_pdfs must be nonnegative"
+            raise ValueError(msg)
+        if self.max_pdfs == 0:
+            return []
         entries: list[str] = []
 
         with open(self.manifest_path) as f:
@@ -211,7 +215,6 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         if chunks is not None:
             metadata.update(
                 pdf_page_chunks=chunks,
-                pdf_parser_config=self._parser_config,
                 pdf_extraction_config=self._extraction_config,
             )
         return FileGroupTask(dataset_name=self.dataset_name, data=batch, _metadata=metadata)

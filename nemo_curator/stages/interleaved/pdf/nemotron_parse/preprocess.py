@@ -354,11 +354,26 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         instance without increasing either the retry timeout or recovery budget.
         """
         cancel_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
-        count_kwargs = {"expected_page_count": expected_page_count} if expected_page_count is not None else {}
-        pages, timed_out, page_count = self._render_once(pdf_bytes, page_indices, **count_kwargs, **cancel_kwargs)
-        if expected_page_count is not None and page_count is not None and page_count != expected_page_count:
-            msg = f"Stale num_pages for {file_name}: manifest={expected_page_count}, actual={page_count}"
-            raise ValueError(msg)
+        unchecked_count = expected_page_count
+
+        def render_window(
+            indexes: list[int] | None, **options: float
+        ) -> tuple[list[Image.Image | None], bool, int | None]:
+            nonlocal unchecked_count
+            count_kwargs = {"expected_page_count": unchecked_count} if unchecked_count is not None else {}
+            result, timed_out, count = self._render_once(
+                pdf_bytes, indexes, **count_kwargs, **cancel_kwargs, **options
+            )
+            if unchecked_count is not None:
+                if count is None:
+                    return [], timed_out, None
+                if count != unchecked_count:
+                    msg = f"Stale num_pages for {file_name}: manifest={unchecked_count}, actual={count}"
+                    raise ValueError(msg)
+                unchecked_count = None
+            return result, timed_out, count
+
+        pages, timed_out, page_count = render_window(page_indices)
         if not self.retain_failures:
             return [] if timed_out else pages
         requested = page_indices
@@ -384,9 +399,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 if remaining <= 0 or attempts >= self._RENDER_MAX_ATTEMPTS:
                     return [None] * len(indexes)
                 attempts += 1
-                result, timeout, _ = self._render_once(
-                    pdf_bytes, indexes, timeout_s=min(self._RENDER_RETRY_TIMEOUT_S, remaining), **cancel_kwargs
-                )
+                result, timeout, _ = render_window(indexes, timeout_s=min(self._RENDER_RETRY_TIMEOUT_S, remaining))
                 if not timeout and self._valid_render_result(result, len(indexes)):
                     return result
             if len(indexes) <= 1:

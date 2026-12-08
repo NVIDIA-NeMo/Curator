@@ -21,19 +21,15 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
 from nemo_curator.utils.operation_utils import make_named_temporary_file
 
 if TYPE_CHECKING:
     from nemo_curator.backends.base import BaseExecutor
-    from nemo_curator.stages.base import ProcessingStage
+    from nemo_curator.pipeline import Pipeline
 
 
 def validate_manifest_path(manifest_path: str) -> None:
@@ -196,7 +192,6 @@ def create_nemotron_parse_pdf_pipeline(
             msg = "--pages-per-task requires --page-budget-extraction-config"
             raise ValueError(msg)
         extraction_config = json.loads(Path(config_path).read_text())
-        expected_version = output_version({"pdf_extraction_config": extraction_config})
     reader = NemotronParsePDFReader(
         manifest_path=args.manifest,
         zip_base_dir=args.zip_base_dir,
@@ -229,30 +224,4 @@ def create_nemotron_parse_pdf_pipeline(
         inference_server_reuse_encoded_images=getattr(args, "reuse_encoded_images", False),
         inference_server_repetition_detection=getattr(args, "repetition_detection", None),
     )
-    stages: list[ProcessingStage] = [reader]
-    if page_budget:
-        writer = PDFPageParquetWriter(path=args.output_dir)
-        if stream_page_tasks:
-            *stages, merger = reader.decompose_and_apply_with()
-            stages.append(PDFMergeAndWriteStage(merger, writer))
-        else:
-            stages.append(writer)
-        stages.append(
-            PDFPageBudgetValidationStage(
-                manifest_path=args.manifest,
-                expected_output_version=expected_version,
-                stream_page_tasks=stream_page_tasks,
-                max_pdfs=args.max_pdfs,
-                file_name_field=args.file_name_field,
-                url_field=args.url_field,
-            )
-        )
-    else:
-        stages.append(
-            InterleavedParquetWriterStage(
-                path=args.output_dir, materialize_on_write=False, on_materialize_error="warn"
-            )
-        )
-    return Pipeline(
-        name="nemotron_parse_pdf", description="PDF -> Nemotron-Parse -> Interleaved Parquet", stages=stages
-    )
+    return build_pdf_pipeline(reader, args.output_dir)

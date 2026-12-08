@@ -201,6 +201,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         if not isinstance(self.model_name, str) or not self.model_name.strip():
             msg = "Parse 3.5 requires a served model name"
             raise ValueError(msg)
+        if self.max_tokens != DEFAULT_MAX_TOKENS or self.text_in_pic or self.task_prompt is not None:
+            msg = "Parse 3.5 takes generation settings and prompts from the model package. Remove max_tokens, text_in_pic, and task_prompt overrides."
+            raise ValueError(msg)
         validate_boolean_flags(reuse_encoded_images=self.reuse_encoded_images)
         if self.reuse_encoded_images and self.parse_mode != "single":
             msg = "Encoded image reuse requires served Parse 3.5 single mode"
