@@ -81,6 +81,8 @@ class ClassifierModelStage(ModelStage):
         autocast: Whether to use autocast. When True, we trade off minor accuracy for faster inference.
             Defaults to True.
         keep_tokens: Whether to keep the input tokens in the output dataframe. Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Set to 0 for
+            synchronous loading. Defaults to 2.
 
     """
 
@@ -96,6 +98,7 @@ class ClassifierModelStage(ModelStage):
         max_seq_length: int | None = None,
         autocast: bool = True,
         keep_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -106,6 +109,7 @@ class ClassifierModelStage(ModelStage):
             max_seq_length=max_seq_length,
             unpack_inference_batch=False,
             autocast=autocast,
+            prefetch_batches=prefetch_batches,
         )
 
         self.label_field = label_field
@@ -151,6 +155,12 @@ class ClassifierModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
+        if not collected_output:
+            df_cpu[self.label_field] = pd.Series([], dtype=object, index=df_cpu.index)
+            if self.keep_score_field:
+                df_cpu[self.score_field] = pd.Series([], dtype=object, index=df_cpu.index)
+            return df_cpu
+
         df_cpu[self.label_field] = collected_output[self.label_field]
 
         if self.keep_score_field:
@@ -187,6 +197,8 @@ class DistributedDataClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Set to 0 for
+            synchronous loading. Defaults to 2.
 
     """
 
@@ -204,6 +216,7 @@ class DistributedDataClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
     autocast: bool = True
     keep_tokens: bool = False
     use_existing_tokens: bool = False
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -243,6 +256,7 @@ class DistributedDataClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
             max_seq_length=model_max_seq_length,
             autocast=self.autocast,
             keep_tokens=self.keep_tokens,
+            prefetch_batches=self.prefetch_batches,
         )
         self.stages.append(model_stage)
 
