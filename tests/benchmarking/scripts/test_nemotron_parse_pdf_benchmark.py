@@ -111,7 +111,16 @@ def remote_capacity(replicas: int | None, gpus: int | None) -> dict:
         pytest.param(remote_capacity(1, -1), id="negative-gpus"),
         pytest.param({**remote_capacity(1, 1), "client_num_workers": 0}, id="external-zero-client-workers"),
         pytest.param(
-            {"nemotron_parse_path": "parse-model", "client_num_workers": -1}, id="managed-negative-client-workers"
+            {"nemotron_parse_path": "parse-model", "num_replicas": None, "client_num_workers": -1},
+            id="managed-negative-client-workers",
+        ),
+        pytest.param(
+            {
+                "nemotron_parse_path": "parse-model",
+                "num_replicas": None,
+                "inference_server_client_workers_per_replica": 0,
+            },
+            id="managed-zero-workers-per-replica",
         ),
     ],
 )

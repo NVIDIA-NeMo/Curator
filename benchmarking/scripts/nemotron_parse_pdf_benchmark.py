@@ -214,7 +214,9 @@ def _validate_benchmark_inputs(args: argparse.Namespace, output_dir: Path) -> In
         if args.nemotron_parse_path is None:
             msg = "Parse 3.5 requires --inference-server-endpoint or --nemotron-parse-path"
             raise ValueError(msg)
-        return server_type or "dynamo"
+        server_type = server_type or "dynamo"
+    if server_type is not None or args.inference_server_endpoint is not None:
+        _server_client_workers(args, 1)
     return server_type
 
 

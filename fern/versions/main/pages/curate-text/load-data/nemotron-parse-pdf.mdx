@@ -661,7 +661,7 @@ Check per-replica worker logs when comparing warm throughput. Dynamo readiness c
 
 ## Best Practices
 
-- **Use serving for Parse 3.5**: keep one model replica per GPU and four HTTP workers per GPU. Start at 32 concurrent requests per worker, then benchmark any change on the target GPU and corpus. Retain in-process vLLM and HF for small Parse v1.2 validation runs or debugging.
+- **Use serving for Parse 3.5.** Start with one model replica per GPU and 32 concurrent requests per HTTP worker. Size the worker pool to leave CPU slots for postprocessing and writes, then benchmark on the target GPU and corpus. Retain in-process vLLM and HF for small Parse v1.2 validation runs or debugging.
 - **Use page-based tasking for complete long PDFs.** Whole-PDF mode defaults to the first 50 pages. Page-based tasking processes the selected pages in bounded ranges.
 - **Tune `pdfs_per_task` for parallelism**: smaller values (5–10) parallelize better across many GPUs; larger values (20–50) reduce per-task overhead on smaller clusters.
 - **Set `enforce_eager=True` in restricted environments**: vLLM's torch.compile path can fail on certain hosts. Disabling compilation trades throughput for compatibility.
