@@ -48,6 +48,7 @@ def test_default_benchmark_routes_parse35_to_managed_dynamo(benchmark: tuple, tm
     assert factory.call_args.kwargs["backend"] == "dynamo"
     assert factory.call_args.kwargs["nemotron_parse_path"] == args.nemotron_parse_path
     assert factory.call_args.kwargs["model_path"] == "nvidia/Nemotron-3.5-Parse"
+    assert factory.call_args.kwargs["engine_kwargs"]["max_num_seqs"] == 64
     assert build.call_args.args[0].parse_mode == "single"
     assert build.call_args.kwargs["inference_server_endpoint"] == server.endpoint
     assert build.call_args.kwargs["inference_server_client_num_workers"] == (workers or 4)
@@ -56,6 +57,20 @@ def test_default_benchmark_routes_parse35_to_managed_dynamo(benchmark: tuple, tm
     pipeline.run.assert_called_once()
     server.start.assert_called_once()
     server.stop.assert_called_once()
+
+
+@pytest.mark.parametrize(("engine_kwargs", "expected"), [(None, 17), ('{"max_num_seqs": 23}', 23)])
+def test_managed_benchmark_forwards_sequence_limit(
+    benchmark: tuple, tmp_path: Path, engine_kwargs: str | None, expected: int
+):
+    module, args, _, _, _, factory, _ = benchmark
+    args.nemotron_parse_path = str(tmp_path / "parse35")
+    args.max_num_seqs = 17
+    args.engine_kwargs = engine_kwargs
+
+    module.run_nemotron_parse_pdf_benchmark(args)
+
+    assert factory.call_args.kwargs["engine_kwargs"]["max_num_seqs"] == expected
 
 
 @pytest.mark.parametrize(("limits", "workers"), [(None, None), ([128, 200], None), ([128, 200, 8], 3)])

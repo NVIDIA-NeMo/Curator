@@ -257,6 +257,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             inference_stage_parallelism = _server_client_workers(args, num_replicas)
             model_name = args.model_id or args.model_path
             server_engine_kwargs = parse_json_object(args.engine_kwargs, argument="--engine-kwargs")
+            server_engine_kwargs.setdefault("max_num_seqs", args.max_num_seqs)
             if args.enforce_eager:
                 server_engine_kwargs["enforce_eager"] = True
             logger.info(
