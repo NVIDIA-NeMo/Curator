@@ -20,6 +20,8 @@ and inference. ``UTMOSFilterStage`` owns task I/O and the filter decision.
 
 from __future__ import annotations
 
+import errno
+import fcntl
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,30 @@ def _hub_load(repo: str, **kwargs: Any) -> torch.nn.Module:  # noqa: ANN401
     return torch.hub.load(repo, _UTMOS_ENTRYPOINT, trust_repo=True, skip_validation=True, **kwargs)
 
 
+def _load_predictor() -> torch.nn.Module:
+    """Load the predictor from torch.hub, falling back to the local hub cache."""
+    hub_dir = Path(torch.hub.get_dir())
+    hub_dir.mkdir(parents=True, exist_ok=True)
+    repo, ref = _UTMOS_REPO.rsplit(":", 1)
+    cached_repo = hub_dir / f"{repo.replace('/', '_')}_{ref.replace('/', '_')}"
+    # Different stages and workers share Torch Hub's non-atomic extraction directory.
+    try:
+        lock_file = (hub_dir / ".utmos.lock").open("a")
+    except OSError as exc:
+        if exc.errno not in {errno.EROFS, errno.EACCES}:
+            raise
+        # Use pre-staged code directly; GitHub loading can try to update the cache.
+        logger.warning(f"UTMOS cache is not writable; loading pre-staged local model at {cached_repo}")
+        return _hub_load(str(cached_repo), source="local")
+    with lock_file as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return _hub_load(_UTMOS_REPO)
+        except Exception:  # noqa: BLE001
+            logger.opt(exception=True).warning(f"UTMOS initial load failed; trying local cache at {cached_repo}")
+            return _hub_load(str(cached_repo), source="local")
+
+
 @dataclass
 class UTMOSAdapter:
     """Predict a mean opinion score for one mono waveform."""
@@ -47,7 +73,7 @@ class UTMOSAdapter:
 
     def download_weights_on_node(self) -> None:
         """Populate the torch.hub cache without keeping the model."""
-        _hub_load(_UTMOS_REPO)
+        _load_predictor()
 
     def load_model(self, *, num_gpus: int) -> None:
         """Load the predictor, falling back to the local torch.hub cache when offline."""
@@ -56,16 +82,10 @@ class UTMOSAdapter:
         use_cuda = num_gpus > 0 and torch.cuda.is_available()
         device = torch.device(f"cuda:{torch.cuda.current_device()}" if use_cuda else "cpu")
         try:
-            predictor = _hub_load(_UTMOS_REPO)
-        except Exception:  # noqa: BLE001
-            repo, ref = _UTMOS_REPO.rsplit(":", 1)
-            cached_repo = Path(torch.hub.get_dir()) / f"{repo.replace('/', '_')}_{ref.replace('/', '_')}"
-            logger.opt(exception=True).warning(f"UTMOS initial load failed; trying local cache at {cached_repo}")
-            try:
-                predictor = _hub_load(str(cached_repo), source="local")
-            except Exception as e:
-                msg = "UTMOS model failed to load. Check network connectivity and torch.hub cache."
-                raise RuntimeError(msg) from e
+            predictor = _load_predictor()
+        except Exception as e:
+            msg = "UTMOS model failed to load. Check network connectivity and torch.hub cache."
+            raise RuntimeError(msg) from e
 
         predictor = predictor.to(device)
         predictor.eval()

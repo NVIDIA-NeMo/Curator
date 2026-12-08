@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import json
 import re
 from pathlib import Path
 
@@ -445,7 +446,14 @@ def test_qwen_omni_pipeline_carries_the_same_language_rules() -> None:
     """The Qwen-Omni pipeline inlines its regex rules; its language-filtered rules must match regex.yaml."""
 
     def language_rules(rules: list[dict[str, object]]) -> list[dict[str, object]]:
-        return [r for r in rules if "langs" in r or "exclude_langs" in r or r["pattern"] == "\u037e"]
+        # Global dash rules differ between recipes; compare explicit language mappings.
+        return [
+            r
+            for r in rules
+            if "langs" in r
+            or r["pattern"] == "\u037e"
+            or ("exclude_langs" in r and set(r["exclude_langs"]) != {"zh", "ja", "yue"})
+        ]
 
     production = yaml.safe_load((_GRANARY_V2_DIR / "indic_asr" / "regex.yaml").read_text(encoding="utf-8"))
     pipeline = yaml.safe_load((_GRANARY_V2_DIR / "qwen_omni_asr" / "pipeline.yaml").read_text(encoding="utf-8"))
@@ -531,7 +539,7 @@ def test_qwen_omni_whitelist_matches_production_rule_file() -> None:
     production = _whitelist_patterns(yaml.safe_load(_GRANARY_REGEX_YAML.read_text(encoding="utf-8")))
     inline = _whitelist_patterns(yaml.safe_load(qwen_yaml.read_text(encoding="utf-8")))
 
-    assert len(production) == 1
+    assert len(production) == 2  # Legacy and CJK-scoped character classes.
     assert inline == production
 
 
@@ -581,3 +589,42 @@ def test_shipped_rules_romanian_cedilla_to_comma(rules: str, language: str, text
     stage.process(task)
 
     assert task.data["text"] == expected
+
+
+_CJK_FIXTURE = json.loads((Path(__file__).parent / "fixtures/common_regex_cjk.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("rules", ["indic_asr", "qwen_omni_asr"])
+@pytest.mark.parametrize("language", _CJK_FIXTURE["cjk_languages"])
+@pytest.mark.parametrize(
+    ("text", "expected"), [(case["text"], case["expected"]) for case in _CJK_FIXTURE["cjk_cases"]]
+)
+def test_shipped_rules_preserve_native_cjk_punctuation(rules: str, language: str, text: str, expected: str) -> None:
+    stage = _lang_stage(_shipped_rules(rules))
+    task = AudioTask(data={"pred_text": text, "source_lang": language, "additional_notes": {"existing": "kept"}})
+
+    stage.process(task)
+
+    assert task.data["text"] == expected
+    assert task.data["pred_text"] == text
+    assert task.data["additional_notes"] == {"existing": "kept"}
+    assert not task.data.get("_skipme")
+
+
+@pytest.mark.parametrize("rules", ["indic_asr", "qwen_omni_asr"])
+@pytest.mark.parametrize(
+    ("language", "expected"), [(case["language"], case["expected"]) for case in _CJK_FIXTURE["legacy_cases"]]
+)
+def test_shipped_rules_keep_non_cjk_golden_outputs(rules: str, language: str | None, expected: str) -> None:
+    """Freeze outputs from the shipped rules before adding CJK-specific cleanup."""
+    stage = _lang_stage(_shipped_rules(rules))
+    data = {"pred_text": _CJK_FIXTURE["legacy_text"]}
+    if language is not None:
+        data["source_lang"] = language
+    task = AudioTask(data=data)
+
+    stage.process(task)
+
+    assert task.data["text"] == expected
+    assert task.data["pred_text"] == _CJK_FIXTURE["legacy_text"]
+    assert not task.data.get("_skipme")

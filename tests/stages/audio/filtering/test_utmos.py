@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import fcntl
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -78,6 +79,47 @@ def _stage(*, mode: str = "task", scorable: bool = True, input_residency: str = 
 
 
 class TestUTMOSFilterStage:
+    def test_failed_download_and_cache_are_tolerated_only_by_node_setup(self, tmp_path: Path) -> None:
+        with (
+            patch("torch.hub.get_dir", return_value=str(tmp_path)),
+            patch("torch.cuda.is_available", return_value=False),
+            patch("torch.hub.load", side_effect=RuntimeError("Model unavailable")) as load_model,
+        ):
+            stage = UTMOSFilterStage()
+            stage.setup_on_node()
+            assert load_model.call_count == 2
+
+            with pytest.raises(RuntimeError, match="UTMOS model failed to load"):
+                stage.setup()
+            assert stage._adapter is None
+            assert load_model.call_count == 4
+
+        with (tmp_path / ".utmos.lock").open("a") as released_lock:
+            fcntl.flock(released_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_node_and_worker_setup_lock_shared_hub_cache(self, tmp_path: Path) -> None:
+        model = _mock_model(4.0)
+        model.to.return_value = model
+
+        def load_under_lock(*_args: object, **_kwargs: object) -> MagicMock:
+            with (tmp_path / ".utmos.lock").open("a") as competing_lock, pytest.raises(BlockingIOError):
+                fcntl.flock(competing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return model
+
+        with (
+            patch("torch.hub.get_dir", return_value=str(tmp_path)),
+            patch("torch.cuda.is_available", return_value=False),
+            patch("torch.hub.load", side_effect=load_under_lock) as load_model,
+        ):
+            stage = UTMOSFilterStage()
+            stage.setup_on_node()
+            stage.setup()
+
+        assert load_model.call_count == 2
+        assert stage._adapter._model is model
+        with (tmp_path / ".utmos.lock").open("a") as released_lock:
+            fcntl.flock(released_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_legacy_positional_constructor_order_is_preserved(self) -> None:
         resources = Resources(cpus=2)
 
