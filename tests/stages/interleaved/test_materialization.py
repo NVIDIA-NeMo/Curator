@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
+from fsspec.implementations.local import LocalFileSystem
 from PIL import Image
 
 from nemo_curator.stages.interleaved.utils.materialization import (
@@ -83,6 +84,87 @@ def test_materialize_leaves_no_helper_columns(tmp_path: Path) -> None:
     path.write_bytes(b"abc")
     task = make_image_task([make_image_row(path=str(path))])
     assert list(materialize_task_binary_content(task).to_pandas().columns) == INTERLEAVED_SCHEMA.names
+
+
+def test_materialize_limits_refuse_rows_outside_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the limits set, a row outside them gets an error and no bytes, and no read goes past the cap + 1."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    (allowed / "small.bin").write_bytes(b"s" * 50)
+    (allowed / "big.bin").write_bytes(b"b" * 100)
+    (tmp_path / "secret.bin").write_bytes(b"secret")
+    tar = write_tar(allowed / "s.tar", {"small.jpg": b"s" * 50, "big.jpg": b"b" * 100})
+    prefix = f"{allowed}/"
+    cases = [  # (row, error)
+        (make_image_row(f"{prefix}small.bin"), None),
+        (make_image_row(f"{prefix}big.bin", byte_offset=0, byte_size=50), None),
+        (make_image_row(tar, member="small.jpg"), None),
+        (make_image_row(f"{prefix}big.bin"), "larger than max_bytes"),
+        (make_image_row(f"{prefix}big.bin", byte_offset=0, byte_size=60), "larger than max_bytes"),
+        (make_image_row(tar, member="big.jpg"), "larger than max_bytes"),
+        (make_image_row(str(tmp_path / "secret.bin")), "uri not allowed"),
+        # The size is checked before a frame is cut from the bytes.
+        ({**make_image_row(f"{prefix}big.bin"), "source_frame_index": 0}, "larger than max_bytes"),
+        ({**make_image_row(tar, member="big.jpg"), "source_frame_index": 0}, "larger than max_bytes"),
+        (make_image_row(f"{prefix}small.bin::file://{tmp_path}/secret.bin"), "uri not allowed"),
+        # URL parsers drop tabs and newlines and resolve "..", also before "?" or "#": none may leave the prefix.
+        *[
+            (make_image_row(f"{prefix}{way_out}secret.bin"), "uri not allowed")
+            for way_out in (
+                "../",
+                "%2e%2e/",
+                ".\t./",
+                ".\n./",
+                "..\r/",
+                "%2e\t%2e/",
+                "%\t2e%\t2e/",
+                "..?",
+                "..#",
+                "%2e%2e?",
+            )
+        ],
+    ]
+    task = make_image_task([row for row, _ in cases])
+    member_reads = []
+    read = tarfile.ExFileObject.read
+    monkeypatch.setattr(
+        tarfile.ExFileObject, "read", lambda self, size=-1: member_reads.append(size) or read(self, size)
+    )
+
+    def sizes(out: pd.DataFrame) -> list[int | None]:
+        return [len(content) if isinstance(content, bytes) else None for content in out["binary_content"]]
+
+    with patch.object(LocalFileSystem, "cat_ranges", autospec=True, side_effect=LocalFileSystem.cat_ranges) as cat:
+        out = materialize_task_binary_content(task, uri_prefixes=prefix, max_bytes=50).to_pandas()
+
+    assert [None if pd.isna(error) else error for error in out["materialize_error"]] == [error for _, error in cases]
+    assert sizes(out) == [50] * 3 + [None] * (len(cases) - 3)
+    _, paths, _, ends = cat.call_args.args
+    assert all(path.startswith(prefix) for path in paths)
+    # A whole-file read and a tar member read stop one byte past the cap; a larger recorded size is never read.
+    assert (max(ends), set(member_reads)) == (51, {51})
+
+    # Without limits the same rows are read, also the one outside the prefix.
+    assert sizes(materialize_task_binary_content(task).to_pandas())[:7] == [50, 50, 50, 100, 60, 100, len(b"secret")]
+    # An empty list allows nothing.
+    assert set(materialize_task_binary_content(task, uri_prefixes=[]).to_pandas()["materialize_error"]) == {
+        "uri not allowed"
+    }
+
+
+@pytest.mark.parametrize(
+    ("limits", "error"),
+    [
+        ({"uri_prefixes": ""}, ValueError),  # an empty prefix allows every uri
+        ({"uri_prefixes": ["/a/", ""]}, ValueError),
+        ({"uri_prefixes": [Path("/a")]}, ValueError),
+        ({"max_bytes": -1}, ValueError),
+        ({"max_bytes": 1e6}, TypeError),  # a float end makes every whole-object read fail
+    ],
+)
+def test_materialize_limits_refuse_values_that_would_not_limit(limits: dict, error: type[Exception]) -> None:
+    with pytest.raises(error):
+        materialize_task_binary_content(make_image_task([make_image_row("/a/img.jpg")]), **limits)
 
 
 @pytest.mark.parametrize(("frame", "expected"), [(None, None), (float("nan"), None), (pd.NA, None), (2.0, 2)])

@@ -89,6 +89,27 @@ def test_on_materialize_error_drop_row_removes_errored_rows(tmp_path: Path) -> N
     assert pq.read_table(result.data[0]).num_rows == 2  # position-0 row dropped
 
 
+def test_writer_passes_its_materialize_limits(tmp_path: Path) -> None:
+    """Rows outside materialize_uri_prefixes or above materialize_max_bytes are errors, here dropped."""
+    for name, size in (("ok.jpg", 3), ("big.jpg", 4)):
+        (tmp_path / "in" / name).parent.mkdir(exist_ok=True)
+        (tmp_path / "in" / name).write_bytes(b"x" * size)
+    (tmp_path / "out.jpg").write_bytes(b"xyz")
+    image = {**_BASE_ROW, "modality": "image", "content_type": "image/jpeg", "text_content": None}
+    rows = [
+        {**image, "position": i, "source_ref": InterleavedBatch.build_source_ref(str(tmp_path / name))}
+        for i, name in enumerate(("in/ok.jpg", "in/big.jpg", "out.jpg"))
+    ]
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path / "written"),
+        on_materialize_error="drop_row",
+        materialize_uri_prefixes=(f"{tmp_path}/in/",),
+        materialize_max_bytes=3,
+    )
+    written = pq.read_table(writer.process(_make_task(rows)).data[0])
+    assert written["binary_content"].to_pylist() == [b"xxx"]
+
+
 def test_on_materialize_error_drop_sample_removes_entire_sample(tmp_path: Path) -> None:
     """on_materialize_error='drop_sample' removes ALL rows for samples with any error."""
     rows = [

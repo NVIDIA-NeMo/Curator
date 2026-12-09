@@ -15,8 +15,10 @@
 from __future__ import annotations
 
 import io
+import operator
 import tarfile
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import unquote
 
 import fsspec
 import pandas as pd
@@ -28,6 +30,9 @@ from nemo_curator.tasks import InterleavedBatch
 
 from .validation_utils import resolve_storage_options
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 # Exact columns added by InterleavedBatch.with_parsed_source_ref_columns(prefix="_src_").
 # Drop only these — not everything starting with "_src_" — to preserve user passthrough columns.
 _SRC_PARSE_COLS = ("_src_uri", "_src_member", "_src_offset", "_src_size", "_src_frame_index")
@@ -37,24 +42,38 @@ class _ClassifiedRows(NamedTuple):
     tar_extract: dict[str, list[tuple[int, str, int | None]]]
     range_read: dict[str, list[tuple[int, str, int, int | None, int | None]]]
     missing: list[int]
-    invalid: list[int]
+    refused: dict[int, str]
+
+
+def _uri_allowed(uri: str, prefixes: tuple[str, ...]) -> bool:
+    """Whether *uri* starts with one of *prefixes* and cannot name anything outside it.
+
+    URL parsers drop tabs and newlines and resolve ``..``, also before ``?`` or ``#``, each a little
+    differently. So a uri with ``..``, with a character that is not printable or with an fsspec chain
+    (``::``) is refused, percent-encoded or not, rather than parsed here a further way.
+    """
+    plain = unquote(uri)
+    return uri.startswith(prefixes) and plain.isprintable() and ".." not in plain and "::" not in plain
 
 
 def _classify_rows(
     df: pd.DataFrame,
     image_mask: pd.Series,
+    prefixes: tuple[str, ...] | None = None,
+    max_bytes: int | None = None,
 ) -> _ClassifiedRows:
     """Partition pending image rows into two I/O strategy groups.
 
     - tar_extract: has adjacent member metadata but no FILE range (or a zero-size one)
     - range_read: external FILE reference (whole file or byte range)
     - missing: FILE uri is absent
-    - invalid: a byte range that ``build_source_ref`` refuses (negative, or an offset without a size)
+    - refused: a byte range that ``build_source_ref`` refuses (negative, or an offset without a size),
+      a uri outside *prefixes*, or a recorded size above *max_bytes*; each with its error text
     """
     tar_extract: dict[str, list[tuple[int, str, int | None]]] = {}
     range_read: dict[str, list[tuple[int, str, int, int | None, int | None]]] = {}
     missing: list[int] = []
-    invalid: list[int] = []
+    refused: dict[int, str] = {}
 
     pending = df[image_mask]
     frames = pending.get("_src_frame_index", [None] * len(pending))
@@ -73,7 +92,13 @@ def _classify_rows(
         size = None if pd.isna(raw_size) else int(raw_size)
         # A file from elsewhere can hold what build_source_ref refuses: a negative offset reads from the end.
         if offset < 0 or (size is None and offset) or (size is not None and size < 0):
-            invalid.append(idx)
+            refused[idx] = "invalid byte range"
+            continue
+        if prefixes is not None and not _uri_allowed(path_str, prefixes):
+            refused[idx] = "uri not allowed"
+            continue
+        if max_bytes is not None and size is not None and size > max_bytes:
+            refused[idx] = "larger than max_bytes"
             continue
 
         # A zero-size member is extracted from its tar: an empty byte range is not a valid S3 request.
@@ -83,7 +108,7 @@ def _classify_rows(
         else:
             tar_extract.setdefault(path_str, []).append((idx, str(raw_member), frame_idx))
 
-    return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing, invalid=invalid)
+    return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing, refused=refused)
 
 
 def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
@@ -109,13 +134,24 @@ def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
         return None
 
 
+def _read_member(tf: tarfile.TarFile, member: str, limit: int) -> bytes | None:
+    """Up to *limit* bytes of *member* (all of them for -1), or None when the archive has no such file."""
+    try:
+        extracted = tf.extractfile(member)
+    except KeyError:
+        return None
+    return None if extracted is None else extracted.read(limit)
+
+
 def _fill_tar_extract_rows(
     groups: dict[str, list[tuple[int, str, int | None]]],
     storage_options: dict[str, object],
     binary_values: list[object],
     error_values: list[str | None],
+    max_bytes: int | None = None,
 ) -> None:
-    """Open each tar once and extract all needed members sequentially."""
+    """Open each tar once and extract all needed members sequentially, reading at most *max_bytes* + 1 of each."""
+    limit = -1 if max_bytes is None else max_bytes + 1
     for path, keyed_rows in groups.items():
         key_cache: dict[str, bytes | None] = {}
         try:
@@ -124,15 +160,14 @@ def _fill_tar_extract_rows(
                 offsets = {m.name: m.offset for m in tf.getmembers()}
                 for idx, member, frame_idx in sorted(keyed_rows, key=lambda row: offsets.get(row[1], -1)):
                     if member not in key_cache:
-                        try:
-                            extracted = tf.extractfile(member)
-                        except KeyError:
-                            extracted = None
-                        key_cache[member] = extracted.read() if extracted is not None else None
+                        key_cache[member] = _read_member(tf, member, limit)
 
                     payload = key_cache[member]
                     if payload is None:
                         error_values[idx] = f"missing member '{member}'"
+                        continue
+                    if max_bytes is not None and len(payload) > max_bytes:
+                        error_values[idx] = "larger than max_bytes"
                         continue
 
                     if frame_idx is not None:
@@ -150,12 +185,13 @@ def _fill_tar_extract_rows(
                 error_values[idx] = "failed to read path"
 
 
-def _scatter_range_blobs(
+def _scatter_range_blobs(  # noqa: PLR0913
     blobs: list[object],
     range_keys: list[tuple[str, int, int | None]],
     unique_ranges: dict[tuple[str, int, int | None], list[tuple[int, str, int | None]]],
     binary_values: list[object],
     error_values: list[str | None],
+    max_bytes: int | None = None,
 ) -> None:
     """Distribute deduplicated range-read results, extracting TIFF frames as needed."""
     for key, blob in zip(range_keys, blobs, strict=True):
@@ -166,6 +202,9 @@ def _scatter_range_blobs(
             # A truncated or replaced source returns fewer bytes than the locator records.
             for idx, member, _fi in unique_ranges[key]:
                 error_values[idx] = f"incomplete range read for member '{member}'"
+        elif max_bytes is not None and len(blob) > max_bytes:  # a read without a recorded size, cut one byte past
+            for idx, *_ in unique_ranges[key]:
+                error_values[idx] = "larger than max_bytes"
         else:
             raw = bytes(blob) if not isinstance(blob, bytes) else blob
             for idx, member, frame_idx in unique_ranges[key]:
@@ -225,6 +264,7 @@ def _fill_range_read_rows(
     storage_options: dict[str, object],
     binary_values: list[object],
     error_values: list[str | None],
+    max_bytes: int | None = None,
 ) -> None:
     """Batch byte-range reads grouped by filesystem, calling cat_ranges once per backend.
 
@@ -240,7 +280,8 @@ def _fill_range_read_rows(
         range_keys = list(unique_ranges.keys())
         cat_paths = [fp for fp, _, _ in range_keys]
         cat_starts = [off for _, off, _ in range_keys]
-        cat_ends = [None if sz is None else off + sz for _, off, sz in range_keys]
+        whole = None if max_bytes is None else max_bytes + 1  # a read without a size stops one byte past the cap
+        cat_ends = [whole if sz is None else off + sz for _, off, sz in range_keys]
 
         try:
             blobs = fs.cat_ranges(cat_paths, cat_starts, cat_ends)
@@ -251,26 +292,28 @@ def _fill_range_read_rows(
                     error_values[idx] = "cat_ranges failed"
             continue
 
-        _scatter_range_blobs(blobs, range_keys, unique_ranges, binary_values, error_values)
+        _scatter_range_blobs(blobs, range_keys, unique_ranges, binary_values, error_values, max_bytes)
 
 
-def _fill_materialized_bytes(
+def _fill_materialized_bytes(  # noqa: PLR0913
     df: pd.DataFrame,
     image_mask: pd.Series,
     *,
     storage_options: dict[str, object],
     binary_values: list[object],
     error_values: list[str | None],
+    uri_prefixes: tuple[str, ...] | None = None,
+    max_bytes: int | None = None,
 ) -> None:
-    classified = _classify_rows(df, image_mask)
+    classified = _classify_rows(df, image_mask, uri_prefixes, max_bytes)
 
     for idx in classified.missing:
         error_values[idx] = "missing path"
-    for idx in classified.invalid:
-        error_values[idx] = "invalid byte range"
+    for idx, why in classified.refused.items():
+        error_values[idx] = why
 
-    _fill_tar_extract_rows(classified.tar_extract, storage_options, binary_values, error_values)
-    _fill_range_read_rows(classified.range_read, storage_options, binary_values, error_values)
+    _fill_tar_extract_rows(classified.tar_extract, storage_options, binary_values, error_values, max_bytes)
+    _fill_range_read_rows(classified.range_read, storage_options, binary_values, error_values, max_bytes)
 
 
 def _init_materialization_buffers(df: pd.DataFrame) -> tuple[list[object], list[str | None]]:
@@ -308,19 +351,37 @@ def _task_with_dataframe(task: InterleavedBatch, df: pd.DataFrame) -> Interleave
     )
 
 
-def materialize_task_binary_content(
+def materialize_task_binary_content(  # noqa: PLR0913
     task: InterleavedBatch,
     *,
     io_kwargs: dict[str, object] | None = None,
     only_missing_binary: bool = True,
     image_content_types: tuple[str, ...] | None = None,
+    uri_prefixes: Sequence[str] | str | None = None,
+    max_bytes: int | None = None,
 ) -> InterleavedBatch:
     """Return a task with image-row binary content materialized from source_ref.
 
     Dispatches to two I/O strategies based on source_ref contents:
     - range_read: external FILE reference -> deduplicated fs.cat_ranges()
     - tar_extract: adjacent member present, no byte range -> open tar + extractfile
+
+    A reference names what the worker reads, with the worker's credentials. For rows from elsewhere,
+    *uri_prefixes* limits the uris that are read (compared as text; a uri with ``..``, a character
+    that is not printable or an fsspec chain is refused) and *max_bytes* limits the bytes read for one row (no read goes more than
+    one byte past it, on a filesystem that honors byte ranges). A row outside a limit gets a
+    ``materialize_error`` and no bytes. Both are off by default.
     """
+    if isinstance(uri_prefixes, str):  # tuple("s3://b/") would be one-letter prefixes that allow nearly everything
+        uri_prefixes = (uri_prefixes,)
+    if uri_prefixes is not None:
+        uri_prefixes = tuple(uri_prefixes)
+        if not all(isinstance(prefix, str) and prefix for prefix in uri_prefixes):
+            msg = f"uri_prefixes must be non-empty strings (an empty one allows every uri), got {uri_prefixes!r}"
+            raise ValueError(msg)
+    if max_bytes is not None and operator.index(max_bytes) < 0:  # index(): a float would lose rows without notice
+        msg = f"max_bytes must not be negative, got {max_bytes}"
+        raise ValueError(msg)
     df = task.with_parsed_source_ref_columns(prefix="_src_").reset_index(drop=True)
     if df.empty:
         return task
@@ -342,6 +403,8 @@ def materialize_task_binary_content(
         storage_options=storage_options,
         binary_values=binary_values,
         error_values=error_values,
+        uri_prefixes=uri_prefixes,
+        max_bytes=max_bytes,
     )
 
     out = df.drop(columns=[c for c in _SRC_PARSE_COLS if c in df.columns])

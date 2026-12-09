@@ -111,7 +111,7 @@ def test_classify_rows_refuses_ranges_that_build_source_ref_refuses(byte_range: 
         }
     )
     result = _classify_rows(df, pd.Series([True]))
-    assert (result.invalid, result.missing, result.tar_extract, result.range_read) == ([0], [], {}, {})
+    assert result == ({}, {}, [], {0: "invalid byte range"})
 
 
 def test_classify_rows_mixed_batch() -> None:
@@ -1147,6 +1147,21 @@ def _materialized_bytes(binary_content: object) -> list[tuple[int, bytes | None]
     fake = InterleavedBatch(dataset_name="d", data=df_mat, _metadata=task._metadata)
     with patch("nemo_curator.stages.interleaved.stages.materialize_task_binary_content", return_value=fake):
         return list(_PassthroughFilter().iter_materialized_bytes(task, df, df["modality"] == "image"))
+
+
+def test_filter_stage_passes_its_materialize_limits(tmp_path: Path) -> None:
+    for name, size in (("ok.jpg", 3), ("big.jpg", 4)):
+        (tmp_path / "in" / name).parent.mkdir(exist_ok=True)
+        (tmp_path / "in" / name).write_bytes(b"x" * size)
+    (tmp_path / "out.jpg").write_bytes(b"xyz")
+    task = make_image_task([make_image_row(str(tmp_path / name)) for name in ("in/ok.jpg", "in/big.jpg", "out.jpg")])
+    df = task.to_pandas()
+    stage = _PassthroughFilter(materialize_uri_prefixes=(f"{tmp_path}/in/",), materialize_max_bytes=3)
+    assert [content for _, content in stage.iter_materialized_bytes(task, df, df["modality"] == "image")] == [
+        b"xxx",
+        None,
+        None,
+    ]
 
 
 def test_iter_materialized_bytes_missing_column_yields_none() -> None:

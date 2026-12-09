@@ -62,6 +62,9 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     on_materialize_error: Literal["error", "warn", "drop_row", "drop_sample"] = "error"
     schema: pa.Schema | None = None
     schema_overrides: dict[str, pa.DataType] | None = None
+    # Limits for rows from elsewhere, see materialize_task_binary_content. None: no limit.
+    materialize_uri_prefixes: tuple[str, ...] | None = field(default=None, kw_only=True)
+    materialize_max_bytes: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.schema is not None or self.schema_overrides is not None:
@@ -88,7 +91,12 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
             self._log_metric("image_rows_missing_binary", float(image_mask.sum()))
             if image_mask.any():
                 with self._time_metric("materialize_fetch_binary_s"):
-                    out = materialize_task_binary_content(task, io_kwargs=self.write_kwargs).to_pandas()
+                    out = materialize_task_binary_content(
+                        task,
+                        io_kwargs=self.write_kwargs,
+                        uri_prefixes=self.materialize_uri_prefixes,
+                        max_bytes=self.materialize_max_bytes,
+                    ).to_pandas()
 
         # Apply on_materialize_error policy to any errors — whether set by the
         # fetch step above or by an upstream stage (e.g. ImageValidationStage).
