@@ -34,8 +34,15 @@ _LARGE_COMPAT: dict[tuple[pa.DataType, pa.DataType], pa.DataType] = {
 }
 
 
+_LEGACY_KEYS = {"path", "member", "byte_offset", "byte_size", "frame_index", "page", "bbox"}
+
+
 def _parse_legacy_json(column: pa.ChunkedArray) -> list[dict[str, object]]:
-    return [json.loads(value) if value else {} for value in column.to_pylist()]
+    refs = [json.loads(value) if value else {} for value in column.to_pylist()]
+    if unknown := set().union(*refs) - _LEGACY_KEYS:
+        msg = f"legacy source_ref JSON has keys with no column in the FILE layout: {sorted(unknown)}"
+        raise ValueError(msg)
+    return refs
 
 
 def _uint8_lists_as_binary(lists: pa.ListArray) -> pa.Array:

@@ -14,9 +14,11 @@
 
 """Tests for nemo_curator/stages/interleaved/utils/schema.py."""
 
+import json
 import logging
 
 import pyarrow as pa
+import pytest
 
 from nemo_curator.stages.interleaved.utils.schema import (
     align_interleaved_table,
@@ -133,3 +135,9 @@ def test_align_interleaved_table_casts_partial_file_struct() -> None:
         {"uri": None, "offset": None, "size": None, "inline": b"\x89\x00\xff", **unset},
         None,
     ]
+
+
+def test_align_interleaved_table_refuses_to_drop_unknown_legacy_keys() -> None:
+    table = pa.table({"source_ref": [json.dumps({"url": "https://x/a.png", "alt": "a"})]})
+    with pytest.raises(ValueError, match=r"alt.*url"):
+        align_interleaved_table(table)
