@@ -112,3 +112,24 @@ def test_align_interleaved_table_migrates_legacy_source_refs() -> None:
     assert pdf.select(["source_ref", "page_number", "source_bbox"]).to_pylist() == [
         {"source_ref": None, "page_number": 2, "source_bbox": [0.1, 0.2, 0.8, 0.9]}
     ]
+
+
+def test_align_interleaved_table_casts_partial_file_struct() -> None:
+    """A struct with some FILE fields, and ``inline`` as ``list<uint8>`` the way cuDF returns it, becomes FILE."""
+    source_ref = pa.array(
+        [{"uri": "s3://bucket/a.tar", "offset": 512, "size": 3, "inline": None}, {"inline": [137, 0, 255]}, None],
+        type=pa.struct(
+            [("uri", pa.string()), ("offset", pa.int64()), ("size", pa.int64()), ("inline", pa.list_(pa.uint8()))]
+        ),
+    )
+    table = pa.table({"sample_id": ["a", "a", "b"], "position": [0, 1, 0], "modality": ["image"] * 3})
+
+    aligned = align_interleaved_table(table.append_column("source_ref", source_ref))
+
+    assert aligned.schema.field("source_ref").type == INTERLEAVED_SCHEMA.field("source_ref").type
+    unset = {"content_type": None, "checksum": None}
+    assert aligned["source_ref"].to_pylist() == [
+        {"uri": "s3://bucket/a.tar", "offset": 512, "size": 3, "inline": None, **unset},
+        {"uri": None, "offset": None, "size": None, "inline": b"\x89\x00\xff", **unset},
+        None,
+    ]

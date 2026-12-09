@@ -82,9 +82,15 @@ Key methods:
 ### source_ref
 
 `source_ref` uses all six fields from the closed Parquet FILE specification.
-PyArrow cannot yet emit the new FILE footer annotation, so current output uses
-the compatible physical group. Archive member and TIFF frame metadata remain
-in the adjacent `source_member` and `source_frame_index` columns.
+Archive member and TIFF frame metadata remain in the adjacent `source_member`
+and `source_frame_index` columns.
+
+By default the Parquet writer stores `source_ref` as a plain group with those
+fields, which every Parquet reader can open. PyArrow cannot write the FILE
+footer annotation, and as of PyArrow 26 it cannot open a file that has it.
+`InterleavedParquetWriterStage(file_logical_type=True)` writes the annotation
+through cuDF, and `InterleavedParquetReader(file_logical_type=True)` reads such
+files back through cuDF. Both need a GPU and cuDF 27.02 or later.
 
 ### Materialization
 

@@ -38,6 +38,33 @@ def _parse_legacy_json(column: pa.ChunkedArray) -> list[dict[str, object]]:
     return [json.loads(value) if value else {} for value in column.to_pylist()]
 
 
+def _uint8_lists_as_binary(lists: pa.ListArray) -> pa.Array:
+    """Reinterpret ``list<uint8>`` as binary without copying: both are offsets over one byte buffer."""
+    validity, offsets = lists.buffers()[:2]
+    values = lists.values
+    data = values.buffers()[1].slice(values.offset)
+    return pa.Array.from_buffers(pa.binary(), len(lists), [validity, offsets, data], lists.null_count, lists.offset)
+
+
+def _as_file_reference(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Cast a struct column to ``FILE_REFERENCE_TYPE`` by field name; fields it lacks become null.
+
+    cuDF has no binary type and reads the ``inline`` child of a Parquet ``FILE`` group as ``list<uint8>``.
+    """
+    chunks = []
+    for chunk in column.chunks:
+        present = {f.name for f in chunk.type}
+        children = []
+        for target in FILE_REFERENCE_TYPE:
+            if target.name not in present:
+                children.append(pa.nulls(len(chunk), target.type))
+                continue
+            child = chunk.field(target.name)
+            children.append(_uint8_lists_as_binary(child) if pa.types.is_list(child.type) else child.cast(target.type))
+        chunks.append(pa.StructArray.from_arrays(children, fields=list(FILE_REFERENCE_TYPE), mask=chunk.is_null()))
+    return pa.chunked_array(chunks, type=FILE_REFERENCE_TYPE)
+
+
 def reconcile_schema(inferred: pa.Schema) -> pa.Schema:
     """Build a schema with canonical types for reserved columns and inferred types for passthrough.
 
@@ -146,8 +173,7 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
             if name not in table.column_names:
                 table = table.append_column(name, pa.array((ref.get(key) for ref in refs), type=dtype))
     elif source_ref is not None and pa.types.is_struct(source_ref.type) and source_ref.type != FILE_REFERENCE_TYPE:
-        file_refs = pa.array(source_ref.to_pylist(), type=FILE_REFERENCE_TYPE)
-        table = table.set_column(source_ref_index, "source_ref", file_refs)
+        table = table.set_column(source_ref_index, "source_ref", _as_file_reference(source_ref))
     if schema is not None:
         return align_table(table, schema)
     reconciled = reconcile_schema(table.schema)

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from pyarrow.fs import FSSpecHandler, PyFileSystem
 
 from nemo_curator.core.utils import split_table_by_group
 from nemo_curator.stages.interleaved.utils import resolve_storage_options
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
 
@@ -43,18 +45,28 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
     batches so that no single batch exceeds the byte limit.  Each split's
     ``source_files`` metadata lists only the parquet files that contributed
     rows to that batch.
+
+    Set *file_logical_type* to read files whose ``source_ref`` carries the Parquet
+    ``FILE`` logical type, as ``InterleavedParquetWriterStage(file_logical_type=True)``
+    writes them. PyArrow cannot open such files, so they are read by cuDF: the stage
+    then needs a GPU and a cuDF build with ``FILE`` support (27.02 or later). cuDF
+    returns binary passthrough columns as strings; name them in *schema_overrides*
+    to get them back as binary.
     """
 
     fields: tuple[str, ...] | None = None
     max_batch_bytes: int | None = None
+    file_logical_type: bool = False
     name: str = "interleaved_parquet_reader"
 
     def __post_init__(self) -> None:
         super().__post_init__()
         self._storage_options = resolve_storage_options(io_kwargs=self.read_kwargs)
+        if self.file_logical_type:
+            self.resources = Resources(cpus=1.0, gpus=1.0)
 
-    def _columns_to_read(self, file_schema: pa.Schema) -> list[str] | None:
-        """Return the column list to pass to ``pq.read_table``.
+    def _columns_to_read(self, file_columns: list[str]) -> list[str] | None:
+        """Return the column list to read from a file that holds *file_columns*.
 
         When *fields* is ``None`` (the default) returns ``None``, which tells
         PyArrow to read all columns — non-lossy by default, consistent with the
@@ -66,7 +78,7 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         """
         if self.fields is None:
             return None
-        file_col_set = set(file_schema.names)
+        file_col_set = set(file_columns)
         cols = [c for c in RESERVED_COLUMNS if c in file_col_set]
         for f in self.fields:
             if f in file_col_set and f not in RESERVED_COLUMNS:
@@ -91,16 +103,32 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
                     table = table.append_column(pa.field(f, pa.null()), pa.nulls(len(table), type=pa.null()))
         return table
 
+    def _read_with_pyarrow(self, path: str) -> pa.Table:
+        fs, _ = url_to_fs(path, **(self._storage_options or {}))
+        pa_fs = PyFileSystem(FSSpecHandler(fs))
+        columns = self._columns_to_read(pq.read_schema(path, filesystem=pa_fs).names)
+        return pq.read_table(path, columns=columns, filesystem=pa_fs)
+
+    def _read_with_cudf(self, path: str) -> pa.Table:
+        import cudf
+        import pylibcudf as plc
+
+        # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first.
+        fs, fs_path = url_to_fs(path, **(self._storage_options or {}))
+        raw = fs.cat_file(fs_path)
+        columns = None
+        if self.fields is not None:
+            footer = plc.io.parquet_metadata.read_parquet_metadata(plc.io.SourceInfo([raw]))
+            columns = self._columns_to_read([column.name() for column in footer.schema().root().children()])
+        table = cudf.read_parquet(io.BytesIO(raw), columns=columns).to_arrow(preserve_index=False)
+        return table.replace_schema_metadata()
+
     def process(self, task: FileGroupTask) -> InterleavedBatch | list[InterleavedBatch]:
         tables: list[pa.Table] = []
         sample_id_to_path: dict[str, str] = {}
 
         for path in task.data:
-            fs, _ = url_to_fs(path, **(self._storage_options or {}))
-            pa_fs = PyFileSystem(FSSpecHandler(fs))
-            file_schema = pq.read_schema(path, filesystem=pa_fs)
-            columns = self._columns_to_read(file_schema)
-            table = pq.read_table(path, columns=columns, filesystem=pa_fs)
+            table = self._read_with_cudf(path) if self.file_logical_type else self._read_with_pyarrow(path)
             for sid in table["sample_id"].unique().to_pylist():
                 sample_id_to_path.setdefault(sid, path)
             tables.append(table)

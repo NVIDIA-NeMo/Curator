@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 from nemo_curator.stages.interleaved.io.readers.webdataset import InterleavedWebdatasetReaderStage
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.writers.webdataset import (
@@ -381,6 +382,50 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
     write_task = writer.process(task)
     written = pd.read_parquet(write_task.data[0])
     assert pd.isna(written.loc[0, "binary_content"])
+
+
+@pytest.mark.gpu
+def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
+    """``file_logical_type=True`` annotates ``source_ref`` as FILE, and the reader returns the rows unchanged."""
+    cudf = pytest.importorskip("cudf")
+    payload = b"\x89PNG\xff\xfe\x00\x01"  # not valid UTF-8: cuDF carries binary columns as strings
+    rows = [
+        {"modality": "metadata", "position": -1, "content_type": "application/json", "text_content": "{}"},
+        {"modality": "text", "position": 0, "content_type": "text/plain", "text_content": "caption"},
+        {
+            "modality": "image",
+            "position": 1,
+            "content_type": "image/jpeg",
+            "source_ref": InterleavedBatch.build_source_ref("s3://bucket/shard.tar", offset=512, size=1024),
+            "source_member": "a.jpg",
+        },
+        {
+            "modality": "image",
+            "position": 2,
+            "content_type": "image/png",
+            "binary_content": payload,
+            "source_ref": {"inline": payload, "content_type": "image/png"},
+        },
+    ]
+    table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
+    table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
+    task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
+
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path / "out"), materialize_on_write=False, mode="overwrite", file_logical_type=True
+    )
+    written_path = writer.process(task).data[0]
+
+    # cuDF reads `inline` as bytes rather than text only inside a FILE group.
+    written = cudf.read_parquet(BytesIO(Path(written_path).read_bytes()))
+    assert written["source_ref"].dtype.fields["inline"] == cudf.ListDtype("uint8")
+
+    written_task = FileGroupTask(dataset_name="test", data=[written_path])
+    read_back = InterleavedParquetReaderStage(file_logical_type=True).process(written_task)
+    assert read_back.to_pyarrow().to_pylist() == table.to_pylist()
+
+    projected = InterleavedParquetReaderStage(file_logical_type=True, fields=()).process(written_task)
+    assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url"]).to_pylist()
 
 
 @pytest.mark.parametrize(

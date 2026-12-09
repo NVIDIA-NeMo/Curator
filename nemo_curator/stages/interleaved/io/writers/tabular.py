@@ -18,7 +18,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
+
+from nemo_curator.stages.resources import Resources
 
 from .base import BaseInterleavedWriter
 
@@ -32,17 +35,66 @@ _DICTIONARY_COLUMNS = [
 ]
 
 
+def _binary_as_string(dtype: pa.DataType) -> pa.DataType:
+    if pa.types.is_binary(dtype):
+        return pa.string()
+    if pa.types.is_large_binary(dtype):
+        return pa.large_string()
+    if pa.types.is_struct(dtype):
+        return pa.struct([f.with_type(_binary_as_string(f.type)) for f in dtype])
+    return dtype
+
+
 @dataclass
 class InterleavedParquetWriterStage(BaseInterleavedWriter):
-    """Write interleaved rows to Parquet with optional binary materialization."""
+    """Write interleaved rows to Parquet with optional binary materialization.
+
+    With ``file_logical_type=True`` the file is written by cuDF, which annotates
+    ``source_ref`` with the Parquet ``FILE`` logical type. The stage then needs a
+    GPU and a cuDF build with ``FILE`` writer support (27.02 or later), and
+    ``write_kwargs`` are passed to ``cudf.DataFrame.to_parquet``. PyArrow cannot
+    write the annotation, so the default path leaves ``source_ref`` a plain group
+    with the same fields.
+    """
 
     file_extension: str = "parquet"
     name: str = "interleaved_parquet_writer"
+    file_logical_type: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.file_logical_type:
+            self.resources = Resources(cpus=1.0, gpus=1.0)
 
     def _write_table(self, table: pa.Table, file_path: str, write_kwargs: dict[str, Any]) -> None:
         write_kwargs.setdefault("compression", "snappy")
-        write_kwargs.setdefault("row_group_size", 128_000)
-        write_kwargs.setdefault("use_dictionary", _DICTIONARY_COLUMNS)
         write_kwargs.pop("index", None)
+        table = table.replace_schema_metadata()
         with self.fs.open(file_path, "wb") as fobj, self._time_metric("parquet_write_s"):
-            pq.write_table(table.replace_schema_metadata(), fobj, **write_kwargs)
+            if self.file_logical_type:
+                self._write_with_cudf(table, fobj, write_kwargs)
+            else:
+                write_kwargs.setdefault("row_group_size", 128_000)
+                write_kwargs.setdefault("use_dictionary", _DICTIONARY_COLUMNS)
+                pq.write_table(table, fobj, **write_kwargs)
+
+    @staticmethod
+    def _write_with_cudf(table: pa.Table, fobj: Any, write_kwargs: dict[str, Any]) -> None:  # noqa: ANN401
+        import cudf
+
+        # cuDF has no binary type: it takes the bytes as strings and writes the named columns back as binary.
+        binary_columns = {
+            f.name for f in table.schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)
+        }
+        columns = [
+            pc.cast(col, options=pc.CastOptions(target_type=_binary_as_string(col.type), allow_invalid_utf8=True))
+            for col in table.columns
+        ]
+        write_kwargs.setdefault("row_group_size_rows", 128_000)
+        cudf.DataFrame.from_arrow(pa.table(columns, names=table.column_names)).to_parquet(
+            fobj,
+            index=False,
+            file_columns={"source_ref"} if "source_ref" in table.column_names else None,
+            output_as_binary=binary_columns,
+            **write_kwargs,
+        )
