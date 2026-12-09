@@ -58,6 +58,21 @@ def _uri_allowed(uri: str, prefixes: tuple[str, ...]) -> bool:
     return uri.startswith(prefixes) and plain.isprintable() and ".." not in plain and "::" not in plain
 
 
+async def _refuse_redirect(response: object) -> None:
+    """Status hook for aiohttp: under a prefix list a redirect is an error, because it could lead anywhere."""
+    if 300 <= response.status < 400:  # noqa: PLR2004
+        msg = f"{response.url} redirects, and a uri prefix list allows no redirect"
+        raise PermissionError(msg)
+
+
+def _options_for(path: str, storage_options: dict[str, object], *, no_redirects: bool) -> dict[str, object]:
+    """*storage_options* for *path*, with redirects turned off for an HTTP uri when *no_redirects* is set."""
+    if not (no_redirects and path.lower().startswith(("http://", "https://"))):
+        return storage_options
+    client_kwargs = {**(storage_options.get("client_kwargs") or {}), "raise_for_status": _refuse_redirect}
+    return {**storage_options, "allow_redirects": False, "client_kwargs": client_kwargs}
+
+
 def _classify_rows(
     df: pd.DataFrame,
     image_mask: pd.Series,
@@ -157,19 +172,21 @@ def _read_member(tf: tarfile.TarFile, member: str, limit: int) -> bytes | None:
     return None if extracted is None else extracted.read(limit)
 
 
-def _fill_tar_extract_rows(
+def _fill_tar_extract_rows(  # noqa: PLR0913
     groups: dict[str, list[tuple[int, str, int | None]]],
     storage_options: dict[str, object],
     binary_values: list[object],
     error_values: list[str | None],
     max_bytes: int | None = None,
+    no_redirects: bool = False,
 ) -> None:
     """Open each tar once and extract all needed members sequentially, reading at most *max_bytes* + 1 of each."""
     limit = -1 if max_bytes is None else max_bytes + 1
     for path, keyed_rows in groups.items():
         key_cache: dict[str, bytes | None] = {}
         try:
-            with fsspec.open(path, mode="rb", **storage_options) as fobj, tarfile.open(fileobj=fobj, mode="r:*") as tf:
+            options = _options_for(path, storage_options, no_redirects=no_redirects)
+            with fsspec.open(path, mode="rb", **options) as fobj, tarfile.open(fileobj=fobj, mode="r:*") as tf:
                 # Archive order: a backward seek in a compressed tar decompresses again from the start.
                 offsets = {m.name: m.offset for m in tf.getmembers()}
                 for idx, member, frame_idx in sorted(keyed_rows, key=lambda row: offsets.get(row[1], -1)):
@@ -234,6 +251,7 @@ def _build_global_range_index(
     groups: dict[str, list[tuple[int, str, int, int | None, int | None]]],
     storage_options: dict[str, object],
     error_values: list[str | None],
+    no_redirects: bool = False,
 ) -> list[tuple[object, dict[tuple[str, int, int | None], list[tuple[int, str, int | None]]]]]:
     """Resolve filesystem paths and build per-filesystem deduplicated range indices.
 
@@ -255,7 +273,7 @@ def _build_global_range_index(
 
     for path, entries in groups.items():
         try:
-            fs, fs_path = url_to_fs(path, **storage_options)
+            fs, fs_path = url_to_fs(path, **_options_for(path, storage_options, no_redirects=no_redirects))
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
             logger.warning("Failed to resolve filesystem for path {!r}: {}", path, exc)
             for idx, *_ in entries:
@@ -273,12 +291,13 @@ def _build_global_range_index(
     return list(fs_groups.values())
 
 
-def _fill_range_read_rows(
+def _fill_range_read_rows(  # noqa: PLR0913
     groups: dict[str, list[tuple[int, str, int, int | None, int | None]]],
     storage_options: dict[str, object],
     binary_values: list[object],
     error_values: list[str | None],
     max_bytes: int | None = None,
+    no_redirects: bool = False,
 ) -> None:
     """Batch byte-range reads grouped by filesystem, calling cat_ranges once per backend.
 
@@ -287,7 +306,7 @@ def _fill_range_read_rows(
     Correctly handles batches that span multiple storage backends (e.g. local
     files mixed with remote files) by dispatching each group to its own fs.
     """
-    for fs, unique_ranges in _build_global_range_index(groups, storage_options, error_values):
+    for fs, unique_ranges in _build_global_range_index(groups, storage_options, error_values, no_redirects):
         if not unique_ranges:
             continue
 
@@ -326,8 +345,11 @@ def _fill_materialized_bytes(  # noqa: PLR0913
     for idx, why in classified.refused.items():
         error_values[idx] = why
 
-    _fill_tar_extract_rows(classified.tar_extract, storage_options, binary_values, error_values, max_bytes)
-    _fill_range_read_rows(classified.range_read, storage_options, binary_values, error_values, max_bytes)
+    no_redirects = uri_prefixes is not None  # a redirect could lead out of the prefixes
+    _fill_tar_extract_rows(
+        classified.tar_extract, storage_options, binary_values, error_values, max_bytes, no_redirects
+    )
+    _fill_range_read_rows(classified.range_read, storage_options, binary_values, error_values, max_bytes, no_redirects)
 
 
 def _init_materialization_buffers(df: pd.DataFrame) -> tuple[list[object], list[str | None]]:

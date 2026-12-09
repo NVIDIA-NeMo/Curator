@@ -14,7 +14,9 @@
 
 import struct
 import tarfile
+import threading
 import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -193,6 +195,48 @@ def test_max_bytes_refuses_a_frame_by_its_pixels_before_decoding_it(
     assert errors == ["larger than max_bytes", None] * 2 + ["larger than max_bytes"]
     assert decoded == [(10, 10)] * 2
     assert materialize_task_binary_content(make_image_task(rows)).to_pandas()["materialize_error"].isna().all()
+
+
+def test_uri_prefixes_do_not_follow_an_http_redirect() -> None:
+    """An allowed host cannot send a read elsewhere: under a prefix list a redirect is the row's error."""
+    pytest.importorskip("aiohttp")  # fsspec's HTTP filesystem
+    requested = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_HEAD(self) -> None:
+            self.do_GET()
+
+        def do_GET(self) -> None:
+            requested.append(self.path)
+            redirect = self.path.startswith("/allowed/")
+            self.send_response(302 if redirect else 200)
+            self.send_header("Location" if redirect else "X-Unused", "/secret")
+            self.send_header("Content-Length", "0" if redirect else "6")
+            self.end_headers()
+            if not redirect and self.command == "GET":
+                self.wfile.write(b"secret")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        # One row is read as a byte range, the other by opening the uri as an archive.
+        task = make_image_task(
+            [make_image_row(f"{base}/allowed/a.jpg"), make_image_row(f"{base}/allowed/a.tar", member="a.jpg")]
+        )
+
+        out = materialize_task_binary_content(task, uri_prefixes=f"{base}/allowed/").to_pandas()
+        assert list(out["materialize_error"]) == [
+            f"range read error for member '{base}/allowed/a.jpg'",
+            "failed to read path",
+        ]
+        assert "/secret" not in requested
+
+        # Without a prefix list the redirect is followed, as before.
+        assert materialize_task_binary_content(task).to_pandas()["binary_content"][0] == b"secret"
+        server.shutdown()
 
 
 @pytest.mark.parametrize(
