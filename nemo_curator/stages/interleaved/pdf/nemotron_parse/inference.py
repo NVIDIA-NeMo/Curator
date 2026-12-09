@@ -22,10 +22,11 @@ import contextlib
 import hashlib
 import io
 import json
+import threading
 import time
 import urllib.request
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
 DEFAULT_MODEL_PATH = "nvidia/Nemotron-3.5-Parse"
 DEFAULT_MAX_TOKENS = 8192
 _RECOMMENDED_HTTP_CONCURRENCY = 32
+_PENDING_RANGE_BYTES = 256 * 1024**2
 _OPENAI_GENERATION_CONFIG_FIELDS = {"max_tokens", "seed", "temperature", "top_p"}
 
 
@@ -149,6 +151,108 @@ def _validate_repetition_detection(limits: Any, *, supported: bool) -> Repetitio
     raise ValueError(msg)
 
 
+class _RangeRequests:
+    """One event loop, HTTP client, parser pool and request budget for the ranges an actor serves at once.
+
+    Ray runs the calls. Each call's range enters here in arrival order within the pending page and
+    byte bounds, and owns its requests until they finish or drain after a failure or cancellation.
+    """
+
+    def __init__(self, stage: NemotronParseHTTPClientStage) -> None:
+        self._credits = stage.inference_batch_size
+        self._submitting = threading.Lock()
+        self._closed = False
+        # Admitted, unfinished work. Only the event loop reads or writes these.
+        self.pending_ranges = self.pending_pages = self.pending_bytes = 0
+        started: Future = Future()
+        self._thread = threading.Thread(
+            target=asyncio.run, args=(self._serve(stage, started),), name="curator-pdf-requests", daemon=True
+        )
+        self._thread.start()
+        self._loop, self._parse_page, self._stop = started.result()
+
+    async def _serve(self, stage: NemotronParseHTTPClientStage, started: Future) -> None:
+        try:
+            async with stage._page_parser(settle_on_cancel=True) as parse_page:
+                self._turn = asyncio.Lock()
+                self._released = asyncio.Event()
+                stop = asyncio.Event()
+                started.set_result((asyncio.get_running_loop(), parse_page, stop))
+                await stop.wait()
+                # Drain every range before the client and the parser pool close.
+                ranges = asyncio.all_tasks() - {asyncio.current_task()}
+                for task in ranges:
+                    task.cancel()
+                await asyncio.gather(*ranges, return_exceptions=True)
+        except BaseException as exc:
+            if not started.done():
+                started.set_exception(exc)
+            raise
+
+    def submit(self, rows: list[dict[str, Any]], reuse_encoded_images: bool) -> Future:
+        """Start one range. Cancelling the returned future cancels only this range's requests."""
+        with self._submitting:
+            if self._closed:
+                msg = "The range request pool is closed"
+                raise RuntimeError(msg)
+            return asyncio.run_coroutine_threadsafe(self._parse_range(rows, reuse_encoded_images), self._loop)
+
+    def parse(self, rows: list[dict[str, Any]], reuse_encoded_images: bool) -> tuple[list[dict[str, Any]], int]:
+        """Block one Ray call until its range finishes; also return how many ranges it joined."""
+        work = self.submit(rows, reuse_encoded_images)
+        try:
+            return work.result()
+        except BaseException:
+            # The loop drains an interrupted call's requests. Their credits return as each one stops.
+            work.cancel()
+            raise
+
+    def close(self) -> None:
+        with self._submitting:
+            if self._closed:
+                return
+            self._closed = True
+            self._loop.call_soon_threadsafe(self._stop.set)
+        self._thread.join()
+
+    async def _parse_range(
+        self, rows: list[dict[str, Any]], reuse_encoded_images: bool
+    ) -> tuple[list[dict[str, Any]], int]:
+        sizes = [len(row.get("binary_content") or b"") for row in rows]
+        # asyncio.Lock wakes waiters in arrival order, so one range at a time waits at the front.
+        async with self._turn:
+            # Enter once no earlier page waits for a request credit. A range larger than the byte
+            # allowance may hold it alone.
+            while self.pending_pages >= self._credits or (
+                self.pending_bytes and self.pending_bytes + sum(sizes) > _PENDING_RANGE_BYTES
+            ):
+                self._released.clear()
+                await self._released.wait()
+            joined = self.pending_ranges
+            self.pending_ranges += 1
+            self.pending_pages += len(rows)
+            self.pending_bytes += sum(sizes)
+
+        async def request(row: dict[str, Any], size: int) -> dict[str, Any]:
+            try:
+                return await self._parse_page(row, reuse_encoded_images)
+            finally:
+                self.pending_pages -= 1
+                self.pending_bytes -= size
+                self._released.set()
+
+        try:
+            # A failed or cancelled range cancels its own requests and waits for each to stop.
+            async with asyncio.TaskGroup() as group:
+                requests = [group.create_task(request(row, size)) for row, size in zip(rows, sizes, strict=True)]
+        except BaseExceptionGroup as failures:
+            # Report the first failure itself, as the one-range path does.
+            raise failures.exceptions[0] from None
+        finally:
+            self.pending_ranges -= 1
+        return [request.result() for request in requests], joined
+
+
 @dataclass
 class _HTTPPageResult:
     text: str = ""
@@ -187,12 +291,14 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     proc_size: tuple[int, int] = (2048, 1664)
     reuse_encoded_images: bool = field(default=False, kw_only=True)
     repetition_detection: RepetitionDetection | None = field(default=None, kw_only=True)
+    concurrent_ranges: int = field(default=1, kw_only=True)
 
     extraction_config: dict[str, Any] | None = field(default=None, kw_only=True)
     name: str = "nemotron_parse_inference"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
 
     _recovery_tokenizer = None
+    _range_requests = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.endpoint, str) or not self.endpoint.startswith(("http://", "https://")):
@@ -221,6 +327,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         self.inference_batch_size = int(self.inference_batch_size)
         if self.inference_batch_size < 1:
             msg = "inference_batch_size must be at least 1"
+            raise ValueError(msg)
+        if type(self.concurrent_ranges) is not int or self.concurrent_ranges < 1:
+            msg = "concurrent_ranges must be a positive integer"
             raise ValueError(msg)
         if self.inference_batch_size < _RECOMMENDED_HTTP_CONCURRENCY:
             logger.warning(
@@ -274,6 +383,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 from tokenizers import Tokenizer
 
                 self._recovery_tokenizer = Tokenizer.from_file(str(Path(self.model_path) / "tokenizer.json"))
+        if self.concurrent_ranges > 1:
+            self._range_requests = _RangeRequests(self)
 
     def _parse_generation_config(self, settings: Any, prompt: str, stage: str) -> GenerationConfig:  # noqa: ANN401
         sampling = {**asdict(settings), "skip_special_tokens": False}
@@ -338,6 +449,9 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             raise RuntimeError(msg)
 
     def teardown(self) -> None:
+        if self._range_requests is not None:
+            self._range_requests.close()
+            self._range_requests = None
         if getattr(self, "_parser", None) is not None:
             self._parser.close()
             self._parser = None
@@ -534,11 +648,15 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
     def process(self, task: InterleavedBatch) -> InterleavedBatch:
         started = time.perf_counter()
         pages, reuse_encoded_images = self._prepare_task(task)
-        rows = asyncio.run(self._parse_pages(pages, reuse_encoded_images=reuse_encoded_images))
+        if self._range_requests is None:
+            rows = asyncio.run(self._parse_pages(pages, reuse_encoded_images=reuse_encoded_images))
+        else:
+            rows, joined = self._range_requests.parse(pages, reuse_encoded_images)
+            self._log_metrics({"ranges_in_flight": joined + 1})
         return self._finish_parse_task(task, rows, started)
 
     def process_batch(self, tasks: list[InterleavedBatch]) -> list[InterleavedBatch]:
-        if len(tasks) <= 1:
+        if len(tasks) <= 1 or self._range_requests is not None:
             return super().process_batch(tasks)
 
         started = time.perf_counter()

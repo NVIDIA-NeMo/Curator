@@ -133,6 +133,12 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         default=1,
         help="Ray range tasks per HTTP actor call with --range-per-task (shares the per-worker request limit)",
     )
+    parser.add_argument(
+        "--inference-concurrent-ranges",
+        type=int,
+        default=1,
+        help="Range calls Ray runs at once per HTTP client worker with --range-per-task (shares the request limit)",
+    )
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Max concurrent sequences (vLLM only)")
     parser.add_argument(
         "--enforce-eager",
@@ -221,6 +227,7 @@ def create_nemotron_parse_pdf_pipeline(
         overlap_rendering=getattr(args, "overlap_rendering", False),
         stream_page_tasks=stream_page_tasks,
         range_per_task=getattr(args, "range_per_task", False),
+        inference_concurrent_ranges=getattr(args, "inference_concurrent_ranges", 1),
         max_pages=args.max_pages,
         inference_batch_size=args.inference_batch_size,
         parse_mode=args.parse_mode,
@@ -241,6 +248,9 @@ def create_nemotron_parse_pdf_pipeline(
     ranges_per_batch = getattr(args, "inference_ranges_per_batch", 1)
     if ranges_per_batch < 1 or (ranges_per_batch != 1 and not reader.range_per_task):
         msg = "inference_ranges_per_batch must be positive and requires range_per_task when greater than one"
+        raise ValueError(msg)
+    if ranges_per_batch > 1 and reader.inference_concurrent_ranges > 1:
+        msg = "inference_concurrent_ranges runs one range per call; leave inference_ranges_per_batch at one"
         raise ValueError(msg)
     if ranges_per_batch > 1:
         reader.with_({reader._inference.name: {"batch_size": ranges_per_batch}})

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,7 @@ from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PDFPageExecutionStage,
     output_inventory_scope,
@@ -141,6 +143,34 @@ class PDFRenderAheadAdapter(RayDataStageAdapter):
         return super()._map_batches(dataset, EarlyAdmissionStageActor, {**kwargs, "max_concurrency": 2})
 
 
+class PDFConcurrentRangeAdapter(RayDataStageAdapter):
+    """Let Ray run several range calls on each HTTP actor. The stage shares one request budget across them."""
+
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        compute = kwargs.get("compute")
+        uses_actor_pool = isinstance(compute, ActorPoolStrategy) and isinstance(fn, type)
+        if not uses_actor_pool:
+            msg = "Concurrent PDF ranges require an actor stage"
+            raise ValueError(msg)
+        if "max_concurrency" in kwargs:
+            msg = "ray_remote_args cannot override max_concurrency when serving concurrent PDF ranges"
+            raise ValueError(msg)
+        calls = self.stage.concurrent_ranges
+        # In-flight tasks alone only queue on the actor. Its calls overlap once they may run on separate threads.
+        compute.enable_true_multi_threading = True
+        compute.max_tasks_in_flight_per_actor = calls
+
+        class ConcurrentRangeActor(fn):
+            def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
+                # The timer, task IDs and metrics belong to one call. Copies share the stage's request pool.
+                call = BaseStageAdapter(copy.copy(self.stage))
+                return {"item": call.process_batch(batch["item"])}
+
+        ConcurrentRangeActor.__name__ = fn.__name__
+        ConcurrentRangeActor.__qualname__ = fn.__qualname__
+        return super()._map_batches(dataset, ConcurrentRangeActor, {**kwargs, "max_concurrency": calls})
+
+
 def _prepack_source(source: PDFPartitioningStage, seeds: list[Task]) -> list[Task]:
     # Match the worker's input batches so fan-out results have the same parent task IDs.
     size = 1 if source.batch_size is None else source.batch_size
@@ -237,4 +267,6 @@ class PDFPageExecutor(RayDataExecutor):
             return adapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, EarlyAdmissionStage) and stage.stream_page_tasks:
             return PDFRenderAheadAdapter(stage, ignore_head_node=self.ignore_head_node)
+        if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
+            return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)
         return super()._stage_adapter(stage)

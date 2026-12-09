@@ -86,6 +86,11 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     stream_page_tasks
         Stream tasks from the partitioner through document publication and validation.
         Requires overlap_rendering.
+    range_per_task
+        Give each render range its own Ray task, with separate rendering and HTTP actor pools.
+    inference_concurrent_ranges
+        Range calls Ray may run at once on each HTTP client worker. They share the worker's
+        client and inference_batch_size request limit. Requires range_per_task.
     max_pages
         Per-PDF page limit when pages_per_task is unset.
     inference_batch_size
@@ -142,6 +147,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     overlap_rendering: bool = field(default=False, kw_only=True)
     stream_page_tasks: bool = field(default=False, kw_only=True)
     range_per_task: bool = field(default=False, kw_only=True)
+    inference_concurrent_ranges: int = field(default=1, kw_only=True)
     max_pages: int = 50
     inference_batch_size: int = 4
     max_num_seqs: int = 64
@@ -227,6 +233,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             inference_batch_size=self.inference_batch_size,
             reuse_encoded_images=self.inference_server_reuse_encoded_images,
             repetition_detection=self.inference_server_repetition_detection,
+            concurrent_ranges=self.inference_concurrent_ranges,
         ).with_(num_workers=self.inference_server_client_num_workers)
         self._postprocessor = NemotronParsePostprocessStage(
             min_crop_px=self.min_crop_px,
@@ -252,6 +259,9 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         )
         if self.range_per_task and (self.overlap_rendering or self.stream_page_tasks or self.pages_per_task is None):
             msg = "range_per_task requires pages_per_task and separate rendering and HTTP stages"
+            raise ValueError(msg)
+        if self.inference_concurrent_ranges != 1 and not self.range_per_task:
+            msg = "inference_concurrent_ranges requires range_per_task"
             raise ValueError(msg)
         if self.stream_page_tasks and not self.overlap_rendering:
             msg = "stream_page_tasks requires overlap_rendering"

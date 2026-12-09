@@ -4,13 +4,16 @@
 import copy
 import os
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pyarrow.parquet as pq
 import pytest
 import ray
+from PIL import Image
 from ray import cloudpickle
 from ray.data import ActorPoolStrategy, Dataset
 
@@ -22,12 +25,14 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import (
+    PDFConcurrentRangeAdapter,
     PDFPageExecutor,
     PDFRenderAheadAdapter,
     _prepack_source,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
@@ -41,6 +46,8 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_validator,
     pdf,
     projected_ranges,
+    serve_colours,
+    served_extraction_config,
     write_manifest,
 )
 
@@ -500,3 +507,152 @@ def test_incompatible_worker_settings_fail_before_submission(
     with pytest.raises(ValueError, match=message):
         PDFRenderAheadAdapter(render_ahead_stage.with_(ray_stage_spec=spec)).process_dataset(dataset)
     dataset.map_batches.assert_not_called()
+
+
+def _range_client(**options) -> NemotronParseHTTPClientStage:
+    return NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served", **options)
+
+
+def test_concurrent_ranges_run_as_overlapping_calls_on_a_fixed_actor_pool() -> None:
+    stage = _range_client(concurrent_ranges=3).with_(num_workers=8)
+    adapter = PDFPageExecutor()._stage_adapter(stage)
+    assert type(adapter) is PDFConcurrentRangeAdapter
+    assert type(PDFPageExecutor()._stage_adapter(_range_client())) is not PDFConcurrentRangeAdapter
+    dataset = Mock(spec=Dataset)
+    adapter.process_dataset(dataset)
+    (actor_type,) = dataset.map_batches.call_args.args
+
+    assert cloudpickle.loads(cloudpickle.dumps(actor_type)).__name__ == "NemotronParseHTTPClientStageActor"
+    # Ray keeps three calls on each actor and lets all three run. Nothing else queues behind them.
+    assert dataset.map_batches.call_args.kwargs == {
+        "batch_size": 1,
+        "compute": ActorPoolStrategy(size=8, max_tasks_in_flight_per_actor=3, enable_true_multi_threading=True),
+        "max_concurrency": 3,
+        "num_cpus": 1.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [({"is_actor_stage": False}, "actor stage"), ({"ray_remote_args": {"max_concurrency": 3}}, "max_concurrency")],
+)
+def test_concurrent_ranges_reject_incompatible_worker_settings(spec: dict, message: str) -> None:
+    dataset = Mock(spec=Dataset)
+    stage = _range_client(concurrent_ranges=2).with_(ray_stage_spec=spec)
+    with pytest.raises(ValueError, match=message):
+        PDFConcurrentRangeAdapter(stage).process_dataset(dataset)
+    dataset.map_batches.assert_not_called()
+
+
+def test_concurrent_ranges_require_range_tasks() -> None:
+    with pytest.raises(ValueError, match="requires range_per_task"):
+        page_reader(inference_concurrent_ranges=2)
+    with pytest.raises(ValueError, match="positive integer"):
+        _range_client(concurrent_ranges=0)
+
+
+PAGE_COLOURS = {"split.pdf": ("red", "blue", "green"), "short.pdf": ("yellow",)}
+
+
+@pytest.fixture
+def served_documents(tmp_path: Path, http_endpoint: SimpleNamespace, parse_package: ModuleType) -> Callable:
+    """Build the served pipeline over a three-page PDF split across two ranges and a one-page PDF."""
+    pytest.importorskip("pypdfium2")
+    source = tmp_path / "pdfs"
+    source.mkdir()
+    for name, colours in PAGE_COLOURS.items():
+        first, *rest = (Image.new("RGB", (37, 29), colour) for colour in colours)
+        first.save(source / name, format="PDF", save_all=True, append_images=rest)
+    manifest = write_manifest(tmp_path, [pdf(name, len(colours)) for name, colours in PAGE_COLOURS.items()])
+
+    def pipeline(output: str, **mode: object) -> Pipeline:
+        reader = NemotronParsePDFReader(
+            manifest_path=str(manifest),
+            pdf_dir=str(source),
+            pages_per_task=2,
+            page_budget_extraction_config=served_extraction_config(parse_package),
+            inference_batch_size=2,
+            inference_server_endpoint=http_endpoint.endpoint,
+            inference_server_model_name="served",
+            inference_server_client_num_workers=1,
+            inference_server_reuse_encoded_images=True,
+            **mode,
+        )
+        return build_pdf_pipeline(reader, str(tmp_path / output))
+
+    return pipeline
+
+
+def _published(directory: Path) -> dict[str, list[dict]]:
+    return {path.name: pq.read_table(path).to_pylist() for path in sorted(directory.glob("*.parquet"))}
+
+
+@pytest.mark.usefixtures("shared_ray_client")
+def test_real_ray_concurrent_ranges_publish_a_later_pdf_first_and_match_the_streaming_control(
+    tmp_path: Path, http_endpoint: SimpleNamespace, served_documents: Callable
+):
+    # PDF image compression shifts channel values slightly, so match colours in coarse steps.
+    serve_colours(http_endpoint, step=128)
+    control = served_documents("control", overlap_rendering=True, stream_page_tasks=True).run(PDFPageExecutor())
+    control_requests = sorted(http_endpoint.raw)
+    assert len(control_requests) == 4
+
+    seen = SimpleNamespace(early=None, held_requests=None)
+
+    def hold_first_page(colour: tuple) -> None:
+        # One actor serves every range. Its first range waits here on its first page.
+        if colour == (2, 0, 0):
+            deadline = time.monotonic() + 60
+            while not seen.early and time.monotonic() < deadline:
+                time.sleep(0.05)
+                seen.early = sorted(path.name for path in (tmp_path / "ranges").glob("*.parquet"))
+            seen.held_requests = len(http_endpoint.raw) - len(control_requests)
+
+    serve_colours(http_endpoint, hold_first_page, step=128)
+    with capture_logs() as logs:
+        ranges = served_documents("ranges", range_per_task=True, inference_concurrent_ranges=2).run(PDFPageExecutor())
+    plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
+    # Rendering and HTTP inference are separate Ray operators. Only the HTTP actor's calls overlap.
+    assert re.search(r"MapBatches\(PDFPreprocessStage\w+\)\] -> ActorPoolMapOperator\[MapBatches\(Nemotron", plan)
+
+    published, expected = _published(tmp_path / "ranges"), _published(tmp_path / "control")
+    assert len(published) == 2
+    # The one-page PDF was published while the split PDF's first range was still waiting on its
+    # held page, after the split PDF's second range and the one-page PDF had both been served.
+    assert seen.early is not None
+    assert len(seen.early) == 1
+    assert seen.held_requests == 4
+    early_rows = published[seen.early[0]]
+    assert {row["pdf_name"] for row in early_rows if row.get("pdf_name")} == {"short.pdf"}
+
+    assert published == expected
+    assert sorted(http_endpoint.raw[len(control_requests) :]) == control_requests
+    assert [task._metadata["pdf_page_budget_validation"] for task in ranges] == [
+        task._metadata["pdf_page_budget_validation"] for task in control
+    ]
+    overlap = [
+        stats.custom_metrics.get("ranges_in_flight")
+        for task in ranges
+        for stats in task._stage_perf
+        if stats.stage_name == "nemotron_parse_inference"
+    ]
+    assert max(filter(None, overlap)) == 2
+
+
+@pytest.mark.usefixtures("shared_ray_client")
+@pytest.mark.parametrize("lost", ["every range", "one PDF"])
+def test_real_ray_concurrent_ranges_fail_final_validation_when_output_is_missing(
+    http_endpoint: SimpleNamespace, served_documents: Callable, lost: str
+):
+    serve_colours(http_endpoint)
+    pipeline = served_documents("lost", range_per_task=True, inference_concurrent_ranges=2)
+    postprocess = next(stage for stage in pipeline.stages if isinstance(stage, NemotronParsePostprocessStage))
+    project = postprocess.process
+
+    def lose_output(task: InterleavedBatch) -> list[InterleavedBatch] | None:
+        names = set(task.to_pyarrow()["pdf_name"].to_pylist())
+        return None if lost == "every range" or names == {"short.pdf"} else project(task)
+
+    postprocess.process = lose_output
+    with pytest.raises(ValueError, match="Missing whole PDFs"):
+        pipeline.run(PDFPageExecutor())

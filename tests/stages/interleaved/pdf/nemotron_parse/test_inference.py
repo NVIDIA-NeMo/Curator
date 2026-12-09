@@ -20,8 +20,13 @@ import copy
 import io
 import json
 import sys
+import threading
+import time
 import urllib.error
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -52,6 +57,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     chat_request_spec,
     fullpage_request,
     manifest_task,
+    serve_colours,
     stage_lifecycle,
     warn_writer,
 )
@@ -544,6 +550,175 @@ def test_multi_range_batch_preserves_page_outputs_and_request_counts(http_endpoi
     assert sorted(http_endpoint.raw[len(requests) :]) == requests
     assert metrics["num_requests"] == metrics["image_reuse_count"] == 4
     assert metrics["ranges_per_batch"] == 2
+
+
+RED = (255, 0, 0)
+
+
+@contextmanager
+def range_client(endpoint: str, limit: int = 2) -> Iterator[inference.NemotronParseHTTPClientStage]:
+    """Serve ranges through one shared request pool, as an HTTP actor does for its concurrent Ray calls."""
+    client = _http_stage(endpoint, inference_batch_size=limit, concurrent_ranges=2, reuse_encoded_images=True)
+    client._range_requests = inference._RangeRequests(client)
+    with stage_lifecycle(client):
+        yield client
+
+
+def held_replies(endpoint: SimpleNamespace, colour: tuple = RED) -> tuple[threading.Event, threading.Event]:
+    """Hold every reply for one page colour until the test releases it."""
+    held, release = threading.Event(), threading.Event()
+
+    def hold(seen: tuple) -> None:
+        if seen == colour:
+            held.set()
+            assert release.wait(30)
+
+    serve_colours(endpoint, hold)
+    return held, release
+
+
+def run_range(client: inference.NemotronParseHTTPClientStage, batch: InterleavedBatch) -> tuple[pa.Table, dict]:
+    # Each Ray call owns a copy of the stage, so calls keep separate metrics and share the request pool.
+    call = copy.copy(client)
+    return call.process(batch).to_pyarrow(), call._consume_custom_metrics()
+
+
+def test_later_range_finishes_on_released_credits_while_an_earlier_response_is_held(http_endpoint: SimpleNamespace):
+    first, later = task(("red", "blue"), marked=True), task(("green", "yellow", "white"), marked=True)
+    serve_colours(http_endpoint)
+    unshared = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
+    with stage_lifecycle(unshared):
+        expected = [unshared.process(batch).to_pyarrow() for batch in (first, later)]
+    requests = sorted(http_endpoint.raw)
+
+    held, release = held_replies(http_endpoint)
+    with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
+        slow = calls.submit(run_range, client, first)
+        assert held.wait(10)
+        # Blue returned its credit. All three later pages pass through it while red keeps the other.
+        finished, metrics = run_range(client, later)
+        assert not slow.done()
+        release.set()
+        earlier, _ = slow.result(10)
+
+    assert [earlier, finished] == expected
+    assert sorted(http_endpoint.raw[len(requests) :]) == requests
+    assert metrics["ranges_in_flight"] == 2
+    assert metrics["num_requests"] == metrics["image_reuse_count"] == 3
+
+
+@pytest.mark.parametrize(
+    ("byte_allowance_pages", "most_pending_pages"),
+    [(None, 9), (7, 7)],
+    ids=["page-limit", "byte-limit"],
+)
+def test_ranges_under_pressure_keep_the_request_ceiling_and_pending_limits(
+    http_endpoint: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    byte_allowance_pages: int | None,
+    most_pending_pages: int,
+):
+    limit, sizes = 4, (6, 1, 3, 6, 2, 6)
+    ranges = [task(("red",) * pages, marked=True) for pages in sizes]
+    page_bytes = len(ranges[0].to_pyarrow()["binary_content"][0].as_py())
+    if byte_allowance_pages is not None:
+        monkeypatch.setattr(inference, "_PENDING_RANGE_BYTES", byte_allowance_pages * page_bytes)
+    lock, seen = threading.Lock(), Counter()
+
+    with range_client(http_endpoint.endpoint, limit) as client, ThreadPoolExecutor(len(ranges)) as calls:
+        pool = client._range_requests
+
+        def reply(_colour: tuple) -> None:
+            with lock:
+                seen["active"] += 1
+                for name, value in (
+                    ("most_active", seen["active"]),
+                    ("most_pages", pool.pending_pages),
+                    ("most_bytes", pool.pending_bytes),
+                    ("most_ranges", pool.pending_ranges),
+                ):
+                    seen[name] = max(seen[name], value)
+            time.sleep(0.02)
+            with lock:
+                seen["active"] -= 1
+
+        serve_colours(http_endpoint, reply)
+        results = list(calls.map(lambda batch: run_range(client, batch), ranges))
+        assert (pool.pending_ranges, pool.pending_pages, pool.pending_bytes) == (0, 0, 0)
+
+    assert [table.num_rows for table, _ in results] == list(sizes)
+    assert not any(error for table, _ in results for error in table["materialize_error"].to_pylist())
+    assert len(http_endpoint.requests) == sum(sizes)
+    # Every credit is used and none is exceeded, across however many ranges hold them.
+    assert seen["most_active"] == limit
+    assert seen["most_ranges"] > 1
+    assert limit < seen["most_pages"] <= most_pending_pages
+    assert seen["most_bytes"] <= most_pending_pages * page_bytes
+
+
+def test_cancelled_range_drains_its_requests_and_returns_its_credits_to_the_next_range(
+    http_endpoint: SimpleNamespace,
+):
+    cancelled, other = task(("red",) * 3, marked=True), task(("green", "blue"), marked=True)
+    held, release = held_replies(http_endpoint)
+    with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
+        pool = client._range_requests
+        rows, reuse = client._prepare_task(cancelled)
+        doomed = pool.submit(rows, reuse)
+        assert held.wait(10)
+        waiting = calls.submit(run_range, client, other)
+        # Both credits are held by red pages the server will not answer, and the third red page waits.
+        assert not waiting.done()
+        assert pool.pending_pages == 3
+
+        assert doomed.cancel()
+        finished, metrics = waiting.result(10)
+        assert not release.is_set()
+
+        async def live_tasks() -> int:
+            return len(asyncio.all_tasks()) - 1
+
+        # Only the pool's own task remains on its loop: every request of the cancelled range has stopped.
+        assert asyncio.run_coroutine_threadsafe(live_tasks(), pool._loop).result(10) == 1
+        assert (pool.pending_ranges, pool.pending_pages, pool.pending_bytes) == (0, 0, 0)
+        release.set()
+        again, _ = run_range(client, cancelled)
+
+    assert finished.num_rows == 2
+    assert again.num_rows == 3
+    assert metrics["num_requests"] == 2
+    assert metrics["num_failed_requests"] == 0
+    # Two red requests were in flight when the range was cancelled. Its third page was never sent.
+    assert len(http_endpoint.requests) == 2 + 2 + 3
+
+
+def test_range_contract_failure_is_raised_as_itself_and_spares_the_other_range(http_endpoint: SimpleNamespace):
+    broken, other = task(("red", "blue", "white"), marked=True), task(("green",), marked=True)
+    refused = set(broken.to_pyarrow()["binary_content"].to_pylist()[:1])
+    serve_colours(http_endpoint)
+    with range_client(http_endpoint.endpoint) as client:
+        parse = client._parse_image
+
+        def refuse_red(image: bytes, *args: bool) -> dict:
+            if image in refused:
+                msg = "runtime request differs"
+                raise ExtractionConfigMismatchError(msg)
+            return parse(image, *args)
+
+        client._parse_image = refuse_red
+        with pytest.raises(ExtractionConfigMismatchError, match="runtime request"):
+            run_range(client, broken)
+        finished, _ = run_range(client, other)
+        assert client._range_requests.pending_pages == 0
+    assert finished.num_rows == 1
+
+
+def test_closed_request_pool_refuses_new_ranges(http_endpoint: SimpleNamespace):
+    with range_client(http_endpoint.endpoint) as client:
+        pool = client._range_requests
+    with pytest.raises(RuntimeError, match="closed"):
+        pool.submit([], False)
+    assert not pool._thread.is_alive()
 
 
 @pytest.mark.parametrize("status", [429, 400])
