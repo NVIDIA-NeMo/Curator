@@ -170,8 +170,14 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
             ("page_number", "page", pa.int64()),
             ("source_bbox", "bbox", pa.list_(pa.float64())),
         ):
-            if name not in table.column_names:
-                table = table.append_column(name, pa.array((ref.get(key) for ref in refs), type=dtype))
+            values = pa.array((ref.get(key) for ref in refs), type=dtype)
+            index = table.schema.get_field_index(name)
+            if index < 0:
+                if values.null_count < len(values):
+                    table = table.append_column(name, values)
+            elif table.column(index).null_count == table.num_rows:
+                # Readers null-fill the reserved columns before aligning, so an all-null column is not real data.
+                table = table.set_column(index, name, values)
     elif source_ref is not None and pa.types.is_struct(source_ref.type) and source_ref.type != FILE_REFERENCE_TYPE:
         table = table.set_column(source_ref_index, "source_ref", _as_file_reference(source_ref))
     if schema is not None:

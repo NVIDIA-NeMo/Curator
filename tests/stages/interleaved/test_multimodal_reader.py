@@ -1182,3 +1182,22 @@ def test_parquet_reader_reads_sample_id_as_large_string(tmp_path: Path) -> None:
     table = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[path])).to_pyarrow()
     assert table.schema.field("sample_id").type == pa.large_string()
     assert table.schema.field("modality").type == pa.string()
+
+
+def test_parquet_reader_migrates_legacy_json_source_ref(tmp_path: Path) -> None:
+    """A file written before the FILE layout keeps its tar member and gains no unrelated columns."""
+    legacy_ref = json.dumps({"path": "s3://bucket/a.tar", "member": "a.jpg", "byte_offset": 512, "byte_size": 20})
+    rows = {
+        "sample_id": ["s1", "s1"],
+        "position": [0, 1],
+        "modality": ["text", "image"],
+        "source_ref": [None, legacy_ref],
+    }
+    path = str(tmp_path / "legacy.parquet")
+    pq.write_table(pa.table(rows), path)
+
+    table = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[path])).to_pyarrow()
+
+    assert table["source_ref"].to_pylist()[1] == InterleavedBatch.build_source_ref("s3://bucket/a.tar", 512, 20)
+    assert table["source_member"].to_pylist() == [None, "a.jpg"]
+    assert set(table.column_names) == set(INTERLEAVED_SCHEMA.names)
