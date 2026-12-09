@@ -39,15 +39,6 @@ class _ClassifiedRows(NamedTuple):
     missing: list[int]
 
 
-def _get_frame_index(df: pd.DataFrame, idx: int) -> int | None:
-    if "_src_frame_index" not in df.columns:
-        return None
-    val = df.loc[idx, "_src_frame_index"]
-    if pd.isna(val):
-        return None
-    return int(val)
-
-
 def _classify_rows(
     df: pd.DataFrame,
     image_mask: pd.Series,
@@ -62,18 +53,19 @@ def _classify_rows(
     range_read: dict[str, list[tuple[int, str, int, int | None, int | None]]] = {}
     missing: list[int] = []
 
-    for idx in df[image_mask].index:
-        uri = df.loc[idx, "_src_uri"]
-        if uri is None or (isinstance(uri, float) and pd.isna(uri)) or uri == "":
+    pending = df[image_mask]
+    frames = pending.get("_src_frame_index", [None] * len(pending))
+    # Whole columns at once: a df.loc lookup per value took seconds per 100k image rows.
+    for idx, uri, raw_member, raw_offset, raw_size, raw_frame in zip(
+        pending.index, *(pending[f"_src_{name}"] for name in ("uri", "member", "offset", "size")), frames, strict=True
+    ):
+        if pd.isna(uri) or uri == "":
             missing.append(idx)
             continue
 
         path_str = str(uri)
-        raw_member = df.loc[idx, "_src_member"]
         has_member = pd.notna(raw_member) and raw_member != ""
-        frame_idx = _get_frame_index(df, idx)
-        raw_offset = df.loc[idx, "_src_offset"]
-        raw_size = df.loc[idx, "_src_size"]
+        frame_idx = None if pd.isna(raw_frame) else int(raw_frame)
         offset = 0 if pd.isna(raw_offset) else int(raw_offset)
         size = None if pd.isna(raw_size) else int(raw_size)
 
@@ -322,7 +314,6 @@ def materialize_task_binary_content(
     if df.empty:
         return task
 
-    binary_values, error_values = _init_materialization_buffers(df)
     image_mask = _build_image_mask(
         df,
         only_missing_binary=only_missing_binary,
@@ -332,6 +323,7 @@ def materialize_task_binary_content(
         out = df.drop(columns=[c for c in _SRC_PARSE_COLS if c in df.columns])
         return _task_with_dataframe(task, out)
 
+    binary_values, error_values = _init_materialization_buffers(df)
     storage_options = resolve_storage_options(task=task, io_kwargs=io_kwargs)
     _fill_materialized_bytes(
         df,

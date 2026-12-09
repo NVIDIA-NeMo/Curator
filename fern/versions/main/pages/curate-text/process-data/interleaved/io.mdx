@@ -121,7 +121,7 @@ Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` a
 
 #### Parquet `FILE` logical type
 
-Each row locates its payload with `source_ref`, a struct with the six fields of the Parquet [`FILE`](https://github.com/apache/parquet-format/blob/master/LogicalTypes.md#file) logical type: `uri`, `offset`, `size`, `content_type`, `checksum`, and `inline`. `FILE` has no field for an archive member or a frame index, so those sit next to it in `source_member` and `source_frame_index`.
+Each row locates its payload with `source_ref`, a struct with the six fields of the Parquet [`FILE`](https://github.com/apache/parquet-format/blob/master/LogicalTypes.md#file) logical type: `uri`, `offset`, `size`, `content_type`, `checksum`, and `inline`. `FILE` has no field for an archive member or a frame index, so those sit next to it in `source_member` and `source_frame_index`. Curator reads `uri`, `offset` and `size`; the other three fields are carried through unchanged.
 
 By default the writer stores `source_ref` as a plain group with those fields, which every Parquet reader can open. Set `file_logical_type=True` to also mark the column as `FILE` in the Parquet footer, and set it on the reader to read such files back:
 

@@ -29,7 +29,6 @@ from nemo_curator.stages.interleaved.utils.materialization import (
     _extract_tiff_frame,
     _fill_range_read_rows,
     _fill_tar_extract_rows,
-    _get_frame_index,
     _init_materialization_buffers,
     _scatter_range_blobs,
     materialize_task_binary_content,
@@ -38,22 +37,6 @@ from nemo_curator.tasks import InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 from .conftest import build_jpeg_in_tiff, build_multi_frame_tiff, make_image_row, make_image_task, write_tar
-
-# --- _get_frame_index ---
-
-
-@pytest.mark.parametrize(
-    ("val", "expected"),
-    [
-        pytest.param(None, None, id="none_value"),
-        pytest.param(float("nan"), None, id="nan_value"),
-        pytest.param(pd.NA, None, id="pd_na_value"),
-    ],
-)
-def test_get_frame_index_returns_none_for_missing_values(val: object, expected: None) -> None:
-    df = pd.DataFrame({"_src_frame_index": [val], "other": [1]})
-    assert _get_frame_index(df, 0) is expected
-
 
 # --- _classify_rows edge cases ---
 

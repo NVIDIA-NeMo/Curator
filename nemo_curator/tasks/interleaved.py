@@ -185,18 +185,8 @@ class InterleavedBatch(Task[pa.Table | pd.DataFrame]):
         if (offset is not None and size is None) or any(value is not None and value < 0 for value in (offset, size)):
             msg = "source_ref offset and size must be non-negative, with size set for offset"
             raise ValueError(msg)
-        return (
-            {
-                "uri": uri,
-                "offset": offset,
-                "size": size,
-                "content_type": None,
-                "checksum": None,
-                "inline": None,
-            }
-            if uri
-            else None
-        )
+        unset = dict.fromkeys(field.name for field in FILE_REFERENCE_TYPE)
+        return {**unset, "uri": uri, "offset": offset, "size": size} if uri else None
 
     def with_parsed_source_ref_columns(self, prefix: str = "_src_") -> pd.DataFrame:
         """Return a DataFrame with FILE locator and adjacent source columns expanded."""
