@@ -172,6 +172,12 @@ def test_align_interleaved_table_casts_partial_file_struct() -> None:
     with pytest.raises(pa.ArrowNotImplementedError):
         align_interleaved_table(table.append_column("source_ref", wide))
 
+    # A field the FILE layout has no place for is refused, like an unknown key of the legacy JSON.
+    fields = pa.struct([("uri", pa.string()), ("member", pa.string())])
+    extra = pa.array([{"uri": "/a.tar", "member": "a.jpg"}] * 3, type=fields)
+    with pytest.raises(ValueError, match="member"):
+        align_interleaved_table(table.append_column("source_ref", extra))
+
 
 @pytest.mark.parametrize(
     "legacy",

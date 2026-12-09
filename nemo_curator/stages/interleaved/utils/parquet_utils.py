@@ -209,13 +209,16 @@ def _has_float16(dtype: pa.DataType) -> bool:
     return pa.types.is_float16(dtype) or any(_has_float16(dtype.field(i).type) for i in range(dtype.num_fields))
 
 
-def _binary_as_string(dtype: pa.DataType) -> pa.DataType:
+def _cudf_type(dtype: pa.DataType) -> pa.DataType:
+    """The type cuDF takes in place of *dtype*: it has no binary and no fixed-size list."""
     if pa.types.is_binary(dtype):
         return pa.string()
     if pa.types.is_large_binary(dtype):
         return pa.large_string()
     if pa.types.is_struct(dtype):
-        return pa.struct([f.with_type(_binary_as_string(f.type)) for f in dtype])
+        return pa.struct([f.with_type(_cudf_type(f.type)) for f in dtype])
+    if pa.types.is_fixed_size_list(dtype):
+        return pa.list_(dtype.value_field)
     return dtype
 
 
@@ -231,13 +234,13 @@ def empty_null_list_rows(table: pa.Table) -> pa.Table:
     """Rebuild the list columns of *table* so that no null row spans child values.
 
     A cast from a fixed-size list leaves such rows, and every null row of a fixed-size
-    list is one, so those columns become lists. cuDF writes such a row as a non-null
-    list (NVIDIA/cudf#25819) and PyArrow before 25 refuses to write it (apache/arrow#24425).
+    list is one, so a fixed-size list with null rows becomes a list. cuDF writes such a row as a
+    non-null list (NVIDIA/cudf#25819) and PyArrow before 25 refuses to write it (apache/arrow#24425).
     """
     # shortcut: top-level columns only, a fixed-size list inside a struct or a list is left as it is
     rows = pa.array(range(table.num_rows), pa.int64())
     for i, col in enumerate(table.columns):
-        if pa.types.is_fixed_size_list(col.type):
+        if pa.types.is_fixed_size_list(col.type) and col.null_count:
             col = col.cast(pa.list_(col.type.value_field))  # noqa: PLW2901
         if "list<" in str(col.type):
             table = table.set_column(i, table.field(i).with_type(col.type), col.take(rows))
@@ -256,7 +259,7 @@ def write_parquet_with_cudf(
     table = empty_null_list_rows(table)
     # cuDF has no binary type (NVIDIA/cudf#23492): bytes go in as strings and the named columns are written as binary.
     columns = [
-        pc.cast(col, options=pc.CastOptions(target_type=_binary_as_string(col.type), allow_invalid_utf8=True))
+        pc.cast(col, options=pc.CastOptions(target_type=_cudf_type(col.type), allow_invalid_utf8=True))
         for col in table.columns
     ]
     write_kwargs.setdefault("row_group_size_rows", 128_000)

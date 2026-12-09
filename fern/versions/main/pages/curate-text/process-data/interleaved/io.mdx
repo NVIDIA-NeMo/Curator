@@ -137,12 +137,12 @@ reader = InterleavedParquetReader(file_paths="s3://bucket/out/")
 
 Both stages run on the CPU with PyArrow by default. PyArrow (up to 26) has no support for `FILE`, so Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading.
 
-Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and writing the mark needs cuDF 27.02 or later. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
+Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and writing the mark needs cuDF 27.02 or later. The `interleaved_cuda13` extra does not install cuDF; the `deduplication_cuda13` extra does. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
 
-Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF, and PyArrow before 25, write a `fixed_size_list` column as a list.
+Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF writes a `fixed_size_list` column as a list, and so does PyArrow before 25 when the column has null rows.
 
 <Warning>
-Write the annotation only for consumers that can read it. cuDF 27.02 and DuckDB 2.0 open annotated files. PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.
+Write the annotation only for consumers that can read it. DuckDB 2.0 opens annotated files, and so does cuDF 27.02 from an open file or bytes (`cudf.read_parquet` on a path fails: it asks PyArrow for the schema). PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.
 </Warning>
 
 ### `InterleavedWebdatasetWriterStage`

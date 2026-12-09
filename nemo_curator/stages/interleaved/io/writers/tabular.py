@@ -45,7 +45,8 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     a GPU and passes them to ``cudf.DataFrame.to_parquet``: each batch has to fit in
     GPU memory, and the ``FILE`` mark needs cuDF 27.02 or later. cuDF takes no
     ``float16`` or ``list<binary>`` column; a table with one needs the PyArrow
-    backend. cuDF, and PyArrow before 25, write a ``fixed_size_list`` column as a list.
+    backend. cuDF writes a ``fixed_size_list`` column as a list, and so does PyArrow before 25
+    when the column has null rows.
     """
 
     file_extension: str = "parquet"
@@ -67,7 +68,7 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
         file_columns = ("source_ref",) if self.file_logical_type and "source_ref" in table.column_names else ()
         with self.fs.open(file_path, "wb") as fobj, self._time_metric("parquet_write_s"):
             if self.backend == "cudf":
-                write_parquet_with_cudf(table, fobj, file_columns=set(file_columns) or None, **write_kwargs)
+                write_parquet_with_cudf(table, fobj, file_columns=set(file_columns), **write_kwargs)
                 return
             write_kwargs.setdefault("row_group_size", 128_000)
             if int(pa.__version__.split(".")[0]) < 25:  # noqa: PLR2004

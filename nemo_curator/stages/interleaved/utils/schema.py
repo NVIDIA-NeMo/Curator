@@ -57,13 +57,16 @@ def _uint8_lists_as_binary(lists: pa.ListArray) -> pa.Array:
 
 
 def _as_file_reference(column: pa.ChunkedArray) -> pa.ChunkedArray:
-    """Cast a struct column to ``FILE_REFERENCE_TYPE`` by field name; fields it lacks become null.
+    """Cast a struct column to ``FILE_REFERENCE_TYPE`` by field name; fields it lacks become null, others raise.
 
     cuDF has no binary type and reads the ``inline`` child of a Parquet ``FILE`` group as ``list<uint8>``.
     """
+    present = {f.name for f in column.type}
+    if unknown := present - {f.name for f in FILE_REFERENCE_TYPE}:
+        msg = f"source_ref struct has fields with no place in the FILE layout: {sorted(unknown)}"
+        raise ValueError(msg)
     chunks = []
     for chunk in column.chunks:
-        present = {f.name for f in chunk.type}
         children = []
         for target in FILE_REFERENCE_TYPE:
             if target.name not in present:

@@ -17,7 +17,7 @@
 Factory helpers (non-fixture functions)
 ----------------------------------------
 make_row           -- Build a single interleaved row dict with sensible defaults.
-make_image_row     -- Build an image row dict with encoded source_ref.
+make_image_row     -- Build an image row dict with a FILE source_ref.
 make_image_task    -- Build an InterleavedBatch from a list of row dicts.
 make_interleaved_batch -- Build a standard metadata+text+image batch.
 write_tar          -- Write a tar archive from a ``{name: bytes}`` map.

@@ -412,7 +412,7 @@ def test_failed_write_leaves_no_file(
 
 def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     """``file_logical_type=True`` adds the FILE mark, and the reader returns the rows with or without it."""
-    table = file_reference_table()
+    table = file_reference_table().append_column("full", pa.array([[1.0, 2.0]] * 4, pa.list_(pa.float32(), 2)))
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
     sizes = {}
     for flag in (False, True):
@@ -422,12 +422,14 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
         written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
         sizes[flag] = Path(written_task.data[0]).stat().st_size
         with Path(written_task.data[0]).open("rb") as fobj:
-            footer = open_parquet_file(fobj).metadata
+            file = open_parquet_file(fobj)
+            footer, stored = file.metadata, file.schema_arrow.field("full").type
         assert (footer.num_row_groups, footer.row_group(0).column(0).compression) == (1, "SNAPPY")
+        assert stored == table.schema.field("full").type  # no null rows: also old PyArrow keeps the fixed size
 
         assert InterleavedParquetReaderStage().process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
         projected = InterleavedParquetReaderStage(fields=()).process(written_task)
-        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec"]).to_pylist()
+        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec", "full"]).to_pylist()
     assert sizes[True] == sizes[False] + 5  # the mark, in the footer
 
 
@@ -438,7 +440,7 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
     """A file written by either backend, with or without the FILE mark, reads back the same through both."""
     # Writing the mark, and reading `inline` as FILE content, needs the first cuDF with Parquet FILE support.
     cudf = pytest.importorskip("cudf", minversion="27.02.00a0" if file_logical_type else None)
-    table = file_reference_table()
+    table = file_reference_table().append_column("full", pa.array([[1.0, 2.0]] * 4, pa.list_(pa.float32(), 2)))
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
     writer = InterleavedParquetWriterStage(
         path=str(tmp_path / "out"),
@@ -464,7 +466,7 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
         assert read_back.to_pyarrow().to_pylist() == table.to_pylist()
 
         projected = InterleavedParquetReaderStage(backend=backend, fields=()).process(written_task)
-        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec"]).to_pylist()
+        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec", "full"]).to_pylist()
 
     empty = InterleavedBatch(dataset_name="test", data=table.slice(0, 0), _metadata={"source_files": ["empty.tar"]})
     empty_task = FileGroupTask(dataset_name="test", data=writer.process(empty).data)

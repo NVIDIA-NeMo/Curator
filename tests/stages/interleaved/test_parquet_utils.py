@@ -58,6 +58,9 @@ def test_empty_null_list_rows() -> None:
     assert clean.schema.types == [pa.list_(pa.float32()), pa.list_(pa.float32()), pa.int64()]
     for name in ("fixed", "cast"):
         assert clean[name].combine_chunks().offsets.to_pylist() == [0, 2, 2, 4, 4]
+    # Without null rows there is nothing to rebuild: the column keeps its fixed size, as main wrote it.
+    full = pa.table({"fixed": fixed.drop_null()})
+    assert empty_null_list_rows(full).equals(full)
 
 
 def test_mark_file_columns_changes_only_the_footer() -> None:

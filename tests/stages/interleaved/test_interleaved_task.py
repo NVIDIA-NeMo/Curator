@@ -64,14 +64,14 @@ def test_to_pandas_supports_arrow_string_methods(string_type: pa.DataType) -> No
     table = pa.table(
         {
             "sample_id": ["s1", "s1"],
-            "source_ref": pa.array(["abcdefghijklmnopqrstuvwxyz", None], type=string_type),
+            "text_content": pa.array(["abcdefghijklmnopqrstuvwxyz", None], type=string_type),
             "position": pa.array([0, 1], type=pa.int32()),
             "modality": ["image", "image"],
         }
     )
 
     dataframe = _make_batch(table).to_pandas()
-    truncated = dataframe["source_ref"].str[:5]
+    truncated = dataframe["text_content"].str[:5]
 
     assert truncated.iloc[0] == "abcde"
     assert pd.isna(truncated.iloc[1])
