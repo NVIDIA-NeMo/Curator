@@ -409,6 +409,9 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     ]
     table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
     table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
+    # The null rows of a cast fixed-size list span child values, which cuDF would write as non-null lists.
+    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2)).cast(pa.list_(pa.float32()))
+    table = table.append_column("vec", vectors)
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
 
     writer = InterleavedParquetWriterStage(
@@ -425,7 +428,7 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     assert read_back.to_pyarrow().to_pylist() == table.to_pylist()
 
     projected = InterleavedParquetReaderStage(file_logical_type=True, fields=()).process(written_task)
-    assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url"]).to_pylist()
+    assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec"]).to_pylist()
 
 
 @pytest.mark.parametrize(
