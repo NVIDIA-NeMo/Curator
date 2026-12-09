@@ -196,4 +196,5 @@ class TestReadWarcRecordHTTPS:
             "https://data.commoncrawl.org/crawl-data/CC-MAIN-2024-10/seg/warc.gz",
             headers={"Range": f"bytes=0-{len(raw_gz) - 1}"},
             timeout=30,
+            allow_redirects=False,
         )

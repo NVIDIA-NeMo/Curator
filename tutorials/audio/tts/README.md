@@ -8,7 +8,7 @@ This tutorial runs the `ChatterboxTTSStage` over a JSONL manifest of conversatio
 
 Each cached `<hash>.wav` is written alongside a `<hash>.json` sidecar recording every setting that affected it (language, voice, sampling params, etc.). A cache hit is only trusted if the sidecar matches the current run's settings exactly, so changing any generation setting (e.g. switching `language`) always produces fresh audio instead of silently reusing a previous, differently-configured run's file. Cache entries are written atomically, so a crash mid-write can never leave a corrupt file that looks like a valid cache hit.
 
-If inference fails, the stage writes a separate two-second silence placeholder. These placeholders are not cached, so rerunning the turn retries synthesis while preserving the earlier placeholder file. The stage removes stale input waveforms held in memory so downstream stages read the new speech file.
+If inference fails, the stage writes a separate two-second silence placeholder. These placeholders are not cached, so rerunning the turn retries synthesis while preserving the earlier placeholder file. The stage removes stale input waveforms held in memory so downstream stages read the new speech file. Set `drop_unsynthesized: true` to drop failed and empty-text turns instead, so every emitted turn has a WAV (for example, before forced alignment).
 
 Reference clips are limited to `max_reference_duration` even without usable RTTM records, and moving an unchanged MLS dataset preserves the selected reference audio.
 
@@ -36,12 +36,12 @@ executor and passes it to `Pipeline.run()`.
 
 ```bash
 # GPU (required for synthesis)
-uv sync --extra audio_cuda12
+uv sync --extra audio_cuda13
 ```
 
-`chatterbox-tts` is **not** part of the `audio_common`/`audio_cuda12` extras. It
+`chatterbox-tts` is **not** part of the `audio_common`/`audio_cuda13` extras. It
 hard-pins `transformers==5.2.0` and `torch==2.6.0`, which are incompatible with
-Curator's pinned stack (`transformers>=4.56,<5.0`, `torch==2.10.0`) and would
+Curator's pinned stack (`transformers>=4.56,<5.0`, `torch==2.11.0`) and would
 make the audio extras unresolvable. Instead, `ChatterboxTTSStage` declares a Ray
 `runtime_env` that pip-installs `chatterbox-tts` (plus `setuptools<81`, which
 still provides the `pkg_resources` its watermarker needs) into an **isolated
@@ -77,6 +77,8 @@ This tutorial needs two inputs you provide: a **turn manifest** and a **referenc
 {"conversation_id": "conv001", "speaker": "Alice", "utterance": "Hello, how are you?"}
 {"conversation_id": "conv001", "speaker": "Bob", "utterance": "I'm doing well, thanks!"}
 ```
+
+`text` is read when `utterance` is empty. All input and output key names are configurable on `ChatterboxTTSStage` (`conversation_id_key`, `speaker_key`, `utterance_key`, `text_key`, `audio_filepath_key`, `duration_key`, `reference_voice_key`).
 
 **Reference voices dataset** — one of two layouts:
 
@@ -132,6 +134,7 @@ Results are written to `/data/tts_output/result.jsonl`.
 | `normalize_audio` | `true` | Whether to normalise output volume |
 | `normalize_level` | `-20.0` | Target loudness in dB |
 | `max_reference_duration` | `60.0` | Max seconds of reference speech to use |
+| `drop_unsynthesized` | `false` | Drop turns with no synthesized WAV (empty text, failed reference selection or failed synthesis) instead of passing them through |
 | `backend` | `ray_data` | Execution backend: `xenna` or `ray_data` |
 | `execution_mode` | `streaming` | Xenna only: `streaming` or `batch` |
 

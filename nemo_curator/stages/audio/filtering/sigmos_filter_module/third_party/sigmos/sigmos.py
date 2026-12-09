@@ -45,7 +45,7 @@ from loguru import logger
 
 __all__ = ["SigMOS", "Version"]
 
-_AUDIO_EXTRA_HINT = "SigMOS requires an audio extra: uv sync --extra audio_cpu or --extra audio_cuda12"
+_AUDIO_EXTRA_HINT = "SigMOS requires an audio extra: uv sync --extra audio_cpu or --extra audio_cuda13"
 
 
 def _audio_module(name: str) -> ModuleType:

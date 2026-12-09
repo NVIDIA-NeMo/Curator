@@ -54,7 +54,7 @@ graph TD
 
 **Input Validation**: Ensures data integrity before processing
 
-- File path existence checks using `AudioTask.validate()` and `validate_item()`
+- File path existence checks: `AudioTask` runs `validate()` when it is created and logs a warning for a missing file
 - Optional metadata validation added by downstream stages (such as duration and format checks)
 
 ### 2. ASR Model Integration
@@ -227,10 +227,10 @@ asr_stage = ASRStage(
 ### Audio Processing Errors
 
 ```python
-# Validate and filter invalid file paths
+# Creating the task checks that the file exists and logs a warning if it is missing
 audio_task = AudioTask(data=audio_data, filepath_key="audio_filepath")
 
-# Validate the audio file exists on disk
+# validate() returns that result, for code that drops missing files
 is_valid = audio_task.validate()
 ```
 
