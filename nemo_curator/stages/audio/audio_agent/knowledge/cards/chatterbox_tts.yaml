@@ -1,6 +1,6 @@
 stage_id: ChatterboxTTSStage
 category: ingest
-summary: "Synthesize one WAV per conversation turn with Chatterbox TTS, cloning a reference voice chosen from (conversation_id, speaker); writes the WAV path and its duration."
+summary: "Synthesize a WAV and its duration for each conversation turn or manifest utterance using Chatterbox TTS."
 tags: [needs_gpu, needs_internet_first_run, writes_disk]
 model_id: "ResembleAI/chatterbox (English model; the multilingual model when language is set)"
 # Sampling draws from the global torch RNG, so the same turn can yield different audio.
@@ -24,17 +24,19 @@ composition:
   typical_downstream: [MFAAlignmentStage, ManifestWriterStage]
 params_of_note:
   output_audio_dir: "directory for the generated WAV files (required)"
-  reference_voices_dataset: "root of the reference voices: wavs/<dialog>/<speaker>.wav (optional rttms/ siblings) or an MLS layout (required)"
+  reference_voices_dataset: "Root of the reference voices for conversation turns, using wavs/<dialog>/<speaker>.wav or an MLS layout."
+  reference_audio_key: "For independent utterances, read each prompt WAV from this manifest field. Choose this mode or reference_voices_dataset."
+  utterance_id_key: "Manifest utterance ID used to seed exaggeration."
   language: "None for the English model, or an ISO 639-1 code for the multilingual model"
   utterance_key: "turn transcript (default utterance; text_key is read when it is empty)"
   speaker_key: "speaker label; with the conversation id it picks the voice"
   conversation_id_key: "conversation id; turns that share it keep their voices"
-  drop_unsynthesized: "False (default) passes a turn without a WAV through unchanged; True drops it, so every emitted turn has audio_filepath_key"
+  drop_unsynthesized: "True drops unsuccessful rows in either mode. With the default False, invalid manifest rows or synthesis failures raise in manifest mode."
 notes:
   - "chatterbox-tts is not a Curator dependency: the stage runs in an isolated Ray runtime_env that pip-installs it."
   - "Voice assignment is a deterministic hash of (conversation_id, speaker). Sampling uses the global torch RNG, so rows are not independent."
-  - "A turn whose generation fails gets a 2-second silent placeholder WAV, which is not cached (with drop_unsynthesized the turn is dropped instead)."
-  - "Feeding MFAAlignmentStage: set drop_unsynthesized=true and audio_filepath_key=synthetic_wav on both stages, and text_key=utterance on MFA, so MFA never reads an original recording for a turn that was not synthesized."
+  - "In conversation mode, the default passes rows with missing text or failed voice selection through and writes an uncached 2-second silent WAV when generation fails."
+  - "To align conversation turns, enable drop_unsynthesized on TTS, set audio_filepath_key=synthetic_wav on both stages and text_key=utterance on MFA. Manifest mode already requires successful synthesis for every emitted row."
 io:
   dependency_params: [reference_voices_dataset]
 verified: {params: mechanical, io: mechanical, tags: best_guess, resource: best_guess, use_cases: best_guess, domain: best_guess}
