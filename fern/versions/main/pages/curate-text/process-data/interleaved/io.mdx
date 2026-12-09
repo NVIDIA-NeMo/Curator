@@ -123,18 +123,18 @@ Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` a
 
 Each row locates its payload with `source_ref`, a struct with the six fields of the Parquet [`FILE`](https://github.com/apache/parquet-format/blob/master/LogicalTypes.md#file) logical type: `uri`, `offset`, `size`, `content_type`, `checksum`, and `inline`. `FILE` has no field for an archive member or a frame index, so those sit next to it in `source_member` and `source_frame_index`. Curator reads `uri`, `offset` and `size`; the other three fields are carried through unchanged.
 
-By default the writer stores `source_ref` as a plain group with those fields, which every Parquet reader can open. Set `file_logical_type=True` to also mark the column as `FILE` in the Parquet footer, and set it on the reader to read such files back:
+By default the writer stores `source_ref` as a plain group with those fields, which every Parquet reader can open. Set `file_logical_type=True` to also mark the column as `FILE` in the Parquet footer. The Curator reader opens files with and without the mark:
 
 ```python
 from nemo_curator.stages.interleaved.io import InterleavedParquetReader, InterleavedParquetWriterStage
 
 writer = InterleavedParquetWriterStage(path="s3://bucket/out/", file_logical_type=True)
-reader = InterleavedParquetReader(file_paths="s3://bucket/out/", file_logical_type=True)
+reader = InterleavedParquetReader(file_paths="s3://bucket/out/")
 ```
 
-Both stages then run on cuDF, so each needs a GPU and cuDF 27.02 or later, and `write_kwargs` go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` without the flag). cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer.
+Both stages run on the CPU with PyArrow by default. PyArrow 26 has no support for `FILE`, so Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading.
 
-cuDF returns binary passthrough columns as strings. To get binary back, pass a `schema=` that lists every column to keep; `schema_overrides` also works but keeps only the reserved columns and the ones it names.
+Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and the mark needs cuDF 27.02 or later. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF also returns binary passthrough columns as strings; to get binary back, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
 
 <Warning>
 Write the annotation only for consumers that can read it. cuDF 27.02 and DuckDB 2.0 open annotated files. PyArrow 26, and so pandas, and Polars 2.2 fail to open them.

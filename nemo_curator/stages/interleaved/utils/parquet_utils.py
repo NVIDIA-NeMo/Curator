@@ -14,9 +14,11 @@
 
 """Parquet read and write helpers for the interleaved IO stages.
 
-The cuDF functions handle files whose ``source_ref`` carries the Parquet ``FILE``
-logical type, which PyArrow can neither write nor open. They need a GPU and a cuDF
-build with ``FILE`` support (27.02 or later), and they hold a whole file on the GPU.
+PyArrow (up to 26) can neither write nor open a file whose ``source_ref`` carries
+the Parquet ``FILE`` logical type. On the CPU path the mark is therefore added to,
+or taken out of, the file footer around PyArrow's own writer and reader; data pages
+are not touched. The cuDF functions write and read the mark natively: they need a
+GPU and cuDF 27.02 or later, and they hold a whole file on the GPU.
 """
 
 from __future__ import annotations
@@ -33,15 +35,132 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
+# ---------------------------------------------------------------- FILE logical type on the CPU path
+# The mark is one field on the column's SchemaElement in the Thrift-encoded footer.
+# shortcut: a hand-written footer walk, delete it once PyArrow reads and writes the FILE logical type (apache/arrow#50892)
+_FILE = b"\x0c\x26\x00\x00"  # LogicalType union: field 19 (FILE), an empty struct
+
+
+def _varint(buf: bytes, pos: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:  # noqa: PLR2004
+            return value, pos
+        shift += 7
+
+
+def _skip(buf: bytes, pos: int, kind: int, in_list: bool = False) -> int:  # noqa: PLR0911
+    """Position after one Thrift compact value of type `kind` (the types a Parquet footer uses)."""
+    if kind in (1, 2):  # bool: held by the field header, one byte inside a list
+        return pos + in_list
+    if kind == 3:  # noqa: PLR2004
+        return pos + 1
+    if kind in (4, 5, 6):
+        return _varint(buf, pos)[1]
+    if kind == 7:  # noqa: PLR2004
+        return pos + 8
+    if kind == 8:  # noqa: PLR2004
+        size, pos = _varint(buf, pos)
+        return pos + size
+    if kind in (9, 10):
+        size, item = buf[pos] >> 4, buf[pos] & 15
+        pos += 1
+        if size == 15:  # noqa: PLR2004
+            size, pos = _varint(buf, pos)
+        for _ in range(size):
+            pos = _skip(buf, pos, item, in_list=True)
+        return pos
+    if kind == 12:  # noqa: PLR2004
+        return _struct(buf, pos)[1] + 1
+    msg = f"Thrift type {kind} is not expected in a Parquet footer"
+    raise ValueError(msg)
+
+
+def _struct(buf: bytes, pos: int) -> tuple[list[tuple[int, int, int, int]], int]:
+    """Fields of the struct at `pos` as (id, header position, value position, end), and its stop byte's position."""
+    fields, fid = [], 0
+    while buf[pos]:
+        head, delta, kind = pos, buf[pos] >> 4, buf[pos] & 15
+        pos += 1
+        if delta:
+            fid += delta
+        else:
+            zigzag, pos = _varint(buf, pos)
+            fid = (zigzag >> 1) ^ -(zigzag & 1)
+        end = _skip(buf, pos, kind)
+        fields.append((fid, head, pos, end))
+        pos = end
+    return fields, pos
+
+
+def _file_mark(footer: bytes, names: tuple[str, ...] | None) -> bytes:
+    """`footer` with its top-level groups `names` marked as FILE, or with names=None every FILE mark removed."""
+    pos = next(start for fid, _, start, _ in _struct(footer, 0)[0] if fid == 2)  # noqa: PLR2004  FileMetaData.schema
+    count = footer[pos] >> 4
+    pos += 1
+    if count == 15:  # noqa: PLR2004
+        count, pos = _varint(footer, pos)
+    out, done, open_groups, found = [], 0, [], set()
+    for _ in range(count):  # SchemaElements, depth first: name is field 4, num_children 5, logicalType 10
+        fields, stop = _struct(footer, pos)
+        spans = {fid: (start, end) for fid, _, start, end in fields}
+        name = footer[_varint(footer, spans[4][0])[1] : spans[4][1]].decode()
+        if names is None:
+            if fields[-1][0] == 10 and footer[slice(*spans[10])] == _FILE:  # noqa: PLR2004
+                out.append(footer[done : fields[-1][1]])
+                done = stop
+        elif len(open_groups) == 1 and name in names and 5 in spans and 10 not in spans:  # noqa: PLR2004
+            out += [footer[done:stop], bytes([(10 - fields[-1][0]) << 4 | 12]), _FILE]
+            done = stop
+            found.add(name)
+        if open_groups:
+            open_groups[-1] -= 1
+        if 5 in spans:  # noqa: PLR2004
+            open_groups.append(_varint(footer, spans[5][0])[0] >> 1)
+        while open_groups and not open_groups[-1]:
+            open_groups.pop()
+        pos = stop + 1
+    if names and (missing := set(names) - found):
+        msg = f"no top-level group to mark as FILE: {sorted(missing)}"
+        raise ValueError(msg)
+    return b"".join([*out, footer[done:]])
+
+
+def mark_file_columns(data: pa.Buffer | bytes, names: tuple[str, ...]) -> bytes:
+    """The Parquet file `data` with its top-level groups `names` marked as the FILE logical type."""
+    view = memoryview(data)
+    start = len(view) - 8 - int.from_bytes(view[-8:-4], "little")
+    footer = _file_mark(bytes(view[start:-8]), names)
+    return b"".join((view[:start], footer, len(footer).to_bytes(4, "little"), b"PAR1"))
+
+
+def open_parquet_file(fobj: BinaryIO) -> pq.ParquetFile:
+    """Open a seekable Parquet file for reading, also one with ``FILE`` marks: PyArrow gets its footer without them."""
+    try:
+        return pq.ParquetFile(fobj, pre_buffer=True)
+    except OSError:  # what PyArrow raises on a FILE mark
+        fobj.seek(-8, 2)
+        size = int.from_bytes(fobj.read(4), "little")
+        fobj.seek(-8 - size, 2)
+        footer = _file_mark(fobj.read(size), None)
+        plain = b"".join((b"PAR1", footer, len(footer).to_bytes(4, "little"), b"PAR1"))
+        return pq.ParquetFile(fobj, metadata=pq.read_metadata(pa.BufferReader(plain)), pre_buffer=True)
+
+
 def read_parquet_with_pyarrow(
     path: str, storage_options: dict[str, Any], columns: Sequence[str] | None = None
 ) -> pa.Table:
     """Read *path*, or only those of *columns* that the file has."""
     fs, fs_path = url_to_fs(path, **storage_options)
-    if columns is not None:
-        present = set(pq.read_schema(fs_path, filesystem=fs).names)
-        columns = [name for name in columns if name in present]
-    return pq.read_table(fs_path, columns=columns, filesystem=fs)
+    with fs.open(fs_path, "rb") as fobj:
+        file = open_parquet_file(fobj)
+        if columns is not None:
+            present = set(file.schema_arrow.names)
+            columns = [name for name in columns if name in present]
+        return file.read(columns=columns)
 
 
 def read_parquet_with_cudf(
@@ -76,8 +195,13 @@ def _binary_column_paths(schema: pa.Schema) -> set[str]:
     return {f.name for f in flat.schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)}
 
 
-def write_parquet_with_cudf(table: pa.Table, fobj: BinaryIO, **write_kwargs: Any) -> None:  # noqa: ANN401
-    """Write *table* with ``source_ref`` annotated as ``FILE``; *write_kwargs* go to ``cudf.DataFrame.to_parquet``."""
+def write_parquet_with_cudf(
+    table: pa.Table,
+    fobj: BinaryIO,
+    file_columns: set[str] | None = None,
+    **write_kwargs: Any,  # noqa: ANN401
+) -> None:
+    """Write *table* with *file_columns* annotated as ``FILE``; *write_kwargs* go to ``cudf.DataFrame.to_parquet``."""
     import cudf
 
     # cuDF writes a null list row that spans child values, as a cast from a fixed-size list leaves it, as a
@@ -95,7 +219,7 @@ def write_parquet_with_cudf(table: pa.Table, fobj: BinaryIO, **write_kwargs: Any
     cudf.DataFrame.from_arrow(pa.table(columns, names=table.column_names)).to_parquet(
         fobj,
         index=False,
-        file_columns={"source_ref"} if "source_ref" in table.column_names else None,
+        file_columns=file_columns,
         output_as_binary=_binary_column_paths(table.schema),
         **write_kwargs,
     )

@@ -86,11 +86,14 @@ Archive member and TIFF frame metadata remain in the adjacent `source_member`
 and `source_frame_index` columns.
 
 By default the Parquet writer stores `source_ref` as a plain group with those
-fields, which every Parquet reader can open. PyArrow cannot write the FILE
-footer annotation, and as of PyArrow 26 it cannot open a file that has it.
-`InterleavedParquetWriterStage(file_logical_type=True)` writes the annotation
-through cuDF, and `InterleavedParquetReader(file_logical_type=True)` reads such
-files back through cuDF. Both need a GPU and cuDF 27.02 or later.
+fields, which every Parquet reader can open.
+`InterleavedParquetWriterStage(file_logical_type=True)` also marks the column
+as FILE in the Parquet footer. PyArrow 26, and so pandas, cannot open such a
+file; `InterleavedParquetReader` opens files with and without the mark.
+
+Both stages run on the CPU with PyArrow by default (`utils/parquet_utils.py`
+adds and removes the footer mark around it). `backend="cudf"` on either stage
+writes or reads on a GPU; the mark then needs cuDF 27.02 or later.
 
 ### Materialization
 
@@ -147,6 +150,6 @@ stages/interleaved/
 └── utils/
     ├── constants.py                # Default file extensions
     ├── materialization.py          # Two-strategy materialization dispatch
-    ├── parquet_utils.py            # Parquet read/write helpers, incl. the cuDF path for the FILE logical type
+    ├── parquet_utils.py            # Parquet read/write helpers: the FILE footer mark, the cuDF backend
     └── validation_utils.py         # Field validation, storage options resolution
 ```

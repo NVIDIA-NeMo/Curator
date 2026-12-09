@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from nemo_curator.stages.base import CompositeStage
 
@@ -99,7 +99,7 @@ class InterleavedParquetReader(CompositeStage[EmptyTask, InterleavedBatch]):
     schema: pa.Schema | None = None
     schema_overrides: dict[str, pa.DataType] | None = None
     file_extensions: list[str] = field(default_factory=lambda: [".parquet"])
-    file_logical_type: bool = False
+    backend: Literal["pyarrow", "cudf"] = "pyarrow"
     name: str = "interleaved_parquet_reader"
 
     def __post_init__(self):
@@ -121,6 +121,6 @@ class InterleavedParquetReader(CompositeStage[EmptyTask, InterleavedBatch]):
                 max_batch_bytes=self.max_batch_bytes,
                 schema=self.schema,
                 schema_overrides=self.schema_overrides,
-                file_logical_type=self.file_logical_type,
+                backend=self.backend,
             ),
         ]
