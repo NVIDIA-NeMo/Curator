@@ -113,7 +113,7 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         import cudf
         import pylibcudf as plc
 
-        # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first.
+        # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first (NVIDIA/cudf#25818).
         fs, fs_path = url_to_fs(path, **(self._storage_options or {}))
         raw = fs.cat_file(fs_path)
         columns = None

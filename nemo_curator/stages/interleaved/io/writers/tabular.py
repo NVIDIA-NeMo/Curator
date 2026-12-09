@@ -55,6 +55,10 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     ``write_kwargs`` are passed to ``cudf.DataFrame.to_parquet``. PyArrow cannot
     write the annotation, so the default path leaves ``source_ref`` a plain group
     with the same fields.
+
+    cuDF writes a null list row that spans child values, as a cast from a fixed-size
+    list leaves it, as a non-null list (NVIDIA/cudf#25819): null rows of extra list
+    columns must be empty.
     """
 
     file_extension: str = "parquet"
@@ -82,7 +86,7 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     def _write_with_cudf(table: pa.Table, fobj: Any, write_kwargs: dict[str, Any]) -> None:  # noqa: ANN401
         import cudf
 
-        # cuDF has no binary type: it takes the bytes as strings and writes the named columns back as binary.
+        # cuDF has no binary type (NVIDIA/cudf#23492): bytes go in as strings and the named columns are written as binary.
         binary_columns = {
             f.name for f in table.schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)
         }
