@@ -118,7 +118,7 @@ def test_classify_rows_mixed_batch() -> None:
 # --- materialize: whole-file read ---
 
 
-def test_materialize_fills_binary_from_direct_path(tmp_path: Path) -> None:
+def test_materialize_fills_binary_from_whole_file_uri(tmp_path: Path) -> None:
     image_bytes = b"test-image-content"
     img_path = tmp_path / "test.jpg"
     img_path.write_bytes(image_bytes)
@@ -130,7 +130,7 @@ def test_materialize_fills_binary_from_direct_path(tmp_path: Path) -> None:
     assert pd.isna(df.loc[0, "materialize_error"])
 
 
-# --- materialize: tar extract (no byte_offset) ---
+# --- materialize: tar extract (no size) ---
 
 
 def test_materialize_fills_binary_from_tar_extract(tmp_path: Path) -> None:
@@ -154,7 +154,7 @@ def test_materialize_tar_extract_missing_member(tmp_path: Path) -> None:
     assert "missing member" in str(df.loc[0, "materialize_error"])
 
 
-# --- materialize: range read (with byte_offset/byte_size) ---
+# --- materialize: range read (with offset/size) ---
 
 
 def test_materialize_fills_binary_from_tar_range_without_member(tmp_path: Path) -> None:
@@ -873,7 +873,7 @@ def test_iter_materialized_bytes_preserves_original_indices(tmp_path: Path) -> N
 
 def test_materialize_extracts_individual_tiff_frames(tmp_path: Path) -> None:
     """materialize_task_binary_content must extract individual frames from
-    multi-frame TIFFs when frame_index is present in source_ref.
+    multi-frame TIFFs when source_frame_index is set.
     """
     n_frames = 3
     tiff_bytes = build_multi_frame_tiff(n_frames)

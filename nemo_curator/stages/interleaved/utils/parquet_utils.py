@@ -17,8 +17,8 @@
 PyArrow (up to 26) can neither write nor open a file whose ``source_ref`` carries
 the Parquet ``FILE`` logical type. On the CPU path the mark is therefore added to,
 or taken out of, the file footer around PyArrow's own writer and reader; data pages
-are not touched. The cuDF functions write and read the mark natively: they need a
-GPU and cuDF 27.02 or later, and they hold a whole file on the GPU.
+are not touched. The cuDF functions need a GPU and hold a whole file on it; writing
+the mark needs cuDF 27.02 or later.
 """
 
 from __future__ import annotations
@@ -141,7 +141,9 @@ def open_parquet_file(fobj: BinaryIO) -> pq.ParquetFile:
     """Open a seekable Parquet file for reading, also one with ``FILE`` marks: PyArrow gets its footer without them."""
     try:
         return pq.ParquetFile(fobj, pre_buffer=True)
-    except OSError:  # what PyArrow raises on a FILE mark
+    except OSError as error:
+        if "Logical type" not in str(error):  # only a FILE mark is handled here; a broken file keeps PyArrow's error
+            raise
         fobj.seek(-8, 2)
         size = int.from_bytes(fobj.read(4), "little")
         fobj.seek(-8 - size, 2)
@@ -205,6 +207,23 @@ def _binary_column_paths(schema: pa.Schema) -> set[str]:
     return {f.name for f in flat.schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)}
 
 
+def empty_null_list_rows(table: pa.Table) -> pa.Table:
+    """Rebuild the list columns of *table* so that no null row spans child values.
+
+    A cast from a fixed-size list leaves such rows, and every null row of a fixed-size
+    list is one, so those columns become lists. cuDF writes such a row as a non-null
+    list (NVIDIA/cudf#25819) and PyArrow before 24 refuses to write it (apache/arrow#24425).
+    """
+    # shortcut: top-level columns only, a fixed-size list inside a struct or a list is left as it is
+    rows = pa.array(range(table.num_rows), pa.int64())
+    for i, col in enumerate(table.columns):
+        if pa.types.is_fixed_size_list(col.type):
+            col = col.cast(pa.list_(col.type.value_field))  # noqa: PLW2901
+        if "list<" in str(col.type):
+            table = table.set_column(i, table.field(i).with_type(col.type), col.take(rows))
+    return table
+
+
 def write_parquet_with_cudf(
     table: pa.Table,
     fobj: BinaryIO,
@@ -214,22 +233,18 @@ def write_parquet_with_cudf(
     """Write *table* with *file_columns* annotated as ``FILE``; *write_kwargs* go to ``cudf.DataFrame.to_parquet``."""
     import cudf
 
-    # cuDF writes a null list row that spans child values, as a cast from a fixed-size list leaves it, as a
-    # non-null list (NVIDIA/cudf#25819): take() rebuilds such rows empty in the columns that hold a list.
-    rows = pa.array(range(table.num_rows), pa.int64())
+    table = empty_null_list_rows(table)
     # cuDF has no binary type (NVIDIA/cudf#23492): bytes go in as strings and the named columns are written as binary.
     columns = [
-        pc.cast(
-            col.take(rows) if "list<" in str(col.type) else col,
-            options=pc.CastOptions(target_type=_binary_as_string(col.type), allow_invalid_utf8=True),
-        )
+        pc.cast(col, options=pc.CastOptions(target_type=_binary_as_string(col.type), allow_invalid_utf8=True))
         for col in table.columns
     ]
     write_kwargs.setdefault("row_group_size_rows", 128_000)
+    if file_columns:  # an argument only cuDF 27.02 and later know
+        write_kwargs["file_columns"] = file_columns
     cudf.DataFrame.from_arrow(pa.table(columns, names=table.column_names)).to_parquet(
         fobj,
         index=False,
-        file_columns=file_columns,
         output_as_binary=_binary_column_paths(table.schema),
         **write_kwargs,
     )

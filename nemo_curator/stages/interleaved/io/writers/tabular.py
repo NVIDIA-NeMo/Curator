@@ -20,7 +20,11 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from nemo_curator.stages.interleaved.utils.parquet_utils import mark_file_columns, write_parquet_with_cudf
+from nemo_curator.stages.interleaved.utils.parquet_utils import (
+    empty_null_list_rows,
+    mark_file_columns,
+    write_parquet_with_cudf,
+)
 from nemo_curator.stages.resources import Resources
 
 from .base import BaseInterleavedWriter
@@ -36,11 +40,12 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     such a file, while ``InterleavedParquetReaderStage`` can.
 
     *backend* picks the engine. ``"pyarrow"`` (the default) writes on the CPU and
-    passes ``write_kwargs`` to ``pyarrow.parquet.write_table``. ``"cudf"`` writes on
+    passes ``write_kwargs`` to ``pyarrow.parquet.write_table``; with the mark it
+    builds the file in host memory first. ``"cudf"`` writes on
     a GPU and passes them to ``cudf.DataFrame.to_parquet``: each batch has to fit in
     GPU memory, and the ``FILE`` mark needs cuDF 27.02 or later. cuDF takes no
-    ``fixed_size_list``, ``float16`` or ``list<binary>`` column; a table with one
-    needs the PyArrow backend.
+    ``float16`` or ``list<binary>`` column; a table with one needs the PyArrow
+    backend. cuDF, and PyArrow before 24, write a ``fixed_size_list`` column as a list.
     """
 
     file_extension: str = "parquet"
@@ -52,6 +57,9 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
         super().__post_init__()
         if self.backend == "cudf":
             self.resources = Resources(cpus=1.0, gpus=1.0)
+        elif self.backend != "pyarrow":
+            msg = f"backend must be 'pyarrow' or 'cudf', got {self.backend!r}"
+            raise ValueError(msg)
 
     def _write_table(self, table: pa.Table, file_path: str, write_kwargs: dict[str, Any]) -> None:
         write_kwargs.setdefault("compression", "snappy")
@@ -62,6 +70,8 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
                 write_parquet_with_cudf(table, fobj, file_columns=set(file_columns) or None, **write_kwargs)
                 return
             write_kwargs.setdefault("row_group_size", 128_000)
+            if int(pa.__version__.split(".")[0]) < 24:  # noqa: PLR2004
+                table = empty_null_list_rows(table)  # PyArrow before 24 cannot write them (apache/arrow#24425)
             if file_columns:
                 # shortcut: the file is built in memory to mark its footer, write the tail apart if files outgrow memory
                 buffer = pa.BufferOutputStream()

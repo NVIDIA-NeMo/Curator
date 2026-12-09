@@ -235,7 +235,7 @@ def test_reader_uses_resolved_content_key_for_content_type(tmp_path: Path) -> No
 
 
 def test_reader_image_tokens_with_frame_index(tmp_path: Path) -> None:
-    """Non-None tokens get frame_index and resolve to default TIFF. None tokens are skipped."""
+    """Non-None tokens get source_frame_index and resolve to default TIFF. None tokens are skipped."""
     tar_path = tmp_path / "sub-image-shard.tar"
     payload = {
         "pdf_name": "doc.pdf",

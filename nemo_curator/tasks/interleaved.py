@@ -189,11 +189,17 @@ class InterleavedBatch(Task[pa.Table | pd.DataFrame]):
         return {**unset, "uri": uri, "offset": offset, "size": size} if uri else None
 
     def with_parsed_source_ref_columns(self, prefix: str = "_src_") -> pd.DataFrame:
-        """Return a DataFrame with FILE locator and adjacent source columns expanded."""
+        """Return a DataFrame with the locator expanded into columns.
+
+        Adds ``{prefix}uri``, ``{prefix}offset``, ``{prefix}size``, ``{prefix}member`` and ``{prefix}frame_index``.
+        """
         df = self.to_pandas().copy()
         refs = df["source_ref"].tolist()
         if any(isinstance(value, str) for value in refs):
-            msg = "source_ref holds strings (the old JSON layout); align_interleaved_table() converts them to FILE structs"
+            msg = (
+                "source_ref holds strings (the old JSON layout); "
+                "nemo_curator.stages.interleaved.utils.schema.align_interleaved_table() converts them to FILE structs"
+            )
             raise TypeError(msg)
         parsed = pd.DataFrame.from_records(
             (value if isinstance(value, dict) else {} for value in refs),

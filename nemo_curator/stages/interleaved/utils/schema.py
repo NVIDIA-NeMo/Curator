@@ -158,6 +158,9 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
     With ``schema=None``, reserved interleaved columns are cast to the canonical
     types while passthrough columns are preserved. With an explicit schema, the
     table is padded, reordered, and cast exactly to that schema.
+
+    A ``source_ref`` column of JSON strings (the layout before the FILE struct) is
+    converted first; a locator with keys that have no column raises ``ValueError``.
     """
     source_ref_index = table.schema.get_field_index("source_ref")
     source_ref = table.column(source_ref_index) if source_ref_index >= 0 else None

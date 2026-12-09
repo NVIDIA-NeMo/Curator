@@ -49,9 +49,9 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
     like any other file.
 
     *backend* picks the engine: ``"pyarrow"`` (the default) reads on the CPU,
-    ``"cudf"`` on a GPU. With cuDF each file has to fit in GPU memory, a file with
-    the ``FILE`` mark needs cuDF 27.02 or later, and passthrough columns come back
-    with cuDF's types: fixed-size lists as lists, binary as strings. Pass a *schema*
+    ``"cudf"`` on a GPU. With cuDF each file has to fit in GPU memory, and
+    passthrough columns come back with cuDF's types: fixed-size lists as lists,
+    binary as strings. Pass a *schema*
     that lists every column to keep to get them back as written (*schema_overrides*
     keeps only the reserved columns and the ones it names). cuDF cannot read
     ``float16`` columns: the stage raises unless *fields* leaves them out.
@@ -67,6 +67,9 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         self._storage_options = resolve_storage_options(io_kwargs=self.read_kwargs)
         if self.backend == "cudf":
             self.resources = Resources(cpus=1.0, gpus=1.0)
+        elif self.backend != "pyarrow":
+            msg = f"backend must be 'pyarrow' or 'cudf', got {self.backend!r}"
+            raise ValueError(msg)
 
     def _null_fill_missing_columns(self, table: pa.Table) -> pa.Table:
         """Null-fill any reserved or extra *fields* columns absent from *table*.

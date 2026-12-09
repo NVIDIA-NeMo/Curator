@@ -45,7 +45,7 @@ from .conftest import build_jpeg_in_tiff, build_multi_frame_tiff, make_image_row
     "path_val",
     [pytest.param(float("nan"), id="nan_path"), pytest.param("", id="empty_path")],
 )
-def test_classify_rows_missing_path_variants(path_val: object) -> None:
+def test_classify_rows_missing_uri_variants(path_val: object) -> None:
     df = pd.DataFrame(
         {
             "_src_uri": [path_val],

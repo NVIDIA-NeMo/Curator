@@ -33,16 +33,10 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
     _is_null,
 )
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
-from nemo_curator.stages.interleaved.utils.parquet_utils import (
-    _binary_column_paths,
-    _has_float16,
-    mark_file_columns,
-    open_parquet_file,
-)
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
 
-from .conftest import make_row
+from .conftest import file_reference_table, make_row
 
 
 def _read_batch(input_task: FileGroupTask) -> InterleavedBatch:
@@ -81,7 +75,7 @@ def test_writer_marks_materialize_error_on_bad_source_path(tmp_path: Path, input
     assert isinstance(target["materialize_error"], str)
 
 
-def test_writer_materializes_direct_content_path_without_key(tmp_path: Path) -> None:
+def test_writer_materializes_uri_without_member(tmp_path: Path) -> None:
     image_bytes = b"raw-image-bytes"
     raw_path = tmp_path / "raw_image.jpg"
     raw_path.write_bytes(image_bytes)
@@ -217,8 +211,8 @@ def test_interleaved_ordering_preserved_through_filter_and_write(tmp_path: Path)
     assert content["text_content"].tolist()[3] == "end"
 
 
-def test_writer_write_kwargs_cannot_override_index_false(tmp_path: Path) -> None:
-    """User-supplied write_kwargs must not be able to override index=False."""
+def test_writer_drops_pandas_index_and_engine_kwargs(tmp_path: Path) -> None:
+    """``index`` and ``engine`` in write_kwargs are dropped."""
     df = pd.DataFrame(
         [
             {
@@ -409,65 +403,9 @@ def test_failed_write_leaves_no_file(tmp_path: Path) -> None:
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_binary_column_paths_name_struct_children() -> None:
-    """cuDF looks a nested column up by its dotted path; ``source_ref.inline`` is one of them."""
-    nested = pa.struct(
-        [("thumb", pa.large_binary()), ("alt", pa.string()), ("raw", pa.struct([("data", pa.binary())]))]
-    )
-    schema = INTERLEAVED_SCHEMA.append(pa.field("img", nested)).append(pa.field("url", pa.string()))
-    assert _binary_column_paths(schema) == {"binary_content", "source_ref.inline", "img.thumb", "img.raw.data"}
-
-
-def _file_reference_table() -> pa.Table:
-    """Rows with a byte-range reference, an inline one, a passthrough column and a list column with null rows."""
-    payload = b"\x89PNG\xff\xfe\x00\x01"  # not valid UTF-8: cuDF carries binary columns as strings
-    rows = [
-        {"modality": "metadata", "position": -1, "content_type": "application/json", "text_content": "{}"},
-        {"modality": "text", "position": 0, "content_type": "text/plain", "text_content": "caption"},
-        {
-            "modality": "image",
-            "position": 1,
-            "content_type": "image/jpeg",
-            "source_ref": InterleavedBatch.build_source_ref("s3://bucket/shard.tar", offset=512, size=1024),
-            "source_member": "a.jpg",
-        },
-        {
-            "modality": "image",
-            "position": 2,
-            "content_type": "image/png",
-            "binary_content": payload,
-            "source_ref": {"inline": payload, "content_type": "image/png"},
-        },
-    ]
-    table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
-    table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
-    # The null rows of a cast fixed-size list span child values, which cuDF would write as non-null lists.
-    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2)).cast(pa.list_(pa.float32()))
-    return table.append_column("vec", vectors)
-
-
-def test_mark_file_columns_changes_only_the_footer() -> None:
-    """The FILE mark is five footer bytes on a top-level group, and ``open_parquet_file`` reads past it."""
-    table = _file_reference_table()
-    sink = pa.BufferOutputStream()
-    pq.write_table(table, sink, row_group_size=2)
-    plain = sink.getvalue().to_pybytes()
-    footer_start = len(plain) - 8 - int.from_bytes(plain[-8:-4], "little")
-
-    marked = mark_file_columns(plain, ("source_ref",))
-    assert len(marked) == len(plain) + 5
-    assert marked[:footer_start] == plain[:footer_start]
-    assert open_parquet_file(BytesIO(marked)).read().equals(table)
-    assert open_parquet_file(BytesIO(plain)).read().equals(table)
-
-    for name in ("missing", "sample_id", "inline"):  # no such column, not a group, not at the top level
-        with pytest.raises(ValueError, match="no top-level group to mark as FILE"):
-            mark_file_columns(plain, (name,))
-
-
 def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     """``file_logical_type=True`` adds the FILE mark, and the reader returns the rows with or without it."""
-    table = _file_reference_table()
+    table = file_reference_table()
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
     sizes = {}
     for flag in (False, True):
@@ -488,8 +426,9 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
 @pytest.mark.parametrize("file_logical_type", [False, True])
 def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: str, file_logical_type: bool) -> None:
     """A file written by either backend, with or without the FILE mark, reads back the same through both."""
-    cudf = pytest.importorskip("cudf", minversion="27.02.00a0")  # the first cuDF with Parquet FILE support
-    table = _file_reference_table()
+    # Writing the mark, and reading `inline` as FILE content, needs the first cuDF with Parquet FILE support.
+    cudf = pytest.importorskip("cudf", minversion="27.02.00a0" if file_logical_type else None)
+    table = file_reference_table()
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
     writer = InterleavedParquetWriterStage(
         path=str(tmp_path / "out"),
@@ -519,17 +458,18 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
         assert InterleavedParquetReaderStage(backend=backend).process(empty_task).to_pyarrow().num_rows == 0
 
 
-def test_has_float16_looks_inside_nested_types() -> None:
-    assert _has_float16(pa.list_(pa.float16(), 4))
-    assert _has_float16(pa.struct([("a", pa.list_(pa.struct([("b", pa.float16())])))]))
-    assert not _has_float16(pa.struct([("halffloat", pa.list_(pa.float32()))]))
+def test_unknown_backend_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="backend must be"):
+        InterleavedParquetWriterStage(path=str(tmp_path), backend="gpu")
+    with pytest.raises(ValueError, match="backend must be"):
+        InterleavedParquetReaderStage(backend="gpu")
 
 
 @pytest.mark.gpu
 def test_cudf_reader_refuses_float16_columns(tmp_path: Path) -> None:
     """cuDF returns float16 values as two-byte strings, so the reader stops unless the column is left out."""
     pytest.importorskip("cudf")
-    table = _file_reference_table()
+    table = file_reference_table()
     halves = pa.FixedSizeListArray.from_arrays(pa.array(np.arange(8, dtype=np.float16)), 2)
     task = InterleavedBatch(
         dataset_name="test", data=table.append_column("emb", halves), _metadata={"source_files": ["shard.tar"]}

@@ -55,7 +55,7 @@ def _classify_rows(
 
     pending = df[image_mask]
     frames = pending.get("_src_frame_index", [None] * len(pending))
-    # Whole columns at once: a df.loc lookup per value took seconds per 100k image rows.
+    # Column-wise: a lookup per row is too slow on large batches.
     for idx, uri, raw_member, raw_offset, raw_size, raw_frame in zip(
         pending.index, *(pending[f"_src_{name}"] for name in ("uri", "member", "offset", "size")), frames, strict=True
     ):

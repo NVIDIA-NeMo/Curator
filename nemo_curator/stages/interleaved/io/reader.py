@@ -88,7 +88,10 @@ class InterleavedWebdatasetReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
 @dataclass
 class InterleavedParquetReader(CompositeStage[EmptyTask, InterleavedBatch]):
-    """Composite stage for reading interleaved Parquet files."""
+    """Composite stage for reading interleaved Parquet files.
+
+    *backend* picks the engine; see ``InterleavedParquetReaderStage``.
+    """
 
     file_paths: str | list[str]
     files_per_partition: int | None = None

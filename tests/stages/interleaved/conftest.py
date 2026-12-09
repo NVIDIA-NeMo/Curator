@@ -188,7 +188,7 @@ def make_image_row(
     byte_size: int | None = None,
     content_type: str = "image/jpeg",
 ) -> dict:
-    """Build an image row dict with an encoded *source_ref*.
+    """Build an image row dict with a FILE *source_ref*.
 
     Defaults to ``sample_id="s1"``, ``position=0``, and
     ``content_type="image/jpeg"``.
@@ -210,6 +210,34 @@ def make_image_row(
         "source_member": member,
         "materialize_error": None,
     }
+
+
+def file_reference_table() -> pa.Table:
+    """Rows with a byte-range reference, an inline one, a passthrough column and a fixed-size list column with null rows."""
+    payload = b"\x89PNG\xff\xfe\x00\x01"  # not valid UTF-8: cuDF carries binary columns as strings
+    rows = [
+        {"modality": "metadata", "position": -1, "content_type": "application/json", "text_content": "{}"},
+        {"modality": "text", "position": 0, "content_type": "text/plain", "text_content": "caption"},
+        {
+            "modality": "image",
+            "position": 1,
+            "content_type": "image/jpeg",
+            "source_ref": InterleavedBatch.build_source_ref("s3://bucket/shard.tar", offset=512, size=1024),
+            "source_member": "a.jpg",
+        },
+        {
+            "modality": "image",
+            "position": 2,
+            "content_type": "image/png",
+            "binary_content": payload,
+            "source_ref": {"inline": payload, "content_type": "image/png"},
+        },
+    ]
+    table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
+    table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
+    # Every null row of a fixed-size list spans child values: cuDF and PyArrow before 24 write the column as a list.
+    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
+    return table.append_column("vec", vectors)
 
 
 def make_image_task(rows: list[dict], metadata: dict | None = None) -> InterleavedBatch:

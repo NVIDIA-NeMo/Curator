@@ -81,19 +81,23 @@ Key methods:
 
 ### source_ref
 
-`source_ref` uses all six fields from the closed Parquet FILE specification.
-Archive member and TIFF frame metadata remain in the adjacent `source_member`
-and `source_frame_index` columns.
+`source_ref` is a struct with the six fields of the Parquet FILE logical type;
+Curator reads `uri`, `offset` and `size`. Archive member and TIFF frame index
+are in the adjacent `source_member` and `source_frame_index` columns.
+
+Files written by earlier versions, where `source_ref` is a JSON string, are
+converted to this layout when read. `InterleavedBatch.build_source_ref` now
+takes `(uri, offset, size)` and returns a struct; `parse_source_ref` is removed.
 
 By default the Parquet writer stores `source_ref` as a plain group with those
 fields, which every Parquet reader can open.
 `InterleavedParquetWriterStage(file_logical_type=True)` also marks the column
-as FILE in the Parquet footer. PyArrow 26, and so pandas, cannot open such a
+as FILE in the Parquet footer. PyArrow (up to 26), and so pandas, cannot open such a
 file; `InterleavedParquetReader` opens files with and without the mark.
 
 Both stages run on the CPU with PyArrow by default (`utils/parquet_utils.py`
 adds and removes the footer mark around it). `backend="cudf"` on either stage
-writes or reads on a GPU; the mark then needs cuDF 27.02 or later.
+writes or reads on a GPU; writing the mark then needs cuDF 27.02 or later.
 
 ### Materialization
 
@@ -151,5 +155,6 @@ stages/interleaved/
     ├── constants.py                # Default file extensions
     ├── materialization.py          # Two-strategy materialization dispatch
     ├── parquet_utils.py            # Parquet read/write helpers: the FILE footer mark, the cuDF backend
+    ├── schema.py                   # Schema alignment, conversion of the old JSON source_ref
     └── validation_utils.py         # Field validation, storage options resolution
 ```

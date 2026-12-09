@@ -125,8 +125,8 @@ Each row in the output parquet is one **document element** in reading order:
 | `text_content` | string | Extracted text (markdown for text/tables) |
 | `binary_content` | bytes | PNG bytes for image elements |
 | `page_number` | int | Source page (0-indexed) |
-| `source_ref` | struct | Where the source PDF is (`uri`, ...); null for a JSONL source |
-| `source_member` | string | Name of the PDF inside its zip archive |
+| `source_ref` | struct | Where the source PDF is (`uri`, ...), on the metadata row only; null for a JSONL source |
+| `source_member` | string | Name of the PDF inside its zip archive, on the metadata row only |
 | `source_bbox` | list[float] | Bounding box of the element on its page |
 | `url` | string | Source URL from manifest |
 

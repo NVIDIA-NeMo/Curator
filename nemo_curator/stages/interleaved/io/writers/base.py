@@ -69,7 +69,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         self.storage_options = (self.write_kwargs or {}).get("storage_options", {})
         self.fs, self._fs_path = url_to_fs(self.path, **self.storage_options)
         check_output_mode(self.mode, self.fs, self._fs_path, append_mode_implemented=self.append_mode_implemented)
-        # index and engine are pandas.DataFrame.to_parquet options from before the writers took Arrow tables.
+        # index and engine are pandas-only options; pyarrow.parquet.write_table rejects them.
         ignored = ("storage_options", "index", "engine")
         self._effective_write_kwargs = {k: v for k, v in self.write_kwargs.items() if k not in ignored}
 

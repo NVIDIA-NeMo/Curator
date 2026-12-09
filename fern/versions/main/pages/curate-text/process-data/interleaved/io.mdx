@@ -58,7 +58,7 @@ reader = InterleavedParquetReader(
 Key behaviors:
 
 - **`fields=` passthrough**: keep additional columns alongside the reserved interleaved schema. Missing columns null-fill in a single pass.
-- **Push-down column projection**: the reader uses `pq.read_schema()` per file and asks Parquet for only the columns it needs.
+- **Push-down column projection**: the reader asks Parquet for only the columns it needs.
 - **`max_batch_bytes` splitting**: large file groups are split into multiple batches by accumulated size; per-split lineage is preserved on the output `source_files` field.
 - **Schema control**: pass `schema=` for strict alignment to a target Arrow schema, or `schema_overrides=` for partial type overrides on top of `INTERLEAVED_SCHEMA`. Specifying both warns and prefers `schema=`.
 
@@ -112,6 +112,7 @@ The Parquet and WebDataset readers use these parameters:
 | `read_kwargs` | dict | `{}` | Forwarded to the underlying read (`pyarrow.parquet.read_table`, etc.). |
 | `schema` | pa.Schema \| None | `None` | Strict alignment target. Reserved columns get canonical types; passthrough columns surface overflow. |
 | `schema_overrides` | dict[str, pa.DataType] \| None | `None` | Partial type overrides on top of `INTERLEAVED_SCHEMA`. Warns when both `schema=` and `schema_overrides=` are set. |
+| `backend` | `"pyarrow"` \| `"cudf"` | `"pyarrow"` | Parquet reader only. `"cudf"` reads on a GPU. |
 
 ## Writers
 
@@ -123,6 +124,8 @@ Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` a
 
 Each row locates its payload with `source_ref`, a struct with the six fields of the Parquet [`FILE`](https://github.com/apache/parquet-format/blob/master/LogicalTypes.md#file) logical type: `uri`, `offset`, `size`, `content_type`, `checksum`, and `inline`. `FILE` has no field for an archive member or a frame index, so those sit next to it in `source_member` and `source_frame_index`. Curator reads `uri`, `offset` and `size`; the other three fields are carried through unchanged.
 
+Files written by earlier Curator versions, where `source_ref` is a JSON string, are converted to this layout when read. `InterleavedBatch.build_source_ref` now takes `(uri, offset, size)` and returns a struct; `parse_source_ref` is removed.
+
 By default the writer stores `source_ref` as a plain group with those fields, which every Parquet reader can open. Set `file_logical_type=True` to also mark the column as `FILE` in the Parquet footer. The Curator reader opens files with and without the mark:
 
 ```python
@@ -132,14 +135,14 @@ writer = InterleavedParquetWriterStage(path="s3://bucket/out/", file_logical_typ
 reader = InterleavedParquetReader(file_paths="s3://bucket/out/")
 ```
 
-Both stages run on the CPU with PyArrow by default. PyArrow 26 has no support for `FILE`, so Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading.
+Both stages run on the CPU with PyArrow by default. PyArrow (up to 26) has no support for `FILE`, so Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading.
 
-Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and the mark needs cuDF 27.02 or later. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
+Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and writing the mark needs cuDF 27.02 or later. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
 
-Some column types need the PyArrow backend: cuDF cannot write `fixed_size_list`, `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out).
+Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF, and PyArrow before 24, write a `fixed_size_list` column as a list.
 
 <Warning>
-Write the annotation only for consumers that can read it. cuDF 27.02 and DuckDB 2.0 open annotated files. PyArrow 26, and so pandas, and Polars 2.2 fail to open them.
+Write the annotation only for consumers that can read it. cuDF 27.02 and DuckDB 2.0 open annotated files. PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.
 </Warning>
 
 ### `InterleavedWebdatasetWriterStage`
