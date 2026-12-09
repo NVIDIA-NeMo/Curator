@@ -24,14 +24,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from numbers import Real
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import numpy as np
 import torch
 import torchaudio
 from loguru import logger
 
-from nemo_curator.models.asr.base import ASRAdapter, ASRResult
+from nemo_curator.models.audio.asr.base import ASRAdapter, ASRResult
 from nemo_curator.stages.audio._agent._agent_ready import (
     AgentReady,
     ConditionalWrite,
@@ -40,14 +40,23 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StageContract,
     StaticHints,
 )
-from nemo_curator.stages.audio.inference.base import AdapterInferenceStage
+from nemo_curator.stages.audio._agent._residency import (
+    InputResidency,  # runtime import: the agent catalog resolves it
+    scoped_audio_io_specs,
+)
+from nemo_curator.stages.audio.common import read_in_threads
+from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.audio.model_input_segmentation import (
+    AudioSegment,
     plan_audio_segments,
     resolve_max_model_input_duration,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from nemo_curator.tasks import AudioTask
 
 _MONO_DIMENSIONS = 1
@@ -114,17 +123,28 @@ _PADDED_SECONDS_REL_TOL = 1e-12
 _PADDED_SECONDS_ABS_TOL = 1e-9
 
 
-def _set_note(
-    task_data: dict[str, Any],
-    stage_name: str,
-    value: str,
-    notes_key: str = _NOTES_KEY,
-) -> None:
-    notes = task_data.get(notes_key)
-    if not isinstance(notes, dict):
-        notes = {}
-        task_data[notes_key] = notes
-    notes[stage_name] = value
+class _AudioPreparationError(RuntimeError):
+    """A task's audio could not be prepared and ``fail_on_audio_error`` asks the run to fail."""
+
+
+def _shift_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
+    """Return word timestamps moved by ``offset`` seconds."""
+    if not offset:
+        return list(words)
+    return [
+        {**word, "start": round(word["start"] + offset, 3), "end": round(word["end"] + offset, 3)} for word in words
+    ]
+
+
+def _header_seconds(audio_filepath: str) -> float | None:
+    """Return the length the decoder's header probe reports, or None if it cannot tell."""
+    # torchaudio.load decodes with torchcodec, so probe with it too; torchcodec is a Linux-only dependency.
+    from torchcodec.decoders import AudioDecoder
+
+    try:
+        return AudioDecoder(audio_filepath).metadata.duration_seconds_from_header
+    except Exception:  # noqa: BLE001 - run_inference reports files it cannot decode
+        return None
 
 
 @dataclass
@@ -135,12 +155,43 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     and ``additional_notes``. When ``extras_key`` is configured, it also writes
     non-empty adapter metadata as one nested dictionary under that key.
 
-    Audio longer than ``max_inference_duration_s`` is always split into
-    model-safe segments and stitched back to one result per parent row. Every
+    Audio longer than ``max_inference_duration_s`` is split into model-safe
+    segments and stitched back to one result per parent row; ``None`` sends
+    each input to the model whole, however long, in an adapter call of its own
+    when it exceeds ``max_audio_sec_per_actor``. Every
     segment prepared by one backend-provided ``process_batch`` call is packed
     into adapter calls bounded by ``max_audio_sec_per_actor``. Enabling
     ``local_bucketing`` first orders those segments by duration to reduce GPU
     padding; disabling it preserves their input order.
+
+    Word timestamps: when the adapter returns ``extras["words"]`` (for example
+    ``NeMoASRAdapter(timestamps=True)``) and ``words_key`` is set, the stage
+    writes those ``{"word", "start", "end", "confidence"}`` entries (seconds,
+    relative to the transcribed audio) under ``words_key``.
+
+    Nested items: with ``nested_key`` set, the stage transcribes each mapping
+    in ``task.data[nested_key]`` instead of the task audio and writes
+    ``pred_text_key`` (and ``words_key``) into that mapping. With
+    ``nested_audio="file"`` each mapping supplies its own ``audio_filepath_key``
+    (e.g. ``split_metadata`` from ``SplitLongAudioStage``), and the files are
+    decoded and transcribed in groups of about ``max_audio_sec_per_actor``
+    seconds (by the decoder's header duration; a file of unknown length is
+    transcribed alone); with
+    ``nested_audio="slice"`` each mapping's ``start``/``end`` seconds select a
+    slice of the task audio, mappings shorter than ``min_nested_duration_s``
+    are left untouched, and word times are shifted to the task timeline.
+    Nested mode writes no ``_skipme``/notes control columns.
+    ``nested_on_error`` decides what a failing transcription call does:
+    ``"retry"`` (the default) transcribes that group's mappings one at a time
+    and leaves a mapping that still fails with empty text and words;
+    ``"raise"`` fails the batch with a ``ValueError`` naming the rows' audio.
+
+    ``audio_read_threads`` reads a batch's audio files on that many threads
+    before inference; the default 1 reads each file in turn.
+
+    ``keep_waveform`` keeps the in-memory waveform in the row after
+    transcription; the default False drops it to free memory, in plain and
+    nested slice mode.
     """
 
     # Adapter selection.
@@ -173,16 +224,25 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
 
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
 
     resources: Resources = field(default_factory=lambda: Resources(gpus=1.0))
     batch_size: int = 32
-    max_inference_duration_s: float = 2400.0
+    max_inference_duration_s: float | None = 2400.0
     local_bucketing: bool = False
     num_workers_override: int | None = None
+    words_key: str | None = field(default=None, kw_only=True)
+    nested_key: str | None = field(default=None, kw_only=True)
+    nested_audio: Literal["file", "slice"] = field(default="file", kw_only=True)
+    min_nested_duration_s: float = field(default=0.0, kw_only=True)
+    nested_on_error: Literal["retry", "raise"] = field(default="retry", kw_only=True)
+    input_residency: InputResidency | None = field(default=None, kw_only=True)
+    audio_read_threads: int = field(default=1, kw_only=True)
 
     BATCH_ONLY = True
-    INTERNAL_KEY_FIELDS = frozenset({"source_lang_key", "language_key", "extras_key", "skip_me_key", "notes_key"})
+    INTERNAL_KEY_FIELDS = frozenset(
+        {"source_lang_key", "language_key", "extras_key", "skip_me_key", "notes_key", "nested_key"}
+    )
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(requires_gpu=True, requires_internet_first_run=True, per_row_independent=True)
     )
@@ -228,13 +288,28 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             }:
                 msg = f"ASRStage.extras_key cannot collide with another output column: {self.extras_key!r}"
                 raise ValueError(msg)
-        input_keys = {self.audio_filepath_key, self.waveform_key, self.sample_rate_key, self.source_lang_key} - {
+        if self.words_key is not None and self.words_key in {
+            self.pred_text_key,
+            self.language_key,
+            self.extras_key,
+            self.skip_me_key,
+            self.notes_key,
+        }:
+            msg = f"ASRStage.words_key cannot collide with another output column: {self.words_key!r}"
+            raise ValueError(msg)
+        resident_key = self.waveform_key if self.input_residency != "file" else None
+        input_keys = {self.audio_filepath_key, resident_key, self.sample_rate_key, self.source_lang_key} - {
             None,
             "",
         }
-        output_keys = {self.pred_text_key, self.skip_me_key, self.notes_key, self.language_key, self.extras_key} - {
-            None
-        }
+        output_keys = {
+            self.pred_text_key,
+            self.skip_me_key,
+            self.notes_key,
+            self.language_key,
+            self.extras_key,
+            self.words_key,
+        } - {None}
         collisions = sorted(input_keys & output_keys)
         if collisions:
             msg = f"ASRStage output/control keys must not collide with input keys: {collisions}"
@@ -245,12 +320,13 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         if int(self.target_sample_rate) <= 0:
             msg = f"ASRStage.target_sample_rate must be > 0, got {self.target_sample_rate}"
             raise ValueError(msg)
-        self.max_inference_duration_s = resolve_max_model_input_duration(
-            max_duration_s=self.max_inference_duration_s,
-            owner="ASRStage",
-        )
+        if self.max_inference_duration_s is not None:
+            self.max_inference_duration_s = resolve_max_model_input_duration(
+                max_duration_s=self.max_inference_duration_s,
+                owner="ASRStage",
+            )
         self.max_audio_sec_per_actor = self._validate_max_audio_sec_per_actor(self.max_audio_sec_per_actor)
-        if self.max_inference_duration_s > self.max_audio_sec_per_actor:
+        if self.max_inference_duration_s is not None and self.max_inference_duration_s > self.max_audio_sec_per_actor:
             msg = (
                 "ASRStage.max_inference_duration_s must be <= max_audio_sec_per_actor; "
                 f"got {self.max_inference_duration_s} > {self.max_audio_sec_per_actor}"
@@ -267,6 +343,12 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         if self.num_workers_override is not None:
             self.num_workers_override = int(self.num_workers_override)
         self._supported_language_codes = self._normalise_supported_language_codes(self.supported_language_codes)
+        if self.nested_audio not in {"file", "slice"}:
+            msg = f"ASRStage.nested_audio must be 'file' or 'slice', got {self.nested_audio!r}"
+            raise ValueError(msg)
+        if self.nested_on_error not in {"retry", "raise"}:
+            msg = f"ASRStage.nested_on_error must be 'retry' or 'raise', got {self.nested_on_error!r}"
+            raise ValueError(msg)
 
     @staticmethod
     def _validate_max_audio_sec_per_actor(value: object) -> float:
@@ -284,8 +366,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         """Normalize an optional adapter-specific supported-language allowlist."""
         if value is None:
             return None
-        raw_codes = value.split(",") if isinstance(value, str) else list(value)  # type: ignore[arg-type]
-        codes = {str(code).strip().lower() for code in raw_codes if str(code).strip()}
+        if isinstance(value, str):
+            msg = "ASRStage.supported_language_codes takes a list of language codes, not a comma-separated string"
+            raise TypeError(msg)
+        codes = {str(code).strip().lower() for code in value if str(code).strip()}  # type: ignore[attr-defined]
         return codes or None
 
     def _create_adapter(self) -> ASRAdapter:
@@ -299,19 +383,73 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             ),
         )
 
+    def inputs(self) -> tuple[list[str], list[str]]:
+        if self.nested_key is not None and self.nested_audio == "file":
+            return [], [self.nested_key]
+        return super().inputs()
+
     def outputs(self) -> tuple[list[str], list[str]]:
+        if self.nested_key is not None:
+            return [], [self.nested_key]
         optional_outputs = [self.pred_text_key, self.skip_me_key, self.notes_key]
         if self.language_key is not None:
             optional_outputs.append(self.language_key)
         if self.extras_key is not None:
             optional_outputs.append(self.extras_key)
+        if self.words_key is not None:
+            optional_outputs.append(self.words_key)
         return [], optional_outputs
 
+    def _describe_nested(self) -> StageContract:
+        nested_writes = [self.pred_text_key] + ([self.words_key] if self.words_key else [])
+        file_mode = self.nested_audio == "file"
+        _, entry_reads, _, _ = scoped_audio_io_specs(
+            "file",
+            mode="segments",
+            audio_filepath_key=self.audio_filepath_key,
+            waveform_key=self.waveform_key,
+            sample_rate_key=self.sample_rate_key,
+            segments_key=self.nested_key,
+            output_keys=[],
+        )
+        return StageContract(
+            reads=IOSpec(data_keys=[self.nested_key]),
+            reads_one_of=entry_reads
+            if file_mode
+            else _inference_audio_read_specs(
+                self.input_residency,
+                audio_filepath_key=self.audio_filepath_key,
+                waveform_key=self.waveform_key,
+                sample_rate_key=self.sample_rate_key,
+            ),
+            writes=IOSpec(),
+            conditional_writes=[
+                ConditionalWrite(
+                    writes=IOSpec(segment_data_keys=nested_writes),
+                    condition=(
+                        f"a '{self.nested_key}' mapping is transcribed"
+                        + ("" if file_mode else f" (its slice is >= {self.min_nested_duration_s}s and non-empty)")
+                    ),
+                )
+            ],
+            removes_keys=[self.waveform_key] if self._drops_waveform() else [],
+            cardinality="1:1 nested-list",
+            iteration_key=self.nested_key,
+            gates=Gates(
+                requires_gpu=self.resources.requires_gpu,
+                requires_internet_first_run=True,
+                per_row_independent=True,
+            ),
+        )
+
     def describe(self) -> StageContract:
-        reads = (
-            IOSpec(data_keys=[self.waveform_key, self.sample_rate_key], accepts=["waveform"])
-            if self.waveform_key
-            else IOSpec(data_keys=[self.audio_filepath_key], accepts=["file"])
+        if self.nested_key is not None:
+            return self._describe_nested()
+        reads = _inference_audio_read_specs(
+            self.input_residency,
+            audio_filepath_key=self.audio_filepath_key,
+            waveform_key=self.waveform_key,
+            sample_rate_key=self.sample_rate_key,
         )
         writes = [self.pred_text_key]
         conditional_writes = [
@@ -341,15 +479,17 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                     condition="the adapter returns non-empty metadata for the item",
                 )
             )
+        if self.words_key is not None:
+            writes.append(self.words_key)
         return StageContract(
-            reads=reads,
+            reads_one_of=reads,
             optional_reads=IOSpec(
                 data_keys=[key for key in (self.source_lang_key, self.skip_me_key, self.notes_key) if key]
             ),
             writes=IOSpec(data_keys=writes),
             conditional_writes=conditional_writes,
             cardinality="1:1",
-            removes_keys=([self.waveform_key] if self.waveform_key and not self.keep_waveform else []),
+            removes_keys=[self.waveform_key] if self._drops_waveform() else [],
             invalidates_keys=([self.extras_key] if self.extras_key is not None else []),
             gates=Gates(
                 requires_gpu=self.resources.requires_gpu,
@@ -390,9 +530,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 "language_code": self._resolve_language_code(task),
                 "task_id": task.task_id,
             }
-            if self.waveform_key:
+            if self._uses_resident(task):
                 item["waveform"] = task.data[self.waveform_key]
-                item["sample_rate"] = task.data[self.sample_rate_key]
+                item["sample_rate"] = self._resident_sample_rate(task)
             else:
                 item["audio_filepath"] = task.data[self.audio_filepath_key]
             items.append(item)
@@ -441,6 +581,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         """Run one ASR batch."""
         if len(tasks) == 0:
             return []
+        if self.nested_key is not None:
+            self._process_nested(tasks)
+            self._release_waveforms(tasks)
+            return tasks
         tasks_to_process, output_exists_skipped = self._partition_inference_tasks(tasks)
 
         for task in tasks_to_process:
@@ -462,9 +606,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             items,
             results,
         )
-        if self.waveform_key and not self.keep_waveform:
-            for task in tasks:
-                task.data.pop(self.waveform_key, None)
+        self._release_waveforms(tasks)
         if output_exists_skipped:
             logger.info(
                 "ASRStage ({}): reused existing {} for {}/{} tasks",
@@ -475,11 +617,163 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             )
         return tasks
 
+    def _process_nested(self, tasks: list[AudioTask]) -> list[AudioTask]:
+        """Transcribe every mapping under ``nested_key`` and write results into it."""
+        if self._adapter is None:
+            msg = "Adapter not initialized - setup() was not called"
+            raise RuntimeError(msg)
+        file_reads = self._slice_file_reads(tasks) if self.nested_audio == "slice" else {}
+        planned = [
+            planned_item
+            for index, task in enumerate(tasks)
+            for planned_item in self._nested_items(task, file_reads.get(index))
+        ]
+        for group in self._nested_groups(planned):
+            items = [item for item, _entry, _offset in group]
+            if self.nested_on_error == "raise":
+                results = self._nested_results_or_raise(tasks, items)
+            else:
+                results = self._nested_results(items)
+            for (_item, entry, offset), result in zip(group, results, strict=True):
+                entry[self.pred_text_key] = result.text
+                if self.words_key is not None:
+                    entry[self.words_key] = _shift_words(result.extras.get("words", []), offset)
+        return tasks
+
+    def _drops_waveform(self) -> bool:
+        """Whether this stage read in-memory audio and should drop it afterwards."""
+        reads_waveform = self.input_residency != "file" and (self.nested_key is None or self.nested_audio == "slice")
+        return reads_waveform and not self.keep_waveform
+
+    def _release_waveforms(self, tasks: list[AudioTask]) -> None:
+        if self._drops_waveform():
+            for task in tasks:
+                task.data.pop(self.waveform_key, None)
+
+    def _nested_results_or_raise(self, tasks: list[AudioTask], items: list[dict[str, Any]]) -> list[ASRResult]:
+        """Transcribe a nested group; any transcription failure fails the batch."""
+        try:
+            return self.run_inference(items)
+        except _AudioPreparationError:
+            raise
+        except Exception as exc:
+            files = [task.data.get(self.audio_filepath_key, task.data.get("audio_filepath")) for task in tasks]
+            msg = f"[{self.name}] Exception for audio list: {files}, error: {exc}"
+            raise ValueError(msg) from exc
+
+    def _nested_results(self, items: list[dict[str, Any]]) -> list[ASRResult]:
+        """Transcribe a nested group; if the call fails, retry split by split and leave a failing split empty."""
+        try:
+            return self.run_inference(items)
+        except Exception as exc:
+            # Only the strict audio option fails the run; every other error, memory exhaustion included, is retried.
+            if isinstance(exc, _AudioPreparationError):
+                raise
+            if len(items) == 1:
+                source = items[0].get("audio_filepath") or items[0]["task_id"]
+                logger.error("ASRStage ({}): transcription failed for {}: {}", self.adapter_target, source, exc)
+                return [ASRResult(text="", skipped=True, skip_reason="transcription_error")]
+            logger.warning(
+                "ASRStage ({}): a group of {} nested splits failed ({}); transcribing one by one",
+                self.adapter_target,
+                len(items),
+                exc,
+            )
+            return [result for item in items for result in self._nested_results([item])]
+
+    def _nested_groups(
+        self, planned: list[tuple[dict[str, Any], dict[str, Any], float]]
+    ) -> Iterator[list[tuple[dict[str, Any], dict[str, Any], float]]]:
+        """Yield nested files in groups of about ``max_audio_sec_per_actor`` seconds; each group is decoded at once."""
+        if self.nested_audio != "file":
+            if planned:
+                yield planned  # slices view task audio that is already loaded
+            return
+        group: list[tuple[dict[str, Any], dict[str, Any], float]] = []
+        seconds = 0.0
+        for planned_item in planned:
+            duration = _header_seconds(planned_item[0]["audio_filepath"])
+            if duration is None:
+                # Unknown length: decode it alone so it cannot push a group past the cap.
+                if group:
+                    yield group
+                    group, seconds = [], 0.0
+                yield [planned_item]
+                continue
+            group.append(planned_item)
+            seconds += duration
+            if seconds >= self.max_audio_sec_per_actor:
+                yield group
+                group, seconds = [], 0.0
+        if group:
+            yield group
+
+    def _slice_file_reads(self, tasks: list[AudioTask]) -> dict[int, Callable[[], tuple[np.ndarray, int]]]:
+        """One reader per file-backed task with nested mappings, run on ``audio_read_threads`` threads."""
+        indices = [
+            index
+            for index, task in enumerate(tasks)
+            if isinstance(task.data.get(self.nested_key), list)
+            and not self._uses_resident(task)
+            and task.data.get(self.audio_filepath_key)
+        ]
+        paths = [str(tasks[index].data[self.audio_filepath_key]) for index in indices]
+        return dict(zip(indices, read_in_threads(self._load_audio, paths, self.audio_read_threads), strict=True))
+
+    def _nested_items(
+        self, task: AudioTask, read_file: Callable[[], tuple[np.ndarray, int]] | None = None
+    ) -> list[tuple[dict[str, Any], dict[str, Any], float]]:
+        """Return ``(adapter item, target mapping, time offset)`` for one task's nested mappings.
+
+        In slice mode the task audio is read once, on the first mapping long enough to transcribe,
+        through ``read_file`` when the batch's files were handed to reader threads.
+        """
+        entries = task.data.get(self.nested_key)
+        if not isinstance(entries, list):
+            return []
+        base = {
+            "language": self._resolve_language(task),
+            "language_code": self._resolve_language_code(task),
+            "task_id": task.task_id,
+        }
+        planned: list[tuple[dict[str, Any], dict[str, Any], float]] = []
+        parent_audio = None
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if self.nested_audio == "file":
+                path = entry.get(self.audio_filepath_key)
+                if not path:
+                    msg = f"ASRStage: a {self.nested_key!r} entry has no {self.audio_filepath_key!r} path"
+                    raise ValueError(msg)
+                planned.append(({**base, "audio_filepath": path}, entry, 0.0))
+                continue
+            start, end = float(entry.get("start", 0)), float(entry.get("end", 0))
+            if end - start < self.min_nested_duration_s:
+                continue
+            if parent_audio is None:
+                parent_audio = read_file() if read_file is not None else self._task_audio(task)
+            waveform, sample_rate = parent_audio
+            audio_slice = waveform[..., int(start * sample_rate) : int(end * sample_rate)]
+            if audio_slice.shape[-1] > 0:
+                planned.append(({**base, "waveform": audio_slice, "sample_rate": sample_rate}, entry, start))
+        return planned
+
+    def _task_audio(self, task: AudioTask) -> tuple[np.ndarray, int]:
+        """Return the task's own (file or resident) audio for slicing."""
+        if self._uses_resident(task):
+            return np.asarray(task.data[self.waveform_key]), int(self._resident_sample_rate(task))
+        return self._load_audio(str(task.data[self.audio_filepath_key]))
+
     def _partition_inference_tasks(self, tasks: list[AudioTask]) -> tuple[list[AudioTask], int]:
         tasks_to_process: list[AudioTask] = []
         output_exists_skipped = 0
         for task in tasks:
-            if self.skip_if_output_exists and task.data.get(self.pred_text_key):
+            if (
+                self.skip_if_output_exists
+                and task.data.get(self.pred_text_key)
+                and (self.words_key is None or self.words_key in task.data)
+            ):
                 output_exists_skipped += 1
                 continue
             tasks_to_process.append(task)
@@ -490,22 +784,28 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         supported_indices = [index for index, item in enumerate(items) if self._is_language_supported(item)]
         by_index: dict[int, ASRResult] = {}
         adapter_parent_indices: list[int] = []
+        adapter_offsets: list[float] = []
         adapter_items: list[dict[str, Any]] = []
+        file_indices = [index for index in supported_indices if "waveform" not in items[index]]
+        file_paths = [str(items[index]["audio_filepath"]) for index in file_indices]
+        # Reads finish before the adapter runs; they do not overlap GPU work.
+        reads = read_in_threads(self._load_audio, file_paths, self.audio_read_threads)
+        loads = dict(zip(file_indices, reads, strict=True))
         for index in supported_indices:
             item = items[index]
             try:
                 if "waveform" in item:
                     waveform = item["waveform"]
                     sample_rate = item["sample_rate"]
-                    audio_source = self.waveform_key or "waveform"
+                    audio_source = self.waveform_key
                 else:
                     audio_source = str(item["audio_filepath"])
-                    waveform, sample_rate = self._load_audio(audio_source)
+                    waveform, sample_rate = loads[index]()
                 waveform = self._prepare_waveform(waveform, sample_rate)
             except Exception as exc:
                 if self.fail_on_audio_error:
                     msg = f"ASRStage ({self.adapter_target}): failed to prepare audio for task {item['task_id']} from {audio_source}"
-                    raise RuntimeError(msg) from exc
+                    raise _AudioPreparationError(msg) from exc
                 logger.warning(
                     "ASRStage ({}): failed to prepare audio for task {} from {}: {}",
                     self.adapter_target,
@@ -515,14 +815,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 )
                 by_index[index] = ASRResult(text="", skipped=True, skip_reason="audio_load_error")
                 continue
-            segments = plan_audio_segments(
-                num_samples=int(waveform.shape[0]),
-                sample_rate=self.target_sample_rate,
-                max_duration_s=self.max_inference_duration_s,
-                owner="ASRStage",
-            )
+            segments = self._plan_segments(int(waveform.shape[0]))
             for segment in segments:
                 adapter_parent_indices.append(index)
+                adapter_offsets.append(segment.start_sample / self.target_sample_rate)
                 adapter_items.append(
                     {
                         "waveform": np.ascontiguousarray(
@@ -540,7 +836,11 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         if adapter_items:
             adapter_results = self._run_adapter_batches(adapter_items)
             per_parent: dict[int, list[ASRResult]] = {}
-            for parent_index, result in zip(adapter_parent_indices, adapter_results, strict=True):
+            for parent_index, offset, result in zip(
+                adapter_parent_indices, adapter_offsets, adapter_results, strict=True
+            ):
+                if offset and "words" in result.extras:
+                    result.extras["words"] = _shift_words(result.extras["words"], offset)
                 per_parent.setdefault(parent_index, []).append(result)
             for parent_index, chunk_results in per_parent.items():
                 by_index[parent_index] = self._stitch_chunk_results(chunk_results)
@@ -579,6 +879,8 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         extras: dict[str, Any] = {}
         for result in results:
             extras.update(result.extras)
+        if any("words" in result.extras for result in results):
+            extras["words"] = [word for result in results for word in result.extras.get("words", [])]
         return ASRResult(
             text=" ".join(texts),
             skipped=any_skipped,
@@ -713,6 +1015,21 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             )
         return planned
 
+    def _plan_segments(self, num_samples: int) -> tuple[AudioSegment, ...]:
+        """Model inputs for one waveform: bounded segments, or the whole waveform when unbounded."""
+        if self.max_inference_duration_s is None:
+            return (
+                AudioSegment(
+                    start_sample=0, stop_sample=num_samples, duration_s=num_samples / self.target_sample_rate
+                ),
+            )
+        return plan_audio_segments(
+            num_samples=num_samples,
+            sample_rate=self.target_sample_rate,
+            max_duration_s=self.max_inference_duration_s,
+            owner="ASRStage",
+        )
+
     def _fits_audio_budget(self, padded_seconds: float) -> bool:
         """Treat representation-level equality as within the configured budget."""
         return padded_seconds <= self.max_audio_sec_per_actor or math.isclose(
@@ -732,6 +1049,8 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         skipped_count = 0
         for task, item, result in zip(tasks, items, results, strict=True):
             task.data[self.pred_text_key] = result.text
+            if self.words_key is not None:
+                task.data[self.words_key] = list(result.extras.get("words", []))
             if self.language_key is not None:
                 task.data.setdefault(self.language_key, "")
             if self.extras_key is not None:
@@ -745,6 +1064,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 if not self.preserve_existing_skip or not task.data.get(self.skip_me_key):
                     task.data[self.skip_me_key] = skip_reason
                 skipped_count += 1
+            self._write_adapter_notes(task, result)
 
         if skipped_count:
             logger.info(
@@ -766,19 +1086,19 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         missing_language = self._supported_language_codes is not None and not item["language_code"]
         if missing_language:
             if self.missing_language_is_unsupported:
-                _set_note(task.data, self.name, "skipped (unsupported language: )", self.notes_key)
-                _set_note(task.data, self.pred_text_key, "lang_not_supported:", self.notes_key)
+                set_note(task.data, self.name, "skipped (unsupported language: )", self.notes_key)
+                set_note(task.data, self.pred_text_key, "lang_not_supported:", self.notes_key)
             else:
-                _set_note(task.data, self.name, "skipped (missing language)", self.notes_key)
-                _set_note(task.data, self.pred_text_key, "language_missing", self.notes_key)
+                set_note(task.data, self.name, "skipped (missing language)", self.notes_key)
+                set_note(task.data, self.pred_text_key, "language_missing", self.notes_key)
         elif unsupported_language:
-            _set_note(
+            set_note(
                 task.data,
                 self.name,
                 f"skipped (unsupported language: {unsupported_language})",
                 self.notes_key,
             )
-            _set_note(
+            set_note(
                 task.data,
                 self.pred_text_key,
                 f"lang_not_supported:{unsupported_language}",
@@ -787,11 +1107,37 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         elif self.language_key is not None:
             task.data[self.language_key] = str(result.extras.get("language_code") or item["language_code"] or "")
 
+    def _write_adapter_notes(self, task: AudioTask, result: ASRResult) -> None:
+        """Note an adapter's rejection of a row without a language code, and a truncated transcription."""
+        if self._rejected_without_language(result):
+            set_note(task.data, self.name, "skipped (unsupported language: )", self.notes_key)
+            set_note(task.data, self.pred_text_key, "lang_not_supported:", self.notes_key)
+        if result.extras.get("truncated"):
+            duration = float(result.extras.get("audio_duration_sec") or 0.0)
+            window = float(result.extras.get("max_duration_sec") or 0.0)
+            set_note(
+                task.data,
+                self.name,
+                f"audio {duration:.2f}s exceeds {window:.0f}s encoder window; "
+                "transcription truncated (split with VAD before inference)",
+                self.notes_key,
+            )
+
+    @staticmethod
+    def _rejected_without_language(result: ASRResult) -> bool:
+        """Whether the adapter rejected a row that carries no language code."""
+        return result.skip_reason == "language_not_supported" and not result.unsupported_language
+
     def _resolve_skip_reason(self, result: ASRResult) -> str:
-        """Return the configured machine-readable reason for a skipped result."""
-        if result.unsupported_language and self.unsupported_language_skip_reason is not None:
+        """Return the configured machine-readable reason for a skipped result.
+
+        ``unsupported_language_skip_reason`` applies to rows rejected for their
+        language, including rows the adapter rejected without a language code.
+        """
+        rejected = bool(result.unsupported_language) or self._rejected_without_language(result)
+        if rejected and self.unsupported_language_skip_reason is not None:
             return self.unsupported_language_skip_reason.format(
                 stage_name=self.name,
-                language=result.unsupported_language,
+                language=result.unsupported_language or "",
             )
         return result.skip_reason or "empty_audio"

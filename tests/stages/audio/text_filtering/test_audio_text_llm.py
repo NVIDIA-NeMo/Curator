@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
 
 import asyncio
 import gc
@@ -100,7 +99,7 @@ def test_agent_contract_supports_remapped_keys_and_optional_language(endpoint: C
     assert contract.accepts_task_type == contract.produces_task_type == "AudioTask"
     assert contract.gates.runtime_secrets == ["api_key"]
     assert contract.gates.lifecycle_side_effects
-    assert contract.gates.per_row_independent is False
+    assert contract.gates.per_row_independent is True
     assert not contract.gates.requires_gpu
 
 

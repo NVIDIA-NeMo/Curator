@@ -134,7 +134,7 @@ audio_common = [
     # transformers==5.2.0 and torch==2.6.0 (0.1.4-0.1.6 pin transformers==4.46.3),
     # all incompatible with Curator's transformers>=4.56,<5.0 / torch==2.11.0.
     # Declaring it in audio_common would make uv lock and every audio_cpu/
-    # audio_cuda13 install unresolvable. ChatterboxTTSStage instead runs in an
+    # audio_cuda13 install unresolvable. TextToSpeechStage instead runs in an
     # isolated Ray runtime_env that pip-installs chatterbox into its own
     # virtualenv (see nemo_curator/stages/audio/tts/chatterbox_tts.py).
 ]

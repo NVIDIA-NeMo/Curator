@@ -16,7 +16,7 @@ num_jobs: 1
 stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${input_manifest}
-  - _target_: nemo_curator.stages.audio.alignment.MFAAlignmentStage
+  - _target_: nemo_curator.stages.audio.alignment.ForcedAlignmentStage
     output_dir: ${output_dir}
     mfa_command: ${mfa_command}
     mfa_root_dir: ${mfa_root_dir}

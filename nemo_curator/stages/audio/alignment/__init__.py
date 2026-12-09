@@ -14,6 +14,6 @@
 
 """MFA forced-alignment stage for audio curation."""
 
-from nemo_curator.stages.audio.alignment.mfa_alignment import MFAAlignmentStage
+from nemo_curator.stages.audio.alignment.mfa_alignment import ForcedAlignmentStage
 
-__all__ = ["MFAAlignmentStage"]
+__all__ = ["ForcedAlignmentStage"]

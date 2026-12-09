@@ -15,7 +15,7 @@ use_cases:
   good_for: ["thresholding one exact top-level scalar field (e.g. keep wer_pct <= 25 or duration >= 1.0)"]
   avoid_for: ["filtering before the field exists upstream", "nested values or dot-path traversal; expose the desired value as a flat top-level key first"]
 composition:
-  typical_upstream: [GetPairwiseWerStage, GetAudioDurationStage, UTMOSFilterStage]
+  typical_upstream: [GetPairwiseWerStage, GetAudioDurationStage, MOSFilterStage]
   typical_downstream: [AudioToDocumentStage, ManifestWriterStage]
 params_of_note:
   input_value_key: "exact top-level field to compare; dots are literal characters, not path separators"

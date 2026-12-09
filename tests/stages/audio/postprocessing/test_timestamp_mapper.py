@@ -362,7 +362,7 @@ class TestAcceptsEitherSegmentShape:
 
     Reading only pairs raised ``KeyError: 0`` on real diarizer output, so a
     diarize -> map pipeline died on the shape its own upstream stage is documented to
-    produce (``InferenceSortformerStage.diarize`` is typed ``list[list[dict[str, Any]]]``).
+    produce (``InferenceDiarizationStage`` writes ``diar_segments`` as ``{start, end, speaker}`` dicts).
     """
 
     DICTS: ClassVar[list[dict]] = [
@@ -705,7 +705,7 @@ def test_blocked_name_recreated_by_output_alias_is_not_declared_removed(alias_fi
     assert json.loads((tmp_path / "out.jsonl").read_text()) == output.data
 
 
-def test_legacy_positional_signature_is_preserved() -> None:
+def test_positional_signature_is_preserved() -> None:
     signature = inspect.signature(TimestampMapperStage.__init__)
     assert [
         parameter.name
@@ -714,8 +714,8 @@ def test_legacy_positional_signature_is_preserved() -> None:
     ] == ["passthrough_keys", "name", "batch_size", "resources"]
 
     resources = Resources(cpus=2)
-    stage = TimestampMapperStage(None, "legacy-name", 7, resources)
-    assert stage.name == "legacy-name"
+    stage = TimestampMapperStage(None, "custom-name", 7, resources)
+    assert stage.name == "custom-name"
     assert stage.batch_size == 7
     assert stage.resources is resources
 
@@ -809,7 +809,7 @@ def test_audio_path_only_planner_matches_runtime() -> None:
     assert result.data["duration"] == 0.0
 
 
-def test_default_passthrough_preserves_legacy_values_and_types() -> None:
+def test_default_passthrough_keeps_values_and_types() -> None:
     import numpy as np
 
     timestamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -899,7 +899,7 @@ def test_decimal_interval_smaller_than_float_precision_is_preserved() -> None:
     assert mapped.data["speaking_duration"] == end - start
 
 
-def test_mapped_end_only_range_keeps_legacy_zero_start() -> None:
+def test_mapped_end_only_range_keeps_a_zero_start() -> None:
     task = _make_task(
         {"end_ms": 500},
         metadata={

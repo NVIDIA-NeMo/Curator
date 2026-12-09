@@ -25,7 +25,7 @@ This unlocks **per-speaker filtering**: pipelines can rerun VAD, UTMOS, SIGMOS, 
 | Stage | Model | Best For |
 |-------|-------|----------|
 | `SpeakerSeparationStage` | `nvidia/diar_sortformer_4spk-v1` (offline) | Bulk offline curation. Used inside `AudioDataFilterStage`. Higher accuracy because it sees the whole utterance. |
-| `InferenceSortformerStage` | `nvidia/diar_streaming_sortformer_4spk-v2.1` (streaming) | Online/chunked workloads with bounded latency. Supports RTTM output for downstream tools. |
+| `InferenceDiarizationStage` | `nvidia/diar_streaming_sortformer_4spk-v2.1` (streaming) | Online/chunked workloads with bounded latency. Supports RTTM output for downstream tools. |
 
 For most curation pipelines, **`SpeakerSeparationStage` (offline) is the right choice**. Use the streaming variant only when you need bounded latency or RTTM output.
 
@@ -37,7 +37,6 @@ For most curation pipelines, **`SpeakerSeparationStage` (offline) is the right c
 from nemo_curator.stages.audio.segmentation.speaker_separation import SpeakerSeparationStage
 
 speaker_sep = SpeakerSeparationStage(
-    model_path="nvidia/diar_sortformer_4spk-v1",
     exclude_overlaps=True,
     min_duration=0.8,
     gap_threshold=0.1,
@@ -45,6 +44,8 @@ speaker_sep = SpeakerSeparationStage(
 )
 pipeline.add_stage(speaker_sep)
 ```
+
+By default the stage runs the offline `nvidia/diar_sortformer_4spk-v1` checkpoint through `NeMoSortformerAdapter`. To use another checkpoint, set `adapter_kwargs` (see the parameter table below).
 
 The stage produces a fan-out list of `AudioTask` objects, one per detected speaker, each carrying:
 
@@ -71,17 +72,18 @@ Speaker overlap regions (where multiple speakers talk simultaneously) and short 
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `model_path` | str | `"nvidia/diar_sortformer_4spk-v1"` | Hugging Face model ID or path to a `.nemo` checkpoint. |
 | `exclude_overlaps` | bool | `True` | Drop regions where multiple speakers overlap. |
 | `min_duration` | float | `0.8` | Minimum per-speaker segment duration (seconds). |
 | `gap_threshold` | float | `0.1` | Gap threshold for merging adjacent same-speaker segments. |
 | `buffer_time` | float | `0.5` | Buffer (seconds) added around each merged speaker segment. |
+| `adapter_target` | str | `NeMoSortformerAdapter` | Diarization adapter import path. |
+| `adapter_kwargs` | dict | offline Sortformer | Adapter constructor settings. The default is `model_id="nvidia/diar_sortformer_4spk-v1"` with the streaming knobs (`chunk_len`, `chunk_left_context`, `chunk_right_context`, `fifo_len`, `spkcache_update_period`, `spkcache_len`, `max_positional_encoding_length`) set to `None`, `bounded_stft=False` and `strict=True`. A new dict replaces all of these, so copy them when you change only `model_id`. `model_id` takes a Hugging Face repository ID, a NeMo catalog name, a local `.nemo` file, or a directory containing one. |
 
 ## Streaming Speaker Diarization
 
 ### When to Use Streaming
 
-The streaming variant (`InferenceSortformerStage`) is purpose-built for two use cases:
+The streaming variant (`InferenceDiarizationStage`) is purpose-built for two use cases:
 
 1. **Online / chunked workloads** — bounded latency requirements that can't tolerate waiting for the full utterance.
 2. **RTTM output** — downstream tooling (Kaldi, ESPnet, evaluation harnesses) consumes RTTM-format diarization output.
@@ -91,22 +93,21 @@ For pure offline curation, `SpeakerSeparationStage` is faster and more accurate.
 ### Step 1: Configure the Stage
 
 ```python
-from nemo_curator.stages.audio.inference.speaker_diarization.sortformer import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 
-streaming = InferenceSortformerStage(
-    model_name="nvidia/diar_streaming_sortformer_4spk-v2.1",
+streaming = InferenceDiarizationStage(
+    model_id="nvidia/diar_streaming_sortformer_4spk-v2.1",
     rttm_out_dir="./rttm",
-    chunk_len=340,            # ~30.4 seconds latency in 80 ms frames
-    inference_batch_size=1,
+    adapter_kwargs={"chunk_len": 340},  # ~30.4 seconds latency in 80 ms frames
 )
 pipeline.add_stage(streaming)
 ```
 
-This stage **does not fan out per speaker** — instead it writes a `diar_segments` list onto the input `AudioTask`. Use it as a metadata-enriching stage; downstream code consumes the `diar_segments` field directly.
+By default this stage does not fan out: it writes a `diar_segments` list onto the input `AudioTask`, which downstream code reads directly. With `fanout=True` it emits one task per speaker turn instead.
 
 ### Step 2: Tune Latency
 
-`chunk_len` controls latency vs accuracy:
+`adapter_kwargs["chunk_len"]` controls latency vs accuracy:
 
 | `chunk_len` | Latency | Accuracy |
 |-------------|---------|----------|
@@ -116,23 +117,45 @@ This stage **does not fan out per speaker** — instead it writes a `diar_segmen
 
 Streaming-mode evaluation on **CallHome-eng0** (139 files) at the default settings: **6.2% macro DER**, **6.0% weighted DER** at a 0.25-second collar.
 
-### `InferenceSortformerStage` Parameters
+### PyAnnote Diarization
+
+Set `adapter_target` to `PyAnnoteDiarizationAdapter` to diarize with pyannote. It handles more than four speakers and detects overlapped speech, and it needs a Hugging Face token with the pyannote model agreements accepted. This configuration writes speaker turns under `segments` and overlapped turns under `overlap_segments` (the keys the audio tagging pipeline reads), and writes `<audio>.rttm` beside each audio file:
+
+```python
+from nemo_curator.stages.resources import Resources
+
+pyannote = InferenceDiarizationStage(
+    name="PyAnnoteDiarization",
+    adapter_target="nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter",
+    adapter_kwargs={"hf_token": hf_token},
+    audio_filepath_key="resampled_audio_filepath",
+    diar_segments_key="segments",
+    overlap_segments_key="overlap_segments",
+    num_speakers_key=None,
+    global_speaker_ids=True,
+    non_speaker_segment_max_length=40.0,
+    rttm_next_to_audio=True,
+    fail_on_audio_error=True,
+    resources=Resources(gpus=1.0),
+)
+```
+
+Overlapped turns always count toward `num_speakers`, go into the RTTM and become fan-out children; `overlap_segments_key` also stores them on the manifest. Set `rttm_next_to_audio=True` to write `<audio>.rttm` beside each audio file, or `rttm_out_dir` to write RTTM files below that directory with each file's path under `rttm_filepath`. RTTM files list PyAnnote's whole turns, with `waveform` as the recording name. The adapter cuts long turns into chunks of random length seeded from each turn's start and end, so a rerun gives the same chunks. With `fail_on_audio_error=True`, an audio file that cannot be decoded raises an error; with the default `False`, it gets empty segments and the note `audio_load_error`.
+
+### `InferenceDiarizationStage` Parameters
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `model_name` | str | `"nvidia/diar_streaming_sortformer_4spk-v2.1"` | Hugging Face model ID. |
-| `model_path` | str \| None | `None` | Local `.nemo` checkpoint; overrides `model_name` when set. |
-| `cache_dir` | str \| None | `None` | Cache dir for downloaded model weights. |
-| `filepath_key` | str | `"audio_filepath"` | Manifest key with the audio path. |
+| `adapter_target` | str | `NeMoSortformerAdapter` | Diarization adapter import path (also `TensorRTSortformerAdapter`, `PyAnnoteDiarizationAdapter`). |
+| `model_id` | str \| None | `None` | Model ID. `None` uses the adapter's default: `nvidia/diar_streaming_sortformer_4spk-v2.1` for Sortformer, `pyannote/speaker-diarization-3.1` for PyAnnote. For `NeMoSortformerAdapter` it can also be a NeMo catalog name, a local `.nemo` file, or a directory containing one. |
+| `audio_filepath_key` | str | `"audio_filepath"` | Manifest key with the audio path. |
+| `allow_audio_filepath_fallback` | bool | `False` | Read `audio_filepath` when `audio_filepath_key` is missing or empty. |
 | `diar_segments_key` | str | `"diar_segments"` | Output manifest key for the diarization segment list. |
 | `rttm_out_dir` | str \| None | `None` | Optional directory to write per-file RTTM. |
-| `chunk_len` | int | `340` | Streaming chunk size in 80 ms frames. |
-| `chunk_left_context` | int | `1` | Left-context frames retained between chunks. |
-| `chunk_right_context` | int | `40` | Right-context frames retained between chunks. |
-| `fifo_len` | int | `40` | FIFO queue size in frames. |
-| `spkcache_update_period` | int | `300` | Speaker-cache update period in frames. |
-| `spkcache_len` | int | `188` | Speaker-cache size in frames. |
-| `inference_batch_size` | int | `1` | Batch size passed to `diarize()`. |
+| `rttm_next_to_audio` | bool | `False` | Write `<audio>.rttm` beside each audio file (local or cloud). Cannot be combined with `rttm_out_dir`. |
+| `fail_on_audio_error` | bool | `False` | Raise when an audio file cannot be read or decoded. `False` writes empty segments, `num_speakers` 0 and the note `audio_load_error`, and the pipeline continues. |
+| `scale_pcm_waveform` | bool | `False` | Scale integer PCM in `waveform_key` to [-1, 1] and reject bfloat16, as `fanout=True` always does. `False` casts in-memory audio to float32 without scaling. |
+| `adapter_kwargs` | dict | `{}` | Adapter options. For `NeMoSortformerAdapter`: `cache_dir`, and the streaming knobs `chunk_len` (340), `chunk_left_context` (1), `chunk_right_context` (40), `fifo_len` (40), `spkcache_update_period` (300), `spkcache_len` (188), `inference_batch_size` (1). |
 
 Default resource allocation: `Resources(cpus=1.0, gpu_memory_gb=8.0)`.
 
@@ -147,7 +170,7 @@ from nemo_curator.stages.audio.preprocessing.mono_conversion import MonoConversi
 from nemo_curator.stages.audio.segmentation.vad_segmentation import VADSegmentationStage
 from nemo_curator.stages.audio.preprocessing.concatenation import SegmentConcatenationStage
 from nemo_curator.stages.audio.segmentation.speaker_separation import SpeakerSeparationStage
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 from nemo_curator.stages.audio.postprocessing.timestamp_mapper import TimestampMapperStage
 from nemo_curator.stages.audio.io.convert import AudioToDocumentStage
 from nemo_curator.stages.text.io.writer import JsonlWriter
@@ -165,7 +188,7 @@ pipeline.add_stage(SegmentConcatenationStage(silence_duration_sec=0.5))
 pipeline.add_stage(SpeakerSeparationStage(exclude_overlaps=True))
 
 # 4. Per-speaker quality filter
-pipeline.add_stage(UTMOSFilterStage(mos_threshold=3.5))
+pipeline.add_stage(MOSFilterStage(mos_threshold=3.5))
 
 # 5. Resolve final timestamps
 pipeline.add_stage(
@@ -184,7 +207,7 @@ pipeline.run(executor)
 
 ## Best Practices
 
-- **Use offline mode unless you specifically need streaming**: `SpeakerSeparationStage` is faster and more accurate than `InferenceSortformerStage` for batch curation.
+- **Use offline mode unless you specifically need streaming**: `SpeakerSeparationStage` is faster and more accurate than `InferenceDiarizationStage` for batch curation.
 - **Run VAD + concat before diarization**: feeding diarization a clean concatenated speech-only waveform (no long silences) is cheaper and more reliable than feeding raw audio.
 - **Pair with per-speaker quality filters**: place the filtering chain (VAD → Band → UTMOS → SIGMOS) **after** speaker separation so each speaker's audio is scored independently. Bad speakers get dropped; good speakers from the same file are kept.
 - **Mind the 4-speaker model limit**: both stages target up to 4 speakers per file. Files with more speakers will likely produce degraded diarization.

@@ -594,7 +594,7 @@ finally:
 ```
 
 Natural pairings:
-- **Upstream**: Speaker diarization (`InferenceSortformerStage`) to produce the diarized segments that ALM expects
+- **Upstream**: Speaker diarization (`InferenceDiarizationStage`) to produce the diarized segments that ALM expects
 - **Downstream**: Audio slicing, feature extraction, data augmentation for ALM training
 
 ## Troubleshooting

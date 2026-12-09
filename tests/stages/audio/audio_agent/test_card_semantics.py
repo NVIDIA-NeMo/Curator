@@ -309,39 +309,40 @@ def test_decision_requires_a_registered_producer() -> None:
 
 
 def test_utmos_decision_requires_exact_task_annotation_and_drop_selector() -> None:
-    decision = deepcopy(get_index().card("UTMOSFilterStage")["decision"])
+    decision = deepcopy(get_index().card("MOSFilterStage")["decision"])
     decision["producer_constraints"]["mode"] = "auto"
     decision["selector"]["required_missing_policy"] = "error"
 
-    violations = _decision_violations("UTMOSFilterStage", decision)
+    violations = _decision_violations("MOSFilterStage", decision)
 
     assert any("producer-declared safe settings" in violation for violation in violations)
     assert any("requires missing policy 'drop'" in violation for violation in violations)
 
 
 def test_sigmos_compound_decision_must_cover_every_declared_dimension() -> None:
-    decision = deepcopy(get_index().card("SIGMOSFilterStage")["decision"])
+    decision = deepcopy(get_index().card("MOSDimensionsFilterStage")["decision"])
     decision["dimensions"].pop()
 
-    violations = _decision_violations("SIGMOSFilterStage", decision)
+    violations = _decision_violations("MOSDimensionsFilterStage", decision)
 
     assert any("must exactly cover" in violation for violation in violations)
 
 
 def test_compound_producer_cannot_be_redeclared_as_a_scalar() -> None:
-    decision = deepcopy(get_index().card("SIGMOSFilterStage")["decision"])
+    decision = deepcopy(get_index().card("MOSDimensionsFilterStage")["decision"])
     decision.update(kind="scalar", score_key_param="ovrl_key", score_key_default="sigmos_ovrl")
 
     assert any(
-        "kind must be 'compound'" in violation for violation in _decision_violations("SIGMOSFilterStage", decision)
+        "kind must be 'compound'" in violation
+        for violation in _decision_violations("MOSDimensionsFilterStage", decision)
     )
 
 
 def test_sigmos_compound_decision_requires_atomic_and_selector() -> None:
-    decision = deepcopy(get_index().card("SIGMOSFilterStage")["decision"])
+    decision = deepcopy(get_index().card("MOSDimensionsFilterStage")["decision"])
     decision["selector"]["stage_id"] = "PreserveByValueStage"
 
-    violations = _decision_violations("SIGMOSFilterStage", decision)
+    violations = _decision_violations("MOSDimensionsFilterStage", decision)
 
     assert any("PreserveByValueConditionsStage" in violation for violation in violations)
 
@@ -349,9 +350,9 @@ def test_sigmos_compound_decision_requires_atomic_and_selector() -> None:
 @pytest.mark.parametrize(
     ("stage_id", "scope"),
     [
-        ("SIGMOSFilterStage", "task"),
-        ("SIGMOSFilterStage", "segments"),
-        ("UTMOSFilterStage", "segments"),
+        ("MOSDimensionsFilterStage", "task"),
+        ("MOSDimensionsFilterStage", "segments"),
+        ("MOSFilterStage", "segments"),
     ],
 )
 def test_model_condition_selectors_explicitly_require_and(
@@ -374,7 +375,7 @@ def test_model_condition_selectors_explicitly_require_and(
     assert any("required_condition_logic must be 'and'" in violation for violation in violations)
 
 
-@pytest.mark.parametrize("stage_id", ["UTMOSFilterStage", "SIGMOSFilterStage"])
+@pytest.mark.parametrize("stage_id", ["MOSFilterStage", "MOSDimensionsFilterStage"])
 def test_model_decision_cards_declare_conformant_segment_variants(stage_id: str) -> None:
     decision = deepcopy(get_index().card(stage_id)["decision"])
     segment = decision["variants"][0]
@@ -389,12 +390,12 @@ def test_model_decision_cards_declare_conformant_segment_variants(stage_id: str)
 
 
 def test_segment_decision_rejects_unbound_items_key_and_empty_parent_policy() -> None:
-    decision = deepcopy(get_index().card("SIGMOSFilterStage")["decision"])
+    decision = deepcopy(get_index().card("MOSDimensionsFilterStage")["decision"])
     segment = decision["variants"][0]
     segment["selector"]["items_key_source_param"] = "not_a_param"
     segment["selector"]["required_empty_policy"] = False
 
-    violations = _decision_violations("SIGMOSFilterStage", decision)
+    violations = _decision_violations("MOSDimensionsFilterStage", decision)
 
     assert any("not_a_param" in violation for violation in violations)
     assert any("required_empty_policy must be true" in violation for violation in violations)
@@ -403,13 +404,12 @@ def test_segment_decision_rejects_unbound_items_key_and_empty_parent_policy() ->
 def test_compound_selector_card_documents_flat_logic_and_resolvable_upstreams() -> None:
     card = get_index().card("PreserveByValueConditionsStage")
     expected_upstream = {
-        "SIGMOSFilterStage",
-        "UTMOSFilterStage",
+        "MOSDimensionsFilterStage",
+        "MOSFilterStage",
         "BandFilterStage",
         "ChannelCountStage",
         "SampleRateFilterStage",
-        "InferenceSortformerStage",
-        "PyAnnoteDiarizationStage",
+        "InferenceDiarizationStage",
         "ManifestCheckpointStage",
     }
 
@@ -644,3 +644,22 @@ def test_the_checkpoint_stage_card_describes_a_writer_that_is_not_a_sink() -> No
     assert "sink" not in card["tags"]
     assert "metadata checkpoint" in card["summary"]
     assert any("Waveform tensors are illegal" in note for note in card["notes"])
+
+
+def test_a_preset_checkpoint_must_be_documented_in_versions() -> None:
+    from nemo_curator.stages.audio.audio_agent.index import KnowledgeIndex
+
+    card = deepcopy(KnowledgeIndex().card("ASRStage"))
+    assert check_card("ASRStage", card) == []
+
+    card["presets"]["english_parakeet"] = {**card["presets"]["english_parakeet"], "model_id": "nvidia/undocumented"}
+    violations = check_card("ASRStage", card)
+    assert any("english_parakeet" in v and "nvidia/undocumented" in v for v in violations)
+
+
+def test_a_preset_that_switches_adapter_is_not_a_checkpoint_swap() -> None:
+    from nemo_curator.stages.audio.audio_agent.index import KnowledgeIndex
+
+    card = deepcopy(KnowledgeIndex().card("ASRStage"))
+    assert "Qwen/Qwen3-ASR-0.6B" not in card["versions"]
+    assert not any("qwen3_asr" in v for v in check_card("ASRStage", card))

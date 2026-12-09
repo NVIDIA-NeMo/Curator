@@ -15,11 +15,11 @@
 """Audio quality filtering stages."""
 
 from .band import BandFilterStage
-from .sigmos import SIGMOSFilterStage
-from .utmos import UTMOSFilterStage
+from .sigmos import MOSDimensionsFilterStage
+from .utmos import MOSFilterStage
 
 __all__ = [
     "BandFilterStage",
-    "SIGMOSFilterStage",
-    "UTMOSFilterStage",
+    "MOSDimensionsFilterStage",
+    "MOSFilterStage",
 ]

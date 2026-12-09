@@ -329,7 +329,7 @@ def _sample_rate_provenance(ctx: CheckContext, data_srs: set[int]) -> list[set[i
         def param(name: str, default: Any = None, stage: Any = s, obj: Any = stage_obj) -> Any:  # noqa: ANN401
             return stage.params.get(name, getattr(obj, name, default))
 
-        filepath_key = param("filepath_key", param("audio_filepath_key", "audio_filepath"))
+        filepath_key = param("audio_filepath_key", "audio_filepath")
         waveform_key = param("waveform_key", "waveform")
         sample_rate_key = param("sample_rate_key", "sample_rate")
         if waveform_key in resident_rates:
@@ -710,8 +710,8 @@ def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
 # on continuous audio, is fine. Roles come from card metadata so a new stage needs no code
 # change here -- diarizer = category 'diarize'; fragmenter = category 'segment' with a
 # 'fanout' tag, minus diarizers; re-joiners declare a tested configured card fact.
-_DIARIZERS = frozenset({"InferenceSortformerStage", "PyAnnoteDiarizationStage", "SpeakerSeparationStage"})
-_FRAGMENTERS = frozenset({"VADSegmentationStage", "WhisperXVADStage"})
+_DIARIZERS = frozenset({"InferenceDiarizationStage", "SpeakerSeparationStage"})
+_FRAGMENTERS = frozenset({"VADSegmentationStage"})
 
 
 def _is_diarizer(ref: str, idx: Any) -> bool:  # noqa: ANN401

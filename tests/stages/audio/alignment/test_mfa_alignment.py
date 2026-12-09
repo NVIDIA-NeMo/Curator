@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for MFAAlignmentStage."""
+"""Tests for ForcedAlignmentStage."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.alignment.mfa_alignment import (
     _MFA_CACHE_MARKER_NAME,
-    MFAAlignmentStage,
+    ForcedAlignmentStage,
 )
 from nemo_curator.stages.audio.common import PreserveByValueStage
 from nemo_curator.stages.resources import Resources
@@ -48,13 +48,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 MODULE = "nemo_curator.stages.audio.alignment.mfa_alignment"
-_REAL_CHECK_RUNTIME = MFAAlignmentStage._check_runtime
+_REAL_CHECK_RUNTIME = ForcedAlignmentStage._check_runtime
 
 
 @pytest.fixture(autouse=True)
 def _mfa_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests mock the mfa subprocess; test_setup_checks_mfa_runtime covers the real check."""
-    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", lambda _self: None)
+    monkeypatch.setattr(ForcedAlignmentStage, "_check_runtime", lambda _self: None)
 
 
 def _populate_models(root: Path) -> None:
@@ -64,14 +64,14 @@ def _populate_models(root: Path) -> None:
         model.write_bytes(b"model-data")
 
 
-def _make_stage(tmp_path: Path, **overrides: object) -> MFAAlignmentStage:
+def _make_stage(tmp_path: Path, **overrides: object) -> ForcedAlignmentStage:
     defaults: dict[str, object] = {
         "output_dir": str(tmp_path / "output"),
         "mfa_root_dir": str(tmp_path / "mfa_root"),
         "copy_models_to_local": False,
     }
     defaults.update(overrides)
-    return MFAAlignmentStage(**defaults)  # type: ignore[arg-type]
+    return ForcedAlignmentStage(**defaults)  # type: ignore[arg-type]
 
 
 def _make_wav(tmp_path: Path, name: str = "sample.wav") -> Path:
@@ -127,7 +127,7 @@ def _align_textgrid_output_dir(cmd: list[str]) -> Path:
 
 
 def _setup_stage(
-    stage: MFAAlignmentStage,
+    stage: ForcedAlignmentStage,
     *,
     textgrid: SimpleNamespace | None = None,
 ) -> MagicMock:
@@ -149,7 +149,7 @@ def _mock_mfa_writes_textgrid(wav: Path) -> Callable[..., subprocess.CompletedPr
     return _run
 
 
-def _patch_mfa_subprocess(stage: MFAAlignmentStage, **kwargs: object):  # noqa: ANN202
+def _patch_mfa_subprocess(stage: ForcedAlignmentStage, **kwargs: object):  # noqa: ANN202
     """Patch the stage's MFA subprocess seam (replaces ``subprocess.run`` mocking).
 
     ``_run_mfa_subprocess`` -- not the module-level ``subprocess.run`` -- is
@@ -183,7 +183,7 @@ def test_reuse_key_tracks_resolved_model_files(tmp_path: Path) -> None:
     params = {"output_dir": str(tmp_path / "output"), "mfa_root_dir": str(root), "num_workers": 2, "runtime_env": {}}
 
     def key() -> str:
-        return model_version(params, stage_ref="MFAAlignmentStage")
+        return model_version(params, stage_ref="ForcedAlignmentStage")
 
     assert key() != key()  # unresolved models never match a stored result
     _populate_models(root)
@@ -202,7 +202,7 @@ def test_rejects_duplicate_enabled_output_keys(tmp_path: Path) -> None:
 
 
 def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(MFAAlignmentStage, "_check_runtime", _REAL_CHECK_RUNTIME)
+    monkeypatch.setattr(ForcedAlignmentStage, "_check_runtime", _REAL_CHECK_RUNTIME)
     with pytest.raises(FileNotFoundError, match="MFA executable"):
         _make_stage(tmp_path, mfa_command=str(tmp_path / "no-mfa")).setup()
     with pytest.raises(FileNotFoundError, match="models are missing"):
@@ -211,8 +211,8 @@ def test_setup_checks_mfa_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     _make_stage(tmp_path, mfa_command=sys.executable).setup()
 
 
-class TestMFAAlignmentStage:
-    """Test suite for MFAAlignmentStage."""
+class TestForcedAlignmentStage:
+    """Test suite for ForcedAlignmentStage."""
 
     @pytest.mark.parametrize("fallback", [False, True])
     def test_artifacts_remain_distinct_across_batches(self, tmp_path: Path, fallback: bool) -> None:

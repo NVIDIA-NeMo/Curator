@@ -67,7 +67,7 @@ OUTPUT_LOCATION_PARAMS = frozenset(
         "output_audio_tar_path",  # SnippetExtractionStage
         "resampled_audio_dir",  # ResampleAudioStage
         "separated_audio_dir",  # SpeakerSeparationStage
-        "rttm_out_dir",  # InferenceSortformerStage
+        "rttm_out_dir",  # InferenceDiarizationStage
     }
 )
 

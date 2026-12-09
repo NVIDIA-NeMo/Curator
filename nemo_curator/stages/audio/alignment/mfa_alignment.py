@@ -88,7 +88,7 @@ _MFA_CACHE_MARKER_NAME = ".mfa_cache_complete.json"
 
 
 @dataclass
-class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
+class ForcedAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Batch forced alignment using the Montreal Forced Aligner (MFA).
 
     This stage only supports :meth:`process_batch`; calling :meth:`process`
@@ -152,7 +152,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """
 
     output_dir: str
-    name: str = "MFAAlignmentStage"
+    name: str = "ForcedAlignmentStage"
     mfa_command: str = "mfa"
     acoustic_model: str = "english_us_arpa"
     dictionary: str = "english_us_arpa"
@@ -299,7 +299,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         self._validate_models(Path(self._mfa_root))
 
     def process(self, task: AudioTask) -> AudioTask:
-        msg = "MFAAlignmentStage only supports process_batch"
+        msg = "ForcedAlignmentStage only supports process_batch"
         raise NotImplementedError(msg)
 
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:  # noqa: C901
@@ -389,7 +389,7 @@ class MFAAlignmentStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             msg = f"Audio file not found: {audio_path}"
             raise FileNotFoundError(msg)
         if audio_path.suffix.lower() != ".wav":
-            msg = f"MFAAlignmentStage requires WAV input, got {audio_path}"
+            msg = f"ForcedAlignmentStage requires WAV input, got {audio_path}"
             raise ValueError(msg)
 
         file_stem = audio_path.stem

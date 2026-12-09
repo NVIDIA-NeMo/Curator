@@ -18,14 +18,15 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+import hydra.utils
 import librosa
 import soundfile as sf
 import torch
 import torchaudio.functional as torchaudio_F  # noqa: N812
 from loguru import logger
-from torchaudio.pipelines import SQUIM_OBJECTIVE
 
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
+from nemo_curator.models.audio.squim import TorchSquimAdapter
 from nemo_curator.stages.audio._agent._agent_ready import (
     AgentReady,
     ConditionalRead,
@@ -40,6 +41,8 @@ from nemo_curator.stages.audio._agent._residency import (
     residency_read_specs,
     validate_input_residency,
 )
+from nemo_curator.stages.audio.common import read_in_threads, validate_read_threads
+from nemo_curator.stages.audio.inference.base import InferenceAdapter, load_adapter
 from nemo_curator.stages.audio.metrics._common import (
     metrics_mapping,
     resident_pair_is_complete,
@@ -51,14 +54,19 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
+# Imported, not named only as a string, so the stage registers only where its default adapter imports.
+_DEFAULT_ADAPTER_TARGET = f"{TorchSquimAdapter.__module__}.{TorchSquimAdapter.__qualname__}"
+
 
 @dataclass
-class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
+class SpeechQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """
     Stage that calculates Squim quality metrics for audio files.
 
     Uses a pre-trained Squim model to calculate audio quality metrics like
     PESQ, STOI, and SI-SDR for each audio segment.
+    Model loading and inference live in the adapter that ``adapter_target`` names
+    (default ``nemo_curator.models.audio.squim.TorchSquimAdapter``).
 
     Args:
         audio_filepath_key: Key for the audio file path in the manifest. Defaults to "resampled_audio_filepath".
@@ -69,9 +77,13 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
         metrics_key: Key for the output metrics mapping. Defaults to "metrics".
         waveform_key: Key for an in-memory waveform tensor. Defaults to "waveform".
         sample_rate_key: Key for the in-memory waveform sample rate. Defaults to "sample_rate".
-        input_residency: Which input to use — "file" (audio_filepath only; default, unchanged),
+        input_residency: Which input to use — "file" (audio_filepath only; default),
             "waveform" (in-memory only), or "auto" (a complete waveform/sample-rate
             pair first, file fallback). Incomplete resident pairs are rejected.
+        audio_read_threads: Threads that read a batch's audio before scoring; the
+            default 1 reads each task's audio in turn.
+        adapter_target: Import path of the speech-quality adapter class.
+        adapter_kwargs: Adapter constructor options; ``TorchSquimAdapter`` takes none.
 
     Returns:
         The same data as in the input data, but with Squim quality metrics added to each segment.
@@ -86,9 +98,12 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
     waveform_key: str = field(default="waveform", kw_only=True)
     sample_rate_key: str = field(default="sample_rate", kw_only=True)
     input_residency: InputResidency = field(default="file", kw_only=True)
+    audio_read_threads: int = field(default=1, kw_only=True)
+    adapter_target: str = field(default=_DEFAULT_ADAPTER_TARGET, kw_only=True)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, kw_only=True, repr=False)
 
     # Stage metadata
-    name: str = "TorchSquimQualityMetrics"
+    name: str = "SpeechQualityMetrics"
     BATCH_ONLY = True  # process() raises; only process_batch is implemented (agent-discovery hint)
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(
@@ -98,10 +113,12 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
     )
     resources: Resources = field(default_factory=lambda: Resources(gpus=1.0))
 
-    model: Any = field(default=None, repr=False, metadata={"agent_param": False})
+    _adapter: InferenceAdapter | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self.adapter_kwargs = dict(self.adapter_kwargs)
         validate_input_residency(self.input_residency, stage_name=self.name)
+        validate_read_threads(self.audio_read_threads, owner=self.name)
         validate_metric_keys(
             self.name,
             keys={
@@ -210,7 +227,7 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
 
         When ``input_residency`` allows it, an in-memory ``waveform_key``+``sample_rate_key``
         satisfies the requirement; otherwise ``audio_filepath_key`` must be present (the
-        default, unchanged behavior).
+        only source with the default ``input_residency="file"``).
         """
         data = task.data
         try:
@@ -256,57 +273,43 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
             raise TypeError(msg)
         return segments
 
-    @property
-    def _device(self) -> str:
-        """Derive device from resources configuration."""
-        if self.resources.requires_gpu:
-            if not torch.cuda.is_available():
-                msg = f"[{self.name}] GPU requested via resources but CUDA is not available."
-                raise RuntimeError(msg)
-            return "cuda"
-        return "cpu"
-
     def setup_on_node(
         self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
     ) -> None:
         """Pre-download SQUIM model weights (cache warming, no GPU allocation)."""
-        SQUIM_OBJECTIVE.get_model()
+        self._create_adapter().download_weights_on_node()
+
+    def _create_adapter(self) -> InferenceAdapter:
+        """Build the unloaded adapter from ``adapter_target`` and ``adapter_kwargs``."""
+        return hydra.utils.get_class(self.adapter_target)(**self.adapter_kwargs)
 
     def setup(self, _worker_metadata: WorkerMetadata | None = None) -> None:
-        """Load model onto the target device. Called once per worker."""
-        self.model = SQUIM_OBJECTIVE.get_model()
-        if self._device == "cuda":
-            self.model = self.model.cuda()
-        logger.info(f"[{self.name}] Initialized SQUIM model on {self._device}")
+        """Construct and load the worker-local SQUIM adapter once."""
+        if self._adapter is not None:
+            return
+        adapter = self._create_adapter()
+        load_adapter(adapter, num_gpus=1 if self.resources.requires_gpu else 0)
+        self._adapter = adapter
+
+    def teardown(self) -> None:
+        """Unload the worker-local SQUIM adapter."""
+        if self._adapter is not None:
+            self._adapter.unload_model()
+            self._adapter = None
 
     def _compute_metrics_batched(self, waveforms: list[torch.Tensor]) -> list[tuple[float, float, float]]:
         """Run SQUIM on a list of 1-D waveform tensors in batches."""
-        results: list[tuple[float, float, float]] = []
-        for i in range(0, len(waveforms), self.compute_batch_size):
-            batch = waveforms[i : i + self.compute_batch_size]
-            max_len = max(w.shape[0] for w in batch)
-            padded = torch.zeros(len(batch), max_len)
-            for j, w in enumerate(batch):
-                padded[j, : w.shape[0]] = w
-            padded = padded.to(self._device)
-            with torch.no_grad():
-                stoi, pesq, si_sdr = self.model(padded)
-            for j in range(len(batch)):
-                results.append(
-                    (
-                        round(pesq[j].item(), 3),
-                        round(stoi[j].item(), 3),
-                        round(si_sdr[j].item(), 3),
-                    )
-                )
-        return results
+        if self._adapter is None:
+            msg = f"{self.name}: adapter not initialized - setup() was not called"
+            raise RuntimeError(msg)
+        return self._adapter.score_batch(waveforms, self.compute_batch_size)
 
     def _resolve_entry_audio(self, data_entry: dict) -> tuple[Any, int]:
         """Return ``(mono_1d_audio_ndarray, sample_rate)`` from a waveform or the file.
 
         When ``input_residency`` allows it and an in-memory ``waveform_key``+
         ``sample_rate_key`` is present, that waveform is used directly; otherwise the
-        audio file is read at its native sample rate (the default, unchanged behavior).
+        audio file is read at its native sample rate (always, with the default ``input_residency="file"``).
         Per-segment slicing downstream is identical for either source.
         """
         if self.input_residency != "file":
@@ -359,10 +362,8 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
         """
         segments = self._segments_for_entry(data_entry)
         audio, sr = self._resolve_entry_audio(data_entry)
-        # Names the entry in the zero-length-segment warning below. Not the path directly:
-        # ``_resolve_entry_audio`` also serves resident waveforms, which have no file, and the
-        # binding it once shared with this method moved inside it when it was extracted --
-        # leaving the warning referring to an ``audio_path`` that no longer existed here.
+        # Names the entry in the zero-length-segment warning below. Resident waveforms have no
+        # file, so the item id stands in for the path.
         source = data_entry.get(self.audio_filepath_key) or data_entry.get("audio_item_id", "unknown")
 
         collected: list[tuple[int, int, torch.Tensor]] = []
@@ -428,8 +429,13 @@ class TorchSquimQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, Audio
 
         # Collect all valid waveforms with their origin (task_idx, segment_idx)
         all_waveform_metadata: list[tuple[int, int, torch.Tensor]] = []
-        for task_idx, task in enumerate(tasks):
-            all_waveform_metadata.extend(self._collect_waveforms_for_entry(task_idx, task.data))
+        reads = read_in_threads(
+            lambda entry: self._collect_waveforms_for_entry(*entry),
+            [(task_idx, task.data) for task_idx, task in enumerate(tasks)],
+            self.audio_read_threads,
+        )
+        for read in reads:
+            all_waveform_metadata.extend(read())
 
         if not all_waveform_metadata:
             logger.warning(

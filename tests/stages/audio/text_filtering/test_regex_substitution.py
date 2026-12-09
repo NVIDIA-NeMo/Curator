@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
 
 import json
 import re
@@ -134,8 +133,7 @@ def test_stage_chain_preserves_contraction_pronoun(tmp_path: Path) -> None:
     assert task.data["text"] == "AB I'm ready"
 
 
-# Golden outputs verified against nithinraok/Curator@a1df5ec9 with
-# branch-neutral field names and the current-main stage lifecycle.
+# Golden outputs of the full stage lifecycle with configurable field names.
 @pytest.mark.parametrize(
     ("rules", "raw", "language", "expected"),
     [

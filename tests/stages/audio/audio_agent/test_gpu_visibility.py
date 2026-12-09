@@ -28,11 +28,11 @@ from nemo_curator.stages.audio.audio_agent.contracts import EnvProfile
 from nemo_curator.stages.audio.audio_agent.diagnostics import environment_preflight
 from nemo_curator.stages.audio.audio_agent.recipe import Recipe, build_stages
 
-# A GPU-required recipe (InferenceSortformerStage is bound=gpu / not gpu_optional).
+# A GPU-required recipe (InferenceDiarizationStage is bound=gpu / not gpu_optional).
 _GPU_RECIPE = {
     "stages": [
         {"ref": "ManifestReader", "params": {"manifest_path": "/tmp/m.jsonl"}},  # noqa: S108
-        {"ref": "InferenceSortformerStage", "params": {"resources": {"gpus": 1}}},
+        {"ref": "InferenceDiarizationStage", "params": {"resources": {"gpus": 1}}},
     ]
 }
 

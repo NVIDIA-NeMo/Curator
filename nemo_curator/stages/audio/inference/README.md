@@ -2,7 +2,7 @@
 
 ## Shared stage-adapter boundary
 
-ASR, sound-event detection, Sortformer diarization, and Silero VAD use the
+ASR, language ID, sound-event detection, speaker diarization, and VAD use the
 same model-adapter lifecycle. The task-facing stage owns Curator input/output
 keys, input-mode selection, in-memory normalization, task-local error
 behavior, output assembly, file side effects, and resume semantics. The
@@ -30,7 +30,7 @@ stage = stage.with_(
 
 The stage contract determines whether reordering or splitting is safe. ASR
 can split with explicit transcript stitching, and VAD deliberately emits
-speech intervals. Sortformer only reorders independent whole recordings in a
+speech intervals. Diarization only reorders independent whole recordings in a
 finite batch; it does not arbitrarily split a recording because global
 speaker clustering and speaker identities must remain coherent.
 
@@ -245,7 +245,7 @@ three 0.1-second items under a 0.3-second budget do not split spuriously.
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 
 asr = ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_en_fastconformer_ctc_large",
     audio_filepath_key="resampled_audio_filepath",
     max_audio_sec_per_actor=240,
@@ -259,7 +259,7 @@ asr = ASRStage(
 
 ```yaml
 - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
-  adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter
+  adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter
   model_id: nvidia/stt_en_fastconformer_ctc_large
   audio_filepath_key: resampled_audio_filepath
   max_audio_sec_per_actor: 240
@@ -325,7 +325,9 @@ An implementation is correct only when all of these properties hold:
 1. Model-safe segmentation runs whether local bucketing is on or off.
 2. Every eligible segment has one duration computed after final waveform
    preparation.
-3. Every eligible segment is submitted exactly once.
+3. Every eligible segment is submitted exactly once per planning pass. In nested
+   mode, a group whose model call fails (other than running out of memory) is
+   retried one split at a time.
 4. Every nonempty adapter call satisfies
    `len(call) * max(duration) <= max_audio_sec_per_actor`.
 5. Bucketing off greedily packs the original segment order. Bucketing on uses
@@ -436,7 +438,9 @@ This design intentionally does not provide:
 - feature-weighted cost estimation;
 - reordering beyond the stable duration sort or optimization across
   noncontiguous subsets;
-- adaptive or OOM-retry scheduling;
+- adaptive or OOM-retry scheduling (running out of memory always fails the run;
+  nested mode's one-at-a-time retry after a model error is error recovery, not
+  scheduling);
 - automatic budget tuning;
 - a guarantee of higher throughput for every model and distribution.
 
@@ -456,11 +460,12 @@ ordered prepared segments and configuration, the plan is deterministic.
 - [`speaker_diarization/stage.py`](speaker_diarization/stage.py):
   whole-recording task preparation, output/resume semantics, and RTTM files.
 - [`models/audio/speaker_diarization/`](../../../models/audio/speaker_diarization/):
-  NeMo Sortformer model adapter.
+  Sortformer (NeMo and TensorRT) and PyAnnote adapters.
 - [`segmentation/vad_segmentation.py`](../segmentation/vad_segmentation.py):
-  Silero task preparation plus segment fan-out or nested assembly.
-- [`models/audio/vad/`](../../../models/audio/vad/): Torch/ONNX Silero adapter.
-- [`models/asr/base.py`](../../../models/asr/base.py): ordered ASR adapter input
+  VAD task preparation plus segment fan-out or nested assembly.
+- [`models/audio/vad/`](../../../models/audio/vad/): Silero (Torch/ONNX and
+  TensorRT) and WhisperX adapters.
+- [`models/audio/asr/base.py`](../../../models/audio/asr/base.py): ordered ASR adapter input
   and result contract.
 - [`test_asr_stage.py`](../../../../tests/stages/audio/inference/test_asr_stage.py):
   actor budgets, mode behavior, local scope, segmentation, ordering, and error

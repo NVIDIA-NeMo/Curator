@@ -1,4 +1,4 @@
-stage_id: FastMSSSimulationStage
+stage_id: MultiSpeakerSimulationStage
 summary: "Run installed FastMSS once per FileGroupTask .yaml config and return recording manifest paths."
 tags: [writes_disk]
 params_of_note:
@@ -8,7 +8,7 @@ params_of_note:
   fastmss_root: "Optional trusted package or checkout root; current fastmss/recipes checkouts are detected. Otherwise uses the pinned installed distribution."
   timeout_seconds: "Child process-group timeout; failures retain logs for diagnosis."
 notes:
-  - "Consumes list-valued FileGroupTask data naming local .yaml configs, not audio rows. Emits FileGroupTask manifest paths; use FastMSSManifestReaderStage to obtain AudioTasks."
+  - "Consumes list-valued FileGroupTask data naming local .yaml configs, not audio rows. Emits FileGroupTask manifest paths; use MultiSpeakerSimulationManifestReaderStage to obtain AudioTasks."
   - "Use this FileGroupTask leaf in ordinary pipelines. It is not a standalone agent dataset source."
   - "Requires prepared aligned source speech and the audio_simulation worker environment. No ASR or diarization inference is duplicated."
   - "Effective source/prepared CutSet rates must match the resolved samplerate; mismatches fail before FastMSS runs. Resample explicitly during preparation."

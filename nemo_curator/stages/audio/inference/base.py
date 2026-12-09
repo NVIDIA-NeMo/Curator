@@ -32,7 +32,9 @@ from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
     accepts_for_residency,
     residency_read_specs,
+    validate_input_residency,
 )
+from nemo_curator.stages.audio.common.helpers import validate_read_threads
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask, Task
 
@@ -53,7 +55,7 @@ def _inference_audio_input_spec(
     waveform_key: str,
     sample_rate_key: str,
 ) -> tuple[list[str], list[str]]:
-    """Return the legacy input tuple for one configured residency.
+    """Return the ``inputs()`` tuple for one configured residency.
 
     ``ProcessingStage.inputs`` cannot encode ``auto`` alternatives. The custom
     validator below handles that mode; an empty tuple prevents the inherited
@@ -176,18 +178,6 @@ def _channel_first_waveform(waveform: Any) -> np.ndarray:  # noqa: ANN401
         msg = f"unsupported resident waveform dtype {array.dtype}; expected floating-point or signed PCM int16/int32"
         raise ValueError(msg)
     return np.ascontiguousarray(array, dtype=np.float32)
-
-
-def _fanout_audio_slice(
-    waveform: Any,  # noqa: ANN401
-    sample_rate: int,
-    *,
-    start: float,
-    end: float,
-) -> np.ndarray:
-    """Clone one bounded channel-first segment from a parent waveform."""
-    segment, _start, _end = _fanout_audio_segment(waveform, sample_rate, start=start, end=end)
-    return segment
 
 
 def _fanout_audio_segment(
@@ -342,6 +332,18 @@ class InferenceAdapter(Protocol):
 AdapterT = TypeVar("AdapterT", bound=InferenceAdapter)
 
 
+def load_adapter(adapter: InferenceAdapter, *, num_gpus: int) -> None:
+    """Load ``adapter``; if loading fails, release what it already holds and re-raise."""
+    try:
+        adapter.load_model(num_gpus=num_gpus)
+    except Exception:
+        try:
+            adapter.unload_model()
+        except Exception as teardown_exc:  # noqa: BLE001
+            logger.warning("Adapter cleanup after setup failure also failed: {}", teardown_exc)
+        raise
+
+
 class AdapterInferenceStage(ProcessingStage[AudioTask, AudioTask], Generic[AdapterT]):
     """Own adapter lifecycle and file-input behavior shared by audio stages.
 
@@ -363,6 +365,32 @@ class AdapterInferenceStage(ProcessingStage[AudioTask, AudioTask], Generic[Adapt
 
     def __post_init__(self) -> None:
         self._adapter = None
+        if getattr(self, "input_residency", "file") is None:
+            # Unset residency: a configured waveform_key selects in-memory audio, else the file.
+            self.input_residency = "waveform" if self.waveform_key else "file"
+        if getattr(self, "input_residency", None) is not None:
+            validate_input_residency(self.input_residency, stage_name=self.name)
+            if self.input_residency != "file" and self.waveform_key is None:
+                self.waveform_key = "waveform"
+        # Stages that read a batch's files declare audio_read_threads; the rest read one at a time.
+        validate_read_threads(getattr(self, "audio_read_threads", 1), owner=self.name)
+
+    def _uses_resident(self, task: AudioTask) -> bool:
+        """Whether ``task`` is read from ``waveform_key`` (else from ``audio_filepath_key``)."""
+        return self.input_residency == "waveform" or (
+            self.input_residency == "auto" and task.data.get(self.waveform_key) is not None
+        )
+
+    def _resident_sample_rate(self, task: AudioTask) -> Any:  # noqa: ANN401
+        """Return the sample rate that goes with ``waveform_key``; it cannot be derived from the samples."""
+        sample_rate = task.data.get(self.sample_rate_key)
+        if sample_rate is None:
+            msg = (
+                f"[{self.name}] task {task.task_id!r} has {self.waveform_key!r} but no {self.sample_rate_key!r}; "
+                "in-memory audio needs both"
+            )
+            raise ValueError(msg)
+        return sample_rate
 
     def _adapter_class(self) -> type:
         """Resolve the configured adapter without importing it eagerly."""
@@ -413,15 +441,9 @@ class AdapterInferenceStage(ProcessingStage[AudioTask, AudioTask], Generic[Adapt
         """Construct and load the worker-local adapter once."""
         if self._adapter is not None:
             return
+        num_gpus = self._adapter_gpu_count()  # an invalid request fails before anything is built
         adapter = self._create_adapter()
-        try:
-            adapter.load_model(num_gpus=self._adapter_gpu_count())
-        except Exception:
-            try:
-                adapter.unload_model()
-            except Exception as teardown_exc:  # noqa: BLE001
-                logger.warning("Adapter cleanup after setup failure also failed: {}", teardown_exc)
-            raise
+        load_adapter(adapter, num_gpus=num_gpus)
         self._adapter = adapter
         logger.info("{} adapter ready on worker ({})", type(self).__name__, self.adapter_target)
 

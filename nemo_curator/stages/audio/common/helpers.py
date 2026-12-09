@@ -12,12 +12,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import functools
 import os
-from typing import Any
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, TypeVar
 
 import soundfile
 import torch
 from loguru import logger
+
+_Item = TypeVar("_Item")
+_Read = TypeVar("_Read")
+
+
+def validate_read_threads(threads: object, *, owner: str) -> None:
+    """Reject an ``audio_read_threads`` value that is not a positive integer."""
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        msg = f"{owner}.audio_read_threads must be a positive integer, got {threads!r}"
+        raise ValueError(msg)
+
+
+def read_in_threads(read: Callable[[_Item], _Read], items: Iterable[_Item], threads: int) -> list[Callable[[], _Read]]:
+    """Return one zero-argument reader per item, in input order (``audio_read_threads``).
+
+    With ``threads == 1`` (the stage default) each call reads its item there and then,
+    exactly like a plain loop. With more threads every read runs up front on ``threads``
+    threads; each call then returns that item's value or re-raises its error, so callers
+    keep their per-item error handling either way.
+    """
+    items = list(items)
+    if threads == 1:
+        return [functools.partial(read, item) for item in items]
+    with ThreadPoolExecutor(threads) as pool:
+        return [pool.submit(read, item).result for item in items]
 
 
 def load_audio_file(audio_path: str, mono: bool = True) -> tuple[torch.Tensor, int]:

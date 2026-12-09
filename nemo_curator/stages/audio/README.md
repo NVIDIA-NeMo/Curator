@@ -4,8 +4,9 @@ Audio processing stages ultimately use `ProcessingStage`, the same base class
 used by video, text, and image modalities. CPU transforms normally subclass it
 directly. Model-backed audio inference stages can instead subclass
 `AdapterInferenceStage`, which adds the shared node-prefetch, worker-local
-load, and teardown lifecycle used by ASR, SED, Sortformer diarization, and
-Silero VAD.
+load, and teardown lifecycle. ASR, SED, LID, diarization and VAD subclass it;
+the quality filters, speech-quality metrics and TTS stages use the same
+`load_adapter()` lifecycle.
 
 Each `AudioTask` wraps a single manifest entry as a plain `dict` (backed by
 `_AttrDict` for attribute-style access).  Stages read keys from that dict,
@@ -23,18 +24,18 @@ Keep Curator orchestration separate from provider inference code:
 
 The split keeps the task contract stable while a pipeline selects a provider
 with `adapter_target` and passes provider-only settings through
-`adapter_kwargs`. For example, the default Sortformer stage uses
+`adapter_kwargs`. For example, the diarization stage defaults to
 `nemo_curator.models.audio.speaker_diarization.sortformer.NeMoSortformerAdapter`,
-and the default VAD stage uses
+and the VAD stage defaults to
 `nemo_curator.models.audio.vad.silero.SileroVADAdapter`.
 
 ```python
 from nemo_curator.stages.audio.inference.speaker_diarization.stage import (
-    InferenceSortformerStage,
+    InferenceDiarizationStage,
 )
 from nemo_curator.stages.resources import Resources
 
-diarize = InferenceSortformerStage(
+diarize = InferenceDiarizationStage(
     model_id="nvidia/diar_streaming_sortformer_4spk-v2.1",
     adapter_kwargs={"precision": "fp32"},
 ).with_(
@@ -81,11 +82,11 @@ tensorrt_vad = VADSegmentationStage(
 ).with_(resources=Resources(gpus=1))
 ```
 
-The VAD stage retains the existing `duration` output key for every adapter.
+The VAD stage writes the `duration` output key for every adapter.
 Keep `batch_size=1` for its default `nested=False` fan-out so child task IDs
 stay deterministic. A larger batch is a valid tuning option for
 `nested=True`, which retains one parent task per input. Fan-out mode drops
-empty and failed recordings by default, matching the current-main contract;
+empty and failed recordings by default;
 set `emit_audit_placeholders=True` when the downstream writer should retain
 `vad_empty` or `read_error` rows, and whenever zero-output sources must be
 marked complete by resumability.
@@ -146,29 +147,57 @@ Override **`process_batch`** for batched processing.  `process()` should
 raise `NotImplementedError` — matching the pattern used by deduplication
 stages (`ConnectedComponentsStage`, `KMeansReadFitWriteStage`, etc.).
 
+The stage never holds a model. The model lives in an adapter, and the stage
+builds that adapter from its config:
+
 ```python
+import math
 from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import hydra.utils
+
+from nemo_curator.stages.audio.inference.base import InferenceAdapter, load_adapter
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
 
-@dataclass
-class InferenceSpeakerIDStage(ProcessingStage[AudioTask, AudioTask]):
-    """Speaker identification using a GPU model."""
+class SpeakerIDAdapter(InferenceAdapter, Protocol):
+    """What the stage needs from any speaker-ID model."""
 
-    name: str = "SpeakerID_inference"
-    model_name: str = "nvidia/speakerverification_en_titanet_large"
+    def identify_batch(self, audio_filepaths: list[str]) -> list[str]: ...
+
+
+@dataclass
+class SpeakerIDStage(ProcessingStage[AudioTask, AudioTask]):
+    """Speaker identification with the adapter that ``adapter_target`` names."""
+
+    adapter_target: str
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    name: str = "SpeakerIDInference"
     filepath_key: str = "audio_filepath"
     speaker_key: str = "speaker_id"
     batch_size: int = 32
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=1.0))
+    _adapter: SpeakerIDAdapter | None = field(default=None, init=False, repr=False)
+
+    def _create_adapter(self) -> SpeakerIDAdapter:
+        return hydra.utils.get_class(self.adapter_target)(**self.adapter_kwargs)
+
+    def setup_on_node(self, _node_info=None, _worker_metadata=None) -> None:
+        self._create_adapter().download_weights_on_node()  # cache only; runs on a copy of the stage
 
     def setup(self, _worker_metadata=None) -> None:
-        import nemo.collections.asr as nemo_asr
-        self.model = nemo_asr.models.EncDecSpeakerLabelModel.from_pretrained(
-            model_name=self.model_name
-        )
+        if self._adapter is None:
+            adapter = self._create_adapter()
+            load_adapter(adapter, num_gpus=math.ceil(self.resources.gpus))  # unloads again if loading fails
+            self._adapter = adapter
+
+    def teardown(self) -> None:
+        if self._adapter is not None:
+            self._adapter.unload_model()
+            self._adapter = None
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], [self.filepath_key]
@@ -177,7 +206,7 @@ class InferenceSpeakerIDStage(ProcessingStage[AudioTask, AudioTask]):
         return [], [self.filepath_key, self.speaker_key]
 
     def process(self, task: AudioTask) -> AudioTask:
-        msg = "InferenceSpeakerIDStage only supports process_batch"
+        msg = "SpeakerIDStage only supports process_batch"
         raise NotImplementedError(msg)
 
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
@@ -188,11 +217,55 @@ class InferenceSpeakerIDStage(ProcessingStage[AudioTask, AudioTask]):
                 msg = f"Task {task.task_id} missing required columns for {type(self).__name__}: {self.inputs()}"
                 raise ValueError(msg)
         files = [t.data[self.filepath_key] for t in tasks]
-        speaker_ids = self.model.get_label(files)       # one batched GPU call
+        speaker_ids = self._adapter.identify_batch(files)  # one adapter call per batch
         for task, sid in zip(tasks, speaker_ids, strict=True):
             task.data[self.speaker_key] = sid            # mutate in-place
         return tasks
 ```
+
+The adapter owns the model, for example in `my_package/speaker_id.py`:
+
+```python
+from dataclasses import dataclass, field
+from typing import Any
+
+import torch
+
+
+@dataclass
+class TitaNetSpeakerIDAdapter:
+    model_name: str = "nvidia/speakerverification_en_titanet_large"
+    model: Any = field(default=None, init=False, repr=False)
+
+    def download_weights_on_node(self) -> None:
+        import nemo.collections.asr as nemo_asr
+        nemo_asr.models.EncDecSpeakerLabelModel.from_pretrained(model_name=self.model_name, return_model_file=True)
+
+    def load_model(self, *, num_gpus: int) -> None:
+        import nemo.collections.asr as nemo_asr
+        device = torch.device("cuda" if num_gpus else "cpu")
+        model = nemo_asr.models.EncDecSpeakerLabelModel.from_pretrained(model_name=self.model_name, map_location=device)
+        self.model = model.eval()
+
+    def unload_model(self) -> None:
+        self.model = None
+
+    def identify_batch(self, audio_filepaths: list[str]) -> list[str]:
+        return [self.model.get_label(path) for path in audio_filepaths]
+```
+
+Choosing the model is configuration:
+
+```python
+SpeakerIDStage(adapter_target="my_package.speaker_id.TitaNetSpeakerIDAdapter")
+```
+
+`setup()` builds and loads the adapter once per worker; `teardown()` unloads and
+drops it. `setup_on_node()` only fills the node's weight cache: Ray runs it on a
+copy of the stage, so nothing it stores reaches the workers. Stages that read
+audio files or in-memory waveforms can extend `AdapterInferenceStage`
+(`inference/base.py`), which already provides these three methods and leaves
+`_create_adapter` and the processing to the subclass.
 
 Key differences from a CPU stage:
 
@@ -239,7 +312,7 @@ at pipeline construction time without modifying the stage class:
 ```python
 pipeline.add_stage(
     ASRStage(
-        adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+        adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
         model_id="nvidia/parakeet-tdt-0.6b-v2",
         max_audio_sec_per_actor=240,
         max_inference_duration_s=120,
@@ -259,7 +332,7 @@ stage- or model-specific fields in the stage constructor.
 ```yaml
 stages:
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
-    adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter
     model_id: nvidia/parakeet-tdt-0.6b-v2
     max_audio_sec_per_actor: 240
     max_inference_duration_s: 120
@@ -370,9 +443,10 @@ process_batch(list[AudioTask]) -> list[AudioTask]
 3. **Adapter inference lifecycle** — `AdapterInferenceStage` resolves the
    configured adapter lazily, prefetches weights in `setup_on_node()`, loads
    one model or engine in each worker's `setup()`, and releases it in
-   `teardown()`. ASR, SED, Sortformer, and Silero VAD reuse this lifecycle;
+   `teardown()`. ASR, SED, LID, diarization and VAD reuse this lifecycle;
    their task preparation and result assembly remain in their task-facing
-   stages.
+   stages. The quality filters, speech-quality metrics and TTS stages use the
+   same `load_adapter()` lifecycle without subclassing it.
 
 ## How backends parallelise your stage
 
@@ -645,13 +719,13 @@ pipeline.run(executor)
 ├─ Per worker — one-time setup:
 │   backends/xenna/adapter.py                      XennaStageAdapter.setup_on_node()
 │     → stages/audio/inference/asr/stage.py           ASRStage.setup_on_node()
-│       → models/asr/nemo_asr.py                      NeMoASRAdapter.download_weights_on_node()
+│       → models/audio/asr/nemo_asr.py                      NeMoASRAdapter.download_weights_on_node()
 │         ASRModel.from_pretrained(model_name=model_id, return_model_file=True)
 │       (downloads model to shared cache — one download per node)
 │   backends/xenna/adapter.py                      XennaStageAdapter.setup()
 │     → backends/base.py                             stage.setup(worker_metadata)
 │       → stages/audio/inference/asr/stage.py           ASRStage.setup()
-│         → models/asr/nemo_asr.py                      NeMoASRAdapter.load_model(num_gpus=1)
+│         → models/audio/asr/nemo_asr.py                      NeMoASRAdapter.load_model(num_gpus=1)
 │           ASRModel.from_pretrained(model_name=model_id, map_location=cuda)
 │
 ├─ Per backend batch (batch_size=16, so up to 16 candidate tasks per call):
@@ -671,7 +745,7 @@ pipeline.run(executor)
 │   │    plan calls bounded by max_audio_sec_per_actor
 │   │    for each planned call:
 │   │      adapter.transcribe_batch(items)
-│   │        → models/asr/nemo_asr.py
+│   │        → models/audio/asr/nemo_asr.py
 │   │          self._model.transcribe(audio=waveforms, batch_size=len(items))
 │   │    restore segment order, stitch parent transcripts, and update tasks
 │   └─ return tasks                                 → same 16 AudioTask objects
@@ -689,7 +763,7 @@ of entry size.  All memory is in `task.data`:
 | Median ALM manifest row | ~1.2 MB | ~4 MB | ~4 MB | 347 B |
 | Largest ALM manifest row | 10.8 MB | 39.3 MB | 39.3 MB | 349 B |
 
-The largest entry observed in production (`fused_ia_top3.jsonl`) is a
+The largest entry observed (`fused_ia_top3.jsonl`) is a
 6.3-hour podcast with 6 616 segments and 54 912 word-level timestamps:
 
 ```json

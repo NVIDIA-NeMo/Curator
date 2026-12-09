@@ -89,9 +89,8 @@ def _read_manifest_row_id(
         return None
 
     seen_ids.add(identity)
-    # Backward compatibility: the pre-agent reader always emitted ``id`` as a string (snippet
-    # ids embed it, tar members are named with it, metrics key on it), so a numeric manifest
-    # id must keep leaving this stage as ``"7"``, not ``7``.
+    # ``id`` always leaves this stage as a string (snippet ids embed it, tar members are named
+    # with it, metrics key on it), so a numeric manifest id leaves as ``"7"``, not ``7``.
     entry[id_key] = identity
     return identity
 
@@ -181,8 +180,8 @@ class ReadLongFormManifestStage(AgentReady, ProcessingStage[EmptyTask, AudioTask
         segments_key: Manifest field containing the segment list.
         strict_schema: If True, skip rows whose configured segment field
             is missing or is not a list.  The standalone stage defaults to
-            the legacy permissive behavior; the standard pipeline enables
-            strict validation before the planning stages.
+            permissive parsing; the standard pipeline enables strict
+            validation before the planning stages.
     """
 
     input_manifest: str
@@ -198,6 +197,8 @@ class ReadLongFormManifestStage(AgentReady, ProcessingStage[EmptyTask, AudioTask
     segments_key: str = "segments"
     strict_schema: bool = False
     INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"id_key"})
+    # A row is skipped when an earlier row has its id, and basename mode fails on a repeated
+    # basename, so whether a row is emitted depends on the other rows of the manifest.
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(gates=Gates(per_row_independent=False))
 
     def inputs(self) -> tuple[list[str], list[str]]:
@@ -326,7 +327,7 @@ class SnippetManifestWriterStage(AgentReady, ProcessingStage[AudioTask, AudioTas
     name: str = "SnippetManifestWriter"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
-    # Appended after the legacy constructor fields to preserve positional calls.
+    # Key fields come after output_path, name, batch_size and resources in the positional order.
     snippet_id_key: str = "snippet_id"
     INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"snippet_id_key"})
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
@@ -426,7 +427,7 @@ class PretrainMetricsAggregatorStage(AgentReady, ProcessingStage[AudioTask, Audi
     name: str = "PretrainMetricsAggregator"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
-    # Appended after the legacy constructor fields to preserve positional calls.
+    # Key fields come after output_path, name, batch_size and resources in the positional order.
     id_key: str = "id"
     snippet_id_key: str = "snippet_id"
     segments_key: str = "segments"

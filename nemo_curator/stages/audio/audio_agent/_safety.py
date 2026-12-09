@@ -193,10 +193,14 @@ _PATH_PARAM_NAMES = frozenset(
 # re-downloaded checkpoints per recipe. Pointing them inside the workspace still works.
 _UNLOCKED_LOCATION_PARAM_NAMES = frozenset({"cache_dir", "config_path"})
 # Parameters that hold EITHER a local path or a hub id, so membership alone cannot decide.
-# ``SpeakerSeparationStage`` DEFAULTS ``model_path`` to ``nvidia/diar_sortformer_4spk-v1``
-# and ``tokenizer_path`` is documented as an HF tokenizer: locking those by name would make
-# the agent refuse its own default recipe, while ignoring them would miss a real local path.
+# ``SpeakerSeparationStage`` DEFAULTS ``adapter_kwargs.model_id`` to
+# ``nvidia/diar_sortformer_4spk-v1`` and ``tokenizer_path`` is documented as an HF tokenizer:
+# locking those by name would make the agent refuse its own default recipe, while ignoring
+# them would miss a real local path.
 _HUB_OR_PATH_PARAM_NAMES = frozenset({"model_path", "tokenizer_path"})
+# Inside ``adapter_kwargs`` the adapter's ``model_id`` is a hub id or a local checkpoint too.
+# A stage's own top-level ``model_id`` is not locked.
+_ADAPTER_HUB_OR_PATH_PARAM_NAMES = _HUB_OR_PATH_PARAM_NAMES | {"model_id"}
 # Suffixes that mark a value as a concrete local artifact even when written relatively.
 _LOCAL_ARTIFACT_SUFFIXES = (
     ".nemo",
@@ -325,23 +329,34 @@ def recipe_path_params(recipe: Any) -> list[str]:  # noqa: ANN401
         params = getattr(s, "params", {}) or {}
         if isinstance(ref, str):
             paths.extend(declared_paths(ref, params))
-        for k, v in (getattr(s, "params", {}) or {}).items():
-            key = str(k).lower()
-            if key in _UNLOCKED_LOCATION_PARAM_NAMES:
-                # Skipped deliberately and visibly, rather than by silent absence from the
-                # set above, so the next person to add a path-looking param sees the choice.
-                continue
-            dual_purpose = key in _HUB_OR_PATH_PARAM_NAMES
-            if key not in _PATH_PARAM_NAMES and not dual_purpose:
-                continue
-            values = v if isinstance(v, (list, tuple)) else [v]
-            for item in values:
-                if not isinstance(item, str) or not item:
-                    continue
-                if dual_purpose and not names_local_path(item):
-                    continue  # a hub id names no filesystem location to contain
-                paths.append(item)
+        paths.extend(_named_path_values(params, _HUB_OR_PATH_PARAM_NAMES))
+        adapter_kwargs = params.get("adapter_kwargs")
+        if isinstance(adapter_kwargs, dict):
+            # Model files and checkpoints an adapter-backed stage reads live one level down.
+            paths.extend(_named_path_values(adapter_kwargs, _ADAPTER_HUB_OR_PATH_PARAM_NAMES))
     return list(dict.fromkeys(paths))
+
+
+def _named_path_values(params: dict[str, Any], hub_or_path_names: frozenset[str]) -> list[str]:
+    """Path values among ``params`` whose names mark them as filesystem locations."""
+    paths: list[str] = []
+    for k, v in params.items():
+        key = str(k).lower()
+        if key in _UNLOCKED_LOCATION_PARAM_NAMES:
+            # Skipped deliberately and visibly, rather than by silent absence from the
+            # set above, so the next person to add a path-looking param sees the choice.
+            continue
+        dual_purpose = key in hub_or_path_names
+        if key not in _PATH_PARAM_NAMES and not dual_purpose:
+            continue
+        values = v if isinstance(v, (list, tuple)) else [v]
+        for item in values:
+            if not isinstance(item, str) or not item:
+                continue
+            if dual_purpose and not names_local_path(item):
+                continue  # a hub id names no filesystem location to contain
+            paths.append(item)
+    return paths
 
 
 def redact_secret_text(value: str) -> str:

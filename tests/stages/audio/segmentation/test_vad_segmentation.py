@@ -92,7 +92,7 @@ def test_stage_uses_shared_adapter_lifecycle_and_preserves_defaults() -> None:
     assert stage.BATCH_ONLY is True
 
 
-def test_current_main_positional_constructor_order_is_preserved() -> None:
+def test_leading_fields_keep_their_positional_order() -> None:
     resources = Resources(cpus=2.0)
     stage = VADSegmentationStage(
         250,
@@ -103,7 +103,7 @@ def test_current_main_positional_constructor_order_is_preserved() -> None:
         "samples",
         "rate",
         True,
-        "LegacyVAD",
+        "CustomVAD",
         2,
         resources,
     )
@@ -116,7 +116,7 @@ def test_current_main_positional_constructor_order_is_preserved() -> None:
     assert stage.waveform_key == "samples"
     assert stage.sample_rate_key == "rate"
     assert stage.nested is True
-    assert stage.name == "LegacyVAD"
+    assert stage.name == "CustomVAD"
     assert stage.batch_size == 2
     assert stage.resources is resources
 
@@ -425,7 +425,7 @@ def test_nested_no_speech_is_an_auditable_placeholder() -> None:
     assert result.data["segments"] == []
 
 
-def test_fanout_no_speech_preserves_legacy_drop_behavior() -> None:
+def test_fanout_no_speech_emits_nothing() -> None:
     stage, _ = _stage(results=[VADResult([])])
 
     assert stage.process_batch([_task()]) == []
@@ -671,14 +671,30 @@ def test_agent_contract_accepts_a_read_error_only_audit_row() -> None:
     assert adapter.items == []
 
 
-def test_static_catalog_is_conservative_for_selectable_vad_adapters() -> None:
+def test_static_catalog_covers_selectable_vad_adapters() -> None:
     contract = VADSegmentationStage.describe_static()
 
     assert contract.cardinality == "1:N fan-out"
     assert contract.cardinality_options == ["1:N fan-out", "1:1 nested-list"]
     assert contract.gates.lifecycle_side_effects is True
-    assert contract.gates.per_row_independent is False
+    assert contract.gates.per_row_independent is True
     assert contract.batch_only is True
+
+
+@pytest.mark.parametrize(
+    "adapter_target",
+    [
+        "nemo_curator.models.audio.vad.silero.SileroVADAdapter",
+        "nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter",
+        "nemo_curator.models.audio.vad.silero_tensorrt.TensorRTSileroVADAdapter",
+        "package.CustomVADAdapter",
+    ],
+    ids=["silero", "whisperx", "silero_tensorrt", "custom"],
+)
+def test_per_row_independence_does_not_depend_on_the_adapter(adapter_target: str) -> None:
+    stage = VADSegmentationStage(adapter_target=adapter_target, resources=Resources(cpus=1.0))
+
+    assert stage.describe().gates.per_row_independent is True
 
 
 def test_nested_segment_task_keys_are_configurable() -> None:
@@ -970,7 +986,7 @@ def test_child_cleanup_preserves_remapped_parent_metadata(
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_legacy_path_fallback_remains_available(nested: bool) -> None:
+def test_original_file_falls_back_to_the_default_audio_path(nested: bool) -> None:
     stage, _ = _stage(nested=nested, input_residency="waveform", audio_filepath_key="source_path")
     parent = _task()
 
@@ -1092,7 +1108,7 @@ def test_skip_signaling_preserves_successful_segment_output_and_contract(nested:
 
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
-def test_skip_reason_can_use_a_remapped_legacy_waveform_key(nested: bool, failed: bool) -> None:
+def test_skip_reason_can_use_the_default_waveform_name_when_input_is_remapped(nested: bool, failed: bool) -> None:
     stage, _ = _stage(
         nested=nested,
         emit_audit_placeholders=True,
@@ -1109,3 +1125,79 @@ def test_skip_reason_can_use_a_remapped_legacy_waveform_key(nested: bool, failed
     assert task.data["waveform"] == ("read_error" if failed else "vad_empty")
     assert "samples" not in task.data
     assert "waveform" not in stage.describe().removes_keys
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_min_audio_duration_skips_short_recordings_before_vad(nested: bool) -> None:
+    stage, adapter = _stage(nested=nested, min_audio_duration_s=2.0)
+    task = _task()  # one second of resident audio
+    before = dict(task.data)
+
+    result = stage.process_batch([task])
+
+    assert adapter.items == []
+    if nested:
+        assert result == [task]
+        assert task.data == {**before, "segments": []}
+    else:
+        assert result == []
+
+
+def test_fail_on_vad_error_raises_instead_of_keeping_a_read_error_row() -> None:
+    stage, _ = _stage(nested=True, fail_on_vad_error=True, results=[VADResult([], error="model failed")])
+
+    with pytest.raises(RuntimeError, match="model failed"):
+        stage.process_batch([_task()])
+
+
+def test_fail_on_vad_error_raises_the_adapter_exception_unchanged() -> None:
+    cause = KeyError("onset")
+    stage, _ = _stage(
+        nested=True, fail_on_vad_error=True, results=[VADResult([], error="KeyError: 'onset'", exception=cause)]
+    )
+
+    with pytest.raises(KeyError) as raised:
+        stage.process_batch([_task()])
+    assert raised.value is cause
+
+
+def test_a_kept_vad_exception_does_not_change_the_result() -> None:
+    assert VADResult([], error="x", exception=ValueError("x")) == VADResult([], error="x")
+    assert "exception" not in repr(VADResult([], error="x", exception=ValueError("x")))
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_omit_parent_keys_are_left_out_of_speech_items(nested: bool) -> None:
+    stage, _ = _stage(nested=nested, omit_parent_keys=["pred_text"])
+    task = _task()
+    task.data["pred_text"] = "hello"
+
+    result = stage.process_batch([task])[0]
+
+    item = result.data["segments"][0] if nested else result.data
+    assert "pred_text" not in item
+    assert ("pred_text" in stage.describe().removes_keys) is not nested
+
+
+def test_span_items_take_the_segments_of_any_adapter() -> None:
+    stage, _ = _stage(nested=True, item_format="span", results=[VADResult([VADSegment(0.25, 0.75)])])
+    task = _task()
+    before = dict(task.data)
+
+    result = stage.process_batch([task])
+
+    assert result == [task]
+    assert task.data == {**before, "segments": [{"start": 0.25, "end": 0.75, "segments": []}]}
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        ({"item_format": "seconds"}, "item_format"),
+        ({"min_audio_duration_s": -1.0}, "min_audio_duration_s"),
+        ({"omit_parent_keys": ("pred_text", "pred_text")}, "omit_parent_keys"),
+    ],
+)
+def test_item_options_are_validated(options: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        VADSegmentationStage(**options)

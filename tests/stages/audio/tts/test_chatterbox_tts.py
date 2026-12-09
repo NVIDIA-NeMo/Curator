@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for ChatterboxTTSStage."""
+"""Tests for TextToSpeechStage."""
 
 from __future__ import annotations
 
@@ -32,18 +32,19 @@ import torch
 from filelock import FileLock, Timeout
 
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
+from nemo_curator.models.audio.chatterbox_tts import (
+    _CHATTERBOX_MODEL_REVISION,
+    _ENGLISH_MODEL_FILES,
+    _MULTILINGUAL_MODEL_FILES,
+    ChatterboxTTSAdapter,
+)
 from nemo_curator.stages.audio import audio_agent as aa
 from nemo_curator.stages.audio._agent._agent_registry import pipeline_identity, static_contract
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.common import ManifestWriterStage
 from nemo_curator.stages.audio.common.duration import GetAudioDurationStage
-from nemo_curator.stages.audio.tts.chatterbox_tts import (
-    _CHATTERBOX_MODEL_REVISION,
-    _ENGLISH_MODEL_FILES,
-    _MULTILINGUAL_MODEL_FILES,
-    ChatterboxTTSStage,
-)
+from nemo_curator.stages.audio.tts.chatterbox_tts import TextToSpeechStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 from nemo_curator.utils.performance_utils import StagePerfStats
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from filelock import AcquireReturnProxy
 
 MODULE = "nemo_curator.stages.audio.tts.chatterbox_tts"
+ADAPTER_MODULE = "nemo_curator.models.audio.chatterbox_tts"
 
 
 # Chatterbox is intentionally excluded from Curator's shared extras/lockfile
@@ -182,20 +184,24 @@ def _build_stage(
     output_dir: str,
     ref_dataset: str,
     language: str | None = None,
+    cache_dir: str | None = None,
     **overrides: object,
-) -> ChatterboxTTSStage:
+) -> TextToSpeechStage:
+    adapter_kwargs: dict[str, object] = {"device": "cpu"}
+    if cache_dir is not None:
+        adapter_kwargs["cache_dir"] = cache_dir
     kwargs = {
         "output_audio_dir": output_dir,
         "reference_voices_dataset": ref_dataset,
         "language": language,
-        "device": "cpu",
+        "adapter_kwargs": adapter_kwargs,
     }
     kwargs.update(overrides)
-    return ChatterboxTTSStage(**kwargs)
+    return TextToSpeechStage(**kwargs)
 
 
-def _inject_model(stage: ChatterboxTTSStage) -> None:
-    stage.model = _fake_model()
+def _inject_model(adapter: ChatterboxTTSAdapter, **_kwargs: object) -> None:
+    adapter.model = _fake_model()
 
 
 def _process_cache_contender(
@@ -226,36 +232,103 @@ def _process_cache_contender(
 
     stage = _build_stage(output_dir, ref_dataset, normalize_audio=False)
     try:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage.setup()
-        stage.model.generate.side_effect = generate
+        stage._adapter.model.generate.side_effect = generate
         with patch(f"{MODULE}.FileLock", ObservedFileLock, create=True):
             result = stage.process_batch([_make_task("Concurrent cache miss")])[0]
-        results.put((duration, stage.model.generate.call_count, result.data))
+        results.put((duration, stage._adapter.model.generate.call_count, result.data))
     finally:
         stage.teardown()
 
 
-class TestChatterboxTTSStage:
-    """Test suite for ChatterboxTTSStage."""
+class TestTextToSpeechStage:
+    """Test suite for TextToSpeechStage."""
 
     @patch("chatterbox.tts.ChatterboxTTS")
     def test_setup_loads_english_model(self, mock_cls: MagicMock, output_dir: str, ref_dataset: str) -> None:
         mock_cls.from_local.return_value = _fake_model()
         stage = _build_stage(output_dir, ref_dataset)
-        with patch(f"{MODULE}.snapshot_download", return_value="/models/snapshot"):
+        with patch(f"{ADAPTER_MODULE}.snapshot_download", return_value="/models/snapshot"):
             stage.setup()
         mock_cls.from_local.assert_called_once_with("/models/snapshot", device="cpu")
-        assert stage.model is not None
+        assert stage._adapter.model is not None
         assert stage.reference_wavs_list is not None
         stage.teardown()
-        assert stage.model is None
+        assert stage._adapter is None
+
+    def test_setup_loads_the_adapter_once_until_teardown(self, output_dir: str, ref_dataset: str) -> None:
+        stage = _build_stage(output_dir, ref_dataset)
+        assert stage._adapter is None
+        assert not hasattr(stage, "model")
+        with patch.object(ChatterboxTTSAdapter, "load_model", autospec=True, side_effect=_inject_model) as load:
+            stage.setup()
+            first = stage._adapter
+            stage.setup()
+            assert load.call_count == 1
+            assert stage._adapter is first
+            stage.teardown()
+            assert stage._adapter is None
+            assert first.model is None
+            stage.setup()
+            assert load.call_count == 2
+        assert not hasattr(stage, "model")
+
+    def test_adapter_is_built_from_adapter_target_and_kwargs(self, output_dir: str, ref_dataset: str) -> None:
+        stage = _build_stage(
+            output_dir,
+            ref_dataset,
+            language="fr",
+            adapter_target="unittest.mock.MagicMock",
+            adapter_kwargs={"device": "cpu", "cache_dir": "/cache"},
+        )
+        adapter = stage._create_adapter()
+        assert isinstance(adapter, MagicMock)
+        assert (adapter.language, adapter.device, adapter.cache_dir) == ("fr", "cpu", "/cache")
+        assert stage.adapter_kwargs == {"device": "cpu", "cache_dir": "/cache"}
+        assert TextToSpeechStage(output_audio_dir=output_dir, reference_voices_dataset=ref_dataset).adapter_target == (
+            "nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter"
+        )
+
+    def test_generation_without_a_loaded_adapter_writes_failure_silence(
+        self, output_dir: str, ref_dataset: str
+    ) -> None:
+        stage = _build_stage(output_dir, ref_dataset)
+        assert stage._generate_turn_audio("Hello", "ref.wav", "conv001") is None
+        # Everything setup() does except loading the adapter.
+        os.makedirs(output_dir, exist_ok=True)
+        stage._init_temp_dir()
+        stage._load_reference_audio_files()
+        try:
+            result = stage.process_batch([_make_task("Hello world")])[0]
+        finally:
+            stage.teardown()
+
+        audio_path = result.data["audio_filepath"]
+        assert ".failed-" in os.path.basename(audio_path)
+        audio, sr = sf.read(audio_path)
+        assert sr == stage.sample_rate
+        assert np.allclose(audio, 0.0)
+        assert result.data["duration"] == 2.0
+        assert result.data["reference_voice"]
+
+    def test_adapter_synthesize_returns_the_native_rate(self) -> None:
+        adapter = ChatterboxTTSAdapter(device="cpu")
+        with pytest.raises(RuntimeError, match="call load_model"):
+            adapter.synthesize("Hello")
+        adapter.model = _fake_model(sample_rate=22050)
+
+        wav, sample_rate = adapter.synthesize("Hello", cfg_weight=0.5)
+
+        assert sample_rate == 22050
+        assert wav.shape[0] == 1
+        adapter.model.generate.assert_called_once_with("Hello", cfg_weight=0.5)
 
     @patch("chatterbox.mtl_tts.ChatterboxMultilingualTTS")
     def test_setup_loads_multilingual_model(self, mock_cls: MagicMock, output_dir: str, ref_dataset: str) -> None:
         mock_cls.from_local.return_value = _fake_model()
         stage = _build_stage(output_dir, ref_dataset, language="fr")
-        with patch(f"{MODULE}.snapshot_download", return_value="/models/snapshot"):
+        with patch(f"{ADAPTER_MODULE}.snapshot_download", return_value="/models/snapshot"):
             stage.setup()
         mock_cls.from_local.assert_called_once_with("/models/snapshot", device="cpu")
         assert stage.language == "fr"
@@ -269,7 +342,7 @@ class TestChatterboxTTSStage:
         stage = _build_stage(output_dir, ref_dataset, language="fr")
         with patch("chatterbox.mtl_tts.ChatterboxMultilingualTTS") as mock_cls:
             mock_cls.from_local.return_value = _fake_model()
-            with patch(f"{MODULE}.snapshot_download", return_value="/models/snapshot"):
+            with patch(f"{ADAPTER_MODULE}.snapshot_download", return_value="/models/snapshot"):
                 stage.setup()
 
         assert os.environ["TRANSFORMERS_ATTN_IMPLEMENTATION"] == "eager"
@@ -286,7 +359,7 @@ class TestChatterboxTTSStage:
     ) -> None:
         cache_dir = str(tmp_path / "hf-cache")
         stage = _build_stage(output_dir, ref_dataset, cache_dir=cache_dir)
-        with patch(f"{MODULE}.snapshot_download", return_value="/models/snapshot") as mock_download:
+        with patch(f"{ADAPTER_MODULE}.snapshot_download", return_value="/models/snapshot") as mock_download:
             stage.setup_on_node()
         mock_download.assert_called_once_with(
             repo_id="ResembleAI/chatterbox",
@@ -296,14 +369,15 @@ class TestChatterboxTTSStage:
             cache_dir=cache_dir,
             token=os.getenv("HF_TOKEN"),
         )
-        assert stage._model_snapshot_dir == "/models/snapshot"
+        # The node download uses its own adapter; the stage holds none until setup().
+        assert stage._adapter is None
 
     def test_setup_on_node_pre_downloads_multilingual_model(
         self, output_dir: str, ref_dataset: str, tmp_path: Path
     ) -> None:
         cache_dir = str(tmp_path / "hf-cache")
         stage = _build_stage(output_dir, ref_dataset, language="fr", cache_dir=cache_dir)
-        with patch(f"{MODULE}.snapshot_download") as mock_download:
+        with patch(f"{ADAPTER_MODULE}.snapshot_download") as mock_download:
             stage.setup_on_node()
         mock_download.assert_called_once_with(
             repo_id="ResembleAI/chatterbox",
@@ -315,18 +389,20 @@ class TestChatterboxTTSStage:
         )
 
     @patch("chatterbox.mtl_tts.ChatterboxMultilingualTTS")
-    def test_worker_setup_loads_prefetched_snapshot_without_second_download(
+    def test_worker_setup_resolves_the_pinned_snapshot_itself(
         self, mock_cls: MagicMock, output_dir: str, ref_dataset: str
     ) -> None:
+        # setup_on_node runs on a copy of the stage (a Ray task), so the worker's own adapter
+        # resolves the same pinned snapshot, which the node download already cached.
         mock_cls.from_local.return_value = _fake_model()
         stage = _build_stage(output_dir, ref_dataset, language="fr")
-        with patch(f"{MODULE}.snapshot_download", return_value="/models/immutable-snapshot") as download:
+        with patch(f"{ADAPTER_MODULE}.snapshot_download", return_value="/models/immutable-snapshot") as download:
             stage.setup_on_node()
-            # Simulate an offline worker: any attempted second HF access fails.
-            download.side_effect = AssertionError("worker attempted a second download")
             stage.setup()
 
-        assert download.call_count == 1
+        node_call, worker_call = download.call_args_list
+        assert node_call == worker_call
+        assert worker_call.kwargs["revision"] == _CHATTERBOX_MODEL_REVISION
         mock_cls.from_local.assert_called_once_with("/models/immutable-snapshot", device="cpu")
 
     def test_stage_contract(self, output_dir: str, ref_dataset: str) -> None:
@@ -355,18 +431,20 @@ class TestChatterboxTTSStage:
     def test_subclass_class_attributes_apply_and_static_contract_needs_gpu(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        class SmallTTS(ChatterboxTTSStage):
+        class SmallTTS(TextToSpeechStage):
             name = "small_tts"
             resources = Resources(gpus=0.5)
             batch_size = 4
 
-        stage = SmallTTS(output_audio_dir=output_dir, reference_voices_dataset=ref_dataset, device="cpu")
+        stage = SmallTTS(
+            output_audio_dir=output_dir, reference_voices_dataset=ref_dataset, adapter_kwargs={"device": "cpu"}
+        )
         assert (stage.name, stage.resources.gpus, stage.batch_size) == ("small_tts", 0.5, 4)
-        assert static_contract(ChatterboxTTSStage).gates.requires_gpu is True
+        assert static_contract(TextToSpeechStage).gates.requires_gpu is True
 
     @pytest.mark.parametrize(("drop", "cardinality"), [(False, "1:1"), (True, "filter")])
     def test_is_agent_ready(self, output_dir: str, ref_dataset: str, drop: bool, cardinality: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset, drop_unsynthesized=drop)
             stage.setup()
             assert_agent_ready(
@@ -377,10 +455,10 @@ class TestChatterboxTTSStage:
             )
 
     def test_drop_unsynthesized_returns_none_for_turns_without_wav(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset, drop_unsynthesized=True)
             stage.setup()
-        synthesize = stage.model.generate.side_effect
+        synthesize = stage._adapter.model.generate.side_effect
 
         def generate(text: str, **kwargs: object) -> torch.Tensor:
             if text == "Fails":
@@ -388,7 +466,7 @@ class TestChatterboxTTSStage:
                 raise RuntimeError(msg)
             return synthesize(text, **kwargs)
 
-        stage.model.generate.side_effect = generate
+        stage._adapter.model.generate.side_effect = generate
         tasks = [_make_task("Valid", task_id="t1"), _make_task("", task_id="t2"), _make_task("Fails", task_id="t3")]
         results = stage.process_batch(tasks)
 
@@ -405,7 +483,7 @@ class TestChatterboxTTSStage:
             "stages": [
                 {"ref": "ManifestReader", "params": {"manifest_path": str(manifest)}},
                 {
-                    "ref": "ChatterboxTTSStage",
+                    "ref": "TextToSpeechStage",
                     "params": {
                         "output_audio_dir": str(tmp_path / "wavs"),
                         "reference_voices_dataset": str(tmp_path),
@@ -414,7 +492,7 @@ class TestChatterboxTTSStage:
                     },
                 },
                 {
-                    "ref": "MFAAlignmentStage",
+                    "ref": "ForcedAlignmentStage",
                     "params": {
                         "output_dir": str(tmp_path / "mfa"),
                         "audio_filepath_key": "synthetic_wav",
@@ -454,12 +532,12 @@ class TestChatterboxTTSStage:
 
     def test_process_batch_empty(self, output_dir: str, ref_dataset: str) -> None:
         stage = _build_stage(output_dir, ref_dataset)
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage.setup()
         assert stage.process_batch([]) == []
 
     def test_process_batch_single_entry(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
@@ -477,7 +555,7 @@ class TestChatterboxTTSStage:
         assert os.path.exists(out["audio_filepath"])
 
     def test_process_batch_multi_turn(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
@@ -497,7 +575,7 @@ class TestChatterboxTTSStage:
     @pytest.mark.parametrize("num_turns", [0, 2])
     def test_ray_data_adapter_processes_numpy_batch(self, output_dir: str, ref_dataset: str, num_turns: int) -> None:
         stage = _build_stage(output_dir, ref_dataset).with_(batch_size=2)
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage.setup()
         try:
             adapter = RayDataStageAdapter(stage)
@@ -509,7 +587,7 @@ class TestChatterboxTTSStage:
             results = adapter._process_batch_internal({"item": tasks})["item"]
 
             assert len(results) == num_turns
-            assert stage.model.generate.call_count == num_turns
+            assert stage._adapter.model.generate.call_count == num_turns
             for result, original in zip(results, tasks, strict=True):
                 assert result is original
                 info = sf.info(result.data["audio_filepath"])
@@ -518,7 +596,7 @@ class TestChatterboxTTSStage:
             stage.teardown()
 
     def test_process_batch_skips_empty_text(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
@@ -534,7 +612,7 @@ class TestChatterboxTTSStage:
         assert "audio_filepath" not in results[2].data
 
     def test_skipped_turn_keeps_waveform_and_planner_blocks_json_sink(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
             task = _make_task("", waveform=torch.zeros(1, 16000), sample_rate=16000)
@@ -547,7 +625,7 @@ class TestChatterboxTTSStage:
         assert any(issue.code == "tensor_into_sink" for issue in report.issues)
 
     def test_process_batch_text_field_fallback(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
@@ -561,7 +639,7 @@ class TestChatterboxTTSStage:
         assert "audio_filepath" in results[0].data
 
     def test_process_batch_preserves_task_metadata_and_fields(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
@@ -590,21 +668,21 @@ class TestChatterboxTTSStage:
         assert result._stage_perf[0].stage_name == "upstream_stage"
 
     def test_process_batch_idempotent(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
             task = _make_task("Idempotent test", "Alice", "conv001")
             path1 = stage.process_batch([task])[0].data["audio_filepath"]
-            calls_before = stage.model.generate.call_count
+            calls_before = stage._adapter.model.generate.call_count
             path2 = stage.process_batch([task])[0].data["audio_filepath"]
 
         assert path1 == path2
-        assert stage.model.generate.call_count == calls_before
+        assert stage._adapter.model.generate.call_count == calls_before
 
     @pytest.mark.parametrize("cached", [False, True])
     def test_downstream_duration_uses_generated_audio(self, output_dir: str, ref_dataset: str, cached: bool) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
             if cached:
@@ -672,14 +750,14 @@ class TestChatterboxTTSStage:
             assert row["duration"] == pytest.approx(len(waveform) / sample_rate)
 
     def test_process_batch_multilingual(self, output_dir: str, ref_dataset_mls: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset_mls, language="es")
             stage.setup()
 
             task = _make_task("Hola mundo")
             stage.process_batch([task])
 
-        assert stage.model.generate.call_args.kwargs["language_id"] == "es"
+        assert stage._adapter.model.generate.call_args.kwargs["language_id"] == "es"
 
     def test_process_audio_with_rttm_returns_original_when_unusable(
         self, output_dir: str, ref_dataset: str, tmp_path: Path
@@ -738,7 +816,7 @@ class TestChatterboxTTSStage:
         assert sf.info(processed).duration == pytest.approx(1.0)
 
     def test_get_reference_audio_mls_falls_back_on_errors(self, output_dir: str, ref_dataset_mls: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset_mls, language="es")
             stage.setup()
 
@@ -753,7 +831,7 @@ class TestChatterboxTTSStage:
         assert out_path in stage._speaker_audio_map[chosen]
 
     def test_get_reference_audio_mls_truncates_to_max_duration(self, output_dir: str, ref_dataset_mls: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset_mls, language="es", max_reference_duration=3.0)
             stage.setup()
             out_path, _chosen = stage._get_reference_audio_mls("some_key")
@@ -765,7 +843,7 @@ class TestChatterboxTTSStage:
         self, output_dir: str, ref_dataset_mls: str, tmp_path: Path
     ) -> None:
         relocated = shutil.copytree(ref_dataset_mls, tmp_path / "relocated")
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stages = [
                 _build_stage(output_dir, root, language="es", max_reference_duration=3.0)
                 for root in (ref_dataset_mls, str(relocated))
@@ -788,7 +866,7 @@ class TestChatterboxTTSStage:
         sf.write(str(book_dir / "1234_book01_0000.flac"), rng.standard_normal(8000 * 2).astype(np.float32), 8000)
         sf.write(str(book_dir / "1234_book01_0001.flac"), rng.standard_normal(16000 * 2).astype(np.float32), 16000)
 
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, str(mls_root), language="es")
             stage.setup()
             out_path, chosen = stage._get_reference_audio_mls("some_key")
@@ -801,7 +879,7 @@ class TestChatterboxTTSStage:
         assert len(audio) / sr == pytest.approx(4.0, rel=0.05)
 
     def test_process_batch_mls_reference_layout(self, output_dir: str, ref_dataset_mls: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset_mls, language="ru")
             stage.setup()
 
@@ -815,10 +893,10 @@ class TestChatterboxTTSStage:
         assert results[0].data["reference_voice"] != results[1].data["reference_voice"]
 
     def test_process_batch_generation_failure_produces_silence(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
-            stage.model.generate.side_effect = RuntimeError("GPU OOM")
+            stage._adapter.model.generate.side_effect = RuntimeError("GPU OOM")
 
             result = stage.process_batch([_make_task("This will fail")])[0]
 
@@ -828,16 +906,16 @@ class TestChatterboxTTSStage:
     def test_failed_generation_is_retried_without_replacing_failure_audio(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
-            stage.model.generate.side_effect = RuntimeError("temporary GPU OOM")
+            stage._adapter.model.generate.side_effect = RuntimeError("temporary GPU OOM")
             failed = stage.process_batch([_make_task()])[0]
             failed_path = failed.data["audio_filepath"]
-            stage.model = _fake_model()
+            stage._adapter.model = _fake_model()
             retried = stage.process_batch([_make_task()])[0]
 
-        assert stage.model.generate.call_count == 1
+        assert stage._adapter.model.generate.call_count == 1
         assert retried.data["audio_filepath"] != failed_path
         assert not np.allclose(sf.read(retried.data["audio_filepath"])[0], 0.0)
         assert np.allclose(sf.read(failed_path)[0], 0.0)
@@ -865,7 +943,7 @@ class TestChatterboxTTSStage:
         assert torch.max(torch.abs(normalized)).item() <= 0.99 + 1e-6
 
     def test_generate_turn_audio_respects_normalize_audio_flag(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             enabled = _build_stage(output_dir, ref_dataset, normalize_audio=True)
             enabled.setup()
             with patch.object(enabled, "_normalize_audio", wraps=enabled._normalize_audio) as mock_norm:
@@ -879,10 +957,10 @@ class TestChatterboxTTSStage:
             mock_norm.assert_not_called()
 
     def test_process_batch_resamples_to_configured_sample_rate(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset, sample_rate=16000)
             stage.setup()
-            assert stage.model.sr == 24000  # model's native rate, unaffected by config
+            assert stage._adapter.model.sr == 24000  # model's native rate, unaffected by config
 
             result = stage.process_batch([_make_task("Hello world", "Alice", "conv001")])[0]
             audio_path = result.data["audio_filepath"]
@@ -906,14 +984,14 @@ class TestChatterboxTTSStage:
             "ref_content_hash": "hash1",
             "exaggeration": 0.5,
         }
-        baseline = ChatterboxTTSStage._output_filename(stage._cache_manifest(**base))
+        baseline = TextToSpeechStage._output_filename(stage._cache_manifest(**base))
 
         for override in (
             {"ref_id": "dialog001/spk_B"},
             {"ref_content_hash": "hash2"},
             {"exaggeration": 0.9},
         ):
-            filename = ChatterboxTTSStage._output_filename(stage._cache_manifest(**{**base, **override}))
+            filename = TextToSpeechStage._output_filename(stage._cache_manifest(**{**base, **override}))
             assert filename != baseline
 
         # This is the reported repro: language lives on the stage (not the
@@ -921,49 +999,49 @@ class TestChatterboxTTSStage:
         # the filename so an English and a French run of the same turn
         # don't collide on the same cached audio.
         stage_fr = _build_stage(output_dir, ref_dataset, language="fr")
-        filename_fr = ChatterboxTTSStage._output_filename(stage_fr._cache_manifest(**base))
+        filename_fr = TextToSpeechStage._output_filename(stage_fr._cache_manifest(**base))
         assert filename_fr != baseline
 
     def test_process_batch_regenerates_on_invalid_sidecar(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
 
             task = _make_task("Hello world", "Alice", "conv001")
             audio_path = stage.process_batch([task])[0].data["audio_filepath"]
-            sidecar_path = ChatterboxTTSStage._sidecar_path(audio_path)
+            sidecar_path = TextToSpeechStage._sidecar_path(audio_path)
 
-            # Missing sidecar (e.g. a legacy cache entry) is not trusted.
+            # A cache entry without a sidecar is not trusted.
             os.remove(sidecar_path)
-            calls_before = stage.model.generate.call_count
+            calls_before = stage._adapter.model.generate.call_count
             stage.process_batch([task])
-            assert stage.model.generate.call_count == calls_before + 1
+            assert stage._adapter.model.generate.call_count == calls_before + 1
 
             # Sidecar that no longer matches the current config is not trusted either.
             with open(sidecar_path, "w", encoding="utf-8") as f:
                 json.dump({"stale": True}, f)
-            calls_before = stage.model.generate.call_count
+            calls_before = stage._adapter.model.generate.call_count
             stage.process_batch([task])
-            assert stage.model.generate.call_count == calls_before + 1
+            assert stage._adapter.model.generate.call_count == calls_before + 1
 
             # Sidecar with invalid JSON syntax (not just wrong content).
             with open(sidecar_path, "w", encoding="utf-8") as f:
                 f.write("{not valid json::")
-            calls_before = stage.model.generate.call_count
+            calls_before = stage._adapter.model.generate.call_count
             stage.process_batch([task])
-            assert stage.model.generate.call_count == calls_before + 1
+            assert stage._adapter.model.generate.call_count == calls_before + 1
 
             # Cached WAV bytes are corrupt even though its sidecar matches.
             audio_path = stage.process_batch([task])[0].data["audio_filepath"]
             with open(audio_path, "wb") as f:
                 f.write(b"not a real wav file")
-            calls_before = stage.model.generate.call_count
+            calls_before = stage._adapter.model.generate.call_count
             result = stage.process_batch([task])[0]
-            assert stage.model.generate.call_count == calls_before + 1
+            assert stage._adapter.model.generate.call_count == calls_before + 1
             assert os.path.exists(result.data["audio_filepath"])
 
     def test_process_batch_io_error_preserves_original_task(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
             task = _make_task("Hello world", "Alice", "conv001")
@@ -980,12 +1058,12 @@ class TestChatterboxTTSStage:
         path_a.write_bytes(b"hello")
         path_b.write_bytes(b"world")
 
-        hash_a = ChatterboxTTSStage._hash_file_content(str(path_a))
-        hash_b = ChatterboxTTSStage._hash_file_content(str(path_b))
+        hash_a = TextToSpeechStage._hash_file_content(str(path_a))
+        hash_b = TextToSpeechStage._hash_file_content(str(path_b))
         assert hash_a != hash_b
 
         path_b.write_bytes(b"hello")
-        assert ChatterboxTTSStage._hash_file_content(str(path_b)) == hash_a
+        assert TextToSpeechStage._hash_file_content(str(path_b)) == hash_a
 
     def test_reference_content_hash_defaults_to_empty_string(self, output_dir: str, ref_dataset: str) -> None:
         stage = _build_stage(output_dir, ref_dataset)
@@ -999,7 +1077,7 @@ class TestChatterboxTTSStage:
         # the underlying reference audio were edited between runs), which
         # must still invalidate the cache even though the path-derived
         # reference_id is unchanged.
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage1 = _build_stage(output_dir, ref_dataset)
             stage1.setup()
             with patch.object(stage1, "_hash_file_content", return_value="hash_v1"):
@@ -1016,10 +1094,10 @@ class TestChatterboxTTSStage:
                 ]
 
         assert path1 != path2
-        assert stage2.model.generate.call_count == 1
+        assert stage2._adapter.model.generate.call_count == 1
 
     def test_process_batch_regenerates_when_only_rttm_changes(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage1 = _build_stage(output_dir, ref_dataset)
             stage1.setup()
             task = _make_task("RTTM identity", "Alice", "conv-rttm")
@@ -1039,10 +1117,10 @@ class TestChatterboxTTSStage:
             path2 = stage2.process_batch([_make_task("RTTM identity", "Alice", "conv-rttm")])[0].data["audio_filepath"]
 
         assert path2 != path1
-        assert stage2.model.generate.call_count == 1
+        assert stage2._adapter.model.generate.call_count == 1
 
     def test_reference_preprocessing_failure_isolated_to_one_task(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
             tasks = [_make_task("bad", task_id="bad"), _make_task("good", task_id="good")]
@@ -1066,13 +1144,13 @@ class TestChatterboxTTSStage:
     def test_process_batch_writes_matching_sidecar_and_no_leftover_temp_files(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)
             stage.setup()
             result = stage.process_batch([_make_task("Hello world", "Alice", "conv001")])[0]
 
         audio_path = result.data["audio_filepath"]
-        sidecar_path = ChatterboxTTSStage._sidecar_path(audio_path)
+        sidecar_path = TextToSpeechStage._sidecar_path(audio_path)
         with open(sidecar_path, encoding="utf-8") as f:
             manifest = json.load(f)
         assert manifest["reference_id"] == result.data["reference_voice"]
@@ -1084,7 +1162,7 @@ class TestChatterboxTTSStage:
     def test_process_batch_different_reference_voice_uses_separate_cache(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage1 = _build_stage(output_dir, ref_dataset)
             stage1.setup()
             with patch.object(stage1, "_assign_reference", return_value=("/a.wav", "dialog001/spk_A")):
@@ -1099,27 +1177,27 @@ class TestChatterboxTTSStage:
         assert result1.data["reference_voice"] == "dialog001/spk_A"
         assert result2.data["reference_voice"] == "dialog001/spk_B"
         assert result1.data["audio_filepath"] != result2.data["audio_filepath"]
-        assert stage2.model.generate.call_count == 1
+        assert stage2._adapter.model.generate.call_count == 1
 
     def test_stable_index_is_deterministic(self) -> None:
-        idx_a = ChatterboxTTSStage._stable_index("conv001::Alice", 7)
-        idx_b = ChatterboxTTSStage._stable_index("conv001::Alice", 7)
+        idx_a = TextToSpeechStage._stable_index("conv001::Alice", 7)
+        idx_b = TextToSpeechStage._stable_index("conv001::Alice", 7)
         assert idx_a == idx_b
         assert 0 <= idx_a < 7
 
-        seen = {ChatterboxTTSStage._stable_index(f"conv001::speaker{i}", 100) for i in range(50)}
+        seen = {TextToSpeechStage._stable_index(f"conv001::speaker{i}", 100) for i in range(50)}
         assert len(seen) > 25
 
     def test_stable_unit_interval_is_deterministic(self) -> None:
-        val_a = ChatterboxTTSStage._stable_unit_interval("exaggeration::conv001")
-        val_b = ChatterboxTTSStage._stable_unit_interval("exaggeration::conv001")
+        val_a = TextToSpeechStage._stable_unit_interval("exaggeration::conv001")
+        val_b = TextToSpeechStage._stable_unit_interval("exaggeration::conv001")
         assert val_a == val_b
         assert 0.0 <= val_a < 1.0
 
     def test_assign_reference_matches_across_independent_actor_instances(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_a = _build_stage(output_dir, ref_dataset)
             actor_a.setup()
             actor_b = _build_stage(output_dir, ref_dataset)
@@ -1130,7 +1208,7 @@ class TestChatterboxTTSStage:
         assert ref_id_a == ref_id_b
 
     def test_assign_reference_independent_of_call_order(self, output_dir: str, ref_dataset: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_a = _build_stage(output_dir, ref_dataset)
             actor_a.setup()
             actor_b = _build_stage(output_dir, ref_dataset)
@@ -1145,7 +1223,7 @@ class TestChatterboxTTSStage:
         assert bob_on_a == bob_on_b
 
     def test_assign_reference_matches_across_actors_mls_layout(self, output_dir: str, ref_dataset_mls: str) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_a = _build_stage(output_dir, ref_dataset_mls, language="ru")
             actor_a.setup()
             actor_b = _build_stage(output_dir, ref_dataset_mls, language="ru")
@@ -1156,7 +1234,7 @@ class TestChatterboxTTSStage:
     def test_get_exaggeration_matches_across_independent_actor_instances(
         self, output_dir: str, ref_dataset: str
     ) -> None:
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_a = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.9])
             actor_a.setup()
             actor_b = _build_stage(output_dir, ref_dataset, exaggeration=[0.3, 0.9])
@@ -1175,7 +1253,7 @@ class TestChatterboxTTSStage:
             ("Good, thanks", "Bob", "t4"),
         ]
 
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_a = _build_stage(output_dir, ref_dataset)
             actor_a.setup()
             actor_b = _build_stage(output_dir, ref_dataset)
@@ -1193,7 +1271,7 @@ class TestChatterboxTTSStage:
         assert len(bob_voices) == 1
         assert alice_voices != bob_voices
 
-        with patch.object(ChatterboxTTSStage, "_load_model", _inject_model):
+        with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             actor_c = _build_stage(output_dir, ref_dataset)
             actor_c.setup()
         assert actor_c._assign_reference("Alice", "conv001")[1] == next(iter(alice_voices))

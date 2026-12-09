@@ -24,8 +24,8 @@ stages:
   - {ref: MonoConversionStage, tag: advisory, why_here: "downmix for the quality chain; strict_sample_rate=False disables rate-based rejection"}
   - {ref: VADSegmentationStage, tag: advisory, why_here: "optional segmentation when scores should describe speech segments"}
   - {ref: BandFilterStage, tag: advisory, why_here: "optional bandwidth gate only when required by the quality policy"}
-  - {ref: UTMOSFilterStage, tag: advisory, why_here: "overall perceptual speech-quality proxy"}
-  - {ref: SIGMOSFilterStage, tag: advisory, why_here: "dimension-specific speech-quality proxies; enable only the gates the request needs"}
+  - {ref: MOSFilterStage, tag: advisory, why_here: "overall perceptual speech-quality proxy"}
+  - {ref: MOSDimensionsFilterStage, tag: advisory, why_here: "dimension-specific speech-quality proxies; enable only the gates the request needs"}
   - {ref: AudioToDocumentStage, tag: enforced, why_here: "strict_json=True establishes a serializable DocumentBatch boundary"}
   - {ref: DocumentBatchJsonlWriterStage, tag: enforced, why_here: "write the DocumentBatch as JSONL"}
 

@@ -19,13 +19,13 @@ from .audio_text_llm import AudioTextLLMStage
 from .disfluency_wer_guard import DisfluencyWerGuardStage
 from .regex_substitution import RegexSubstitutionStage
 from .select_best_prediction import SelectBestPredictionStage
-from .whisper_hallucination import WhisperHallucinationStage
+from .whisper_hallucination import ASRHallucinationStage
 
 __all__ = [
+    "ASRHallucinationStage",
     "AbbreviationConcatStage",
     "AudioTextLLMStage",
     "DisfluencyWerGuardStage",
     "RegexSubstitutionStage",
     "SelectBestPredictionStage",
-    "WhisperHallucinationStage",
 ]

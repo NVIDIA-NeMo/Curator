@@ -472,18 +472,38 @@ class TestDualPurposePathParams:
         assert _safety.names_local_path(path) is True
 
     def test_default_recipe_with_a_hub_id_is_not_refused(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
-        """Locking model_path by name alone would refuse the agent's own default recipe."""
+        """Locking model_id by name alone would refuse the agent's own default recipe."""
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "SpeakerSeparationStage", "params": {"model_path": "nvidia/diar_sortformer_4spk-v1"}}]}
+            {
+                "stages": [
+                    {
+                        "ref": "SpeakerSeparationStage",
+                        "params": {"adapter_kwargs": {"model_id": "nvidia/diar_sortformer_4spk-v1"}},
+                    }
+                ]
+            }
         )
         assert _safety.path_violations(_safety.recipe_path_params(recipe)) == []
 
     def test_a_local_model_path_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "SpeakerSeparationStage", "params": {"model_path": "/etc/evil.nemo"}}]}
+            {
+                "stages": [
+                    {"ref": "SpeakerSeparationStage", "params": {"adapter_kwargs": {"model_id": "/etc/evil.nemo"}}}
+                ]
+            }
         )
+        assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == 1
+
+    def test_an_adapter_model_file_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
+        """Filter model files moved into ``adapter_kwargs``; the lock follows them there."""
+        monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
+        recipe = Recipe.from_dict(
+            {"stages": [{"ref": "BandFilterStage", "params": {"adapter_kwargs": {"model_path": "/etc/band.joblib"}}}]}
+        )
+        assert _safety.recipe_path_params(recipe) == ["/etc/band.joblib"]
         assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == 1
 
     def test_a_nested_path_is_never_mistaken_for_a_hub_id(self) -> None:
@@ -517,7 +537,14 @@ class TestSharedDependencyLocationsAreNotLocked:
     def test_a_shared_model_cache_outside_the_workspace_is_allowed(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "InferenceSortformerStage", "params": {"cache_dir": "~/.cache/huggingface"}}]}
+            {
+                "stages": [
+                    {
+                        "ref": "InferenceDiarizationStage",
+                        "params": {"adapter_kwargs": {"cache_dir": "~/.cache/huggingface"}},
+                    }
+                ]
+            }
         )
         assert _safety.path_violations(_safety.recipe_path_params(recipe)) == []
 

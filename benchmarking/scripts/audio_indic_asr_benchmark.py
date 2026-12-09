@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark the production Hindi Indic Transcribe + Parakeet recovery pipeline."""
+"""Benchmark the Hindi Indic Transcribe + Parakeet recovery pipeline."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from loguru import logger
 from omegaconf import OmegaConf
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
-from nemo_curator.stages.audio.inference.indic_transcribe_trtllm_runtime import _require_tensorrt_llm
+from nemo_curator.models.audio.asr.indic_transcribe_trtllm_runtime import _require_tensorrt_llm
 
 _PIPELINE_CONFIG = Path(__file__).resolve().parents[2] / "tutorials/audio/granary_v2/indic_asr/pipeline.yaml"
 EXPECTED_NUM_ROWS = 216_164
@@ -235,7 +235,7 @@ def _preflight_runtime_and_models(
     for module in (
         "nemo.collections.asr",
         "nemo_text_processing.text_normalization",
-        "nemo_curator.models.asr.indic_parakeet_rnnt_tensorrt",
+        "nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt",
     ):
         importlib.import_module(module)
     _require_files(indic_transcribe_engine_dir, INDIC_TRANSCRIBE_REQUIRED_FILES, "Indic Transcribe engine")
@@ -377,7 +377,7 @@ def run_audio_indic_asr_benchmark(  # noqa: PLR0913
     primary_workers: int | None = None,
     fallback_workers: int | None = None,
 ) -> dict[str, Any]:
-    """Run the pinned production processor chain over the staged Hindi cohort."""
+    """Run the pinned processor chain over the staged Hindi cohort."""
     benchmark_path = Path(benchmark_results_path)
     scratch_dir = benchmark_path / "scratch" / "audio_indic_asr_input"
     output_manifest = benchmark_path / "results" / "audio_indic_asr_output.jsonl"

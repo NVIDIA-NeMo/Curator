@@ -38,18 +38,16 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
+import hydra.utils
 import numpy as np
 import soundfile as sf
 import torch
 from loguru import logger
 from pydub import AudioSegment
 
-try:
-    from nemo.collections.asr.models import SortformerEncLabelModel
-except ImportError:
-    SortformerEncLabelModel = None
-
 from nemo_curator.backends.base import WorkerMetadata
+from nemo_curator.models.audio.speaker_diarization.base import DiarizationAdapter
+from nemo_curator.models.audio.speaker_diarization.sortformer import NeMoSortformerAdapter
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, Gates, IOSpec, StageContract, StaticHints
 from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
@@ -60,6 +58,7 @@ from nemo_curator.stages.audio._agent._residency import (
     write_audio_stable,
 )
 from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
+from nemo_curator.stages.audio.inference.base import load_adapter
 from nemo_curator.stages.audio.segmentation.speaker_separation_module.speaker_sep import SpeakerSeparator
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
@@ -94,17 +93,38 @@ def _bounded_speaker_stem(stem: str, speaker_id: str) -> str:
     return f"{prefix}{marker}"
 
 
+# Imported, not named only as a string, so the stage registers only where its default adapter imports.
+_SORTFORMER_ADAPTER_TARGET = f"{NeMoSortformerAdapter.__module__}.{NeMoSortformerAdapter.__qualname__}"
+
+
+def _offline_sortformer_kwargs() -> dict[str, Any]:
+    """Offline Sortformer: the checkpoint's own (non-streaming) inference settings."""
+    return {
+        "model_id": "nvidia/diar_sortformer_4spk-v1",
+        "chunk_len": None,
+        "chunk_left_context": None,
+        "chunk_right_context": None,
+        "fifo_len": None,
+        "spkcache_update_period": None,
+        "spkcache_len": None,
+        "bounded_stft": False,
+        "max_positional_encoding_length": None,
+        "strict": True,
+    }
+
+
 @dataclass
 class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """
     Speaker separation stage using NeMo SortFormer diarization model.
 
     Separates audio by speaker and creates separate AudioTask outputs
-    for each speaker's segments. Downloads the NeMo model from
-    HuggingFace Hub (nvidia/diar_sortformer_4spk-v1).
+    for each speaker's segments. The diarization model is the adapter that
+    ``adapter_target`` names; by default ``NeMoSortformerAdapter`` in offline
+    mode (the checkpoint's own settings, no streaming overrides) with the
+    nvidia/diar_sortformer_4spk-v1 checkpoint from HuggingFace Hub.
 
     Args:
-        model_path: HuggingFace model ID or path to NeMo diarization model
         exclude_overlaps: Whether to exclude overlapping speaker regions
         min_duration: Minimum segment duration in seconds
         gap_threshold: Gap threshold for merging speaker segments
@@ -119,16 +139,25 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         original_file_key: Key carrying the source file path for provenance.
         input_residency: Which input to use — "waveform" (in-memory only), "file"
             (audio_filepath only), or "auto" (waveform first, file fallback; default).
-        keep_waveform_in_task: Keep each per-speaker waveform in the task (default True,
-            today's behavior). Set False to emit only on-disk paths (requires write_to_disk).
+        keep_waveform_in_task: Keep each per-speaker waveform in the task (default True).
+            Set False to emit only on-disk paths (requires write_to_disk).
         write_to_disk: Also write each per-speaker track to ``separated_audio_dir`` and set
             ``audio_filepath_key`` to it, so file-based downstream stages can consume it.
-            Defaults to False (in-memory only, unchanged).
+            Defaults to False (in-memory only).
         separated_audio_dir: Directory for per-speaker WAVs (required when write_to_disk=True).
+        adapter_target: Import path of the :class:`DiarizationAdapter` class that
+            diarizes each recording.
+        adapter_kwargs: Adapter constructor settings. The default runs
+            ``NeMoSortformerAdapter`` offline: ``model_id`` nvidia/diar_sortformer_4spk-v1,
+            every streaming setting None, ``bounded_stft`` False,
+            ``max_positional_encoding_length`` None and ``strict`` True. A value
+            replaces the whole dict, so give every setting the adapter needs
+            (``model_id`` takes a HuggingFace repository ID, a NeMo catalog name,
+            a local ``.nemo`` file, or a directory holding one).
 
     Note:
-        By default (write_to_disk=False) per-speaker child tasks retain the parent's
-        audio_filepath for legacy provenance and carry ``original_file`` explicitly;
+        By default (write_to_disk=False) per-speaker child tasks keep the parent's
+        audio_filepath as provenance and carry ``original_file`` explicitly;
         downstream consumes the per-speaker waveform.
         With write_to_disk=True, each child instead gets its own audio_filepath.
 
@@ -136,7 +165,6 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         Use .with_(resources=Resources(gpus=X)) to configure GPU allocation.
     """
 
-    model_path: str = "nvidia/diar_sortformer_4spk-v1"
     exclude_overlaps: bool = True
     min_duration: float = 0.8
     gap_threshold: float = 0.1
@@ -146,7 +174,7 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=1.0))
 
-    # New agent/residency fields follow every legacy positional field.
+    # Key, residency and adapter fields follow the model-setting fields above.
     audio_filepath_key: str = "audio_filepath"
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
@@ -156,16 +184,20 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     diar_segments_key: str = "diar_segments"
     original_file_key: str = "original_file"
     input_residency: InputResidency = "auto"
-    # Output residency (both default to today's behavior: in-memory waveform only, no disk).
+    # Output residency (defaults: in-memory waveform only, no disk).
     keep_waveform_in_task: bool = True
     write_to_disk: bool = False
     separated_audio_dir: str | None = None
+    adapter_target: str = field(default=_SORTFORMER_ADAPTER_TARGET, kw_only=True)
+    adapter_kwargs: dict[str, Any] = field(default_factory=_offline_sortformer_kwargs, kw_only=True, repr=False)
+    _adapter: DiarizationAdapter | None = field(default=None, init=False, repr=False)
 
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(gates=Gates(requires_internet_first_run=True))
 
     def __post_init__(self):
         super().__init__()
-        self._separator = None
+        self._separator: SpeakerSeparator | None = None
+        self.adapter_kwargs = dict(self.adapter_kwargs)
         validate_input_residency(self.input_residency, stage_name=self.name)
         metadata_output_keys = {
             "speaker_id_key": self.speaker_id_key,
@@ -279,21 +311,39 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             invalidates_keys=invalidates,
         )
 
+    def _create_adapter(self) -> DiarizationAdapter:
+        """Build the unloaded adapter from ``adapter_target`` and ``adapter_kwargs``."""
+        return hydra.utils.get_class(self.adapter_target)(**self.adapter_kwargs)
+
     def setup_on_node(self, _node_info: Any = None, _worker_metadata: Any = None) -> None:  # noqa: ANN401
         try:
-            SortformerEncLabelModel.from_pretrained(self.model_path)
+            self._create_adapter().download_weights_on_node()
         except Exception:  # noqa: BLE001
             logger.warning("Model pre-download in setup_on_node failed; will retry in setup().")
 
     def setup(self, _: WorkerMetadata | None = None) -> None:
-        self._initialize_separator()
+        if self._separator is not None:
+            return
+        self._check_gpu_availability(self._resources.gpus)
+        adapter = self._create_adapter()
+        load_adapter(adapter, num_gpus=1 if self._resources.gpus > 0 else 0)
+        self._adapter = adapter
+        self._separator = SpeakerSeparator(
+            adapter,
+            config={
+                "speaker_gap_threshold": self.gap_threshold,
+                "speaker_exclude_overlaps": self.exclude_overlaps,
+                "speaker_min_duration": self.min_duration,
+                "speaker_buffer_time": self.buffer_time,
+            },
+        )
+        logger.info(f"Speaker separation adapter loaded: {self.adapter_target}")
 
     def teardown(self) -> None:
-        if self._separator is not None:
-            del self._separator
-            self._separator = None
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        if self._adapter is not None:
+            self._adapter.unload_model()
+        self._adapter = None
+        self._separator = None
 
     @staticmethod
     def _check_gpu_availability(gpus: float) -> None:
@@ -303,34 +353,6 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 "Either set resources=Resources(gpus=0) for CPU-only or install CUDA."
             )
             raise RuntimeError(msg)
-
-    def _initialize_separator(self) -> None:
-        if self._separator is None:
-            self._check_gpu_availability(self._resources.gpus)
-            try:
-                use_gpu = self._resources.gpus > 0 and torch.cuda.is_available()
-
-                separator_config = {
-                    "speaker_model_path": self.model_path,
-                    "speaker_gap_threshold": self.gap_threshold,
-                    "speaker_exclude_overlaps": self.exclude_overlaps,
-                    "speaker_min_duration": self.min_duration,
-                    "speaker_buffer_time": self.buffer_time,
-                    "use_gpu": use_gpu,
-                }
-
-                self._separator = SpeakerSeparator(
-                    model_name=self.model_path,
-                    config=separator_config,
-                )
-
-                logger.info(f"NeMo speaker separator loaded from HuggingFace: {self.model_path}")
-            except ImportError as e:
-                logger.error(f"Failed to import speaker separation module: {e}")
-                raise
-            except Exception as e:
-                logger.error(f"Failed to load speaker separator: {e}")
-                raise
 
     # Keys dropped from the parent task when building per-speaker child tasks.
     # "audio"/"waveform" are non-serializable blobs replaced by per-speaker audio.
@@ -438,8 +460,8 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         for key in dict.fromkeys([self.original_file_key, self.audio_filepath_key]):
             if key in item:
                 return item[key]
-        legacy_path = item.get("audio_filepath")
-        return legacy_path if isinstance(legacy_path, (str, os.PathLike)) else "unknown"
+        default_path = item.get("audio_filepath")
+        return default_path if isinstance(default_path, (str, os.PathLike)) else "unknown"
 
     @staticmethod
     def _build_speaker_tasks(
@@ -460,7 +482,7 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return results
 
     def _resolve_audio(self, item: dict[str, Any]) -> tuple[torch.Tensor, int] | None:
-        """Resolve mono input while preserving the legacy resident-waveform semantics."""
+        """Resolve mono input; a resident waveform without a sample rate takes the file header's rate."""
         if self.input_residency != "file":
             resident = item.get(self.waveform_key)
             if resident is not None:
@@ -474,8 +496,7 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     expanded = os.path.expanduser(str(path))
                     if not os.path.exists(expanded):
                         return None
-                    # The pre-residency stage read only the file header in this
-                    # case; it did not replace the caller's resident samples.
+                    # Only the file header is read; the resident samples stay the input.
                     sample_rate = sf.info(expanded).samplerate
                 return ensure_mono(ensure_waveform_2d(resident)), int(sample_rate)
 

@@ -22,6 +22,7 @@ from typing import Any, ClassVar
 
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, ConditionalWrite, IOSpec, StageContract
 from nemo_curator.stages.audio._agent._residency import validate_audio_key_configuration
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
@@ -68,21 +69,11 @@ class _Prediction:
     tag: str
 
 
-def _set_note(data: dict[str, Any], key: str, value: Any, notes_key: str) -> None:  # noqa: ANN401
-    """Write a note while repairing a missing or non-mapping notes field."""
-    notes = data.get(notes_key)
-    if not isinstance(notes, dict):
-        notes = {}
-        data[notes_key] = notes
-    notes[key] = value
-
-
 @dataclass
 class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
-    """Apply the reference ensemble precedence policy to JSON-safe LID results.
+    """Apply the ensemble precedence policy to JSON-safe LID results.
 
-    The stable component IDs are configurable, while their defaults preserve
-    the reference pipeline's exact names. Results are removed after selection
+    The stable component IDs are configurable. Results are removed after selection
     because their model-specific confidence values have served their routing
     purpose; the chosen confidence remains under ``notes_key``.
 
@@ -252,7 +243,7 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
                 raise ValueError(msg)
             if not isinstance(raw, dict):
                 msg = f"Invalid LID result: {raw}"
-                raise ValueError(msg)  # noqa: TRY004 - preserve the reference selector's public error type
+                raise ValueError(msg)  # noqa: TRY004 - keep the public ValueError type
             try:
                 language = raw["language"]
                 confidence = raw["confidence"]
@@ -289,9 +280,9 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
             self.whisper_model_id: "whisper",
         }
         for model_id, prediction in predictions.items():
-            _set_note(task.data, f"{prediction.tag}_lid_model", labels[model_id], self.notes_key)
-            _set_note(task.data, f"{prediction.tag}_lid_prediction", prediction.language, self.notes_key)
-            _set_note(
+            set_note(task.data, f"{prediction.tag}_lid_model", labels[model_id], self.notes_key)
+            set_note(task.data, f"{prediction.tag}_lid_prediction", prediction.language, self.notes_key)
+            set_note(
                 task.data,
                 f"{prediction.tag}_lid_confidence",
                 f"{prediction.confidence:.3f}",
@@ -300,17 +291,17 @@ class SelectAudioLanguageStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
 
     def _accept(self, task: AudioTask, prediction: _Prediction, note: str) -> AudioTask:
         task.data[self.output_key] = prediction.language
-        _set_note(task.data, self.confidence_key, prediction.confidence, self.notes_key)
-        _set_note(task.data, self.name, note, self.notes_key)
+        set_note(task.data, self.confidence_key, prediction.confidence, self.notes_key)
+        set_note(task.data, self.name, note, self.notes_key)
         if task.data.get(self.skip_me_key) in _SELECTOR_SKIP_REASONS:
             task.data.pop(self.skip_me_key, None)
         return task
 
     def _reject(self, task: AudioTask, *, output: str, reason: str, note: str) -> AudioTask:
         task.data[self.output_key] = output
-        _set_note(task.data, self.confidence_key, 0.0, self.notes_key)
+        set_note(task.data, self.confidence_key, 0.0, self.notes_key)
         existing_reason = task.data.get(self.skip_me_key)
         if not existing_reason or existing_reason in _SELECTOR_SKIP_REASONS:
             task.data[self.skip_me_key] = reason
-        _set_note(task.data, self.name, note, self.notes_key)
+        set_note(task.data, self.name, note, self.notes_key)
         return task

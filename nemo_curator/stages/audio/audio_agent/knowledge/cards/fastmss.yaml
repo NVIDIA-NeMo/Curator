@@ -19,7 +19,7 @@ notes:
   - "Native speaker ranges may include one speaker. Transition probabilities, Markov/fitted transitions and overlap settings pass through unchanged; max_concurrent_speakers limits simultaneous speech and null keeps the native unlimited mode."
   - "For native exact-one-speaker generation with fitting enabled, the worker uses the original constructor to validate the fitted model's reachable transitions before generating audio. Incompatible models fail with a diagnostic; probabilities are not changed and fitting remains enabled for compatible models."
   - "Dry save_anechoic recipes are rejected before generation."
-  - "The YAML API is for ordinary pipelines, not a supported agent dataset source. Whole-meeting semantics are documented on FastMSSManifestReaderStage."
+  - "The YAML API is for ordinary pipelines, not a supported agent dataset source. Whole-meeting semantics are documented on MultiSpeakerSimulationManifestReaderStage."
   - "Intermediate caches are run-local only with isolate_work_dirs=true; default mode is deliberately unwrappable."
 verified: {params: mechanical, tags: mechanical, resource: best_guess, domain: best_guess, presets: mechanical, io: mechanical}
 

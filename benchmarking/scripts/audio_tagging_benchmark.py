@@ -29,11 +29,11 @@ from utils import setup_executor, write_benchmark_results
 
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio.common import ManifestReader, ManifestWriterStage
-from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import PyAnnoteDiarizationStage
+from nemo_curator.stages.audio.inference.asr.stage import ASRStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 from nemo_curator.stages.audio.metrics.bandwidth import BandwidthEstimationStage
-from nemo_curator.stages.audio.metrics.squim import TorchSquimQualityMetricsStage
+from nemo_curator.stages.audio.metrics.squim import SpeechQualityMetricsStage
 from nemo_curator.stages.audio.metrics.wer import ComputeWERStage
-from nemo_curator.stages.audio.tagging.inference.nemo_asr_align import NeMoASRAlignerStage
 from nemo_curator.stages.audio.tagging.merge_alignment_diarization import MergeAlignmentDiarizationStage
 from nemo_curator.stages.audio.tagging.prepare_module_segments import PrepareModuleSegmentsStage
 from nemo_curator.stages.audio.tagging.resample_audio import ResampleAudioStage
@@ -64,6 +64,8 @@ _REQUIRED_STAGE_NAMES = (
     "ComputeWER",
     "ManifestWriter",
 )
+
+_NEMO_ADAPTER = "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter"
 
 
 def _load_jsonl_rows(path: Path, label: str) -> list[dict[str, Any]]:
@@ -342,7 +344,8 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
     auto_download: bool = True,
     cache_dir: str | None = None,
     hf_repo_id: str | None = None,
-    asr_transcribe_batch_size: int = 32,
+    asr_max_audio_sec_per_actor: float = 1280.0,
+    asr2_max_audio_sec_per_actor: float = 640.0,
     squim_compute_batch_size: int = 32,
     diarization_segmentation_batch_size: int = 128,
     diarization_embedding_batch_size: int = 128,
@@ -393,12 +396,24 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
         ).with_(resources=Resources(cpus=1))
     )
     pipeline.add_stage(
-        PyAnnoteDiarizationStage(
+        InferenceDiarizationStage(
             name="PyAnnoteDiarization",
-            model_name=str(diarization_model),
-            segmentation_batch_size=diarization_segmentation_batch_size,
-            embedding_batch_size=diarization_embedding_batch_size,
-            max_length=max_segment_length,
+            adapter_target="nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter",
+            model_id=str(diarization_model),
+            audio_filepath_key="resampled_audio_filepath",
+            diar_segments_key="segments",
+            overlap_segments_key="overlap_segments",
+            num_speakers_key=None,
+            global_speaker_ids=True,
+            non_speaker_segment_max_length=max_segment_length,
+            rttm_next_to_audio=True,
+            fail_on_audio_error=True,
+            resources=Resources(gpus=1),
+            adapter_kwargs={
+                "segmentation_batch_size": diarization_segmentation_batch_size,
+                "embedding_batch_size": diarization_embedding_batch_size,
+                "max_length": max_segment_length,
+            },
         )
     )
     pipeline.add_stage(
@@ -407,13 +422,23 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
         )
     )
     pipeline.add_stage(
-        NeMoASRAlignerStage(
+        ASRStage(
             name="ASRAlignment",
-            is_fastconformer=True,
-            decoder_type="rnnt",
+            adapter_target=_NEMO_ADAPTER,
+            model_id="nvidia/parakeet-tdt_ctc-1.1b",
+            adapter_kwargs={
+                "enable_local_attention": True,
+                "decoder_type": "rnnt",
+                "timestamps": True,
+                "use_cuda_graph_decoder": use_cuda_graphs,
+            },
+            nested_key="split_metadata",
+            pred_text_key="text",
+            words_key="alignment",
             batch_size=asr_batch_size,
-            transcribe_batch_size=asr_transcribe_batch_size,
-            use_cuda_graphs=use_cuda_graphs,
+            max_audio_sec_per_actor=asr_max_audio_sec_per_actor,
+            max_inference_duration_s=None,  # transcribe each split whole
+            audio_read_threads=10,  # decode up to 10 split files at once
         )
     )
     pipeline.add_stage(JoinSplitAudioMetadataStage(name="JoinSplitMetadata").with_(resources=Resources(cpus=1)))
@@ -423,7 +448,7 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
         )
     )
     pipeline.add_stage(BandwidthEstimationStage(name="BandwidthEstimation").with_(resources=Resources(cpus=1)))
-    pipeline.add_stage(TorchSquimQualityMetricsStage(name="SquimMetrics", compute_batch_size=squim_compute_batch_size))
+    pipeline.add_stage(SpeechQualityMetricsStage(name="SquimMetrics", compute_batch_size=squim_compute_batch_size))
     pipeline.add_stage(
         PrepareModuleSegmentsStage(
             name="PrepareModuleSegments",
@@ -434,18 +459,19 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
         ).with_(resources=Resources(cpus=1))
     )
     pipeline.add_stage(
-        NeMoASRAlignerStage(
+        ASRStage(
             name="ASRAlignment2",
-            model_name="nvidia/stt_en_conformer_ctc_large",
-            is_fastconformer=False,
-            decoder_type="ctc",
+            adapter_target=_NEMO_ADAPTER,
+            model_id="nvidia/stt_en_conformer_ctc_large",
+            adapter_kwargs={"decoder_type": "ctc", "use_cuda_graph_decoder": use_cuda_graphs},
+            nested_key="segments",
+            nested_audio="slice",
+            min_nested_duration_s=1.0,
+            nested_on_error="raise",
+            pred_text_key="text_2",
             batch_size=64,
-            transcribe_batch_size=asr_transcribe_batch_size,
-            split_batch_size=100,
-            text_key="text_2",
-            infer_segment_only=True,
-            compute_timestamps=False,
-            use_cuda_graphs=use_cuda_graphs,
+            max_audio_sec_per_actor=asr2_max_audio_sec_per_actor,
+            max_inference_duration_s=asr2_max_audio_sec_per_actor,
         )
     )
     pipeline.add_stage(
@@ -536,7 +562,18 @@ def main() -> int:
     )
     parser.add_argument("--max-segment-length", type=float, default=40.0, help="Maximum segment duration in seconds")
     parser.add_argument("--asr-batch-size", type=int, default=100, help="First-pass ASR batch size")
-    parser.add_argument("--asr-transcribe-batch-size", type=int, default=32, help="ASR model batch size")
+    parser.add_argument(
+        "--asr-max-audio-sec-per-actor",
+        type=float,
+        default=1280.0,
+        help="Seconds of audio in one first-pass ASR model call",
+    )
+    parser.add_argument(
+        "--asr2-max-audio-sec-per-actor",
+        type=float,
+        default=640.0,
+        help="Seconds of audio in one second-pass ASR model call",
+    )
     parser.add_argument("--squim-compute-batch-size", type=int, default=32, help="SQUIM model batch size")
     parser.add_argument(
         "--diarization-segmentation-batch-size",

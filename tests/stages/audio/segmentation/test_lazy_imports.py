@@ -17,24 +17,29 @@ import sys
 import textwrap
 
 
-def test_vad_stage_import_does_not_load_nemo_or_silero() -> None:
+def test_vad_stage_and_whisperx_adapters_import_without_their_providers() -> None:
     script = textwrap.dedent(
         """
         import builtins
         import sys
 
         original_import = builtins.__import__
+        lazy_roots = {"silero_vad", "whisperx", "pyannote"}
 
         def guarded_import(name, *args, **kwargs):
-            if name == "silero_vad" or name.startswith("nemo.collections"):
+            if name.split(".")[0] in lazy_roots or name.startswith("nemo.collections"):
                 raise AssertionError(f"optional dependency imported eagerly: {name}")
             return original_import(name, *args, **kwargs)
 
         builtins.__import__ = guarded_import
+        from nemo_curator.models.audio.speaker_diarization.pyannote import PyAnnoteDiarizationAdapter
+        from nemo_curator.models.audio.vad.whisperx import WhisperXVADAdapter
         from nemo_curator.stages.audio.segmentation.vad_segmentation import VADSegmentationStage
 
         assert VADSegmentationStage.__name__ == "VADSegmentationStage"
-        assert "silero_vad" not in sys.modules
+        WhisperXVADAdapter()
+        PyAnnoteDiarizationAdapter()
+        assert not any(name.split(".")[0] in lazy_roots for name in sys.modules)
         assert not any(name.startswith("nemo.collections") for name in sys.modules)
         """
     )
