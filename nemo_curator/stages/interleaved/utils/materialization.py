@@ -143,8 +143,9 @@ def _fill_tar_extract_rows(
 
                     binary_values[idx] = payload
                     error_values[idx] = None
-        # EOFError: a truncated compressed tar. ValueError, ImportError: a uri fsspec cannot open.
-        except (OSError, EOFError, ValueError, ImportError, tarfile.TarError):
+        # A broken or crafted archive raises many types (EOFError, zlib.error, LZMAError, RecursionError on a
+        # link loop, MemoryError on a huge name), and so does a uri fsspec cannot open: each is these rows' error.
+        except Exception:  # noqa: BLE001
             for idx, *_ in keyed_rows:
                 error_values[idx] = "failed to read path"
 
