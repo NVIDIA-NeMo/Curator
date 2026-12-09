@@ -12,10 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Audio quality filtering stages.
-
-Importing one filter must not import another's model stack (SIGMOS pulls onnxruntime and librosa). Concrete stages are therefore resolved only when requested.
-"""
+"""Audio quality filtering stages, resolved on first use so one filter does not import another's dependencies."""
 
 from __future__ import annotations
 

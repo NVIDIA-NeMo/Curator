@@ -19,7 +19,7 @@ import sys
 
 import pytest
 
-HEAVY = ("whisperx", "pyannote.audio", "nemo.collections.asr", "nemo_text_processing", "onnxruntime")
+HEAVY = ("whisperx", "pyannote.audio", "nemo.collections.asr", "nemo_text_processing", "onnxruntime", "librosa")
 
 
 @pytest.mark.parametrize(

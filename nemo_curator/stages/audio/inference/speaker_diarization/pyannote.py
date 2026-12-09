@@ -60,13 +60,14 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
+_AUDIO_EXTRA_HINT = "PyAnnoteDiarizationStage requires the audio_common extra: uv sync --extra audio_common"
+
 
 def _load_pyannote_pipeline(model_name: str, token: str | None) -> Any:  # noqa: ANN401
     try:
         from pyannote.audio import Pipeline as PyAnnotePipeline
     except ImportError as exc:
-        msg = "PyAnnoteDiarizationStage requires the audio_common extra: uv sync --extra audio_common"
-        raise ImportError(msg) from exc
+        raise ImportError(_AUDIO_EXTRA_HINT) from exc
     return PyAnnotePipeline.from_pretrained(model_name, token=token)
 
 
@@ -74,8 +75,7 @@ def ProgressHook() -> Any:  # noqa: ANN401, N802 - module attribute kept for cal
     try:
         from pyannote.audio.pipelines.utils.hook import ProgressHook as _ProgressHook
     except ImportError as exc:
-        msg = "PyAnnoteDiarizationStage requires the audio_common extra: uv sync --extra audio_common"
-        raise ImportError(msg) from exc
+        raise ImportError(_AUDIO_EXTRA_HINT) from exc
     return _ProgressHook()
 
 
