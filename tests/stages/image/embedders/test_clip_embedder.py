@@ -386,7 +386,9 @@ class TestImageEmbeddingStage:
         """Test image embedding stage on GPU."""
 
         class _DummyCLIPImageEmbeddings:
-            def __init__(self, _model_dir: str | None = None, allow_tf32: bool = False) -> None:
+            def __init__(
+                self, _model_dir: str | None = None, allow_tf32: bool = False, half_precision: bool = False
+            ) -> None:
                 pass
 
             def setup(self) -> None:
@@ -506,4 +508,4 @@ def test_same_shape_but_not_presized_keeps_processor_path(mock_clip_embeddings: 
     stage.process(ImageBatch(data=images, dataset_name="test"))
     (model_input,), _ = mock_clip_embeddings.return_value.call_args
     assert isinstance(model_input, list)
-    mock_clip_embeddings.assert_called_once_with("test_models/clip", allow_tf32=True)
+    mock_clip_embeddings.assert_called_once_with("test_models/clip", allow_tf32=True, half_precision=False)

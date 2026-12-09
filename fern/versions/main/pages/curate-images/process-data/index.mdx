@@ -154,3 +154,33 @@ their row with null scores and an `image_decode_status`.
 
 See `tutorials/image/tar_enrichment` for a complete pipeline. On one node with 4 GPUs
 it annotated about 2,000 images per second, including fetching and Parquet writes.
+
+### Decode, measure and resize on GPU
+
+`ImageGpuPreprocessStage` does the work of `ImageDecodeStage`, `ImageMeasurementStage` and
+`ImageResizeStage` in one GPU stage and writes the same metadata fields. nvImageCodec decodes
+JPEGs, CUDA kernels compute sharpness and resize to 224x224, and files nvImageCodec refuses fall
+back to the CPU decoder. It needs `nvidia-nvimgcodec` 0.10 or later and `cupy`.
+
+```python
+from nemo_curator.stages.image.gpu_preprocess import ImageGpuPreprocessStage
+
+stage = ImageGpuPreprocessStage(metrics=("sharpness",), cpu_threads=4, num_gpus_per_worker=1 / 6)
+```
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `size` | int | 224 | Side of the square output image |
+| `max_pixels` | int | 25,000,000 | Larger images are not decoded and get `resource_limit` |
+| `metrics` | tuple | `("sharpness", "qr")` | Measurements to compute |
+| `qr_prefilter` | bool | False | Run QR detection only where a GPU pass finds finder patterns |
+| `device_output` | bool | False | Leave pixels on the GPU as torch tensors for an embedding stage in the same process |
+| `num_gpus_per_worker` | float | 0.25 | GPU share per worker |
+| `cpu_threads` | int | 16 | Decode threads, and CPUs reserved, per worker |
+
+On the same pixels, sharpness equals the CPU stage's. Decoded pixels differ from the CPU decoder's
+by a few levels at most. QR detection still runs on CPU and is the slowest step.
+
+With `--gpu-preprocess`, the tutorial puts this stage and the models in the same actors. On one node
+with 4 GPUs it annotated about 10,500 images per second in steady state with sharpness only.
+

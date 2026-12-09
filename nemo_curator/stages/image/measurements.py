@@ -25,6 +25,13 @@ from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import ImageBatch
 
 
+def qr_area_ratio(gray: np.ndarray, detector: cv2.QRCodeDetectorAruco | None = None) -> float | None:
+    """Detected QR quadrilateral area over image area, capped at 1; ``None`` if the area is not finite."""
+    found, points = (detector or cv2.QRCodeDetectorAruco()).detectMulti(gray)
+    area = sum(abs(cv2.contourArea(np.asarray(p, dtype=np.float32))) for p in points) if found else 0.0
+    return min(1.0, area / (gray.shape[0] * gray.shape[1])) if math.isfinite(area) else None
+
+
 def measure_image(
     rgb: np.ndarray, detector: cv2.QRCodeDetectorAruco | None = None, *, metrics: tuple[str, ...] = ("sharpness", "qr")
 ) -> dict[str, int | float | str | None]:
@@ -58,10 +65,9 @@ def measure_image(
     if "qr" in metrics:
         result.update(image_qr_area_ratio=None, image_qr_status="compute_error")
         try:
-            found, points = (detector or cv2.QRCodeDetectorAruco()).detectMulti(gray)
-            area = sum(abs(cv2.contourArea(np.asarray(p, dtype=np.float32))) for p in points) if found else 0.0
-            if math.isfinite(area):
-                result.update(image_qr_area_ratio=min(1.0, area / (height * width)), image_qr_status="ok")
+            ratio = qr_area_ratio(gray, detector)
+            if ratio is not None:
+                result.update(image_qr_area_ratio=ratio, image_qr_status="ok")
         except (cv2.error, ValueError, TypeError, FloatingPointError):
             pass
     return result

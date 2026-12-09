@@ -15,11 +15,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import fsspec
 from loguru import logger
 
+from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import DocumentBatch, ImageBatch, ImageObject
@@ -47,6 +48,7 @@ class _SplitByTarStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     size_column: str
     images_per_batch: int
     max_request_bytes: int
+    max_gap_bytes: int
     name: str = "split_by_tar"
 
     def process(self, task: DocumentBatch) -> list[DocumentBatch]:
@@ -62,6 +64,7 @@ class _SplitByTarStage(ProcessingStage[DocumentBatch, DocumentBatch]):
                 or tars[i] != tars[first]
                 or i - first == self.images_per_batch
                 or ends[i] - starts[first] > self.max_request_bytes
+                or starts[i] - ends[i - 1] > self.max_gap_bytes
             ):
                 groups.append(df.iloc[first:i])
                 first = i
@@ -92,6 +95,10 @@ class _FetchTarRangeStage(ProcessingStage[DocumentBatch, ImageBatch]):
     name: str = "fetch_tar_range"
     # Network-bound: a fractional CPU lets many fetches overlap with CPU decoding.
     resources = Resources(cpus=0.25)
+
+    def ray_stage_spec(self) -> dict[str, Any]:
+        # Ray Data stops task workers that idle under backpressure and starts new ones later; actors stay up.
+        return {RayStageSpecKeys.IS_ACTOR_STAGE: True}
 
     def process(self, task: DocumentBatch) -> ImageBatch:
         df = task.to_pandas()
@@ -137,10 +144,13 @@ class ImageTarRangeReader(CompositeStage[DocumentBatch, ImageBatch]):
     lives inside WebDataset-style TARs on S3 or any other fsspec filesystem. Rows are
     sorted by TAR and offset and cut into groups of at most ``images_per_batch``
     images spanning at most ``max_request_bytes``; each group is read with a single
-    ranged GET instead of one request per image. Encoded bytes go to
+    ranged GET instead of one request per image. A group also ends where the next
+    image starts more than ``max_gap_bytes`` after the previous one, so a sparse
+    selection does not download the bytes in between. Encoded bytes go to
     ``ImageObject.image_bytes`` and every input column to ``ImageObject.metadata``.
     Object stores often cap per-connection throughput, so set ``fetch_workers`` to run
-    many concurrent fetches (each reserves a quarter CPU); ``None`` lets Ray decide.
+    many concurrent fetches (each a long-lived worker that reserves a quarter CPU); ``None``
+    lets Ray decide.
 
     Rows whose TAR does not exist, with a null or negative locator, or larger than
     ``max_request_bytes`` on their own are kept with ``image_bytes=None``. Short reads and
@@ -153,21 +163,25 @@ class ImageTarRangeReader(CompositeStage[DocumentBatch, ImageBatch]):
     id_column: str = "image_id"
     images_per_batch: int = 128
     max_request_bytes: int = 256 * 1024**2
+    max_gap_bytes: int = 1024**2
     storage_options: dict = field(default_factory=dict)
     fetch_workers: int | None = None
     name: str = "image_tar_range_reader"
 
     def __post_init__(self) -> None:
         super().__init__()
-        if self.images_per_batch <= 0 or self.max_request_bytes <= 0:
-            msg = "images_per_batch and max_request_bytes must be positive"
+        if self.images_per_batch <= 0 or self.max_request_bytes <= 0 or self.max_gap_bytes < 0:
+            msg = "images_per_batch and max_request_bytes must be positive, max_gap_bytes non-negative"
             raise ValueError(msg)
 
     def decompose(self) -> list[ProcessingStage]:
         columns = {"tar_column": self.tar_column, "offset_column": self.offset_column, "size_column": self.size_column}
         return [
             _SplitByTarStage(
-                **columns, images_per_batch=self.images_per_batch, max_request_bytes=self.max_request_bytes
+                **columns,
+                images_per_batch=self.images_per_batch,
+                max_request_bytes=self.max_request_bytes,
+                max_gap_bytes=self.max_gap_bytes,
             ),
             _FetchTarRangeStage(
                 **columns,

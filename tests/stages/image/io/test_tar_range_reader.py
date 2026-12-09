@@ -91,10 +91,23 @@ def test_request_size_limit_splits_groups(rows: list[dict]) -> None:
     assert sum(len(b.data) for b in batches) == len(rows)
 
 
+def test_gap_limit_splits_sparse_selection(rows: list[dict]) -> None:
+    sparse = [row for row in rows if row["image_id"] in ("a0.jpg", "a4.jpg")]  # a1..a3 lie between them
+    assert len(_run(ImageTarRangeReader(), sparse)) == 1
+    batches = _run(ImageTarRangeReader(max_gap_bytes=100), sparse)
+    assert [[image.image_id for image in batch.data] for batch in batches] == [["a0.jpg"], ["a4.jpg"]]
+    assert batches[1].data[0].image_bytes == bytes([4]) * 104
+
+
 def test_missing_tar_keeps_rows_without_bytes(rows: list[dict], tmp_path: Path) -> None:
     missing = [{**row, "tar_path": str(tmp_path / "gone.tar")} for row in rows[:2]]
     (batch,) = _run(ImageTarRangeReader(), missing)
     assert [image.image_bytes for image in batch.data] == [None, None]
+
+
+def test_fetch_stage_is_an_actor_stage() -> None:
+    _, fetch = ImageTarRangeReader().decompose()
+    assert fetch.ray_stage_spec()["is_actor_stage"] is True
 
 
 def test_rejects_non_positive_limits() -> None:

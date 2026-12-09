@@ -52,3 +52,31 @@ On one node (4 GPUs, 108 CPUs) with the default pool sizes, 248k web images from
   FP32, with the same embeddings).
 - The reader sorts rows by TAR and offset itself. Selecting whole TARs keeps each ranged read dense;
   a sparse selection also downloads the bytes between selected images.
+
+## Decode on GPU
+
+`--gpu-preprocess` replaces the three CPU stages with `ImageGpuPreprocessStage`: nvImageCodec decodes
+JPEGs, CUDA kernels compute sharpness and resize to 224x224, and anything nvImageCodec refuses falls
+back to the CPU decoder. Each GPU runs `--gpu-workers-per-gpu` actors, and each actor holds the whole
+chain (decode, CLIP, aesthetic and NSFW scores), so pixels stay on the GPU between stages. It needs
+`nvidia-nvimgcodec` 0.10 or later and `cupy` built for your CUDA version.
+
+```bash
+python tutorials/image/tar_enrichment/main.py ... \
+  --gpu-preprocess --half-precision --metrics sharpness \
+  --images-per-batch 512 --fetch-workers 96
+```
+
+On one node (4 GPUs, 108 CPUs) reading 1.75 million web images from 256 TARs on an S3-compatible
+store, in steady state:
+
+| Flags | Images/s | GPUs busy |
+| --- | --- | --- |
+| `--metrics sharpness` | 10,500 | 96% |
+| default metrics with `--qr-prefilter` | 6,400 | 64% |
+
+QR detection has no GPU implementation and is the slowest step. `--qr-prefilter` runs it only on
+images where a GPU pass finds finder patterns. The output has the same columns as the CPU path;
+sharpness matches the CPU stage on the same pixels, and decoded pixels differ from the CPU decoder
+by a few levels at most.
+
