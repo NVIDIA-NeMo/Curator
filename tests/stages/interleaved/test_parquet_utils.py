@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from io import BytesIO
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -24,6 +25,7 @@ from nemo_curator.stages.interleaved.utils.parquet_utils import (
     empty_null_list_rows,
     mark_file_columns,
     open_parquet_file,
+    read_parquet_with_pyarrow,
 )
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
@@ -58,7 +60,10 @@ def test_empty_null_list_rows() -> None:
 
 def test_mark_file_columns_changes_only_the_footer() -> None:
     """The FILE mark is five footer bytes on a top-level group, and ``open_parquet_file`` reads past it."""
-    table = file_reference_table().drop_columns("vec")  # PyArrow before 24 cannot write its null rows
+    table = file_reference_table().drop_columns("vec")  # PyArrow before 25 cannot write its null rows
+    # A LIST group right before the FILE group and a leaf with a logical type: neither may be touched.
+    table = table.add_column(table.column_names.index("source_ref"), "tags", pa.array([["a"], None, [], ["b"]]))
+    table = table.append_column("seen", pa.array([1, 2, 3, None], pa.timestamp("ns")))
     sink = pa.BufferOutputStream()
     pq.write_table(table, sink, row_group_size=2)
     plain = sink.getvalue().to_pybytes()
@@ -67,6 +72,8 @@ def test_mark_file_columns_changes_only_the_footer() -> None:
     marked = mark_file_columns(plain, ("source_ref",))
     assert len(marked) == len(plain) + 5
     assert marked[:footer_start] == plain[:footer_start]
+    # name, num_children=6, logicalType=FILE: the bytes cuDF writes for the group
+    assert b"\x18\x0asource_ref\x15\x0c\x5c\x0c\x26\x00\x00\x00" in marked[footer_start:]
     assert open_parquet_file(BytesIO(marked)).read().equals(table)
     assert open_parquet_file(BytesIO(plain)).read().equals(table)
 
@@ -74,6 +81,20 @@ def test_mark_file_columns_changes_only_the_footer() -> None:
     with pytest.raises(OSError, match="thrift"):  # PyArrow's own error, not one from the footer walk
         open_parquet_file(BytesIO(broken))
 
-    for name in ("missing", "sample_id", "inline"):  # no such column, not a group, not at the top level
+    # no such column, a leaf, a child of a group, a LIST group, a group inside one
+    for name in ("missing", "sample_id", "inline", "tags", "list"):
         with pytest.raises(ValueError, match="no top-level group to mark as FILE"):
             mark_file_columns(plain, (name,))
+
+
+def test_read_falls_back_to_row_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PyArrow refuses to read a nested string or binary column of more than 2 GiB in one piece."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        msg = "Nested data conversions not implemented for chunked array outputs"
+        raise pa.ArrowNotImplementedError(msg)
+
+    table = pa.table({"n": [1, 2, 3]})
+    pq.write_table(table, tmp_path / "t.parquet", row_group_size=1)
+    monkeypatch.setattr(pq.ParquetFile, "read", refuse)
+    assert read_parquet_with_pyarrow(str(tmp_path / "t.parquet"), {}, ["n", "missing"]).equals(table)

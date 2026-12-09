@@ -139,7 +139,7 @@ Both stages run on the CPU with PyArrow by default. PyArrow (up to 26) has no su
 
 Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and writing the mark needs cuDF 27.02 or later. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
 
-Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF, and PyArrow before 24, write a `fixed_size_list` column as a list.
+Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF, and PyArrow before 25, write a `fixed_size_list` column as a list.
 
 <Warning>
 Write the annotation only for consumers that can read it. cuDF 27.02 and DuckDB 2.0 open annotated files. PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.

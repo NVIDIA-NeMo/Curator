@@ -150,9 +150,25 @@ def test_add_rows_and_delete_rows_not_implemented() -> None:
 
 
 def test_source_ref_uses_exact_file_children() -> None:
-    ref = InterleavedBatch.build_source_ref("/a.tar", offset=10, size=20)
-    assert FILE_REFERENCE_TYPE.names == ["uri", "offset", "size", "content_type", "checksum", "inline"]
-    assert ref == {**dict.fromkeys(FILE_REFERENCE_TYPE.names), "uri": "/a.tar", "offset": 10, "size": 20}
+    ref = InterleavedBatch.build_source_ref("/a.tar", offset=5 << 30, size=6 << 30)  # a tar past 2 GiB
+    text, long = pa.string(), pa.int64()
+    assert (
+        pa.struct(
+            [
+                ("uri", text),
+                ("offset", long),
+                ("size", long),
+                ("content_type", text),
+                ("checksum", text),
+                ("inline", pa.binary()),
+            ]
+        )
+        == FILE_REFERENCE_TYPE
+    )
+    assert ref == {**dict.fromkeys(FILE_REFERENCE_TYPE.names), "uri": "/a.tar", "offset": 5 << 30, "size": 6 << 30}
+    assert pa.array([ref], FILE_REFERENCE_TYPE).to_pylist() == [ref]
+    assert InterleavedBatch.build_source_ref("") is None
+    assert INTERLEAVED_SCHEMA.field("source_frame_index").type == pa.int32()
 
 
 @pytest.mark.parametrize(("offset", "size"), [(-1, 1), (1, -1), (1, None)])

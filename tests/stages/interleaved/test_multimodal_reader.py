@@ -750,6 +750,16 @@ def test_reader_multi_tar(tmp_path: Path) -> None:
     assert df["sample_id"].nunique() == 2
 
 
+def test_reader_rows_name_their_tar_member_or_nothing(tmp_path: Path) -> None:
+    """Text and metadata rows name the JSON member; an image the tar does not hold gets no reference at all."""
+    sample = {"texts": ["hello", None], "images": [None, "not-in-the-tar.jpg"]}
+    tar_path = write_tar(tmp_path / "s.tar", {"s.json": json.dumps(sample).encode()})
+    rows = InterleavedWebdatasetReaderStage().process(task_for_tar(tar_path)).to_pyarrow().to_pylist()
+    row = {r["modality"]: r for r in rows}
+    assert row["metadata"]["source_member"] == row["text"]["source_member"] == "s.json"
+    assert (row["image"]["source_ref"], row["image"]["source_member"]) == (None, None)
+
+
 @pytest.mark.parametrize(
     ("name", "mode"),
     [("s.tar", "w"), ("s.tar.gz", "w:gz"), ("s.tar.xz", "w:xz"), ("gzip_named.tar", "w:gz")],

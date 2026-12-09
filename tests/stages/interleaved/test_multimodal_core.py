@@ -60,6 +60,7 @@ def test_with_parsed_source_ref_columns(single_row_task: InterleavedBatch) -> No
     ("src_path", "src_member", "byte_range", "expected_bucket", "expected_missing"),
     [
         pytest.param("/img.jpg", None, None, "range_read", [], id="whole_file"),
+        pytest.param("/img.jpg", "", None, "range_read", [], id="empty_member"),
         pytest.param("/shard.tar", "img.jpg", None, "tar_extract", [], id="tar_extract"),
         pytest.param("/shard.tar", "img.jpg", (512, 1024), "range_read", [], id="range_read"),
         pytest.param("/shard.tar", None, (512, 1024), "range_read", [], id="range_read_without_member"),

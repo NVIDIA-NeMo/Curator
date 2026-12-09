@@ -58,6 +58,22 @@ def test_classify_rows_missing_uri_variants(path_val: object) -> None:
     assert result.missing == [0]
 
 
+def test_truncated_compressed_tar_marks_its_rows(tmp_path: Path) -> None:
+    tar_path = write_tar(tmp_path / "s.tar.gz", {"img.jpg": np.random.default_rng(0).bytes(1 << 16)}, "w:gz")
+    data = Path(tar_path).read_bytes()
+    Path(tar_path).write_bytes(data[: len(data) // 2])
+    binary_values, error_values = [None], [None]
+    _fill_tar_extract_rows({tar_path: [(0, "img.jpg", None)]}, {}, binary_values, error_values)
+    assert error_values == ["failed to read path"]
+
+
+def test_materialize_leaves_no_helper_columns(tmp_path: Path) -> None:
+    path = tmp_path / "img.jpg"
+    path.write_bytes(b"abc")
+    task = make_image_task([make_image_row(path=str(path))])
+    assert list(materialize_task_binary_content(task).to_pandas().columns) == INTERLEAVED_SCHEMA.names
+
+
 @pytest.mark.parametrize(("frame", "expected"), [(None, None), (float("nan"), None), (pd.NA, None), (2.0, 2)])
 def test_classify_rows_frame_index(frame: object, expected: int | None) -> None:
     df = pd.DataFrame(

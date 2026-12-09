@@ -250,6 +250,16 @@ class TestPDFPreprocessStage:
         result = stage.process(task)
         assert result is None
 
+    def test_pdf_source_order_and_absolute_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """JSONL input has no file to point at, a zip wins over a directory, a relative directory is made absolute."""
+        every = PDFPreprocessStage(jsonl_base_dir="/j", zip_base_dir="/z", pdf_dir="/p")
+        assert every._pdf_source("0001234.pdf") == (None, None)
+        ref, member = PDFPreprocessStage(zip_base_dir="/z", pdf_dir="/p")._pdf_source("0001234.pdf")
+        assert (ref["uri"], member) == ("/z/0000-0999/0001.zip", "0001234.pdf")
+        monkeypatch.chdir(tmp_path)
+        ref, _ = PDFPreprocessStage(pdf_dir="pdfs")._pdf_source("a.pdf")
+        assert ref["uri"] == str(tmp_path / "pdfs" / "a.pdf")
+
     def test_zip_mode(self, tmp_path: Path):
         """PDFs extracted from CC-MAIN zip archives."""
         zip_dir = tmp_path / "0000-0999"
@@ -342,7 +352,8 @@ class TestNemotronParsePostprocessStage:
                     "content_type": "image/png",
                     "text_content": "<x_0.0><y_0.0>Hello<x_1.0><y_1.0><class_Text>",
                     "binary_content": buf.getvalue(),
-                    "source_ref": InterleavedBatch.build_source_ref("/pdfs/test.pdf"),
+                    "source_ref": InterleavedBatch.build_source_ref("/zips/0001.zip"),
+                    "source_member": "test.pdf",
                     "url": "http://test",
                     "pdf_name": "test.pdf",
                 }
@@ -361,7 +372,9 @@ class TestNemotronParsePostprocessStage:
         out_df = result.to_pandas()
         assert len(out_df) >= 2
         assert out_df.iloc[0]["modality"] == "metadata"
-        assert out_df.iloc[0]["source_ref"]["uri"] == "/pdfs/test.pdf"
+        assert out_df.iloc[0]["source_ref"]["uri"] == "/zips/0001.zip"
+        assert out_df.iloc[0]["source_member"] == "test.pdf"
+        assert out_df["source_member"].iloc[1:].isna().all()
         assert out_df["source_ref"].iloc[1:].isna().all()
         text_rows = out_df[out_df["modality"] == "text"]
         assert len(text_rows) == 1

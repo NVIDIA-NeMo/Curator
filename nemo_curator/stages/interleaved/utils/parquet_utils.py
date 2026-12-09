@@ -162,7 +162,11 @@ def read_parquet_with_pyarrow(
         if columns is not None:
             present = set(file.schema_arrow.names)
             columns = [name for name in columns if name in present]
-        return file.read(columns=columns)
+        try:
+            return file.read(columns=columns)
+        except pa.ArrowNotImplementedError:  # a nested string or binary column of more than 2 GiB
+            groups = range(file.num_row_groups)
+            return pa.concat_tables(file.read_row_group(i, columns=columns) for i in groups)
 
 
 def read_parquet_with_cudf(
@@ -212,7 +216,7 @@ def empty_null_list_rows(table: pa.Table) -> pa.Table:
 
     A cast from a fixed-size list leaves such rows, and every null row of a fixed-size
     list is one, so those columns become lists. cuDF writes such a row as a non-null
-    list (NVIDIA/cudf#25819) and PyArrow before 24 refuses to write it (apache/arrow#24425).
+    list (NVIDIA/cudf#25819) and PyArrow before 25 refuses to write it (apache/arrow#24425).
     """
     # shortcut: top-level columns only, a fixed-size list inside a struct or a list is left as it is
     rows = pa.array(range(table.num_rows), pa.int64())

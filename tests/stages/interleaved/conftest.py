@@ -235,7 +235,7 @@ def file_reference_table() -> pa.Table:
     ]
     table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
     table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
-    # Every null row of a fixed-size list spans child values: cuDF and PyArrow before 24 write the column as a list.
+    # Every null row of a fixed-size list spans child values: cuDF and PyArrow before 25 write the column as a list.
     vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
     return table.append_column("vec", vectors)
 

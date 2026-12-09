@@ -21,12 +21,13 @@ import pyarrow as pa
 import pytest
 
 from nemo_curator.stages.interleaved.utils.schema import (
+    _uint8_lists_as_binary,
     align_interleaved_table,
     align_table,
     reconcile_schema,
     resolve_schema,
 )
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS, InterleavedBatch
 
 _BASE = [pa.field("sample_id", pa.string()), pa.field("position", pa.int32()), pa.field("modality", pa.string())]
 
@@ -114,6 +115,31 @@ def test_align_interleaved_table_migrates_legacy_source_refs() -> None:
     assert pdf.select(["source_ref", "page_number", "source_bbox"]).to_pylist() == [
         {"source_ref": None, "page_number": 2, "source_bbox": [0.1, 0.2, 0.8, 0.9]}
     ]
+
+
+@pytest.mark.parametrize("string_type", [pa.string(), pa.large_string()])
+def test_align_interleaved_table_fills_only_null_columns_from_legacy_refs(string_type: pa.DataType) -> None:
+    """A null column that a reader added is filled from the JSON, a column with data is kept, "" is no reference."""
+    legacy = ['{"path":"/a.tar","member":"a.jpg","frame_index":2}', '{"path":"/b.tar"}', ""]
+    table = pa.table(
+        {
+            "source_ref": pa.array(legacy, string_type),
+            "source_member": pa.nulls(3, pa.string()),
+            "page_number": pa.array([7, 8, 9], pa.int64()),
+        }
+    )
+    result = align_interleaved_table(table)
+    build = InterleavedBatch.build_source_ref
+    assert result["source_ref"].to_pylist() == [build("/a.tar"), build("/b.tar"), None]
+    assert result["source_member"].to_pylist() == ["a.jpg", None, None]
+    assert result["source_frame_index"].to_pylist() == [2, None, None]
+    assert result["page_number"].to_pylist() == [7, 8, 9]
+
+
+def test_uint8_lists_as_binary_reads_a_sliced_child() -> None:
+    values = pa.array([9, 9, 137, 0, 255], pa.uint8()).slice(2)
+    lists = pa.ListArray.from_arrays(pa.array([0, 3], pa.int32()), values)
+    assert _uint8_lists_as_binary(lists).to_pylist() == [b"\x89\x00\xff"]
 
 
 def test_align_interleaved_table_casts_partial_file_struct() -> None:

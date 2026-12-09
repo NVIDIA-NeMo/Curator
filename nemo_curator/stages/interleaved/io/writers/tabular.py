@@ -45,7 +45,7 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     a GPU and passes them to ``cudf.DataFrame.to_parquet``: each batch has to fit in
     GPU memory, and the ``FILE`` mark needs cuDF 27.02 or later. cuDF takes no
     ``float16`` or ``list<binary>`` column; a table with one needs the PyArrow
-    backend. cuDF, and PyArrow before 24, write a ``fixed_size_list`` column as a list.
+    backend. cuDF, and PyArrow before 25, write a ``fixed_size_list`` column as a list.
     """
 
     file_extension: str = "parquet"
@@ -70,12 +70,14 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
                 write_parquet_with_cudf(table, fobj, file_columns=set(file_columns) or None, **write_kwargs)
                 return
             write_kwargs.setdefault("row_group_size", 128_000)
-            if int(pa.__version__.split(".")[0]) < 24:  # noqa: PLR2004
-                table = empty_null_list_rows(table)  # PyArrow before 24 cannot write them (apache/arrow#24425)
+            if int(pa.__version__.split(".")[0]) < 25:  # noqa: PLR2004
+                table = empty_null_list_rows(table)  # PyArrow before 25 cannot write them (apache/arrow#24425)
             if file_columns:
                 # shortcut: the file is built in memory to mark its footer, write the tail apart if files outgrow memory
                 buffer = pa.BufferOutputStream()
                 pq.write_table(table, buffer, **write_kwargs)
-                fobj.write(mark_file_columns(buffer.getvalue(), file_columns))
+                data = memoryview(mark_file_columns(buffer.getvalue(), file_columns))
+                for start in range(0, len(data), 16 << 20):  # s3fs copies one huge write twice
+                    fobj.write(data[start : start + (16 << 20)])
             else:
                 pq.write_table(table, fobj, **write_kwargs)

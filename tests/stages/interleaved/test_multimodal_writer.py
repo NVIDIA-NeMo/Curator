@@ -23,8 +23,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from nemo_curator.stages.interleaved.io.reader import InterleavedParquetReader
+from nemo_curator.stages.interleaved.io.readers import parquet as parquet_reader
 from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 from nemo_curator.stages.interleaved.io.readers.webdataset import InterleavedWebdatasetReaderStage
+from nemo_curator.stages.interleaved.io.writers import tabular
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.writers.webdataset import (
     InterleavedWebdatasetWriterStage,
@@ -33,6 +36,7 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
     _is_null,
 )
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
+from nemo_curator.stages.interleaved.utils.parquet_utils import open_parquet_file, read_parquet_with_pyarrow
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
 
@@ -233,7 +237,7 @@ def test_writer_drops_pandas_index_and_engine_kwargs(tmp_path: Path) -> None:
         path=str(tmp_path / "override_out"),
         materialize_on_write=False,
         mode="overwrite",
-        write_kwargs={"index": True},
+        write_kwargs={"index": True, "engine": "pyarrow", "storage_options": {"auto_mkdir": True}},
     )
     write_task = writer.process(task)
     schema = pq.read_schema(write_task.data[0])
@@ -385,20 +389,23 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
     assert pd.isna(written.loc[0, "binary_content"])
 
 
-def test_failed_write_leaves_no_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])  # KeyboardInterrupt: how Ray cancels a task
+def test_failed_write_leaves_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
+    def cut_off(_table: pa.Table, sink: BytesIO, **_kwargs: object) -> None:
+        sink.write(b"cut off")
+        raise error
+
+    monkeypatch.setattr(pq, "write_table", cut_off)
     row = {"sample_id": "s1", "position": 0, "modality": "text", "text_content": "caption"}
     task = InterleavedBatch(
         dataset_name="test",
         data=pa.Table.from_pylist([row], schema=INTERLEAVED_SCHEMA),
         _metadata={"source_files": ["shard.tar"]},
     )
-    writer = InterleavedParquetWriterStage(
-        path=str(tmp_path / "out"),
-        materialize_on_write=False,
-        mode="overwrite",
-        write_kwargs={"compression": "not-a-codec"},
-    )
-    with pytest.raises(pa.ArrowException, match="not-a-codec"):
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "out"), materialize_on_write=False, mode="overwrite")
+    with pytest.raises(error):
         writer.process(task)
     assert list((tmp_path / "out").iterdir()) == []
 
@@ -414,6 +421,9 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
         )
         written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
         sizes[flag] = Path(written_task.data[0]).stat().st_size
+        with Path(written_task.data[0]).open("rb") as fobj:
+            footer = open_parquet_file(fobj).metadata
+        assert (footer.num_row_groups, footer.row_group(0).column(0).compression) == (1, "SNAPPY")
 
         assert InterleavedParquetReaderStage().process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
         projected = InterleavedParquetReaderStage(fields=()).process(written_task)
@@ -444,6 +454,10 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
         written = cudf.read_parquet(BytesIO(Path(written_path).read_bytes()))
         assert written["source_ref"].dtype.fields["inline"] == cudf.ListDtype("uint8")
 
+    with Path(written_path).open("rb") as fobj:  # cuDF holds bytes as strings and must not write them as text
+        stored = open_parquet_file(fobj).schema_arrow.field("binary_content").type
+    assert pa.types.is_binary(stored) or pa.types.is_large_binary(stored)
+
     written_task = FileGroupTask(dataset_name="test", data=[written_path])
     for backend in ("pyarrow", "cudf"):
         read_back = InterleavedParquetReaderStage(backend=backend).process(written_task)
@@ -456,6 +470,35 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
     empty_task = FileGroupTask(dataset_name="test", data=writer.process(empty).data)
     for backend in ("pyarrow", "cudf"):
         assert InterleavedParquetReaderStage(backend=backend).process(empty_task).to_pyarrow().num_rows == 0
+
+
+def test_cudf_backend_asks_for_a_gpu_and_calls_cudf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checked without a GPU: the cuDF helpers are swapped for PyArrow ones that record their arguments."""
+    calls = []
+
+    def write(table: pa.Table, fobj: BytesIO, **kwargs: object) -> None:
+        calls.append(kwargs)
+        pq.write_table(table, fobj)
+
+    def read(*args: object) -> pa.Table:
+        calls.append(args)
+        return read_parquet_with_pyarrow(*args)
+
+    monkeypatch.setattr(tabular, "write_parquet_with_cudf", write)
+    monkeypatch.setattr(parquet_reader, "read_parquet_with_cudf", read)
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path), materialize_on_write=False, mode="overwrite", backend="cudf", file_logical_type=True
+    )
+    reader = InterleavedParquetReader(file_paths=str(tmp_path), backend="cudf").decompose()[-1]
+    assert (writer.resources.gpus, reader.resources.gpus, reader.backend) == (1, 1, "cudf")
+    assert InterleavedParquetWriterStage(path=str(tmp_path)).resources.gpus == 0
+
+    table = pa.Table.from_pylist([make_row("s1", 0, "text", text_content="caption")], schema=INTERLEAVED_SCHEMA)
+    task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
+    written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
+    assert reader.process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
+    assert calls[0]["file_columns"] == {"source_ref"}
+    assert len(calls) == 2
 
 
 def test_unknown_backend_is_refused(tmp_path: Path) -> None:
