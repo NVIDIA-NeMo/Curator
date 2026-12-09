@@ -215,6 +215,17 @@ def test_reader_keeps_field_missing_from_first_sample(tmp_path: Path) -> None:
     assert batch.to_pyarrow().column("license").to_pylist() == [None, None, "cc-by", None]
 
 
+def test_reader_duplicate_sample_id_raises(tmp_path: Path) -> None:
+    """Two JSON members with the same file stem are an error, not one merged sample."""
+    payloads = {"x/0001.json": {"id": "x1", "texts": ["one"]}, "y/0001.json": {"id": "y1", "texts": ["two"]}}
+    task = task_for_tar(write_tar(tmp_path / "dup.tar", {k: json.dumps(v).encode() for k, v in payloads.items()}))
+    with pytest.raises(ValueError, match="sample_id_field"):
+        InterleavedWebdatasetReaderStage().process(task)
+    batch = InterleavedWebdatasetReaderStage(sample_id_field="id").process(task)
+    assert isinstance(batch, InterleavedBatch)
+    assert batch.num_items == 2
+
+
 def test_reader_uses_resolved_content_key_for_content_type(tmp_path: Path) -> None:
     tar_path = tmp_path / "content-type-resolve.tar"
     payload = {
