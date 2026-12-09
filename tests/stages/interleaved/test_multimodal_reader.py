@@ -199,6 +199,22 @@ def test_reader_reads_all_fields_by_default(tmp_path: Path) -> None:
     assert "frames" not in df.columns
 
 
+def test_reader_keeps_field_missing_from_first_sample(tmp_path: Path) -> None:
+    """A passthrough key that only a later sample has still becomes a column."""
+    tar_path = tmp_path / "late-field.tar"
+    write_tar(
+        tar_path,
+        {
+            "a.json": json.dumps({"texts": ["one"]}).encode(),
+            "b.json": json.dumps({"texts": ["two"], "license": "cc-by"}).encode(),
+        },
+    )
+    batch = InterleavedWebdatasetReaderStage().process(task_for_tar(str(tar_path)))
+    assert isinstance(batch, InterleavedBatch)
+    # rows: a metadata, a text, b metadata, b text
+    assert batch.to_pyarrow().column("license").to_pylist() == [None, None, "cc-by", None]
+
+
 def test_reader_uses_resolved_content_key_for_content_type(tmp_path: Path) -> None:
     tar_path = tmp_path / "content-type-resolve.tar"
     payload = {

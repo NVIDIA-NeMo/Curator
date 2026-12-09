@@ -447,6 +447,8 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
                     rows.extend(member_rows)
 
         if rows:
+            # from_pylist takes the column names from the first row only, so give it every key seen.
+            rows[0] = {**dict.fromkeys(k for r in rows for k in r), **rows[0]}
             table = pa.Table.from_pylist(rows)
             table = self._align_output(table)
         else:
