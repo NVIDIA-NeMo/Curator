@@ -519,9 +519,8 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         if "pdf_page_chunks" in metadata:
             check_task_extraction_identity(metadata, self.extraction_config, "worker")
 
-    def process(self, task: InterleavedBatch) -> InterleavedBatch:
+    def _prepare_task(self, task: InterleavedBatch) -> tuple[list[dict[str, Any]], bool]:
         self._check_parse_task(task._metadata)
-        started = time.perf_counter()
         table = task.to_pyarrow()
         if "page_number" not in table.column_names:
             msg = "Served Parse 3.5 requires physical page numbers; use PDFPreprocessStage(retain_failures=True)"
@@ -530,14 +529,53 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         reuse_encoded_images = self.reuse_encoded_images and has_png_batch_provenance(
             task._metadata, (row.get("binary_content") for row in pages)
         )
+        return pages, reuse_encoded_images
+
+    def process(self, task: InterleavedBatch) -> InterleavedBatch:
+        started = time.perf_counter()
+        pages, reuse_encoded_images = self._prepare_task(task)
         rows = asyncio.run(self._parse_pages(pages, reuse_encoded_images=reuse_encoded_images))
         return self._finish_parse_task(task, rows, started)
+
+    def process_batch(self, tasks: list[InterleavedBatch]) -> list[InterleavedBatch]:
+        if len(tasks) <= 1:
+            return super().process_batch(tasks)
+
+        started = time.perf_counter()
+        for task in tasks:
+            if not self.validate_input(task):
+                msg = f"Task {task!s} failed validation for stage {self}"
+                raise ValueError(msg)
+        prepared = [self._prepare_task(task) for task in tasks]
+
+        async def parse_ranges() -> list[list[dict[str, Any]]]:
+            # All ranges in the actor call share one client and one request budget.
+            async with self._page_parser(settle_on_cancel=True) as parse_page, asyncio.TaskGroup() as group:
+                pending = [[group.create_task(parse_page(row, reuse)) for row in rows] for rows, reuse in prepared]
+            return [[request.result() for request in requests] for requests in pending]
+
+        parsed = asyncio.run(parse_ranges())
+        metrics: Counter = Counter()
+        outputs = []
+        for task, rows in zip(tasks, parsed, strict=True):
+            result, counts = self._parse_result(task, rows)
+            metrics.update(counts)
+            outputs.append(result)
+        self._log_metrics(
+            {"inference_server_request_time": time.perf_counter() - started, "ranges_per_batch": len(tasks), **metrics}
+        )
+        return outputs
 
     def _finish_parse_task(
         self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float, *, includes_rendering: bool = False
     ) -> InterleavedBatch:
         time_metric = "render_parse_time" if includes_rendering else "inference_server_request_time"
         elapsed = time.perf_counter() - started
+        result, metrics = self._parse_result(task, rows)
+        self._log_metrics({time_metric: elapsed, **metrics})
+        return result
+
+    def _parse_result(self, task: InterleavedBatch, rows: list[dict[str, Any]]) -> tuple[InterleavedBatch, Counter]:
         image_counts = Counter(image_reuse_count=0, image_encode_count=0, image_reuse_fallback_count=0)
         metrics = Counter(_page_metrics([], image_counts))
         pages = errors = 0
@@ -547,8 +585,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
                 pages += 1
                 errors += bool(row.get("materialize_error"))
         metrics.update(num_input_pages=pages, num_error_pages=errors, num_valid_pages=pages - errors)
-        self._log_metrics({time_metric: elapsed, **metrics})
-        return self._result_batch(task, pa.Table.from_pylist(rows))
+        return self._result_batch(task, pa.Table.from_pylist(rows)), metrics
 
     async def _query_page(
         self,

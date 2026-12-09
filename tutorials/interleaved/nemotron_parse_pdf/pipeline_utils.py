@@ -127,6 +127,12 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         default=4,
         help="Maximum concurrent page requests per HTTP client worker",
     )
+    parser.add_argument(
+        "--inference-ranges-per-batch",
+        type=int,
+        default=1,
+        help="Ray range tasks per HTTP actor call with --range-per-task (shares the per-worker request limit)",
+    )
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Max concurrent sequences (vLLM only)")
     parser.add_argument(
         "--enforce-eager",
@@ -232,4 +238,10 @@ def create_nemotron_parse_pdf_pipeline(
         inference_server_reuse_encoded_images=getattr(args, "reuse_encoded_images", False),
         inference_server_repetition_detection=getattr(args, "repetition_detection", None),
     )
+    ranges_per_batch = getattr(args, "inference_ranges_per_batch", 1)
+    if ranges_per_batch < 1 or (ranges_per_batch != 1 and not reader.range_per_task):
+        msg = "inference_ranges_per_batch must be positive and requires range_per_task when greater than one"
+        raise ValueError(msg)
+    if ranges_per_batch > 1:
+        reader.with_({reader._inference.name: {"batch_size": ranges_per_batch}})
     return build_pdf_pipeline(reader, args.output_dir)

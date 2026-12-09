@@ -367,6 +367,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "raster_max_size": getattr(args, "raster_max_size", None),
             "persistent_rendering": getattr(args, "persistent_rendering", False),
             "overlap_rendering": overlap_rendering,
+            "inference_ranges_per_batch": getattr(args, "inference_ranges_per_batch", 1),
             "range_per_task": getattr(args, "range_per_task", False),
             "stream_page_tasks": getattr(args, "stream_page_tasks", False),
             "repetition_detection": getattr(args, "repetition_detection", None),

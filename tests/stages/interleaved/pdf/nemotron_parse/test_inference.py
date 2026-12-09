@@ -530,6 +530,22 @@ def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: 
             assert encoded.call_count == count
 
 
+def test_multi_range_batch_preserves_page_outputs_and_request_counts(http_endpoint: SimpleNamespace):
+    tasks = [task(("red", "blue"), marked=True), task(("green", "red"), marked=True)]
+    client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
+    with stage_lifecycle(client):
+        expected = [client.process(t).to_pyarrow() for t in tasks]
+        requests = sorted(http_endpoint.raw)
+        client._consume_custom_metrics()
+        outputs = client.process_batch(tasks)
+        metrics = client._consume_custom_metrics()
+
+    assert [result.to_pyarrow() for result in outputs] == expected
+    assert sorted(http_endpoint.raw[len(requests) :]) == requests
+    assert metrics["num_requests"] == metrics["image_reuse_count"] == 4
+    assert metrics["ranges_per_batch"] == 2
+
+
 @pytest.mark.parametrize("status", [429, 400])
 def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoint: SimpleNamespace, status: int):
     batch = task(marked=True)
