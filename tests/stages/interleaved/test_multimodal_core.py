@@ -38,6 +38,13 @@ from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 from .conftest import build_multi_frame_tiff, make_image_row, make_image_task, write_tar
 
 
+def test_with_parsed_source_ref_columns_rejects_old_json_strings() -> None:
+    row = {"sample_id": "s", "position": 0, "modality": "image", "source_ref": '{"path": "/dataset/shard.tar"}'}
+    batch = InterleavedBatch(dataset_name="d", data=pd.DataFrame([row]))
+    with pytest.raises(TypeError, match="old JSON layout"):
+        batch.with_parsed_source_ref_columns()
+
+
 def test_with_parsed_source_ref_columns(single_row_task: InterleavedBatch) -> None:
     df = single_row_task.with_parsed_source_ref_columns()
     assert df.loc[0, "_src_uri"] == "/dataset/shard.tar"

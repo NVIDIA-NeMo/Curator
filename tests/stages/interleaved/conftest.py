@@ -123,7 +123,7 @@ def make_text_row(
     sample_id: str = "s1",
     position: int = 0,
     text_content: str | None = None,
-    source_ref: str | None = None,
+    source_ref: dict[str, object] | None = None,
 ) -> dict:
     """Build a ``text`` modality row dict.
 
@@ -139,7 +139,7 @@ def make_text_row(
 
 def make_metadata_row(
     sample_id: str = "s1",
-    source_ref: str | None = None,
+    source_ref: dict[str, object] | None = None,
 ) -> dict:
     """Build a ``metadata`` modality row dict (position is always -1).
 

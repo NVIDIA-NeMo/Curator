@@ -113,14 +113,15 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         """FILE reference to the source PDF and, for a zip archive, the member name next to it.
 
         A JSONL source has no reference: the PDF is base64 text there, so no byte range resolves to it.
+        The sources are checked in the order the bytes are read in.
         """
-        if self.pdf_dir is not None:
-            ref = InterleavedBatch.build_source_ref(os.path.join(self.pdf_dir, file_name))
-            return {**ref, "content_type": "application/pdf"}, None
+        if self.jsonl_base_dir is not None:
+            return None, None
         if self.zip_base_dir is not None:
             zip_path, member = resolve_cc_pdf_zip_path(file_name, self.zip_base_dir)
             return InterleavedBatch.build_source_ref(zip_path), member
-        return None, None
+        ref = InterleavedBatch.build_source_ref(os.path.abspath(os.path.join(self.pdf_dir, file_name)))
+        return {**ref, "content_type": "application/pdf"}, None
 
     def _batch_fetch_jsonl(self, entries: list[dict]) -> dict[str, bytes | None]:
         """Fetch PDF bytes for all JSONL-mode entries using one file open per JSONL.

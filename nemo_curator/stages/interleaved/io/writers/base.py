@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import pyarrow as pa
-import pyarrow.compute as pc
 from fsspec.core import url_to_fs
 from loguru import logger
 
@@ -70,8 +69,9 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         self.storage_options = (self.write_kwargs or {}).get("storage_options", {})
         self.fs, self._fs_path = url_to_fs(self.path, **self.storage_options)
         check_output_mode(self.mode, self.fs, self._fs_path, append_mode_implemented=self.append_mode_implemented)
-        self._effective_write_kwargs = {k: v for k, v in self.write_kwargs.items() if k != "storage_options"}
-        self._effective_write_kwargs["index"] = False  # pandas index must never leak into output files
+        # index and engine are pandas.DataFrame.to_parquet options from before the writers took Arrow tables.
+        ignored = ("storage_options", "index", "engine")
+        self._effective_write_kwargs = {k: v for k, v in self.write_kwargs.items() if k not in ignored}
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
@@ -119,24 +119,6 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         table = pa.Table.from_pandas(df, preserve_index=False)
         return align_interleaved_table(table, self.schema)
 
-    def _prepare_table(self, task: InterleavedBatch) -> pa.Table:
-        table = task.data
-        error_index = table.schema.get_field_index("materialize_error") if isinstance(table, pa.Table) else -1
-        if (
-            isinstance(table, pa.Table)
-            and not self.materialize_on_write
-            and (error_index < 0 or table.column(error_index).null_count == table.num_rows)
-        ):
-            table = align_interleaved_table(table, self.schema)
-            image_rows = pc.sum(pc.equal(table.column("modality"), "image")).as_py() or 0
-            self._log_metrics({"rows_out": float(table.num_rows), "image_rows": float(image_rows)})
-            if error_index >= 0:
-                self._log_metric("materialize_errors", 0.0)
-            return table
-
-        with self._time_metric("materialize_dataframe_total_s"):
-            return self._align_output(self._materialize_dataframe(task))
-
     def _write_table(self, table: pa.Table, file_path: str, write_kwargs: dict[str, Any]) -> None:
         """Format-specific Arrow table writer. Subclasses must implement this.
 
@@ -151,7 +133,15 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         raise NotImplementedError(msg)
 
     def write_data(self, task: InterleavedBatch, file_path: str) -> None:
-        self._write_table(self._prepare_table(task), file_path, self._effective_write_kwargs)
+        with self._time_metric("materialize_dataframe_total_s"):
+            table = self._align_output(self._materialize_dataframe(task))
+        try:
+            self._write_table(table, file_path, self._effective_write_kwargs)
+        except BaseException:
+            # Do not leave an empty or cut-off file under the final name for the next reader to stop on.
+            if self.fs.exists(file_path):
+                self.fs.rm(file_path)
+            raise
 
     def process(self, task: InterleavedBatch) -> FileGroupTask:
         if source_files := task._metadata.get("source_files"):

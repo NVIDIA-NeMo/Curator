@@ -32,6 +32,7 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
     _is_null,
 )
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
+from nemo_curator.stages.interleaved.utils.parquet_utils import _binary_column_paths
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
 
@@ -384,10 +385,37 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
     assert pd.isna(written.loc[0, "binary_content"])
 
 
+def test_failed_write_leaves_no_file(tmp_path: Path) -> None:
+    row = {"sample_id": "s1", "position": 0, "modality": "text", "text_content": "caption"}
+    task = InterleavedBatch(
+        dataset_name="test",
+        data=pa.Table.from_pylist([row], schema=INTERLEAVED_SCHEMA),
+        _metadata={"source_files": ["shard.tar"]},
+    )
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path / "out"),
+        materialize_on_write=False,
+        mode="overwrite",
+        write_kwargs={"compression": "not-a-codec"},
+    )
+    with pytest.raises(pa.ArrowException, match="not-a-codec"):
+        writer.process(task)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_binary_column_paths_name_struct_children() -> None:
+    """cuDF looks a nested column up by its dotted path; ``source_ref.inline`` is one of them."""
+    nested = pa.struct(
+        [("thumb", pa.large_binary()), ("alt", pa.string()), ("raw", pa.struct([("data", pa.binary())]))]
+    )
+    schema = INTERLEAVED_SCHEMA.append(pa.field("img", nested)).append(pa.field("url", pa.string()))
+    assert _binary_column_paths(schema) == {"binary_content", "source_ref.inline", "img.thumb", "img.raw.data"}
+
+
 @pytest.mark.gpu
 def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     """``file_logical_type=True`` annotates ``source_ref`` as FILE, and the reader returns the rows unchanged."""
-    cudf = pytest.importorskip("cudf")
+    cudf = pytest.importorskip("cudf", minversion="27.02.00a0")  # the first cuDF with Parquet FILE support
     payload = b"\x89PNG\xff\xfe\x00\x01"  # not valid UTF-8: cuDF carries binary columns as strings
     rows = [
         {"modality": "metadata", "position": -1, "content_type": "application/json", "text_content": "{}"},
@@ -429,6 +457,10 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
 
     projected = InterleavedParquetReaderStage(file_logical_type=True, fields=()).process(written_task)
     assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url", "vec"]).to_pylist()
+
+    empty = InterleavedBatch(dataset_name="test", data=table.slice(0, 0), _metadata={"source_files": ["empty.tar"]})
+    empty_task = FileGroupTask(dataset_name="test", data=writer.process(empty).data)
+    assert InterleavedParquetReaderStage(file_logical_type=True).process(empty_task).to_pyarrow().num_rows == 0
 
 
 @pytest.mark.parametrize(

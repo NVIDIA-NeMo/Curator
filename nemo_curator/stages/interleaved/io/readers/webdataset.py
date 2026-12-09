@@ -35,7 +35,6 @@ from nemo_curator.stages.interleaved.utils import (
 from nemo_curator.stages.interleaved.utils.materialization import _extract_tiff_frame
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
-from nemo_curator.utils.storage_utils import FILE_REFERENCE_TYPE
 
 from .base import BaseInterleavedReader
 
@@ -93,15 +92,14 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
         self,
         ctx: _SampleContext,
         content_key: str | None,
-    ) -> pa.StructScalar | None:
+    ) -> dict[str, object] | None:
         if content_key is None:
             return None
         offset = size = None
         if ctx.member_info and content_key in ctx.member_info:
             info = ctx.member_info[content_key]
             offset, size = info.offset_data, info.size
-        value = InterleavedBatch.build_source_ref(ctx.tar_path, offset, size)
-        return pa.scalar(value, type=FILE_REFERENCE_TYPE)
+        return InterleavedBatch.build_source_ref(ctx.tar_path, offset, size)
 
     # -- row builders (override in subclasses for custom formats) --
 
@@ -455,7 +453,6 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
         splits = split_table_by_group(table, "sample_id", max_batch_bytes=self.max_batch_bytes)
         batches: list[InterleavedBatch] = []
         for idx, split in enumerate(splits):
-            f"{task.task_id}_processed" if len(splits) == 1 else f"{task.task_id}_processed_{idx:05d}"
             metadata = dict(task._metadata)
             if len(splits) == 1:
                 metadata["source_files"] = list(task.data)

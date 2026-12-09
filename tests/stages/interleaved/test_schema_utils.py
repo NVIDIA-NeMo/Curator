@@ -136,6 +136,16 @@ def test_align_interleaved_table_casts_partial_file_struct() -> None:
         None,
     ]
 
+    # Sliced arrays in several chunks: the list offsets no longer start at zero.
+    chunks = pa.chunked_array([source_ref.slice(1, 1), source_ref.slice(1)])
+    inline = align_interleaved_table(table.append_column("source_ref", chunks))["source_ref"].to_pylist()
+    assert [ref and ref["inline"] for ref in inline] == [b"\x89\x00\xff", b"\x89\x00\xff", None]
+
+    # Only list<uint8> is taken as bytes.
+    wide = pa.array([{"inline": [1, 2]}] * 3, type=pa.struct([("inline", pa.list_(pa.int64()))]))
+    with pytest.raises(pa.ArrowNotImplementedError):
+        align_interleaved_table(table.append_column("source_ref", wide))
+
 
 def test_align_interleaved_table_refuses_to_drop_unknown_legacy_keys() -> None:
     table = pa.table({"source_ref": [json.dumps({"url": "https://x/a.png", "alt": "a"})]})

@@ -67,7 +67,8 @@ def _as_file_reference(column: pa.ChunkedArray) -> pa.ChunkedArray:
                 children.append(pa.nulls(len(chunk), target.type))
                 continue
             child = chunk.field(target.name)
-            children.append(_uint8_lists_as_binary(child) if pa.types.is_list(child.type) else child.cast(target.type))
+            is_bytes = pa.types.is_list(child.type) and child.type.value_type == pa.uint8()
+            children.append(_uint8_lists_as_binary(child) if is_bytes else child.cast(target.type))
         chunks.append(pa.StructArray.from_arrays(children, fields=list(FILE_REFERENCE_TYPE), mask=chunk.is_null()))
     return pa.chunked_array(chunks, type=FILE_REFERENCE_TYPE)
 

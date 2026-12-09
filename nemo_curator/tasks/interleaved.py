@@ -201,6 +201,9 @@ class InterleavedBatch(Task[pa.Table | pd.DataFrame]):
     def with_parsed_source_ref_columns(self, prefix: str = "_src_") -> pd.DataFrame:
         """Return a DataFrame with FILE locator and adjacent source columns expanded."""
         df = self.to_pandas().copy()
+        if any(isinstance(value, str) for value in df["source_ref"]):
+            msg = "source_ref holds strings (the old JSON layout); align_interleaved_table() converts them to FILE structs"
+            raise TypeError(msg)
         parsed = pd.DataFrame.from_records(
             (value if isinstance(value, dict) else {} for value in df["source_ref"]),
             columns=["uri", "offset", "size"],

@@ -14,20 +14,18 @@
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
-import pyarrow.parquet as pq
-from fsspec.core import url_to_fs
-from pyarrow.fs import FSSpecHandler, PyFileSystem
 
 from nemo_curator.core.utils import split_table_by_group
 from nemo_curator.stages.interleaved.utils import resolve_storage_options
+from nemo_curator.stages.interleaved.utils.parquet_utils import read_parquet_with_cudf, read_parquet_with_pyarrow
+from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 from .base import BaseInterleavedReader
 
@@ -49,9 +47,10 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
     Set *file_logical_type* to read files whose ``source_ref`` carries the Parquet
     ``FILE`` logical type, as ``InterleavedParquetWriterStage(file_logical_type=True)``
     writes them. PyArrow cannot open such files, so they are read by cuDF: the stage
-    then needs a GPU and a cuDF build with ``FILE`` support (27.02 or later). cuDF
-    returns binary passthrough columns as strings; name them in *schema_overrides*
-    to get them back as binary.
+    then needs a GPU and a cuDF build with ``FILE`` support (27.02 or later), and
+    each file has to fit in GPU memory. cuDF returns binary passthrough columns as
+    strings; pass a *schema* that lists every column to keep to get them back as
+    binary (*schema_overrides* keeps only the reserved columns and the ones it names).
     """
 
     fields: tuple[str, ...] | None = None
@@ -64,26 +63,6 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         self._storage_options = resolve_storage_options(io_kwargs=self.read_kwargs)
         if self.file_logical_type:
             self.resources = Resources(cpus=1.0, gpus=1.0)
-
-    def _columns_to_read(self, file_columns: list[str]) -> list[str] | None:
-        """Return the column list to read from a file that holds *file_columns*.
-
-        When *fields* is ``None`` (the default) returns ``None``, which tells
-        PyArrow to read all columns — non-lossy by default, consistent with the
-        WebDataset reader.
-
-        When *fields* is set, returns reserved columns plus those extra columns
-        that exist in the file; missing declared fields are null-filled after
-        the read.
-        """
-        if self.fields is None:
-            return None
-        file_col_set = set(file_columns)
-        cols = [c for c in RESERVED_COLUMNS if c in file_col_set]
-        for f in self.fields:
-            if f in file_col_set and f not in RESERVED_COLUMNS:
-                cols.append(f)
-        return cols
 
     def _null_fill_missing_columns(self, table: pa.Table) -> pa.Table:
         """Null-fill any reserved or extra *fields* columns absent from *table*.
@@ -103,35 +82,19 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
                     table = table.append_column(pa.field(f, pa.null()), pa.nulls(len(table), type=pa.null()))
         return table
 
-    def _read_with_pyarrow(self, path: str) -> pa.Table:
-        fs, _ = url_to_fs(path, **(self._storage_options or {}))
-        pa_fs = PyFileSystem(FSSpecHandler(fs))
-        columns = self._columns_to_read(pq.read_schema(path, filesystem=pa_fs).names)
-        return pq.read_table(path, columns=columns, filesystem=pa_fs)
-
-    def _read_with_cudf(self, path: str) -> pa.Table:
-        import cudf
-        import pylibcudf as plc
-
-        # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first (NVIDIA/cudf#25818).
-        fs, fs_path = url_to_fs(path, **(self._storage_options or {}))
-        raw = fs.cat_file(fs_path)
-        columns = None
-        if self.fields is not None:
-            footer = plc.io.parquet_metadata.read_parquet_metadata(plc.io.SourceInfo([raw]))
-            columns = self._columns_to_read([column.name() for column in footer.schema().root().children()])
-        table = cudf.read_parquet(io.BytesIO(raw), columns=columns).to_arrow(preserve_index=False)
-        return table.replace_schema_metadata()
-
     def process(self, task: FileGroupTask) -> InterleavedBatch | list[InterleavedBatch]:
         tables: list[pa.Table] = []
         sample_id_to_path: dict[str, str] = {}
 
+        # Reserved columns in schema order, then *fields*; names a file lacks are null-filled after the read.
+        columns = None if self.fields is None else list(dict.fromkeys([*INTERLEAVED_SCHEMA.names, *self.fields]))
+        read_parquet = read_parquet_with_cudf if self.file_logical_type else read_parquet_with_pyarrow
         for path in task.data:
-            table = self._read_with_cudf(path) if self.file_logical_type else self._read_with_pyarrow(path)
+            table = read_parquet(path, self._storage_options, columns)
             for sid in table["sample_id"].unique().to_pylist():
                 sample_id_to_path.setdefault(sid, path)
-            tables.append(table)
+            # Per file, so that a task can mix files with the old JSON source_ref and the FILE struct.
+            tables.append(align_interleaved_table(table))
 
         if tables:
             combined = pa.concat_tables(tables, promote_options="default")
@@ -144,7 +107,6 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         splits = split_table_by_group(combined, "sample_id", max_batch_bytes=self.max_batch_bytes)
         batches: list[InterleavedBatch] = []
         for idx, split in enumerate(splits):
-            f"{task.task_id}_processed" if len(splits) == 1 else f"{task.task_id}_processed_{idx:05d}"
             metadata: dict[str, Any] = dict(task._metadata)
             if len(splits) == 1:
                 metadata["source_files"] = list(task.data)

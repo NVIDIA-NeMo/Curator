@@ -28,7 +28,6 @@ from nemo_curator.tasks import InterleavedBatch
 
 from .validation_utils import resolve_storage_options
 
-_TAR_EXTENSIONS = (".tar", ".tar.gz", ".tgz")
 # Exact columns added by InterleavedBatch.with_parsed_source_ref_columns(prefix="_src_").
 # Drop only these — not everything starting with "_src_" — to preserve user passthrough columns.
 _SRC_PARSE_COLS = ("_src_uri", "_src_member", "_src_offset", "_src_size", "_src_frame_index")
@@ -122,7 +121,9 @@ def _fill_tar_extract_rows(
         key_cache: dict[str, bytes | None] = {}
         try:
             with fsspec.open(path, mode="rb", **storage_options) as fobj, tarfile.open(fileobj=fobj, mode="r:*") as tf:
-                for idx, member, frame_idx in keyed_rows:
+                # Archive order: a backward seek in a compressed tar decompresses again from the start.
+                offsets = {m.name: m.offset for m in tf.getmembers()}
+                for idx, member, frame_idx in sorted(keyed_rows, key=lambda row: offsets.get(row[1], -1)):
                     if member not in key_cache:
                         try:
                             extracted = tf.extractfile(member)
@@ -143,7 +144,7 @@ def _fill_tar_extract_rows(
 
                     binary_values[idx] = payload
                     error_values[idx] = None
-        except (OSError, tarfile.TarError):
+        except (OSError, EOFError, tarfile.TarError):  # EOFError: a truncated compressed tar
             for idx, *_ in keyed_rows:
                 error_values[idx] = "failed to read path"
 
