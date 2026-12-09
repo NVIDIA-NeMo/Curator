@@ -54,7 +54,7 @@ class ImageObject:
     nsfw_score: float | None = None
 
 
-@dataclass
+@dataclass(repr=False)  # keep Task.__repr__: Ray Data stringifies every stage output
 class ImageBatch(Task):
     """Task for processing batches of images.
     Images are stored as a list of ImageObject instances, each containing
@@ -92,7 +92,7 @@ class ImageTaskData:
         return dataclasses.asdict(self)
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, repr=False)  # keep Task.__repr__: Ray Data stringifies every stage output
 class ImageSampleTask(Task[T_ImageData]):
     """Single-sample image task. ``data`` is an :class:`ImageTaskData` (or subclass)."""
 
