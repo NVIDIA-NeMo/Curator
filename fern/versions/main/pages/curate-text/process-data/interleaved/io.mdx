@@ -202,11 +202,11 @@ A reference names what the worker reads, with the worker's credentials. For file
 | Option | Effect |
 |--------|--------|
 | `materialize_uri_prefixes=("s3://bucket/shards/",)` | Only a `uri` that starts with one of the prefixes is read. The comparison is on the text of the `uri`, so end each prefix with `/`. A `uri` with `..`, a character that is not printable, or an fsspec chain (`::`) is refused, percent-encoded or not. |
-| `materialize_max_bytes=64 << 20` | A row is refused when the bytes to read for it are more than this. No read goes more than one byte past the limit, on a filesystem that honors byte ranges. |
+| `materialize_max_bytes=64 << 20` | A row is refused when the bytes to read for it are more than this, or when it names a TIFF frame whose pixels (width × height × bands) take more than this; such a frame is not decoded. No read goes more than one byte past the limit, on a filesystem that honors byte ranges. |
 
 Both are off by default (`None`). A refused row gets a `materialize_error` (`"uri not allowed"` or `"larger than max_bytes"`) and no bytes, so the error policy above decides what happens to it.
 
-The limits do not cover everything: a symbolic link inside an allowed directory, an HTTP redirect, and an HTTP server that ignores byte ranges are followed as they are, and opening a crafted archive or decoding a crafted TIFF frame can still take much more memory than `materialize_max_bytes`.
+The limits do not cover everything. A symbolic link inside an allowed directory, an HTTP redirect, and an HTTP server that ignores byte ranges are followed as they are. The byte limit is per row, so it does not limit what it costs to list an archive: Python's `tarfile` keeps every member it lists and reads name headers into memory, and a small compressed archive can make that take gigabytes. Read archives only from places you trust, which is what `materialize_uri_prefixes` is for.
 
 ## Mixed-Backend Path Handling
 

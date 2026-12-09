@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import struct
 import tarfile
+import zlib
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -150,6 +152,47 @@ def test_materialize_limits_refuse_rows_outside_them(tmp_path: Path, monkeypatch
     assert set(materialize_task_binary_content(task, uri_prefixes=[]).to_pandas()["materialize_error"]) == {
         "uri not allowed"
     }
+
+
+def _tiff_with_one_large_tile(side: int) -> bytes:
+    """A 10x10 grey TIFF stored as one tile of *side* x *side* pixels, which Pillow reads but cannot write."""
+    tile = zlib.compress(bytes(side * side))
+    tags = [(256, 4, 10), (257, 4, 10), (258, 3, 8), (259, 3, 8), (262, 3, 1), (277, 3, 1)]  # size, depth, deflate
+    tags += [(322, 4, side), (323, 4, side), (324, 4, 8), (325, 4, len(tile))]  # tile size, offset and length
+    ifd = struct.pack("<H", len(tags)) + b"".join(
+        struct.pack("<HHII", tag, kind, 1, value) for tag, kind, value in tags
+    )
+    return b"II*\x00" + struct.pack("<I", 8 + len(tile)) + tile + ifd + bytes(4)
+
+
+def test_max_bytes_refuses_a_frame_by_its_pixels_before_decoding_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small compressed TIFF can hold a frame that decodes to gigabytes: its header decides, with no decode."""
+    frames = [Image.new("RGB", (100, 100)), Image.new("RGB", (10, 10))]  # 30000 and 300 bytes of pixels
+    cap = 20000  # under the first frame's pixel bytes, over its pixel count: the bands count
+    tiff = BytesIO()
+    frames[0].save(tiff, format="TIFF", save_all=True, append_images=frames[1:], compression="tiff_lzw")
+    assert len(tiff.getvalue()) < cap  # the file itself is inside the cap
+    (tmp_path / "f.tiff").write_bytes(tiff.getvalue())
+    (tmp_path / "tile.tiff").write_bytes(_tiff_with_one_large_tile(256))  # 100 pixels in a tile of 65536
+    tar = write_tar(tmp_path / "f.tar", {"f.tiff": tiff.getvalue()})
+    rows = [
+        {**make_image_row(source, member=member, content_type="image/tiff"), "source_frame_index": frame}
+        for source, member in ((str(tmp_path / "f.tiff"), None), (tar, "f.tiff"))
+        for frame in (0, 1)
+    ]
+    rows.append({**make_image_row(str(tmp_path / "tile.tiff"), content_type="image/tiff"), "source_frame_index": 0})
+    decoded = []
+    copy = Image.Image.copy
+    monkeypatch.setattr(Image.Image, "copy", lambda self: decoded.append(self.size) or copy(self))
+
+    out = materialize_task_binary_content(make_image_task(rows), max_bytes=cap).to_pandas()
+
+    errors = [None if pd.isna(error) else error for error in out["materialize_error"]]
+    assert errors == ["larger than max_bytes", None] * 2 + ["larger than max_bytes"]
+    assert decoded == [(10, 10)] * 2
+    assert materialize_task_binary_content(make_image_task(rows)).to_pandas()["materialize_error"].isna().all()
 
 
 @pytest.mark.parametrize(

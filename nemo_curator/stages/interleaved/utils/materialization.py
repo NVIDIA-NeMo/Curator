@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 # Drop only these — not everything starting with "_src_" — to preserve user passthrough columns.
 _SRC_PARSE_COLS = ("_src_uri", "_src_member", "_src_offset", "_src_size", "_src_frame_index")
 
+_TOO_LARGE = "larger than max_bytes"
+
 
 class _ClassifiedRows(NamedTuple):
     tar_extract: dict[str, list[tuple[int, str, int | None]]]
@@ -98,7 +100,7 @@ def _classify_rows(
             refused[idx] = "uri not allowed"
             continue
         if max_bytes is not None and size is not None and size > max_bytes:
-            refused[idx] = "larger than max_bytes"
+            refused[idx] = _TOO_LARGE
             continue
 
         # A zero-size member is extracted from its tar: an empty byte range is not a valid S3 request.
@@ -111,10 +113,19 @@ def _classify_rows(
     return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing, refused=refused)
 
 
-def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
+def _frame_pixel_bytes(img: _Image.Image) -> int:
+    """Bytes the pixels of the current TIFF frame take to decode, read from its header.
+
+    Tags 322 and 323 are the tile size: the decoder holds one whole tile, also when the image is smaller.
+    """
+    return max(img.width, img.tag_v2.get(322, 0)) * max(img.height, img.tag_v2.get(323, 0)) * len(img.getbands())
+
+
+def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int, max_bytes: int | None = None) -> bytes | str | None:
     """Extract a single frame from a multi-frame TIFF, returning it as a single-frame TIFF.
 
-    Returns the raw bytes unchanged if the data is not a TIFF.
+    Returns the raw bytes unchanged if the data is not a TIFF, ``None`` if the frame cannot be read, and
+    ``_TOO_LARGE`` if its pixels (or one tile of it) take more than *max_bytes*.
     """
     try:
         with _Image.open(io.BytesIO(tiff_bytes)) as img:
@@ -123,6 +134,9 @@ def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
             if frame_index >= getattr(img, "n_frames", 1):
                 return None
             img.seek(frame_index)
+            # A small compressed frame can decode to gigabytes, so its header decides, before any decode.
+            if max_bytes is not None and _frame_pixel_bytes(img) > max_bytes:
+                return _TOO_LARGE
             # Copy forces a full pixel decode before the context manager closes the source.
             # We intentionally do NOT reuse the source compression (e.g. JPEG-in-TIFF) because
             # lossy codecs (JPEG) do not support alpha channels and corrupt RGBA frames.
@@ -167,13 +181,13 @@ def _fill_tar_extract_rows(
                         error_values[idx] = f"missing member '{member}'"
                         continue
                     if max_bytes is not None and len(payload) > max_bytes:
-                        error_values[idx] = "larger than max_bytes"
+                        error_values[idx] = _TOO_LARGE
                         continue
 
                     if frame_idx is not None:
-                        payload = _extract_tiff_frame(payload, frame_idx)
-                        if payload is None:
-                            error_values[idx] = f"failed to extract frame {frame_idx} from '{member}'"
+                        payload = _extract_tiff_frame(payload, frame_idx, max_bytes)
+                        if not isinstance(payload, bytes):
+                            error_values[idx] = payload or f"failed to extract frame {frame_idx} from '{member}'"
                             continue
 
                     binary_values[idx] = payload
@@ -204,16 +218,16 @@ def _scatter_range_blobs(  # noqa: PLR0913
                 error_values[idx] = f"incomplete range read for member '{member}'"
         elif max_bytes is not None and len(blob) > max_bytes:  # a read without a recorded size, cut one byte past
             for idx, *_ in unique_ranges[key]:
-                error_values[idx] = "larger than max_bytes"
+                error_values[idx] = _TOO_LARGE
         else:
             raw = bytes(blob) if not isinstance(blob, bytes) else blob
             for idx, member, frame_idx in unique_ranges[key]:
-                payload = _extract_tiff_frame(raw, frame_idx) if frame_idx is not None else raw
-                if payload is None:
-                    error_values[idx] = f"failed to extract frame {frame_idx} from '{member}'"
-                else:
+                payload = _extract_tiff_frame(raw, frame_idx, max_bytes) if frame_idx is not None else raw
+                if isinstance(payload, bytes):
                     binary_values[idx] = payload
                     error_values[idx] = None
+                else:
+                    error_values[idx] = payload or f"failed to extract frame {frame_idx} from '{member}'"
 
 
 def _build_global_range_index(
