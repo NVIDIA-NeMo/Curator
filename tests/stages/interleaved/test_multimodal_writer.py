@@ -674,7 +674,32 @@ def test_wds_writer_null_binary_skips_member(tmp_path: Path) -> None:
 
     assert any(k.endswith(".json") for k in members)
     assert not any(k.endswith(".png") for k in members)
-    assert any(v is not None for v in payload.get("images", []))
+    assert payload["images"] == [None]
+
+
+def test_wds_writer_null_binary_image_not_replaced_on_roundtrip(tmp_path: Path) -> None:
+    """An image row without bytes is left out; on read-back no other image or caption takes its place."""
+    rows = [
+        make_row("s1", -1, "metadata", alt=None),
+        make_row("s1", 0, "image", content_type="image/png", binary_content=b"img-0", alt="alt-0"),
+        make_row("s1", 1, "image", content_type="image/png", binary_content=None, alt="alt-1"),
+        make_row("s1", 2, "image", content_type="image/png", binary_content=b"img-2", alt="alt-2"),
+    ]
+    task = InterleavedBatch(dataset_name="t", data=pd.DataFrame(rows), _metadata={"source_files": ["x.tar"]})
+    write_task = InterleavedWebdatasetWriterStage(
+        path=str(tmp_path / "null_bin_rt_out"), materialize_on_write=False, mode="overwrite"
+    ).process(task)
+
+    reader = InterleavedWebdatasetReaderStage(
+        sample_id_field="sample_id", per_image_fields=("alt",), materialize_on_read=True
+    )
+    result = reader.process(FileGroupTask(dataset_name="t", data=write_task.data))
+    assert isinstance(result, InterleavedBatch)
+    df = result.to_pandas()
+    image_rows = df[df["modality"] == "image"].sort_values("position")
+    assert image_rows["position"].tolist() == [0, 2]
+    assert image_rows["binary_content"].tolist() == [b"img-0", b"img-2"]
+    assert image_rows["alt"].tolist() == ["alt-0", "alt-2"]
 
 
 def test_wds_writer_deterministic_filename(tmp_path: Path) -> None:

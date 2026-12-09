@@ -1073,9 +1073,8 @@ def test_parquet_reader_wds_to_pq_to_wds_roundtrip(tmp_path: Path) -> None:
         df_pq, image_vals=['{"page": 1}', '{"page": 2}'], text_vals=["conf:0.9"], sample_val="doc A"
     )
 
-    wds2_task = InterleavedWebdatasetWriterStage(
-        path=str(tmp_path / "wds_out"), materialize_on_write=False, mode="overwrite"
-    ).process(batch_pq)
+    # The tar writer lists only images it has bytes for, so fetch them from the source tar.
+    wds2_task = InterleavedWebdatasetWriterStage(path=str(tmp_path / "wds_out"), mode="overwrite").process(batch_pq)
     batch_final = wds_reader.process(FileGroupTask(dataset_name="d", data=wds2_task.data))
     assert isinstance(batch_final, InterleavedBatch)
     _assert_field_alignment(
