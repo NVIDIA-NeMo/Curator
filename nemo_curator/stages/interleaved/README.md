@@ -101,7 +101,7 @@ Binary content (images) can be loaded lazily. Two I/O strategies dispatch automa
 | **FILE read** | External FILE reference | Deduplicated `fs.cat_ranges()` calls, batched per filesystem |
 | **Tar extract** | `source_member` present, no byte range | Open tar once, `extractfile()` per member |
 
-When `source_frame_index` is set, materialization extracts a single frame from a multi-frame TIFF and returns it as a standalone TIFF. Non-TIFF content is returned unchanged regardless of `frame_index`.
+When `source_frame_index` is set, materialization extracts a single frame from a multi-frame TIFF and returns it as a standalone TIFF. Non-TIFF content is returned unchanged regardless of `source_frame_index`.
 
 Materialization can happen at read time (`materialize_on_read=True`) or write time (`materialize_on_write=True`).
 
@@ -146,6 +146,7 @@ stages/interleaved/
 │       └── webdataset.py           # InterleavedWebdatasetWriterStage
 └── utils/
     ├── constants.py                # Default file extensions
-    ├── materialization.py          # Three-strategy materialization dispatch
+    ├── materialization.py          # Two-strategy materialization dispatch
+    ├── parquet_utils.py            # Parquet read/write helpers, incl. the cuDF path for the FILE logical type
     └── validation_utils.py         # Field validation, storage options resolution
 ```

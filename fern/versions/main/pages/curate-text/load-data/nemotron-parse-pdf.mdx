@@ -319,6 +319,9 @@ Each output row represents a single item (text, image, or metadata) from a parse
 | `modality` | string | One of `text`, `image`, or `metadata`. |
 | `text_content` | string \| null | Text payload for `text` and `metadata` rows. |
 | `binary_content` | bytes \| null | Image payload for `image` rows. |
+| `source_ref` | struct \| null | Where the source PDF is (`uri`, ...), shaped like the Parquet `FILE` type; null for a JSONL source. |
+| `source_member` | string \| null | Name of the PDF inside its zip archive, when `source_ref` points to one. |
+| `source_bbox` | list[float] \| null | Bounding box of the element on its page. |
 | `source_files` | list[string] | Source PDF files that produced this row (for lineage tracking). |
 
 The output is directly compatible with [Interleaved IO](/curate-text/process-data/interleaved/io) readers and writers — the schema matches `INTERLEAVED_SCHEMA` exactly.
