@@ -261,6 +261,28 @@ def test_export_rejects_unaligned_or_invalid_sources(aligned_manifest: Path, tmp
         export_cutset(manifest, tmp_path / "corpus")
 
 
+def _first_speech_onset(samples: np.ndarray, rate: int, turn_start: float, turn_duration: float) -> float:
+    magnitude = np.abs(samples)
+    turn = magnitude[round(turn_start * rate) : round((turn_start + turn_duration) * rate)]
+    assert turn.size, "First RTTM turn is outside the waveform"
+    peak = turn.max()
+    assert peak > 0, "No audible samples in the first RTTM turn"
+    # Calibrate on the annotated turn, but search from sample zero to catch speech that starts too early.
+    return np.flatnonzero(magnitude > 0.1 * peak)[0] / rate
+
+
+@pytest.mark.parametrize("audio_start", [1.25, 0.9])
+def test_first_speech_onset_with_quiet_lead_in(audio_start: float):
+    rate = 16000
+    turn_start, turn_duration = 1.25, 0.4
+    samples = np.zeros(2 * rate)
+    samples[rate // 4] = 1 / 32768  # One PCM16 step in the quiet lead-in.
+    tone = 0.1 * np.sin(2 * np.pi * 440 * np.arange(round(0.6 * rate)) / rate)
+    first = round(audio_start * rate)
+    samples[first : first + len(tone)] = tone
+    assert _first_speech_onset(samples, rate, turn_start, turn_duration) == pytest.approx(audio_start, abs=0.002)
+
+
 def test_generated_recipes_execute_with_exported_word_alignments(aligned_manifest: Path, tmp_path: Path):
     pytest.importorskip("fastmss")
     pytest.importorskip("pyroomacoustics")
@@ -291,8 +313,9 @@ def test_generated_recipes_execute_with_exported_word_alignments(aligned_manifes
                 # Measure the actual first turn of the dry mix against its RTTM.
                 fields = entries[0].split()
                 samples, rate = sf.read(row.data["audio_filepath"])
-                start = np.flatnonzero(np.abs(samples) > np.max(np.abs(samples[:rate])) * 0.1)[0] / rate
-                assert start == pytest.approx(float(fields[3]), abs=0.002)
+                turn_start, turn_duration = float(fields[3]), float(fields[4])
+                start = _first_speech_onset(samples, rate, turn_start, turn_duration)
+                assert start == pytest.approx(turn_start, abs=0.002)
                 window = samples[round((start + 0.02) * rate) : round((start + 0.12) * rate)]
                 peak = np.fft.rfftfreq(len(window), 1 / rate)[np.argmax(np.abs(np.fft.rfft(window)))]
                 assert peak == pytest.approx(440 + 100 * int(fields[7].removeprefix("speaker")), abs=5)
