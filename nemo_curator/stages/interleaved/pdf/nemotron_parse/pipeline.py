@@ -34,7 +34,7 @@ def build_pdf_pipeline(reader: NemotronParsePDFReader, output_dir: str) -> Pipel
     stages: list[ProcessingStage] = [reader]
     if reader.pages_per_task is not None:
         writer = PDFPageParquetWriter(path=output_dir)
-        if reader.stream_page_tasks:
+        if reader.stream_documents:
             *stages, merger = reader.decompose_and_apply_with()
             stages.append(PDFMergeAndWriteStage(merger, writer))
         else:
@@ -45,7 +45,7 @@ def build_pdf_pipeline(reader: NemotronParsePDFReader, output_dir: str) -> Pipel
                 expected_output_version=output_version(
                     {"pdf_extraction_config": reader.page_budget_extraction_config}
                 ),
-                stream_page_tasks=reader.stream_page_tasks,
+                stream_page_tasks=reader.stream_documents,
                 max_pdfs=reader.max_pdfs,
                 file_name_field=reader.file_name_field,
                 url_field=reader.url_field,

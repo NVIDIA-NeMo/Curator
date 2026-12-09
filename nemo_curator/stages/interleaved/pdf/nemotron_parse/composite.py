@@ -141,6 +141,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     persistent_rendering: bool = field(default=False, kw_only=True)
     overlap_rendering: bool = field(default=False, kw_only=True)
     stream_page_tasks: bool = field(default=False, kw_only=True)
+    range_per_task: bool = field(default=False, kw_only=True)
     max_pages: int = 50
     inference_batch_size: int = 4
     max_num_seqs: int = 64
@@ -189,6 +190,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         self._partitioner = PDFPartitioningStage(
             manifest_path=self.manifest_path,
             pdfs_per_task=self.pdfs_per_task,
+            range_per_task=self.range_per_task,
             pages_per_task=self.pages_per_task,
             max_pdfs=self.max_pdfs,
             dataset_name=self.dataset_name,
@@ -210,6 +212,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         if self.inference_server_client_num_workers < 1:
             msg = "inference_server_client_num_workers must be at least 1"
             raise ValueError(msg)
+        if self.range_per_task:
+            self._preprocessor = self._preprocessor.with_(num_workers=self.inference_server_client_num_workers)
         self._inference = NemotronParseHTTPClientStage(
             endpoint=self.inference_server_endpoint,
             parse_mode=self.parse_mode,
@@ -230,14 +234,25 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         self._merger = None
         if self.pages_per_task is not None:
             self._merger = PDFDocumentMergeStage(
-                manifest_path=self.manifest_path if self.stream_page_tasks else None,
+                manifest_path=self.manifest_path if self.stream_documents else None,
                 max_pdfs=self.max_pdfs,
                 file_name_field=self.file_name_field,
             )
             self._configure_page_budget()
 
+    @property
+    def stream_documents(self) -> bool:
+        return self.stream_page_tasks or self.range_per_task
+
     def _validate_overlap(self) -> None:
-        validate_boolean_flags(overlap_rendering=self.overlap_rendering, stream_page_tasks=self.stream_page_tasks)
+        validate_boolean_flags(
+            overlap_rendering=self.overlap_rendering,
+            stream_page_tasks=self.stream_page_tasks,
+            range_per_task=self.range_per_task,
+        )
+        if self.range_per_task and (self.overlap_rendering or self.stream_page_tasks or self.pages_per_task is None):
+            msg = "range_per_task requires pages_per_task and separate rendering and HTTP stages"
+            raise ValueError(msg)
         if self.stream_page_tasks and not self.overlap_rendering:
             msg = "stream_page_tasks requires overlap_rendering"
             raise ValueError(msg)
@@ -248,7 +263,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             raise ValueError(msg)
 
     def _configure_page_budget(self) -> None:
-        self._partitioner._reader_source = self.stream_page_tasks
+        self._partitioner._reader_source = self.stream_documents
         self._inference.extraction_config = self.page_budget_extraction_config
         self._partitioner._extraction_config = self.page_budget_extraction_config
         self._preprocessor._extraction_config = self.page_budget_extraction_config
@@ -277,7 +292,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
     def decompose_and_apply_with(self) -> list[ProcessingStage]:
         stages = super().decompose_and_apply_with()
-        if self.stream_page_tasks and stages[0] is not self._partitioner:
+        if self.stream_documents and stages[0] is not self._partitioner:
             # with_ returns a configured copy. Leave it to the regular worker adapter,
             # which applies and validates caller-provided runtime and resource options.
             stages[0]._reader_source = False

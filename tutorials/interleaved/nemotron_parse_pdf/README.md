@@ -65,6 +65,8 @@ The driver checks the final output against the manifest. See
 [page-based tasking](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
 and [streaming limits](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks).
 
+To compare Ray-scheduled rendering, use `--range-per-task` in place of the two overlap flags. This runs rendering and HTTP inference in separate Ray actor pools and keeps the same per-document writer. Each pool starts with the configured number of client workers.
+
 When Dynamo and streaming share a Ray cluster, size `--client-num-workers` to
 leave CPU slots for serving, postprocessing, and writing. If inference starts
 and no PDFs are written, check Ray for pending postprocessing tasks.

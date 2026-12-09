@@ -86,6 +86,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     name: str = "pdf_partitioning"
     resources: Resources = field(default_factory=_partition_resources)
     _extraction_config: dict = field(default_factory=dict, init=False, repr=False)
+    range_per_task: bool = field(default=False, kw_only=True)
     _reader_source: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -101,6 +102,9 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         )
 
     def __post_init__(self) -> None:
+        if self.range_per_task and self.pages_per_task is None:
+            msg = "range_per_task requires pages_per_task"
+            raise ValueError(msg)
         if self.pages_per_task is not None:
             value = self.pages_per_task
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -191,8 +195,7 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
             offset = 0
             while offset < len(indexes):
                 if batch_pages == self.pages_per_task:
-                    tasks.append(self._make_task(batch, len(tasks), chunks))
-                    batch, chunks, batch_pages = [], {}, 0
+                    batch_pages = 0
                 selected = indexes[offset : offset + self.pages_per_task - batch_pages]
                 chunk = {
                     **chunk_identity,
@@ -205,6 +208,9 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
                 batch.append(json.dumps({**entry, "selected_page_indices": selected, "_page_chunk": chunk}))
                 batch_pages += len(selected)
                 offset += len(selected)
+                if self.range_per_task or batch_pages == self.pages_per_task:
+                    tasks.append(self._make_task(batch, len(tasks), chunks))
+                    batch, chunks = [], {}
         if batch:
             tasks.append(self._make_task(batch, len(tasks), chunks))
         logger.info(f"Created {len(tasks)} page-budget tasks from {pdf_count} PDFs")

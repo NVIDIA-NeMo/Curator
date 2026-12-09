@@ -486,6 +486,8 @@ For 1–64 pages per task, add `--overlap-rendering --stream-page-tasks` to the 
    The limit covers Arrow input buffers. Leave additional memory for merging and writing a complete PDF.
 4. The driver checks every published file. It accepts a same-node Ray worker's readback only after verifying file identity, otherwise it rereads the file.
 
+With page-based tasks, `--range-per-task` assigns each original render range to a Ray actor. A separate pool of HTTP clients processes completed ranges while rendering continues. This option uses the same streaming document merger and final manifest check. Set the client worker count to size both pools.
+
 ### Select a Page Subset
 
 Add `selected_page_indices` to a single-PDF manifest entry (`file_name`, or the

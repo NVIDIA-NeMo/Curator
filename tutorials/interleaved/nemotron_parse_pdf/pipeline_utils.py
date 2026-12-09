@@ -102,6 +102,7 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         help="Cap the rendered page dimensions in pixels while preserving its aspect ratio",
     )
     for flag, help_text in (
+        ("--range-per-task", "Let Ray schedule each manifest range through separate rendering and HTTP stages"),
         ("--persistent-rendering", "Reuse an isolated PDFium process across render ranges"),
         (
             "--overlap-rendering",
@@ -213,6 +214,7 @@ def create_nemotron_parse_pdf_pipeline(
         persistent_rendering=getattr(args, "persistent_rendering", False),
         overlap_rendering=getattr(args, "overlap_rendering", False),
         stream_page_tasks=stream_page_tasks,
+        range_per_task=getattr(args, "range_per_task", False),
         max_pages=args.max_pages,
         inference_batch_size=args.inference_batch_size,
         parse_mode=args.parse_mode,

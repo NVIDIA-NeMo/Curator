@@ -34,6 +34,19 @@ def test_pages_are_the_only_packing_limit(tmp_path: Path, legacy_pdfs_per_task: 
     assert [len(task.data) for task in tasks] == [64, 64, 2]
 
 
+def test_range_tasks_preserve_packed_page_identities(tmp_path: Path):
+    entries = [pdf("a.pdf", 3), pdf("b.pdf", 5), pdf("c.pdf", 1)]
+    manifest = str(write_manifest(tmp_path, entries))
+    packed = PDFPartitioningStage(manifest, pages_per_task=4).process(EmptyTask())
+    ranges = PDFPartitioningStage(manifest, pages_per_task=4, range_per_task=True).process(EmptyTask())
+    assert [task.data[0] for task in ranges] == [entry for task in packed for entry in task.data]
+    for task in ranges:
+        (raw,) = task.data
+        row = json.loads(raw)
+        assert task._metadata["pdf_page_chunks"] == {row["file_name"]: row["_page_chunk"]}
+        assert task._metadata["source_files"] == [raw]
+
+
 def test_noncontiguous_selection_is_not_renumbered_or_sorted(tmp_path: Path):
     _, tasks = partition(tmp_path, [{"file_name": "a.pdf", "selected_page_indices": [19, 2, 7, 0]}], 2)
     assert [json.loads(task.data[0])["selected_page_indices"] for task in tasks] == [[19, 2], [7, 0]]
