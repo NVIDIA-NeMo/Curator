@@ -25,7 +25,7 @@ import json
 import pyarrow as pa
 from loguru import logger
 
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS, InterleavedBatch
 from nemo_curator.utils.storage_utils import FILE_REFERENCE_TYPE
 
 _LARGE_COMPAT: dict[tuple[pa.DataType, pa.DataType], pa.DataType] = {
@@ -39,6 +39,9 @@ _LEGACY_KEYS = {"path", "member", "byte_offset", "byte_size", "frame_index", "pa
 
 def _parse_legacy_json(column: pa.ChunkedArray) -> list[dict[str, object]]:
     refs = [json.loads(value) if value else {} for value in column.to_pylist()]
+    if not all(isinstance(ref, dict) for ref in refs):
+        msg = "legacy source_ref JSON must be an object"
+        raise ValueError(msg)
     if unknown := set().union(*refs) - _LEGACY_KEYS:
         msg = f"legacy source_ref JSON has keys with no column in the FILE layout: {sorted(unknown)}"
         raise ValueError(msg)
@@ -160,20 +163,20 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
     table is padded, reordered, and cast exactly to that schema.
 
     A ``source_ref`` column of JSON strings (the layout before the FILE struct) is
-    converted first; a locator with keys that have no column raises ``ValueError``.
+    converted first; a locator that is not an object, has keys with no column, or has
+    a byte range that ``build_source_ref`` refuses raises ``ValueError``.
     """
     source_ref_index = table.schema.get_field_index("source_ref")
     source_ref = table.column(source_ref_index) if source_ref_index >= 0 else None
     if source_ref is not None and source_ref.type in (pa.string(), pa.large_string()):
         refs = _parse_legacy_json(source_ref)
+        file_refs = []
         for ref in refs:
-            if (path := ref.get("path")) is not None:
-                ref.update(
-                    uri=str(path),
-                    offset=int(ref["byte_offset"]) if ref.get("byte_offset") is not None else None,
-                    size=int(ref["byte_size"]) if ref.get("byte_size") is not None else None,
-                )
-        file_refs = (ref if ref.get("path") is not None else None for ref in refs)
+            path, offset, size = (ref.get(key) for key in ("path", "byte_offset", "byte_size"))
+            if not all(value is None or type(value) is int for value in (offset, size)):
+                msg = f"legacy source_ref JSON has a byte range that is not made of integers: {ref}"
+                raise ValueError(msg)
+            file_refs.append(InterleavedBatch.build_source_ref(None if path is None else str(path), offset, size))
         table = table.set_column(source_ref_index, "source_ref", pa.array(file_refs, type=FILE_REFERENCE_TYPE))
         for name, key, dtype in (
             ("source_member", "member", pa.string()),

@@ -37,6 +37,7 @@ class _ClassifiedRows(NamedTuple):
     tar_extract: dict[str, list[tuple[int, str, int | None]]]
     range_read: dict[str, list[tuple[int, str, int, int | None, int | None]]]
     missing: list[int]
+    invalid: list[int]
 
 
 def _classify_rows(
@@ -48,10 +49,12 @@ def _classify_rows(
     - tar_extract: has adjacent member metadata but no FILE range (or a zero-size one)
     - range_read: external FILE reference (whole file or byte range)
     - missing: FILE uri is absent
+    - invalid: a byte range that ``build_source_ref`` refuses (negative, or an offset without a size)
     """
     tar_extract: dict[str, list[tuple[int, str, int | None]]] = {}
     range_read: dict[str, list[tuple[int, str, int, int | None, int | None]]] = {}
     missing: list[int] = []
+    invalid: list[int] = []
 
     pending = df[image_mask]
     frames = pending.get("_src_frame_index", [None] * len(pending))
@@ -68,6 +71,10 @@ def _classify_rows(
         frame_idx = None if pd.isna(raw_frame) else int(raw_frame)
         offset = 0 if pd.isna(raw_offset) else int(raw_offset)
         size = None if pd.isna(raw_size) else int(raw_size)
+        # A file from elsewhere can hold what build_source_ref refuses: a negative offset reads from the end.
+        if offset < 0 or (size is None and offset) or (size is not None and size < 0):
+            invalid.append(idx)
+            continue
 
         # A zero-size member is extracted from its tar: an empty byte range is not a valid S3 request.
         if size or not has_member:
@@ -76,7 +83,7 @@ def _classify_rows(
         else:
             tar_extract.setdefault(path_str, []).append((idx, str(raw_member), frame_idx))
 
-    return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing)
+    return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing, invalid=invalid)
 
 
 def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
@@ -98,7 +105,7 @@ def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
         buf = io.BytesIO()
         frame.save(buf, format="TIFF")
         return buf.getvalue()
-    except (OSError, SyntaxError, ValueError):
+    except Exception:  # noqa: BLE001  Pillow raises many types on bad image data; each is this row's error
         return None
 
 
@@ -136,7 +143,8 @@ def _fill_tar_extract_rows(
 
                     binary_values[idx] = payload
                     error_values[idx] = None
-        except (OSError, EOFError, tarfile.TarError):  # EOFError: a truncated compressed tar
+        # EOFError: a truncated compressed tar. ValueError, ImportError: a uri fsspec cannot open.
+        except (OSError, EOFError, ValueError, ImportError, tarfile.TarError):
             for idx, *_ in keyed_rows:
                 error_values[idx] = "failed to read path"
 
@@ -194,7 +202,7 @@ def _build_global_range_index(
     for path, entries in groups.items():
         try:
             fs, fs_path = url_to_fs(path, **storage_options)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
             logger.warning("Failed to resolve filesystem for path {!r}: {}", path, exc)
             for idx, *_ in entries:
                 error_values[idx] = "failed to resolve filesystem"
@@ -257,6 +265,8 @@ def _fill_materialized_bytes(
 
     for idx in classified.missing:
         error_values[idx] = "missing path"
+    for idx in classified.invalid:
+        error_values[idx] = "invalid byte range"
 
     _fill_tar_extract_rows(classified.tar_extract, storage_options, binary_values, error_values)
     _fill_range_read_rows(classified.range_read, storage_options, binary_values, error_values)

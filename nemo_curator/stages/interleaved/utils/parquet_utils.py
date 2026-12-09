@@ -52,6 +52,18 @@ def _varint(buf: bytes, pos: int) -> tuple[int, int]:
         shift += 7
 
 
+def _list_head(buf: bytes, pos: int) -> tuple[int, int, int]:
+    """Item count, item type and first item's position of the Thrift list or set at `pos`."""
+    size, item = buf[pos] >> 4, buf[pos] & 15
+    pos += 1
+    if size == 15:  # noqa: PLR2004
+        size, pos = _varint(buf, pos)
+    if size > len(buf) - pos:  # every item takes a byte or more, so this count is a lie: do not loop over it
+        msg = "a list in the Parquet footer runs past its end"
+        raise ValueError(msg)
+    return size, item, pos
+
+
 def _skip(buf: bytes, pos: int, kind: int, in_list: bool = False) -> int:  # noqa: PLR0911
     """Position after one Thrift compact value of type `kind` (the types a Parquet footer uses)."""
     if kind in (1, 2):  # bool: held by the field header, one byte inside a list
@@ -66,10 +78,7 @@ def _skip(buf: bytes, pos: int, kind: int, in_list: bool = False) -> int:  # noq
         size, pos = _varint(buf, pos)
         return pos + size
     if kind in (9, 10):
-        size, item = buf[pos] >> 4, buf[pos] & 15
-        pos += 1
-        if size == 15:  # noqa: PLR2004
-            size, pos = _varint(buf, pos)
+        size, item, pos = _list_head(buf, pos)
         for _ in range(size):
             pos = _skip(buf, pos, item, in_list=True)
         return pos
@@ -98,11 +107,15 @@ def _struct(buf: bytes, pos: int) -> tuple[list[tuple[int, int, int, int]], int]
 
 def _file_mark(footer: bytes, names: tuple[str, ...] | None) -> bytes:
     """`footer` with its top-level groups `names` marked as FILE, or with names=None every FILE mark removed."""
-    pos = next(start for fid, _, start, _ in _struct(footer, 0)[0] if fid == 2)  # noqa: PLR2004  FileMetaData.schema
-    count = footer[pos] >> 4
-    pos += 1
-    if count == 15:  # noqa: PLR2004
-        count, pos = _varint(footer, pos)
+    # Every writer starts FileMetaData with version (field 1, an i32) and schema (field 2, a list of structs).
+    # The walk takes only that form and stops after the schema: anywhere else PyArrow's reader may read the
+    # bytes another way than this walk (it skips fields of a wrong type, and ignores a list's item type),
+    # and an edit there could change what the rest of the footer means.
+    pos = _varint(footer, 1)[1] + 1
+    if footer[0] != 0x15 or footer[pos - 1] != 0x19 or footer[pos] & 15 != 12:  # noqa: PLR2004
+        msg = "the Parquet footer does not start with its version and schema"
+        raise ValueError(msg)
+    count, _, pos = _list_head(footer, pos)
     out, done, open_groups, found = [], 0, [], set()
     for _ in range(count):  # SchemaElements, depth first: name is field 4, num_children 5, logicalType 10
         fields, stop = _struct(footer, pos)
@@ -147,7 +160,10 @@ def open_parquet_file(fobj: BinaryIO) -> pq.ParquetFile:
         fobj.seek(-8, 2)
         size = int.from_bytes(fobj.read(4), "little")
         fobj.seek(-8 - size, 2)
-        footer = _file_mark(fobj.read(size), None)
+        try:
+            footer = _file_mark(fobj.read(size), None)
+        except (ValueError, LookupError, RecursionError) as walk_error:
+            raise error from walk_error  # PyArrow skips fields the walk cannot follow: its error stands
         plain = b"".join((b"PAR1", footer, len(footer).to_bytes(4, "little"), b"PAR1"))
         return pq.ParquetFile(fobj, metadata=pq.read_metadata(pa.BufferReader(plain)), pre_buffer=True)
 

@@ -99,6 +99,21 @@ def test_classify_rows(
             )
 
 
+@pytest.mark.parametrize("byte_range", [(-30, 30), (512, None), (0, -1)])
+def test_classify_rows_refuses_ranges_that_build_source_ref_refuses(byte_range: tuple[int, int | None]) -> None:
+    """A file from elsewhere can hold them; a negative offset would read from the end of the object."""
+    df = pd.DataFrame(
+        {
+            "_src_uri": ["/shard.tar"],
+            "_src_member": ["img.jpg"],
+            "_src_offset": [byte_range[0]],
+            "_src_size": [byte_range[1]],
+        }
+    )
+    result = _classify_rows(df, pd.Series([True]))
+    assert (result.invalid, result.missing, result.tar_extract, result.range_read) == ([0], [], {}, {})
+
+
 def test_classify_rows_mixed_batch() -> None:
     df = pd.DataFrame(
         {

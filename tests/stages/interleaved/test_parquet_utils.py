@@ -21,7 +21,9 @@ import pytest
 
 from nemo_curator.stages.interleaved.utils.parquet_utils import (
     _binary_column_paths,
+    _file_mark,
     _has_float16,
+    _skip,
     empty_null_list_rows,
     mark_file_columns,
     open_parquet_file,
@@ -80,6 +82,19 @@ def test_mark_file_columns_changes_only_the_footer() -> None:
     broken = plain[:footer_start] + b"\xff" * (len(plain) - 8 - footer_start) + plain[-8:]
     with pytest.raises(OSError, match="thrift"):  # PyArrow's own error, not one from the footer walk
         open_parquet_file(BytesIO(broken))
+
+    # A field PyArrow skips (id 100, a list that claims 2**40 one-byte items): the walk stops after the schema
+    # and never counts them, and inside the schema it refuses such a count.
+    huge_list = b"\xf1" + b"\x80" * 5 + b"\x20"
+    footer = marked[footer_start:-9] + b"\x09\xc8\x01" + huge_list + b"\x00"
+    extended = marked[:footer_start] + footer + len(footer).to_bytes(4, "little") + b"PAR1"
+    assert open_parquet_file(BytesIO(extended)).read().equals(table)
+    with pytest.raises(ValueError, match="runs past its end"):
+        _skip(huge_list, 0, 9)
+    # PyArrow skips a field 2 that is not a list, and reads fields in any order: the walk only takes the usual form.
+    for odd in (b"\x15\x02\x18\x01\x00\x00", footer[2:4] + footer[:2] + footer[4:]):
+        with pytest.raises(ValueError, match="does not start with its version and schema"):
+            _file_mark(odd, None)
 
     # no such column, a leaf, a child of a group, a LIST group, a group inside one
     for name in ("missing", "sample_id", "inline", "tags", "list"):

@@ -173,6 +173,16 @@ def test_align_interleaved_table_casts_partial_file_struct() -> None:
         align_interleaved_table(table.append_column("source_ref", wide))
 
 
+@pytest.mark.parametrize(
+    "legacy",
+    ["123", "null", "[]", '{"path":"/a","byte_offset":-5,"byte_size":1}', '{"path":"/a","byte_offset":1}']
+    + [f'{{"path":"/a","byte_offset":{bad},"byte_size":1}}' for bad in ("1.9", "true", "1e400", '"1"')],
+)
+def test_align_interleaved_table_refuses_malformed_legacy_refs(legacy: str) -> None:
+    with pytest.raises(ValueError, match="source_ref"):
+        align_interleaved_table(pa.table({"source_ref": [legacy]}))
+
+
 def test_align_interleaved_table_refuses_to_drop_unknown_legacy_keys() -> None:
     table = pa.table({"source_ref": [json.dumps({"url": "https://x/a.png", "alt": "a"})]})
     with pytest.raises(ValueError, match=r"alt.*url"):
