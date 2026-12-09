@@ -97,11 +97,7 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
         if content_key is None:
             return None
         offset = size = None
-        if (
-            ctx.member_info
-            and content_key in ctx.member_info
-            and not ctx.tar_path.lower().split("?", 1)[0].endswith((".tar.gz", ".tgz"))
-        ):
+        if ctx.member_info and content_key in ctx.member_info:
             info = ctx.member_info[content_key]
             offset, size = info.offset_data, info.size
         value = InterleavedBatch.build_source_ref(ctx.tar_path, offset, size)
@@ -435,7 +431,9 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
                 read_ctx = _ReadContext(
                     tar_path=tar_path,
                     member_names=member_names,
-                    member_info={m.name: m for m in members},
+                    # Member offsets of a compressed tar are positions in the decompressed stream, not byte
+                    # ranges of the file. tarfile reads a plain tar from fobj itself and wraps a compressed one.
+                    member_info={m.name: m for m in members} if tf.fileobj is fobj else {},
                     storage_options=self._storage_options,
                     byte_cache={},
                 )

@@ -31,6 +31,7 @@ from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParque
 from nemo_curator.stages.interleaved.io.readers.webdataset import InterleavedWebdatasetReaderStage
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.writers.webdataset import InterleavedWebdatasetWriterStage
+from nemo_curator.stages.interleaved.utils.materialization import materialize_task_binary_content
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
@@ -747,6 +748,27 @@ def test_reader_multi_tar(tmp_path: Path) -> None:
     else:
         df = result.to_pandas()
     assert df["sample_id"].nunique() == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "mode"),
+    [("s.tar", "w"), ("s.tar.gz", "w:gz"), ("s.tar.xz", "w:xz"), ("gzip_named.tar", "w:gz")],
+)
+def test_reader_records_byte_ranges_only_for_plain_tars(tmp_path: Path, name: str, mode: str) -> None:
+    """Member offsets of a compressed tar are not byte ranges of the file: its rows keep only the member."""
+    image = bytes(range(256))
+    sample = {"texts": [None], "images": ["s.jpg"]}
+    tar_path = write_tar(tmp_path / name, {"s.json": json.dumps(sample).encode(), "s.jpg": image}, mode)
+
+    batch = InterleavedWebdatasetReaderStage().process(task_for_tar(tar_path))
+    ref = batch.to_pandas().query("modality == 'image'")["source_ref"].iloc[0]
+
+    if mode == "w":
+        assert Path(tar_path).read_bytes()[ref["offset"] :][: ref["size"]] == image
+    else:
+        assert (ref["offset"], ref["size"]) == (None, None)
+    materialized = materialize_task_binary_content(batch).to_pandas().query("modality == 'image'")
+    assert materialized["binary_content"].iloc[0] == image
 
 
 def test_reader_max_batch_bytes_splits(tmp_path: Path) -> None:
