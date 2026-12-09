@@ -75,7 +75,7 @@ def test_classify_rows_missing_path_variants(path_val: object) -> None:
     assert result.missing == [0]
 
 
-def test_classify_rows_range_with_zero_size() -> None:
+def test_classify_rows_zero_size_member_is_extracted_from_the_tar() -> None:
     df = pd.DataFrame(
         {
             "_src_uri": ["/shard.tar"],
@@ -85,8 +85,8 @@ def test_classify_rows_range_with_zero_size() -> None:
         }
     )
     result = _classify_rows(df, pd.Series([True]))
-    assert "/shard.tar" in result.range_read
-    assert not result.tar_extract
+    assert "/shard.tar" in result.tar_extract
+    assert not result.range_read
 
 
 def test_materialize_size_without_offset_reads_prefix(tmp_path: Path) -> None:
@@ -204,7 +204,8 @@ def _make_range_setup(
     ("blob", "expected_error_substr"),
     [
         pytest.param(RuntimeError("fail"), "range read error", id="exception_blob"),
-        pytest.param(None, "empty range read", id="none_blob"),
+        pytest.param(None, "incomplete range read", id="none_blob"),
+        pytest.param(b"cut", "incomplete range read", id="short_blob"),
     ],
 )
 def test_scatter_range_blobs_error_cases(blob: object, expected_error_substr: str) -> None:

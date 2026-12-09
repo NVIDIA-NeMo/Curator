@@ -55,7 +55,7 @@ def _classify_rows(
 ) -> _ClassifiedRows:
     """Partition pending image rows into two I/O strategy groups.
 
-    - tar_extract: has adjacent member metadata but no FILE range
+    - tar_extract: has adjacent member metadata but no FILE range (or a zero-size one)
     - range_read: external FILE reference (whole file or byte range)
     - missing: FILE uri is absent
     """
@@ -78,10 +78,11 @@ def _classify_rows(
         offset = 0 if pd.isna(raw_offset) else int(raw_offset)
         size = None if pd.isna(raw_size) else int(raw_size)
 
-        if size is not None or not has_member:
+        # A zero-size member is extracted from its tar: an empty byte range is not a valid S3 request.
+        if size or not has_member:
             label = str(raw_member) if has_member else path_str
             range_read.setdefault(path_str, []).append((idx, label, offset, size, frame_idx))
-        elif has_member:
+        else:
             tar_extract.setdefault(path_str, []).append((idx, str(raw_member), frame_idx))
 
     return _ClassifiedRows(tar_extract=tar_extract, range_read=range_read, missing=missing)
@@ -159,9 +160,10 @@ def _scatter_range_blobs(
         if isinstance(blob, Exception):
             for idx, member, _fi in unique_ranges[key]:
                 error_values[idx] = f"range read error for member '{member}'"
-        elif blob is None:
+        elif blob is None or (key[2] is not None and len(blob) != key[2]):
+            # A truncated or replaced source returns fewer bytes than the locator records.
             for idx, member, _fi in unique_ranges[key]:
-                error_values[idx] = f"empty range read for member '{member}'"
+                error_values[idx] = f"incomplete range read for member '{member}'"
         else:
             raw = bytes(blob) if not isinstance(blob, bytes) else blob
             for idx, member, frame_idx in unique_ranges[key]:
