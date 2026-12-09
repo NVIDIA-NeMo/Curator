@@ -140,8 +140,8 @@ def aligned_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from praatio import textgrid
 
     monkeypatch.chdir(tmp_path)
+    # The fixture supplies TextGrids directly and exercises MFA's annotation writers.
     alignment = MFAAlignmentStage(output_dir="run/aligned", copy_models_to_local=False)
-    alignment.setup()
     rows = []
     for i in range(4):
         waveform = tmp_path / f"speaker{i}.wav"
@@ -211,7 +211,6 @@ def test_real_wav_paths_use_mfa_launch_directory(
     sf.write(wav, np.zeros(16000), 16000)
     output_dir = tmp_path / "real-aligned"
     alignment = MFAAlignmentStage(output_dir=str(output_dir), copy_models_to_local=False)
-    alignment.setup()
     monkeypatch.chdir(launch_dir)
     task = AudioTask(data={"audio_filepath": wav.name, "speaker": "real", "text": "hello world"})
     stem = alignment._preflight_task(task, {})

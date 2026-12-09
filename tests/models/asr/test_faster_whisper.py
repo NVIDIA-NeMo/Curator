@@ -189,8 +189,8 @@ def test_adapter_calls_reference_transcribe_contract_sequentially_per_audio() ->
     adapter = FasterWhisperASR()
     adapter._model = MagicMock()
     adapter._model.transcribe.side_effect = [
-        (iter([SimpleNamespace(text="first")]), object()),
-        (iter([SimpleNamespace(text="second"), SimpleNamespace(text="utterance")]), object()),
+        (iter([SimpleNamespace(text=" first")]), object()),
+        (iter([SimpleNamespace(text=" second"), SimpleNamespace(text=" utterance")]), object()),
     ]
     first = np.arange(160, dtype=np.float64)[::2]
     second = np.arange(120, dtype=np.float32)[::2]
@@ -221,6 +221,49 @@ def test_adapter_calls_reference_transcribe_contract_sequentially_per_audio() ->
             "vad_filter": True,
             "without_timestamps": True,
         }
+
+
+@pytest.mark.parametrize(
+    ("seconds", "seconds_after_vad", "adapter_kwargs", "expected_calls"),
+    [
+        (30.0, 30.0, {}, [True]),
+        (30.0 + 1 / 16_000, 30.0 + 1 / 16_000, {}, [False]),
+        (40.0, 25.0, {}, [False, True]),
+        (40.0, 40.0, {"without_timestamps": True}, [True]),
+        (5.0, 5.0, {"timestamps_min_duration_s": 0.0}, [False]),
+    ],
+)
+def test_adapter_uses_timestamps_only_above_the_configured_speech_duration(
+    seconds: float, seconds_after_vad: float, adapter_kwargs: dict[str, object], expected_calls: list[bool]
+) -> None:
+    adapter = FasterWhisperASR(**adapter_kwargs)
+    adapter._model = MagicMock()
+    adapter._model.transcribe.side_effect = lambda *_, **__: (
+        iter([]),
+        SimpleNamespace(duration_after_vad=seconds_after_vad),
+    )
+    item = _item()
+    item["waveform"] = np.zeros(round(seconds * 16_000), dtype=np.float32)
+
+    adapter.transcribe_batch([item])
+
+    calls = adapter._model.transcribe.call_args_list
+    assert [model_call.kwargs["without_timestamps"] for model_call in calls] == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("segment_texts", "expected"),
+    [
+        ([" First sentence.", " Second one."], "First sentence. Second one."),
+        (["你好。", "谢谢。"], "你好。谢谢。"),
+    ],
+)
+def test_adapter_joins_segment_texts_as_whisper_decodes_them(segment_texts: list[str], expected: str) -> None:
+    adapter = FasterWhisperASR()
+    adapter._model = MagicMock()
+    adapter._model.transcribe.return_value = (iter([SimpleNamespace(text=text) for text in segment_texts]), object())
+
+    assert adapter.transcribe_batch([_item()])[0].text == expected
 
 
 def test_adapter_discards_transcription_info_and_timestamp_metadata() -> None:

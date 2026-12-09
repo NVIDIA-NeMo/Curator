@@ -96,6 +96,20 @@ def test_failed_generation_cannot_return_original_audio_or_silence(stage: Chatte
     assert not list((tmp_path / "tts").glob("*.wav"))
 
 
+def test_manifest_drop_keeps_batch_positions_and_only_emits_synthesized_audio(
+    stage: ChatterboxTTSStage, tmp_path: Path
+):
+    stage.drop_unsynthesized = True
+    valid, missing_prompt, failed = (job(tmp_path, name) for name in ("valid", "missing", "failed"))
+    missing_prompt.data.pop("reference_audio")
+    stage.model.generate.side_effect = [stage.model.generate.return_value, RuntimeError("synthesis failed")]
+
+    assert stage.process_batch([missing_prompt, valid, failed]) == [None, valid, None]
+    assert Path(valid.data["audio_filepath"]).is_file()
+    assert "audio_filepath" not in failed.data
+    assert len(list((tmp_path / "tts").glob("*.wav"))) == 1
+
+
 def test_short_reference_is_rejected_before_generation(stage: ChatterboxTTSStage, tmp_path: Path):
     task = job(tmp_path)
     sf.write(tmp_path / "reference.wav", np.zeros(16000 * 4), 16000)
@@ -130,6 +144,12 @@ def test_manifest_keys_can_be_remapped_through_synthesis(stage: ChatterboxTTSSta
     remapped.model = stage.model
     assert remapped.inputs() == ([], ["clip_id", "narrator", "script", "prompt"])
     assert remapped.outputs() == ([], ["wav", "seconds", "voice_id", "spoken"])
+    contract = remapped.describe()
+    assert contract.reads.data_keys == remapped.inputs()[1]
+    assert contract.reads_one_of == []
+    assert contract.writes.data_keys == remapped.outputs()[1]
+    assert contract.removes_keys == ["samples", "rate"]
+    assert contract.error_policy == "fail"
     data = {
         "clip_id": "sample_01",
         "narrator": "voice_01",
