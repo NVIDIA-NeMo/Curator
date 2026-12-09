@@ -58,6 +58,20 @@ def test_classify_rows_missing_path_variants(path_val: object) -> None:
     assert result.missing == [0]
 
 
+@pytest.mark.parametrize(("frame", "expected"), [(None, None), (float("nan"), None), (pd.NA, None), (2.0, 2)])
+def test_classify_rows_frame_index(frame: object, expected: int | None) -> None:
+    df = pd.DataFrame(
+        {
+            "_src_uri": ["/img.tiff"],
+            "_src_member": [None],
+            "_src_offset": [None],
+            "_src_size": [None],
+            "_src_frame_index": pd.Series([frame], dtype=object),
+        }
+    )
+    assert _classify_rows(df, pd.Series([True])).range_read["/img.tiff"][0][-1] == expected
+
+
 def test_classify_rows_zero_size_member_is_extracted_from_the_tar() -> None:
     df = pd.DataFrame(
         {

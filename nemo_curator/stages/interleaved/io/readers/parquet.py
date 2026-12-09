@@ -50,10 +50,11 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
 
     *backend* picks the engine: ``"pyarrow"`` (the default) reads on the CPU,
     ``"cudf"`` on a GPU. With cuDF each file has to fit in GPU memory, a file with
-    the ``FILE`` mark needs cuDF 27.02 or later, and binary passthrough columns
-    come back as strings: pass a *schema* that lists every column to keep to get
-    them back as binary (*schema_overrides* keeps only the reserved columns and the
-    ones it names).
+    the ``FILE`` mark needs cuDF 27.02 or later, and passthrough columns come back
+    with cuDF's types: fixed-size lists as lists, binary as strings. Pass a *schema*
+    that lists every column to keep to get them back as written (*schema_overrides*
+    keeps only the reserved columns and the ones it names). cuDF cannot read
+    ``float16`` columns: the stage raises unless *fields* leaves them out.
     """
 
     fields: tuple[str, ...] | None = None
@@ -100,7 +101,8 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
             tables.append(align_interleaved_table(table))
 
         if tables:
-            combined = pa.concat_tables(tables, promote_options="default")
+            # Permissive: the same column is string in one file and large_string in the next, by who wrote it.
+            combined = pa.concat_tables(tables, promote_options="permissive")
             combined = self._null_fill_missing_columns(combined)
             combined = self._align_output(combined)
         else:

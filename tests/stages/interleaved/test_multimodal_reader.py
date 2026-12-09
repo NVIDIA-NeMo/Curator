@@ -1224,7 +1224,10 @@ def test_parquet_reader_migrates_legacy_json_source_ref(tmp_path: Path) -> None:
     assert table["source_member"].to_pylist() == [None, "a.jpg"]
     assert set(table.column_names) == set(INTERLEAVED_SCHEMA.names)
 
-    migrated_path = str(tmp_path / "migrated.parquet")
-    pq.write_table(table, migrated_path)
-    both = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[path, migrated_path]))
+    # The stage writer stores source_member as large_string, the migration builds it as string.
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "migrated"), materialize_on_write=False)
+    batch = InterleavedBatch(dataset_name="d", data=table, _metadata={"source_files": [path]})
+    both = InterleavedParquetReaderStage().process(
+        FileGroupTask(dataset_name="d", data=[path, *writer.process(batch).data])
+    )
     assert both.to_pyarrow()["source_member"].to_pylist() == [None, "a.jpg"] * 2

@@ -38,7 +38,9 @@ class InterleavedParquetWriterStage(BaseInterleavedWriter):
     *backend* picks the engine. ``"pyarrow"`` (the default) writes on the CPU and
     passes ``write_kwargs`` to ``pyarrow.parquet.write_table``. ``"cudf"`` writes on
     a GPU and passes them to ``cudf.DataFrame.to_parquet``: each batch has to fit in
-    GPU memory, and the ``FILE`` mark needs cuDF 27.02 or later.
+    GPU memory, and the ``FILE`` mark needs cuDF 27.02 or later. cuDF takes no
+    ``fixed_size_list``, ``float16`` or ``list<binary>`` column; a table with one
+    needs the PyArrow backend.
     """
 
     file_extension: str = "parquet"

@@ -17,6 +17,7 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -34,6 +35,7 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.stages.interleaved.utils.parquet_utils import (
     _binary_column_paths,
+    _has_float16,
     mark_file_columns,
     open_parquet_file,
 )
@@ -515,6 +517,30 @@ def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: 
     empty_task = FileGroupTask(dataset_name="test", data=writer.process(empty).data)
     for backend in ("pyarrow", "cudf"):
         assert InterleavedParquetReaderStage(backend=backend).process(empty_task).to_pyarrow().num_rows == 0
+
+
+def test_has_float16_looks_inside_nested_types() -> None:
+    assert _has_float16(pa.list_(pa.float16(), 4))
+    assert _has_float16(pa.struct([("a", pa.list_(pa.struct([("b", pa.float16())])))]))
+    assert not _has_float16(pa.struct([("halffloat", pa.list_(pa.float32()))]))
+
+
+@pytest.mark.gpu
+def test_cudf_reader_refuses_float16_columns(tmp_path: Path) -> None:
+    """cuDF returns float16 values as two-byte strings, so the reader stops unless the column is left out."""
+    pytest.importorskip("cudf")
+    table = _file_reference_table()
+    halves = pa.FixedSizeListArray.from_arrays(pa.array(np.arange(8, dtype=np.float16)), 2)
+    task = InterleavedBatch(
+        dataset_name="test", data=table.append_column("emb", halves), _metadata={"source_files": ["shard.tar"]}
+    )
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "out"), materialize_on_write=False)
+    written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
+
+    with pytest.raises(NotImplementedError, match=r"float16 columns \['emb'\]"):
+        InterleavedParquetReaderStage(backend="cudf").process(written_task)
+    kept = InterleavedParquetReaderStage(backend="cudf", fields=("url", "vec")).process(written_task)
+    assert kept.to_pyarrow().to_pylist() == table.to_pylist()
 
 
 @pytest.mark.parametrize(

@@ -119,7 +119,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             return None, None
         if self.zip_base_dir is not None:
             zip_path, member = resolve_cc_pdf_zip_path(file_name, self.zip_base_dir)
-            return InterleavedBatch.build_source_ref(zip_path), member
+            return InterleavedBatch.build_source_ref(os.path.abspath(zip_path)), member
         ref = InterleavedBatch.build_source_ref(os.path.abspath(os.path.join(self.pdf_dir, file_name)))
         return {**ref, "content_type": "application/pdf"}, None
 

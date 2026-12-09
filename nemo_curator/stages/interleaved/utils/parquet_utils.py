@@ -172,9 +172,19 @@ def read_parquet_with_cudf(
     # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first (NVIDIA/cudf#25818).
     fs, fs_path = url_to_fs(path, **storage_options)
     raw = io.BytesIO(fs.cat_file(fs_path))
+    schema = open_parquet_file(raw).schema_arrow
+    if float16 := [f.name for f in schema if _has_float16(f.type) and (columns is None or f.name in columns)]:
+        # cuDF hands the two bytes of each value back as a string.
+        msg = f"cuDF cannot read the float16 columns {float16} of {path}: use backend='pyarrow' or leave them out"
+        raise NotImplementedError(msg)
+    raw.seek(0)
     # cuDF skips the names the file lacks.
     table = cudf.read_parquet(raw, columns=None if columns is None else list(columns)).to_arrow(preserve_index=False)
     return table.replace_schema_metadata()
+
+
+def _has_float16(dtype: pa.DataType) -> bool:
+    return pa.types.is_float16(dtype) or any(_has_float16(dtype.field(i).type) for i in range(dtype.num_fields))
 
 
 def _binary_as_string(dtype: pa.DataType) -> pa.DataType:

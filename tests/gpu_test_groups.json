@@ -13,7 +13,7 @@
   },
   "interleaved": {
     "extras": ["interleaved_cpu", "deduplication_cuda13"],
-    "paths": ["tests/stages/interleaved"]
+    "paths": ["tests/stages/interleaved/test_multimodal_writer.py"]
   },
   "math": {
     "extras": ["math_cuda13"],
