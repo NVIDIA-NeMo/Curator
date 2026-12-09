@@ -353,6 +353,8 @@ def build_interleaved_rows(  # noqa: PLR0913
     proc_size: tuple[int, int] = (2048, 1664),
     reorder_floaters: bool = True,
     min_crop_px: int = DEFAULT_MIN_CROP_PX,
+    source_ref: dict[str, Any] | None = None,
+    source_member: str | None = None,
 ) -> list[dict[str, Any]]:
     """Convert Nemotron-Parse page outputs into interleaved-schema rows.
 
@@ -366,6 +368,8 @@ def build_interleaved_rows(  # noqa: PLR0913
         reorder_floaters: If True, re-insert Pictures/Captions in reading order
             (needed for v1.1).  If False, preserve raw model output order (v1.2+).
         min_crop_px: Minimum pixel dimension for image crops.
+        source_ref: FILE reference to the source PDF, kept on the metadata row.
+        source_member: Archive member of the PDF when ``source_ref`` names an archive.
     """
     rows: list[dict[str, Any]] = [
         {
@@ -375,7 +379,8 @@ def build_interleaved_rows(  # noqa: PLR0913
             "content_type": "application/json",
             "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": len(page_images)}),
             "binary_content": None,
-            "source_ref": None,
+            "source_ref": source_ref,
+            "source_member": source_member,
             "url": url,
             "page_number": None,
             "source_bbox": None,
@@ -422,6 +427,7 @@ def build_interleaved_rows(  # noqa: PLR0913
                     "text_content": text,
                     "binary_content": binary,
                     "source_ref": None,
+                    "source_member": None,
                     "url": url,
                     "page_number": page_num,
                     "source_bbox": bbox,

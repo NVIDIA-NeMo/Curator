@@ -81,6 +81,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
 
             page_images = [Image.open(io.BytesIO(b)) for b in sorted_group["binary_content"]]
             page_outputs = [str(t) if t else "" for t in sorted_group["text_content"].tolist()]
+            source_ref, source_member = (sorted_group.iloc[0].get(c) for c in ("source_ref", "source_member"))
 
             all_rows.extend(
                 build_interleaved_rows(
@@ -92,6 +93,8 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
                     proc_size,
                     reorder_floaters=reorder,
                     min_crop_px=self.min_crop_px,
+                    source_ref=source_ref if isinstance(source_ref, dict) else None,
+                    source_member=source_member if isinstance(source_member, str) else None,
                 )
             )
 

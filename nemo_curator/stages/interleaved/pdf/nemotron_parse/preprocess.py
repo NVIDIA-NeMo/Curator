@@ -33,6 +33,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
     extract_pdfs_from_jsonl_batch,
     image_to_bytes,
     render_pdf_pages,
+    resolve_cc_pdf_zip_path,
 )
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
@@ -107,6 +108,19 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 return None
         msg = "One of zip_base_dir, pdf_dir, or jsonl_base_dir must be set"
         raise ValueError(msg)
+
+    def _pdf_source(self, file_name: str) -> tuple[dict[str, object] | None, str | None]:
+        """FILE reference to the source PDF and, for a zip archive, the member name next to it.
+
+        A JSONL source has no reference: the PDF is base64 text there, so no byte range resolves to it.
+        """
+        if self.pdf_dir is not None:
+            ref = InterleavedBatch.build_source_ref(os.path.join(self.pdf_dir, file_name))
+            return {**ref, "content_type": "application/pdf"}, None
+        if self.zip_base_dir is not None:
+            zip_path, member = resolve_cc_pdf_zip_path(file_name, self.zip_base_dir)
+            return InterleavedBatch.build_source_ref(zip_path), member
+        return None, None
 
     def _batch_fetch_jsonl(self, entries: list[dict]) -> dict[str, bytes | None]:
         """Fetch PDF bytes for all JSONL-mode entries using one file open per JSONL.
@@ -219,6 +233,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 continue
 
             logger.debug(f"Rendered {file_name}: {len(page_images)} pages")
+            source_ref, source_member = self._pdf_source(file_name)
             for page_num, page_img in enumerate(page_images):
                 rows.append(
                     {
@@ -228,7 +243,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                         "content_type": "image/png",
                         "text_content": "",
                         "binary_content": image_to_bytes(page_img),
-                        "source_ref": None,
+                        "source_ref": source_ref,
+                        "source_member": source_member,
                         "url": url,
                         "pdf_name": file_name,
                     }
