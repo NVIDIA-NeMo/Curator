@@ -127,29 +127,20 @@ def _validate_merge_retries(remote: dict[str, Any]) -> None:
         raise ValueError(msg)
 
 
-class _PDFStreamingMergeAdapter(_PDFRayStageAdapter):
-    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
-        # Ray Data enables restarts by default; this actor holds unfinished documents in memory.
-        kwargs.update(max_restarts=0, max_task_retries=0)
-        if (remote_args_fn := kwargs.get("ray_remote_args_fn")) is not None:
-            # Ray applies these options after the static actor options.
-            def checked_remote_args() -> dict[str, Any]:
-                remote = remote_args_fn()
-                _validate_merge_retries(remote)
-                return remote
+def _streaming_merge_adapter(stage: ProcessingStage, ignore_head_node: bool) -> RayDataStageAdapter:
+    # An actor that loses buffered ranges cannot resume by replaying only its current call.
+    remote = {**(stage.ray_stage_spec().get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})}
+    remote.update(max_restarts=0, max_task_retries=0)
+    if (remote_args_fn := remote.get("ray_remote_args_fn")) is not None:
 
-            kwargs["ray_remote_args_fn"] = checked_remote_args
+        def checked_remote_args() -> dict[str, Any]:
+            options = remote_args_fn()
+            _validate_merge_retries(options)
+            return options
 
-        if isinstance(self.stage, PDFMergeAndWriteStage):
-
-            class PDFMergeAndWriteActor(fn):
-                def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
-                    # The two component adapters each assign their task IDs and record their performance.
-                    return {"item": self.stage.process_batch(batch["item"])}
-
-            fn = PDFMergeAndWriteActor
-
-        return super()._map_batches(dataset, fn, kwargs)
+        remote["ray_remote_args_fn"] = checked_remote_args
+    stage = stage.with_(ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: remote})
+    return RayDataStageAdapter(stage, ignore_head_node=ignore_head_node)
 
 
 class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
@@ -276,11 +267,10 @@ class PDFPageExecutor(RayDataExecutor):
     def _stage_adapter(self, stage: ProcessingStage) -> RayDataStageAdapter:
         if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None:
             stage = _complete_manifest_source(stage)
-        if isinstance(stage, PDFMergeAndWriteStage):
-            return _PDFStreamingMergeAdapter(stage, ignore_head_node=self.ignore_head_node)
-        if isinstance(stage, PDFDocumentMergeStage):
-            adapter = _PDFDocumentGroupAdapter if stage.manifest_path is None else _PDFStreamingMergeAdapter
-            return adapter(stage, ignore_head_node=self.ignore_head_node)
+        if isinstance(stage, PDFDocumentMergeStage) and stage.manifest_path is None:
+            return _PDFDocumentGroupAdapter(stage, ignore_head_node=self.ignore_head_node)
+        if isinstance(stage, (PDFDocumentMergeStage, PDFMergeAndWriteStage)):
+            return _streaming_merge_adapter(stage, self.ignore_head_node)
         if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
             return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)
         return RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)

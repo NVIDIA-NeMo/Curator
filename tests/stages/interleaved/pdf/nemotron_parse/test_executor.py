@@ -270,17 +270,16 @@ def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, la
     with capture_logs() as logs:
         results = PDFPageExecutor().execute(stages, initial_tasks=chunks)
     plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
-    assert ("PDFMergeAndWriteActor" in plan) is large
+    assert ("PDFMergeAndWriteStageActor" in plan) is large
     assert ("PDFPageParquetWriterTask" in plan) is not large
     assert len(results) == len({path for task in results for path in task.data}) == expected_documents
     assert all(task._metadata["pdf_page_budget_validation"]["pages"] == expected_pages for task in results)
     # Writing has its own timing in either placement.
     for task in results:
-        assert [stats.stage_name for stats in task._stage_perf] == [
-            "pdf_document_merge",
-            "interleaved_parquet_writer",
-            "pdf_page_budget_validation",
-        ]
+        expected = ["pdf_document_merge", "interleaved_parquet_writer"]
+        if large:
+            expected.append("pdf_merge_and_write")
+        assert [stats.stage_name for stats in task._stage_perf] == [*expected, "pdf_page_budget_validation"]
 
 
 def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]:
