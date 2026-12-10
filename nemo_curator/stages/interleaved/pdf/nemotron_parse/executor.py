@@ -96,23 +96,23 @@ class _PDFRayStageAdapter(RayDataStageAdapter):
         return dataset.map_batches(fn, batch_size=self.batch_size, **kwargs)
 
 
-class _PDFPageSourceAdapter(_PDFRayStageAdapter):
-    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
-        # A pre-started Ray cluster may inherit Slurm array settings that differ from the driver.
-        def complete_manifest_options(options: dict[str, Any]) -> dict[str, Any]:
-            runtime_env = dict(options.get("runtime_env") or {})
-            env_vars = {**(runtime_env.get("env_vars") or {}), SLURM_ARRAY_ENABLED_ENV_VAR: "0"}
-            return {**options, "runtime_env": {**runtime_env, "env_vars": env_vars}}
+def _complete_manifest_source(stage: PDFPartitioningStage) -> ProcessingStage:
+    # Pre-started Ray workers may inherit a different Slurm array from the driver.
+    remote = dict(stage.ray_stage_spec().get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})
+    static_env = stage.runtime_env or remote.get("runtime_env") or {}
 
-        if (remote_args_fn := kwargs.get("ray_remote_args_fn")) is not None:
+    def complete_env(env: dict[str, Any]) -> dict[str, Any]:
+        return {**env, "env_vars": {**(env.get("env_vars") or {}), SLURM_ARRAY_ENABLED_ENV_VAR: "0"}}
 
-            def complete_manifest_remote_args() -> dict[str, Any]:
-                remote = remote_args_fn()
-                return complete_manifest_options(remote) if "runtime_env" in remote else remote
+    if (options_fn := remote.get("ray_remote_args_fn")) is not None:
 
-            kwargs["ray_remote_args_fn"] = complete_manifest_remote_args
+        def worker_options() -> dict[str, Any]:
+            options = options_fn()
+            env = options.get("runtime_env", static_env) or {}
+            return {**options, "runtime_env": complete_env(env)}
 
-        return super()._map_batches(dataset, fn, complete_manifest_options(kwargs))
+        remote["ray_remote_args_fn"] = worker_options
+    return stage.with_(runtime_env=complete_env(static_env), ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: remote})
 
 
 class _PDFDocumentGroupAdapter(_PDFRayStageAdapter):
@@ -275,7 +275,7 @@ class PDFPageExecutor(RayDataExecutor):
 
     def _stage_adapter(self, stage: ProcessingStage) -> RayDataStageAdapter:
         if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None:
-            return _PDFPageSourceAdapter(stage, ignore_head_node=self.ignore_head_node)
+            stage = _complete_manifest_source(stage)
         if isinstance(stage, PDFMergeAndWriteStage):
             return _PDFStreamingMergeAdapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, PDFDocumentMergeStage):
