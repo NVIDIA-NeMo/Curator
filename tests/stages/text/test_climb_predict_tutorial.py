@@ -24,16 +24,18 @@ import pandas as pd
 _TUTORIAL_DIR = Path(__file__).parents[3] / "tutorials" / "text" / "nemotron-climb-data-curation"
 
 
-def _load_predict_module() -> ModuleType:
-    sys.path.insert(0, str(_TUTORIAL_DIR))
-    try:
-        with mock.patch.dict(sys.modules, {"lightgbm": mock.MagicMock()}):
-            spec = importlib.util.spec_from_file_location("climb_predict", _TUTORIAL_DIR / "8_predict.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(_TUTORIAL_DIR))
+def _load_module(name: str, filename: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, _TUTORIAL_DIR / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
     return module
+
+
+def _load_predict_module() -> ModuleType:
+    with mock.patch.dict(sys.modules, {"lightgbm": mock.MagicMock()}):
+        _load_module("utils", "utils.py")
+        return _load_module("climb_predict", "8_predict.py")
 
 
 def test_load_benchmark_results_builds_rows(tmp_path: Path) -> None:
