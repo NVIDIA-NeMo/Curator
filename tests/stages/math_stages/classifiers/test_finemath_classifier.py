@@ -102,6 +102,26 @@ class TestCenterCropTextStage:
         # Should remain unchanged when crop_chars is 0
         assert result.data["text"].iloc[0] == "Any text here"
 
+    def test_process_zero_crop_chars_with_output_field(self) -> None:
+        """With cropping disabled, a separate output_field still gets the original text."""
+        stage = CenterCropTextStage(center_crop_chars=0, output_field="cropped")
+
+        batch = DocumentBatch(data=pd.DataFrame({"text": ["Any text here"]}), dataset_name="test")
+        result = stage.process(batch)
+
+        assert result.data["cropped"].tolist() == ["Any text here"]
+        assert result.data["text"].tolist() == ["Any text here"]
+
+    def test_process_existing_output_field_raises(self) -> None:
+        """An existing input column named like output_field is not overwritten."""
+        stage = CenterCropTextStage(center_crop_chars=5, output_field="cropped")
+
+        batch = DocumentBatch(
+            data=pd.DataFrame({"text": ["0123456789ABCDEFGHIJ"], "cropped": ["keep"]}), dataset_name="test"
+        )
+        with pytest.raises(ValueError, match="already exists"):
+            stage.process(batch)
+
     def test_process_missing_text_field(self) -> None:
         """Test process method when text field is missing."""
         stage = CenterCropTextStage(text_field="missing_field")
@@ -377,6 +397,25 @@ class TestFineMathClassifier:
         assert tokenized_texts == ["56789ABCDE", "short"]
         assert result["text"].tolist() == [long_text, "short"]
         assert CENTER_CROPPED_TEXT_FIELD not in result.columns
+
+    def test_no_crop_keeps_column_named_like_crop_field(self) -> None:
+        """Without cropping, an input column named like the temporary crop column is kept."""
+        classifier = FineMathClassifier(center_crop_chars=None)
+        _, model_stage = classifier.decompose()
+
+        df = pd.DataFrame(
+            {
+                "text": ["a", "b"],
+                CENTER_CROPPED_TEXT_FIELD: ["user", "data"],
+                "input_ids": [[1], [2]],
+                "attention_mask": [[1], [1]],
+            }
+        )
+        result = model_stage.create_output_dataframe(
+            df, {"finemath_scores": np.array([1.0, 2.0]), "finemath_int_scores": np.array([1, 2])}
+        )
+
+        assert result[CENTER_CROPPED_TEXT_FIELD].tolist() == ["user", "data"]
 
     @pytest.mark.gpu
     def test_classify_math_documents(self, math_dataset: DocumentBatch) -> None:

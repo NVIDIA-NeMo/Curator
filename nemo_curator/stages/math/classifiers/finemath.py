@@ -44,6 +44,8 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     of characters to keep central context.
 
     The cropped text is written to ``output_field``, which defaults to ``text_field``.
+    If ``output_field`` differs from ``text_field``, it must not already exist in the input,
+    and it is always created (with the uncropped text when ``center_crop_chars`` is 0).
     """
 
     def __init__(self, text_field: str = "text", center_crop_chars: int = 10_000, output_field: str | None = None):
@@ -66,10 +68,16 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
-        if self.text_field in df.columns and self.center_crop_chars > 0:
-            df[self.output_field] = (
-                df[self.text_field].astype(str).map(lambda t: self._mid_slice(t, self.center_crop_chars))
-            )
+        if self.text_field in df.columns:
+            if self.output_field != self.text_field and self.output_field in df.columns:
+                msg = f"Column '{self.output_field}' already exists in the input; refusing to overwrite it."
+                raise ValueError(msg)
+            if self.center_crop_chars > 0:
+                df[self.output_field] = (
+                    df[self.text_field].astype(str).map(lambda t: self._mid_slice(t, self.center_crop_chars))
+                )
+            elif self.output_field != self.text_field:
+                df[self.output_field] = df[self.text_field]
 
         return DocumentBatch(
             dataset_name=batch.dataset_name,
@@ -97,6 +105,7 @@ class FineMathModelStage(ModelStage):
         model_inference_batch_size: int = 256,
         has_seq_order: bool = True,
         autocast: bool = True,
+        drop_columns: list[str] | None = None,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -109,6 +118,8 @@ class FineMathModelStage(ModelStage):
         self.float_score_column = float_score_column
         self.int_score_column = int_score_column
         self.autocast = autocast
+        # Extra temporary columns created upstream by this classifier, removed from the output
+        self.drop_columns = list(drop_columns or [])
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return (
@@ -149,10 +160,7 @@ class FineMathModelStage(ModelStage):
         }
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
-        columns_to_drop = [INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
-        if CENTER_CROPPED_TEXT_FIELD in df_cpu.columns:
-            columns_to_drop.append(CENTER_CROPPED_TEXT_FIELD)
-        df_cpu = df_cpu.drop(columns=columns_to_drop)
+        df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD, *self.drop_columns])
         df_cpu[self.float_score_column] = collected_output[self.float_score_column]
         df_cpu[self.int_score_column] = collected_output[self.int_score_column]
         return df_cpu
@@ -180,9 +188,11 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         stages: list[ProcessingStage] = []
 
         tokenizer_text_field = self.text_field
+        temporary_columns: list[str] = []
         if self.center_crop_chars is not None and self.center_crop_chars > 0:
             # Crop into a separate column so the output keeps the full document text
             tokenizer_text_field = CENTER_CROPPED_TEXT_FIELD
+            temporary_columns.append(CENTER_CROPPED_TEXT_FIELD)
             stages.append(
                 CenterCropTextStage(
                     text_field=self.text_field,
@@ -210,6 +220,7 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
                     model_inference_batch_size=self.model_inference_batch_size,
                     has_seq_order=self.sort_by_length,
                     autocast=self.autocast,
+                    drop_columns=temporary_columns,
                 ),
             ]
         )
