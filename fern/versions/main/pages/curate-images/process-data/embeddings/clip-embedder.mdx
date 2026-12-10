@@ -90,6 +90,8 @@ results = pipeline.run()
 | `num_gpus_per_worker` | float | 0.25 | GPU allocation per worker (0.25 = 1/4 GPU) |
 | `remove_image_data` | bool | False | Whether to remove image data after embedding generation (saves memory) |
 | `verbose` | bool | False | Enable verbose logging for debugging |
+| `allow_tf32` | bool | True | Run the image encoder's matrix multiplies in TF32 on GPU. Several times faster than strict FP32; embeddings change only at rounding level. Set `False` to reproduce strict FP32 embeddings |
+| `half_precision` | bool | False | Run the image encoder under FP16 autocast on GPU. About twice as fast again, with small changes to the embeddings. Ignored on CPU |
 
 ## Performance Notes
 
