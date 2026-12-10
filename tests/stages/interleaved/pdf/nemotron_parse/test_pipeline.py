@@ -37,7 +37,6 @@ def test_page_pipeline_selects_document_sink(tmp_path: Path, mode: str):
     assert type(executor._stage_adapter(client)) is expected_adapter
     assert client.concurrent_ranges == (4 if mode == "stream" else 1)
     assert source.range_per_task
-    assert source._prefer_driver_as_source is stream
     assert (merge.manifest_path is not None) is stream
     assert writer.schema is not None
     assert writer.mode == "error"

@@ -87,19 +87,6 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     resources: Resources = field(default_factory=_partition_resources)
     _extraction_config: dict = field(default_factory=dict, init=False, repr=False)
     range_per_task: bool = field(default=False, kw_only=True)
-    _reader_source: bool = field(default=False, init=False, repr=False)
-
-    @property
-    def _prefer_driver_as_source(self) -> bool:
-        # A caller may configure the expanded stage directly after the reader is built.
-        return (
-            self._reader_source
-            and not self.runtime_env
-            and self.resources == _partition_resources()
-            and self.num_workers() == 1
-            and self.num_workers_per_node() is None
-            and self.ray_stage_spec() == {"is_fanout_stage": True}
-        )
 
     def __post_init__(self) -> None:
         if self.range_per_task and self.pages_per_task is None:

@@ -181,16 +181,6 @@ class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
         return super()._map_batches(dataset, ConcurrentRangeActor, {**kwargs, "max_concurrency": calls})
 
 
-def _prepack_source(source: PDFPartitioningStage, seeds: list[Task]) -> list[Task]:
-    # Match the worker's input batches so fan-out results have the same parent task IDs.
-    size = 1 if source.batch_size is None else source.batch_size
-    if size < 1:
-        msg = "batch_size must be positive"
-        raise ValueError(msg)
-    adapter = BaseStageAdapter(source)
-    return [out for start in range(0, len(seeds), size) for out in adapter.process_batch(seeds[start : start + size])]
-
-
 class PDFPageExecutor(RayDataExecutor):
     """Run page-budget PDF processing and reconcile every output against the selected manifest."""
 
@@ -274,14 +264,6 @@ class PDFPageExecutor(RayDataExecutor):
             (i for i, stage in enumerate(stages) if isinstance(stage, PDFPageBudgetValidationStage)), len(stages)
         )
         distributed = stages[:last]
-        if (
-            len(distributed) > 1
-            and isinstance(distributed[0], PDFPartitioningStage)
-            and distributed[0]._prefer_driver_as_source
-        ):
-            source, *distributed = distributed
-            tasks = _prepack_source(source, tasks)
-
         if distributed and tasks:
             tasks = self._execute_distributed(distributed, tasks)
         elif not distributed and len(tasks) == 1 and isinstance(tasks[0], EmptyTask):

@@ -478,7 +478,7 @@ Default regrouping waits for every range and has no resume checkpoint. Budget me
 
 Add `--range-per-task --inference-concurrent-ranges 4` to the [page-based command](#page-based-tasking). In Python, use `range_per_task=True` and `inference_concurrent_ranges=4` on `NemotronParsePDFReader`. For custom pipelines, enable `stream_page_tasks=True` on `PDFPageBudgetValidationStage`. The older `--overlap-rendering --stream-page-tasks` flags select the same streaming path.
 
-1. The leading partitioner packs ranges on the driver in manifest order, one per input block, unless you configure worker placement.
+1. The Ray partitioning stage packs ranges in manifest order, with each range handed downstream as a separate task.
 2. Separate Ray actor pools render ranges and submit completed ranges for HTTP inference. Concurrent range calls within an HTTP actor share its page request limit. Each request contains one page.
 3. The streaming pipeline builder selects a single actor to merge each PDF and write its Parquet file when the last range arrives. Custom pipelines can schedule the merger and writer as separate stages. Placement overrides preserve zero actor restarts and zero task retries because actor loss requires a fresh run.
    If buffered Arrow inputs plus the next range would exceed 512 MiB, the streaming merger stops the run.

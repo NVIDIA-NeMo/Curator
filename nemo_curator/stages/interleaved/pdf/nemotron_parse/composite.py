@@ -277,7 +277,6 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         return self.inference_concurrent_ranges
 
     def _configure_page_budget(self) -> None:
-        self._partitioner._reader_source = self.stream_documents
         self._inference.extraction_config = self.page_budget_extraction_config
         self._partitioner._extraction_config = self.page_budget_extraction_config
         self._preprocessor._extraction_config = self.page_budget_extraction_config
@@ -303,11 +302,3 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     def decompose(self) -> list[ProcessingStage]:
         stages = [self._partitioner, self._preprocessor, self._inference, self._postprocessor]
         return stages if self._merger is None else [*stages, self._merger]
-
-    def decompose_and_apply_with(self) -> list[ProcessingStage]:
-        stages = super().decompose_and_apply_with()
-        if self.stream_documents and stages[0] is not self._partitioner:
-            # with_ returns a configured copy. Leave it to the regular worker adapter,
-            # which applies and validates caller-provided runtime and resource options.
-            stages[0]._reader_source = False
-        return stages

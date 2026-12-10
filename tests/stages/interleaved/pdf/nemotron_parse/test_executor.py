@@ -26,7 +26,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import Nemotro
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import (
     PDFConcurrentRangeAdapter,
     PDFPageExecutor,
-    _prepack_source,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
@@ -196,116 +195,49 @@ def test_streaming_merge_forwards_placement_but_prevents_retries(tmp_path: Path,
         options["ray_remote_args_fn"]()
 
 
-def test_prefixed_pdf_source_is_left_in_the_distributed_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    source = _page_reader(tmp_path / "manifest.jsonl").decompose_and_apply_with()[0]
-    stages = [PassThroughStage(), source, PassThroughStage()]
-    distributed = Mock(return_value=[])
-    monkeypatch.setattr(PDFPageExecutor, "_execute_distributed", distributed)
-    PDFPageExecutor()._execute_stages(stages, [EmptyTask()])
-    assert distributed.call_args.args == (stages, [EmptyTask()])
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"runtime_env": {"env_vars": {"PDF_WORKER": "custom"}}},
-        {"resources": Resources(cpus=2.0), "num_workers": 2},
-        {"ray_stage_spec": {"ray_num_cpus": 0.5}},
-    ],
-)
-def test_pdf_source_with_worker_settings_runs_in_the_distributed_plan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict
-):
-    reader = _page_reader(tmp_path / "manifest.jsonl")
-    reader.with_({"pdf_partitioning": options})
-    source = reader.decompose_and_apply_with()[0]
-    distributed = Mock(return_value=[])
-    monkeypatch.setattr(PDFPageExecutor, "_execute_distributed", distributed)
-    stages = [source, PassThroughStage()]
-    PDFPageExecutor()._execute_stages(stages, [EmptyTask()])
-    assert distributed.call_args.args == (stages, [EmptyTask()])
-
-
-@pytest.mark.parametrize(("batch_size", "sizes"), [(None, [1, 1, 1]), (2, [2, 1])])
-def test_prepacked_pdf_source_processes_each_seed_in_its_configured_batch(
-    single_pdf_manifest: Path, batch_size: int | None, sizes: list[int]
-):
-    source = _page_reader(single_pdf_manifest).decompose_and_apply_with()[0]
-    source.batch_size = batch_size
-    source.process_batch = Mock(wraps=source.process_batch)
-    seeds = [EmptyTask() for _ in range(3)]
-    assert len(_prepack_source(source, seeds)) == 3
-    assert [len(call.args[0]) for call in source.process_batch.call_args_list] == sizes
-
-
 @pytest.mark.usefixtures("shared_ray_client")
-@pytest.mark.parametrize("actor_source", [False, True])
-def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_without_repartition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actor_source: bool
-):
-    manifest = write_manifest(tmp_path, [pdf(f"{i}.pdf", 5) for i in range(6)])
-    on_driver = _page_reader(manifest).decompose_and_apply_with()[0]
-    on_driver.is_source_stage = True
-    slurm_worker_env = {
+@pytest.mark.parametrize("placement", ["default", "task", "actor"])
+def test_real_ray_page_partitioner_delivers_complete_manifest(tmp_path: Path, placement: str):
+    manifest = write_manifest(tmp_path, [pdf(f"{index}.pdf", 5) for index in range(6)])
+    source = _page_reader(manifest).decompose_and_apply_with()[0]
+    source.is_source_stage = True
+    inherited_sharding = {
         "env_vars": {
             "NEMO_CURATOR_SLURM_ARRAY_ENABLED": "1",
             "SLURM_ARRAY_TASK_ID": "0",
             "SLURM_ARRAY_TASK_COUNT": "2",
         },
     }
-    if actor_source:
-        in_worker = on_driver.with_(
+    if placement == "actor":
+        source = source.with_(
             ray_stage_spec={
                 "is_actor_stage": True,
                 "ray_num_cpus": 0.5,
-                "ray_remote_args": {"ray_remote_args_fn": lambda: {"runtime_env": slurm_worker_env}},
+                "ray_remote_args": {"ray_remote_args_fn": lambda: {"runtime_env": inherited_sharding}},
             },
         )
-    else:
-        in_worker = on_driver.with_(ray_stage_spec={"ray_num_cpus": 0.5}, runtime_env=slurm_worker_env)
-    seeds, plans, delivered = {}, {}, {}
-    for placement, source in {"driver": on_driver, "worker": in_worker}.items():
-        runner = PDFPageExecutor()
+    elif placement == "task":
+        source = source.with_(ray_stage_spec={"ray_num_cpus": 0.5}, runtime_env=inherited_sharding)
 
-        def to_dataset(
-            tasks: list[Task], placement: str = placement, build: Callable = runner._tasks_to_dataset
-        ) -> Dataset:
-            dataset = build(tasks)
-            seeds[placement] = (tasks, dataset.num_blocks())
-            return dataset
+    with capture_logs() as logs:
+        tasks = PDFPageExecutor().execute([source, PassThroughStage()])
 
-        monkeypatch.setattr(runner, "_tasks_to_dataset", to_dataset)
-        with capture_logs() as logs:
-            tasks = runner.execute([source, PassThroughStage()])
-        plans[placement] = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
-        delivered[placement] = [
-            (task._metadata["partition_index"], task.task_id, task.data, task._metadata)
-            for task in sorted(tasks, key=lambda task: task._metadata["partition_index"])
-        ]
-
-    kind = "Actor" if actor_source else "Task"
-    assert plans["worker"].split(" -> ")[:3] == [
+    kind = "Actor" if placement == "actor" else "Task"
+    plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
+    assert plan.split(" -> ")[:3] == [
         "InputDataBuffer[Input]",
         f"{kind}PoolMapOperator[MapBatches(PDFPartitioningStage{kind})]",
         "TaskPoolMapOperator[StreamingRepartition[num_rows_per_block=1,strict=False]]",
     ]
-    assert plans["driver"] == "InputDataBuffer[Input] -> TaskPoolMapOperator[MapBatches(PassThroughStageTask)]"
-    seeded, blocks = seeds["driver"]
-    assert blocks == len(seeded) == 12
-    assert seeds["worker"] == ([EmptyTask()], 1)
-    assert [task._metadata["partition_index"] for task in seeded] == list(range(12))
-    assert delivered["driver"] == delivered["worker"]
-    assert [index for index, *_ in delivered["driver"]] == list(range(12))
+    assert sorted(task._metadata["partition_index"] for task in tasks) == list(range(12))
+    assert len({task.task_id for task in tasks}) == 12
 
 
 @pytest.mark.usefixtures("shared_ray_client")
-@pytest.mark.parametrize("on_driver", [True, False])
-def test_real_ray_fanout_without_tasks_yields_no_results_on_either_placement(tmp_path: Path, on_driver: bool):
+def test_real_ray_fanout_without_tasks_yields_no_results(tmp_path: Path):
     manifest = tmp_path / "empty.jsonl"
     manifest.write_text("")
     source = _page_reader(manifest).decompose_and_apply_with()[0]
-    if not on_driver:
-        source = source.with_(ray_stage_spec={"ray_num_cpus": 0.5})
     assert PDFPageExecutor().execute([source, PassThroughStage()]) == []
 
 
