@@ -293,12 +293,15 @@ jobs:
               INSTALL_CMD="pip install --no-cache-dir \
                 --extra-index-url https://download.pytorch.org/whl/cu130 \
                 --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+                --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
+                --extra-index-url https://developer.download.nvidia.com/compute/redist \
                 '.[$extra]'"
             elif [ "$extra" = "text_cuda13" ]; then
               INSTALL_CMD="uv pip install --no-cache \
                 --override requirements/text_cuda13-overrides.txt \
                 --torch-backend cu130 \
                 --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+                --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
                 '.[text_cuda13]'"
             else
               INSTALL_CMD="uv sync --locked --link-mode copy --extra $extra"
