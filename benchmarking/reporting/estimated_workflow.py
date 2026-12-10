@@ -12,7 +12,7 @@ import json
 import math
 import re
 import statistics
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
 
@@ -29,6 +29,7 @@ ENTRIES = (
 PERFORMANCE_REQUIREMENTS = {"throughput_docs_per_sec", "io_percentage"}
 IDENTITIES = ("workload_identity", "metric_identity", "timer_identity")
 SHA = re.compile(r"[0-9a-f]{40}")
+HISTORY_MAXIMUM = 5
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -143,6 +144,10 @@ def validate_bundle(source: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
         if run["role"] not in ("current", "history") or run["platform_id"] not in campaign["expected_platforms"]:
             message = "Unexpected run role/platform"
             raise ValueError(message)
+        for key in ("campaign_id", "campaign_kind"):
+            if run.get(key) is not None and (not isinstance(run[key], str) or not run[key]):
+                message = f"Invalid run {key}"
+                raise ValueError(message)
         if type(run["terminal"]) is not bool:
             message = "terminal must be boolean"
             raise ValueError(message)
@@ -290,6 +295,10 @@ def evaluate(run: dict, entry: dict | None, target: dict, source: dict) -> dict:
         "run_key": run["run_key"],
         "attempt_id": run["attempt_id"],
         "finished_at": run.get("finished_at"),
+        "started_at": run.get("started_at"),
+        "campaign_id": run.get("campaign_id"),
+        "campaign_kind": run.get("campaign_kind"),
+        "platform_controls": run.get("platform_controls"),
         "results_uri": run.get("results_uri"),
         "evidence": entry,
     }
@@ -450,10 +459,10 @@ def valid_workload(identity: object) -> bool:
     )
 
 
-def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:  # noqa: C901
+def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:  # noqa: C901, PLR0912
     reasons = []
     if any(r["estimated_seconds"] is None for r in (left, right)):
-        return ["Ineligible measurement"]
+        return ["Ineligible measurement", *left.get("reasons", []), *right.get("reasons", [])]
     for key in IDENTITIES:
         if (
             not isinstance(left.get(key), dict)
@@ -472,43 +481,95 @@ def compatibility(left: dict, right: dict, history: bool = False) -> list[str]: 
     if not valid_workload(left.get("workload_identity")) or not valid_workload(right.get("workload_identity")):
         reasons.append("Missing dataset/recipe/model digest identity")
     if history:
-        for key in ("library_revision", "benchmark_revision", "image_digest", "software_versions"):
-            if not known(left["provenance"].get(key)) or left["provenance"].get(key) != right["provenance"].get(key):
-                reasons.append(f"Unknown or different historical {key}")
-        if utc(left["finished_at"]) <= utc(right["finished_at"]):
-            reasons.append("Historical sample is not earlier than current measurement")
+        for record in (left, right):
+            controls = record.get("platform_controls")
+            if not isinstance(controls, dict) or not all(
+                known(controls.get(key))
+                for key in ("cpu_model", "gpu_model", "memory_bytes", "storage", "cache_policy")
+            ):
+                reasons.append("Unknown same-platform hardware/storage/cache controls")
+                break
+        if left.get("platform_controls") != right.get("platform_controls"):
+            reasons.append("Different same-platform controls")
+        versions = []
+        for record in (left, right):
+            packages = record["provenance"].get("software_versions")
+            versions.append(
+                {
+                    k.lower().replace("_", "-"): v
+                    for k, v in packages.items()
+                    if k.lower().replace("_", "-") != "nemo-curator"
+                }
+                if isinstance(packages, dict)
+                else None
+            )
+        if not all(known(v) for v in versions) or versions[0] != versions[1]:
+            reasons.append("Unknown or different non-Curator software versions")
+        if not left.get("campaign_id") or not right.get("campaign_id"):
+            reasons.append("Missing scheduled campaign identity")
+        elif left["campaign_id"] == right["campaign_id"]:
+            reasons.append("Same campaign as current measurement")
+        if left.get("campaign_kind") != "nightly" or right.get("campaign_kind") != "nightly":
+            reasons.append("Not an attested scheduled nightly campaign (ad hoc/replay/synthetic excluded)")
+        if utc(right["finished_at"]) >= utc(left["started_at"]):
+            reasons.append("Historical execution overlaps or is not earlier than current execution")
+        if utc(right["finished_at"]) < utc(left["started_at"]) - timedelta(days=14):
+            reasons.append("Historical sample outside 14-day lookback")
     return reasons
 
 
 def historical(current: dict, samples: list[dict], policy: dict) -> dict:
     accepted, rejected = [], []
+    candidates = []
     for sample in samples:
         reasons = compatibility(current, sample, history=True)
-        identity = {key: sample[key] for key in ("run_key", "attempt_id", "finished_at")}
+        identity = {key: sample[key] for key in ("run_key", "attempt_id", "finished_at", "campaign_id")}
         if reasons:
             rejected.append(dict(identity, reasons=reasons))
         else:
-            accepted.append(dict(identity, seconds=sample["seconds"]))
-    minimum, threshold = policy["history_min_samples"], policy["regression_threshold_fraction"]
+            candidates.append(dict(identity, seconds=sample["seconds"]))
+    campaigns = set()
+    for sample in sorted(
+        candidates, key=lambda s: (utc(s["finished_at"]), s["run_key"], s["attempt_id"]), reverse=True
+    ):
+        reason = None
+        if sample["campaign_id"] in campaigns:
+            reason = "Newer compatible execution already selected for campaign"
+        elif len(accepted) >= HISTORY_MAXIMUM:
+            reason = "Outside latest five compatible campaigns"
+        if reason:
+            rejected.append(dict(sample, reasons=[reason]))
+        else:
+            accepted.append(sample)
+            campaigns.add(sample["campaign_id"])
+    minimum = policy["history_min_samples"] if policy["history_min_samples"] is not None else 3
+    threshold = policy["regression_threshold_fraction"]
+    threshold = threshold if threshold is not None else 0.10
     result = {
         "sample_count": len(accepted),
         "samples": accepted,
         "rejected": rejected,
         "status": "insufficient_comparable_history",
+        "reason": f"Need {minimum} compatible prior nightly campaigns; found {len(accepted)}",
+        "policy": {
+            "version": "rolling-nightly-v1",
+            "maximum_samples": HISTORY_MAXIMUM,
+            "lookback_days": 14,
+            "minimum_samples": minimum,
+            "regression_threshold_fraction": threshold,
+            "blocking": False,
+        },
         "median_seconds": None,
         "relative_change": None,
     }
-    if minimum is None:
-        result["status"] = "history_policy_undecided"
-    elif len(accepted) >= minimum:
+    if len(accepted) >= minimum:
         median = statistics.median(sample["seconds"] for sample in accepted)
         change = current["seconds"] / median - 1
         result.update(
             median_seconds=median,
             relative_change=change,
-            status="threshold_undecided"
-            if threshold is None
-            else ("regression" if change > threshold else "within_policy"),
+            reason="Nonblocking runtime screen; not statistical significance or causal attribution",
+            status="regression" if current["seconds"] - median > median * threshold else "within_policy",
         )
     return result
 
@@ -642,6 +703,7 @@ def render(result: dict) -> str:
                 f"<p>Measured processing runtime: {esc(duration(record.get('seconds')))}</p>"
                 f"<pre>{esc(json.dumps(volumes, indent=2))}</pre>"
                 f"<p>History: {esc(record['history']['status'])}; comparable samples: {record['history']['sample_count']}; "
+                f"{esc(record['history'].get('reason', ''))}; "
                 f"median runtime: {esc(duration(record['history'].get('median_seconds')))}; "
                 f"change: {esc(relative(record['history'].get('relative_change')))}</p>"
                 f"<pre>{esc(json.dumps(record, indent=2, allow_nan=False))}</pre>"
@@ -674,7 +736,7 @@ body{{font:16px/1.5 system-ui;color:#22303b;background:#f4f6f7;margin:2rem auto;
 <p class="scope">Illustrative, unvalidated linear scaling of standalone benchmarks to CC-MAIN-2024-18. Curation only: download and extraction excluded. This is not an end-to-end CC measurement or calibrated planning prediction. Target yields are assumptions, not measured retention. Missing data is never zero or replaced with history.</p>
 <div class="scroll"><table><thead><tr><th>Stage</th>{headers}<th>Relative elapsed change</th></tr></thead><tbody>{"".join(table)}</tbody><tfoot><tr><th>Curation total</th>{total_cells}<td>{esc(deltas)}</td></tr></tfoot></table></div>
 <p>Changes are (platform - reference) / reference; negative means less estimated elapsed time. Comparisons describe whole CPU, memory, GPU and I/O platforms; no pure-GPU speedup or statistical significance is established. Exact-removal fixtures are small and startup/cache sensitive. Language confidence filtering does not select English. Quality-model policy and workload transfer to a connected CC cascade are unvalidated. Processing timers exclude queueing/bootstrap; exact-removal preparation and identification are excluded from removal timing. Identification scales by documents; other stages use UTF-8 payload bytes, not compressed file bytes or tokens.</p>
-<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null staleness/history/regression policies mean undecided, not a fabricated threshold. Reservation, architecture, dependency, cache and storage differences remain in provenance; equal effective counts do not imply equal cost or hardware.</p>
+<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median runtime, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Reservation, architecture, dependency, cache and storage differences remain in provenance; equal effective counts do not imply equal cost or hardware.</p>
 {"".join(panels)}<details><summary>Exact scenario, policies, sources and collection diagnostics</summary><pre>{esc(json.dumps(source, indent=2, allow_nan=False))}</pre></details>
 </body></html>"""  # noqa: S608
 

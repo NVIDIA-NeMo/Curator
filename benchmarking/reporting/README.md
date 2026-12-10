@@ -85,21 +85,49 @@ CPU/device counts, not host-specific CPU IDs. Different binary/dependency images
 are allowed across platforms and preserved in provenance: these are whole-platform
 elapsed comparisons, not pure GPU speedup claims.
 
-History additionally requires equal source revisions, immutable image digest and
-known equal `software_versions`, and must predate the current measurement. It is
-per-platform/per-stage only. Rejected samples retain reasons and dates. Accepted
-sample count and dates are reported even when insufficient for assessment.
-The baseline is the median measured processing runtime of compatible samples,
-never a mixture of resource/workload cohorts.
+History uses the nonblocking `rolling-nightly-v1` screen. Source revisions,
+Curator package version and architecture-specific image digests are **recorded,
+not required equal**. Current source pin verification and immutable digest validity
+still apply. Known equal non-Curator Python distribution inventories are required.
+Image changes can include unobserved OS/native-driver changes: this screen does
+not establish causality or equivalent native environments.
 
-`comparison_policy` requires these explicit fields; no numerical defaults:
+History run metadata (also on the current run):
 
-- `max_age_seconds`: positive maximum current-measurement age relative to `collected_at`, or null
-  (staleness policy undecided; no age exclusion).
-- `history_min_samples`: positive integer, or null (no history assessment).
-- `regression_threshold_fraction`: nonnegative fraction, or null (no regression
-  classification). A change strictly greater than this value is a regression,
-  once the minimum comparable sample count is met.
+- `campaign_id`: stable identity of the scheduled campaign, shared by its retries
+  and platforms; distinct from job/run/attempt identity.
+- `campaign_kind`: exactly `nightly`, from the scheduler/CI evidence. Ad hoc,
+  synthetic and replay campaigns must retain their true kind; never relabel them.
+- `platform_controls`: known, equal `cpu_model`, `gpu_model`, `memory_bytes`,
+  `storage`, `cache_policy` fields. Use stable observed values, keeping per-execution evidence references separately
+  in retained run metadata so changing receipt URLs do not change control identity. Unknown facts are null/absent, not guessed from platform names or
+  reservations. Memory describes observed host memory, not Ray object store.
+  These controls apply only within one platform's history, not across SKUs.
+
+Existing observed effective resources, measured input, semantic workload/model,
+metric/timer identities and correctness gates remain required. Unknown controls
+or identities produce explicit exclusions, not invented equivalence. Select the
+latest compatible execution per scheduled campaign, then the latest five campaigns
+whose execution finished strictly before the current execution started and no more
+than 14 days earlier (boundary inclusive). Campaign/attempt selection and rejection
+reasons remain in analysis JSON and HTML evidence. Median uses raw processing
+seconds, never scaled estimates or samples from other platforms/stages.
+
+The existing `comparison_policy` fields remain required; no new CLI flags or
+schema version are needed:
+
+- `max_age_seconds`: positive current-measurement age limit relative to
+  `collected_at`, or null (no age exclusion; unchanged).
+- `history_min_samples`: positive integer, or null for the approved default **3**.
+- `regression_threshold_fraction`: nonnegative fraction, or null for the approved
+  default **0.10**. Increase must be strictly above the threshold.
+
+Use explicit 3 and 0.10 in the nightly collector plan. Existing explicit overrides
+are retained and displayed; they are not new reference-group controls. The fixed
+five-sample cap means a larger minimum never becomes assessed. Insufficient or
+unavailable history reports sample count and reasons; it never replaces or blocks
+current estimates. Transport diagnostics remain in `collection.diagnostics`.
+Named/release baselines, statistical calibration and causal attribution are deferred.
 
 Findings stay in artifacts. No notification destinations or schedules are enabled.
 
@@ -208,7 +236,8 @@ reimplement file-cap selection, or hash TB-scale corpus contents. It normalizes
 only the input root, retaining relative names/sizes/grouping and explicit coverage.
 Missing/conflicting/unknown-size selections suppress ratios. Recipe identity uses
 bound benchmark settings/defaults, resolved filter/modifier settings, function
-source and verified library revision. Execution-local paths become named roots;
+configuration with a declared semantic version, independently of script hashes or
+library revisions (retained as provenance). Execution-local paths become named roots;
 workload settings are retained. Selected FastText models are streamed and hashed
 after the measured function, with a 1GiB-per-model ceiling and stat stability
 check during hashing; unused model arguments are not read. These hashes do not
@@ -222,8 +251,8 @@ with a reason, so valid standalone estimates remain possible but removal ratios
 Parquet ID-selection/content attestation is deferred rather than inferred from
 path names, file sizes, or a correctness boolean. This includes the controlled
 exact fixture: its existing output check is retained, not relabeled as equivalent
-performance input attestation. Identification can provide document-based estimates
-and selection-limited comparisons; text bytes remain unmeasured.
+performance input attestation. Identification can provide document-based estimates;
+its unresolved workflow defaults also suppress comparisons. Text bytes remain unmeasured.
 
 Timer identity version2 explicitly describes observation overhead. Primary
 benchmark timers, workloads, metrics and requirements are unchanged. Driver/source
@@ -235,5 +264,18 @@ filesystem cost. These costs are not subtracted using sums of parallel-worker
 seconds. Preparation/finalization and worker observation diagnostics are retained;
 worker sums are not elapsed-time corrections. Capture has no zero-overhead claim.
 
-The cross-revision history amendment is still pending. These artifacts do not
-relax source/image/software equality for historical cohorts or fabricate history.
+The rolling history amendment above permits changed Curator/source/image provenance;
+it retains non-Curator package and meaningful workload/timer/resource controls.
+No history is fabricated. Identification workflows lack fully resolved internal
+config/default receipts, so their semantic recipe hash is null. Removal additionally
+lacks selected ID/registry content identity. Those entries retain standalone estimates
+but cannot yet supply valid comparisons. Configuration hashes declare operation
+semantics v1, not implementation equivalence; changes to operation meaning require
+an explicit semantic-version change, as do metric/timer definition changes.
+
+Ray startup now passes configured `num_gpus=0` explicitly; `None` retains automatic
+GPU discovery. Configured false spilling emits Ray system configuration
+`automatic_object_spilling_enabled:false`; true retains the existing filesystem
+policy with valid nested JSON. These correct the shared initialization contract,
+including ordinary callers; evidence capture remains opt-in. Externally connected
+clusters are unchanged and must still pass actual runtime observation checks.

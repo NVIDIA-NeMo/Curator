@@ -9,6 +9,7 @@ import math
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -27,6 +28,39 @@ def shared_ray_cluster() -> None:
 
 def fixture() -> dict:
     return json.loads(EXAMPLE.read_text())
+
+
+def history_fixture() -> dict:
+    source = fixture()
+    # Synthetic unit fixtures exercise the attestation contract, not real history.
+    source["runs"][0].update(
+        campaign_id="unit-current",
+        campaign_kind="nightly",
+        platform_controls={
+            "cpu_model": "unit-cpu",
+            "gpu_model": "unit-gpu",
+            "memory_bytes": 1024,
+            "storage": "unit-storage",
+            "cache_policy": "unit-cold",
+        },
+    )
+    return source
+
+
+def add_history(source: dict, days: int, seconds: float = 100) -> dict:
+    past = copy.deepcopy(source["runs"][0])
+    start = datetime(2026, 12, 10, 18, tzinfo=UTC) - timedelta(days=days)
+    past.update(
+        role="history",
+        run_key=f"unit-{days}",
+        campaign_id=f"unit-{days}",
+        started_at=start.isoformat(),
+        finished_at=(start + timedelta(minutes=30)).isoformat(),
+    )
+    for entry in past["entries"]:
+        entry["artifacts"]["results.json"]["metrics"]["time_taken_s"] = seconds
+    source["runs"].append(past)
+    return past
 
 
 def result_at(source: dict, platform: int = 0, entry: int = 0) -> dict:
@@ -164,11 +198,12 @@ class TestEstimatedWorkflow:
             assert not calculate(source)["totals"]["platform-a"]["complete"]
 
     def test_history_cohorts_dates_and_explicit_thresholds(self):
-        source = fixture()
+        source = history_fixture()
         past = copy.deepcopy(source["runs"][0])
         past.update(
             role="history",
             run_key="synthetic/history",
+            campaign_id="unit-past",
             started_at="2026-12-09T18:00:00Z",
             finished_at="2026-12-09T19:00:00Z",
         )
@@ -178,7 +213,7 @@ class TestEstimatedWorkflow:
         policy = source["campaign"]["comparison_policy"]
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
         assert record["sample_count"] == 1
-        assert record["status"] == "history_policy_undecided"
+        assert record["status"] == "insufficient_comparable_history"
         policy["history_min_samples"] = 2
         assert (
             calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"]
@@ -186,15 +221,15 @@ class TestEstimatedWorkflow:
         )
         policy["history_min_samples"] = 1
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
-        assert record["status"] == "threshold_undecided"
+        assert record["status"] == "regression"
         assert record["relative_change"] == 0.25
         policy["regression_threshold_fraction"] = 0.2
         assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
         assert record["samples"][0]["finished_at"] == "2026-12-09T19:00:00Z"
         past["provenance"]["image_digest"] = "sha256:" + "f" * 64
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
-        assert record["sample_count"] == 0
-        assert "historical image_digest" in record["rejected"][0]["reasons"][0]
+        assert record["sample_count"] == 1
+        assert not record["rejected"]
 
     def test_staleness_is_policy_not_implicit_history_substitution(self):
         source = fixture()
@@ -259,7 +294,7 @@ class TestEstimatedWorkflow:
             assert "&lt;script&gt;" in html
             assert "SYNTHETIC-EXAMPLE-NOT-A-NIGHTLY" in html
             assert "100 s" in html
-            assert "history_policy_undecided" in html
+            assert "insufficient_comparable_history" in html
 
     def test_zero_filter_output_is_valid_but_expansion_is_not(self):
         source = fixture()
@@ -286,6 +321,7 @@ class TestEstimatedWorkflow:
         past.update(
             role="history",
             run_key="synthetic/history",
+            campaign_id="unit-past",
             started_at="2026-12-09T18:00:00Z",
             finished_at="2026-12-09T19:00:00Z",
         )
@@ -303,12 +339,13 @@ class TestEstimatedWorkflow:
         assert not calculate(source)["totals"]["platform-a"]["complete"]
 
     def test_current_staleness_window_does_not_discard_older_history(self):
-        source = fixture()
+        source = history_fixture()
         source["campaign"]["comparison_policy"].update(max_age_seconds=3600, history_min_samples=1)
         past = copy.deepcopy(source["runs"][0])
         past.update(
             role="history",
             run_key="synthetic/history",
+            campaign_id="unit-past",
             started_at="2026-12-09T18:00:00Z",
             finished_at="2026-12-09T19:00:00Z",
         )
@@ -380,3 +417,97 @@ class TestEstimatedWorkflow:
             resource_profile(resources, params)
         worker.update(requested_gpus=1, cuda_device_count=1)
         assert resource_profile(resources, params)["ray_gpus"] == 1
+
+
+class TestRollingNightlyHistory:
+    def test_changed_code_images_and_curator_package_are_permitted(self):
+        source = history_fixture()
+        for days in (1, 2, 3):
+            past = add_history(source, days)
+            past["provenance"].update(
+                library_revision="c" * 40, benchmark_revision="d" * 40, image_digest="sha256:" + "e" * 64
+            )
+            past["provenance"]["software_versions"]["nemo_curator"] = "previous"
+        result_at(source)["metrics"]["time_taken_s"] = 110
+        result = calculate(source)
+        history = result["rows"][0]["platforms"]["platform-a"]["history"]
+        assert history["sample_count"] == 3
+        assert history["median_seconds"] == 100
+        assert history["status"] == "within_policy"
+        result_at(source)["metrics"]["time_taken_s"] = 110.001
+        assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
+        assert result["complete"]
+
+    def test_latest_five_one_per_campaign_and_median(self):
+        source = history_fixture()
+        for days in range(1, 8):
+            add_history(source, days, days * 10)
+        retry = copy.deepcopy(source["runs"][2])
+        retry.update(attempt_id="retry", finished_at="2026-12-09T19:00:00Z")
+        retry["entries"][0]["artifacts"]["results.json"]["metrics"]["time_taken_s"] = 15
+        source["runs"].append(retry)
+        history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert history["sample_count"] == 5
+        assert history["median_seconds"] == 30
+        assert history["samples"][0]["attempt_id"] == "retry"
+        assert len(history["rejected"]) == 3
+
+    @pytest.mark.parametrize(
+        "mutation",
+        [
+            "labels",
+            "same_campaign",
+            "overlap",
+            "old",
+            "controls",
+            "packages",
+            "recipe",
+            "timer",
+            "metric",
+            "failure",
+            "volume",
+            "digest",
+        ],
+    )
+    def test_confounders_and_unknowns_remain_visible_and_nonblocking(self, mutation: str):  # noqa: C901
+        source = history_fixture()
+        past = add_history(source, 1)
+        if mutation == "labels":
+            past["campaign_kind"] = "replay"
+        elif mutation == "same_campaign":
+            past["campaign_id"] = source["runs"][0]["campaign_id"]
+        elif mutation == "overlap":
+            past["finished_at"] = source["runs"][0]["started_at"]
+        elif mutation == "old":
+            past.update(started_at="2026-11-25T18:00:00Z", finished_at="2026-11-25T19:00:00Z")
+        elif mutation == "controls":
+            past["platform_controls"].pop("cache_policy")
+        elif mutation == "packages":
+            past["provenance"]["software_versions"]["ray"] = "different"
+        elif mutation in ("recipe", "timer", "metric"):
+            key = "workload_identity" if mutation == "recipe" else mutation + "_identity"
+            if mutation == "recipe":
+                past["entries"][0][key]["recipe_sha256"] = "changed"
+            else:
+                past[key]["version"] = "changed"
+        elif mutation == "failure":
+            past["entries"][0]["artifacts"]["results.json"]["metrics"]["is_success"] = False
+        elif mutation == "volume":
+            past["entries"][0]["artifacts"]["results.json"]["metrics"]["input_text_bytes"] += 1
+        else:
+            past["provenance"]["image_digest"] = "unknown"
+        result = calculate(source)
+        history = result["rows"][0]["platforms"]["platform-a"]["history"]
+        assert result["complete"]
+        assert history["sample_count"] == 0
+        assert history["rejected"][0]["reasons"]
+        assert history["reason"]
+
+    def test_lookback_boundary_and_insufficient_minimum(self):
+        source = history_fixture()
+        past = add_history(source, 14)
+        past["finished_at"] = "2026-11-26T18:00:00Z"
+        past["started_at"] = "2026-11-26T17:00:00Z"
+        history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert history["sample_count"] == 1
+        assert history["status"] == "insufficient_comparable_history"

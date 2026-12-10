@@ -114,3 +114,24 @@ def test_capture_failure_does_not_change_workload_outcome(tmp_path: Path, monkey
     # This test module is outside the benchmark checkout shape, so capture fails closed.
     assert workload()["metrics"]["is_success"]
     assert json.loads((tmp_path / "evidence-error.json").read_text())["error"]
+
+
+def test_recipe_separates_source_provenance_and_unknown_workflow_defaults() -> None:
+    record = {
+        "arguments": {"input_path": "/corpus", "limit": 1},
+        "params": {"modifier_recipe": [{"name": "normalize", "setting": 1}]},
+        "function": "run_modify_benchmark",
+        "source_sha256": "old-source",
+    }
+    source = {"source_verified": True, "library_revision": "a" * 40}
+    first, _ = evidence.build_identity(record, [], source)
+    record["source_sha256"] = "new-source"
+    source["library_revision"] = "b" * 40
+    second, _ = evidence.build_identity(record, [], source)
+    assert first["recipe_sha256"] == second["recipe_sha256"]
+    record["arguments"]["limit"] = 2
+    assert evidence.build_identity(record, [], source)[0]["recipe_sha256"] != first["recipe_sha256"]
+    record["params"] = {}
+    identity, detail = evidence.build_identity(record, [], source)
+    assert identity["recipe_sha256"] is None
+    assert "not fully resolved" in detail["recipe_limitation"]

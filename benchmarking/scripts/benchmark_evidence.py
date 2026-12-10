@@ -131,13 +131,19 @@ def build_identity(record: dict, selections: list[dict], source: dict) -> tuple[
     }
     recipe = {
         "function": record["function"],
-        "function_source_sha256": record["source_sha256"],
-        "library_revision": source.get("library_revision"),
+        "semantic_version": 1,
         "arguments": normalize(args, roots),
         "resolved_recipe": normalize(params.get("resolved_pipeline", params.get("modifier_recipe", {})), roots),
     }
     # Remove diagnostic/output-only fields, not workload settings.
     recipe["arguments"].pop("benchmark_results_path", None)
+    resolved = params.get("resolved_pipeline", params.get("modifier_recipe"))
+    if not resolved:
+        coverage["recipe_limitation"] = "Workflow defaults not fully resolved; semantic recipe identity unknown"
+    coverage["semantic_scope"] = (
+        "Declared configuration/operation semantics v1, not implementation equivalence; "
+        "bump semantic version for changed operation/metric meaning. Source hashes remain provenance."
+    )
     models = []
     for path in model_paths(params):
         p = Path(path)
@@ -161,7 +167,7 @@ def build_identity(record: dict, selections: list[dict], source: dict) -> tuple[
         )
     return {
         "dataset_sha256": data_hash,
-        "recipe_sha256": runtime.digest(recipe) if source.get("source_verified") else None,
+        "recipe_sha256": runtime.digest(recipe) if source.get("source_verified") and resolved else None,
         "model_sha256": models,
     }, dict(coverage, recipe=recipe, model_files=model_paths(params))
 
