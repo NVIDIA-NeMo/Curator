@@ -510,7 +510,7 @@ python tutorials/math/4_quality_classifier.py \
   --output $MATH_DATA_DIR/classified
 ```
 
-**Input**: JSONL files from Step 3. The classifier reads from the `text` field by default; use `--text-field cleaned_text` if your data was processed by the LLM cleanup step.
+**Input**: JSONL files from Step 3. Each Step 3 run writes a new `cleanup_<timestamp>/` directory, so the `cleanup_*` glob matches every earlier run; to classify a single run, replace it with that run's directory (for example `cleanup_<timestamp>`) or remove older runs first. The classifier reads from the `text` field by default; use `--text-field cleaned_text` if your data was processed by the LLM cleanup step.
 
 **Output**: JSONL files with additional columns:
 - `finemath_scores`: float scores (0.0–5.0)
