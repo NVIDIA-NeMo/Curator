@@ -6,7 +6,7 @@ import os
 import shutil
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import ANY, Mock, call, patch
+from unittest.mock import Mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -68,13 +68,6 @@ ACCEPTED = {
 def copy(source: str, target: Path) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     return str(shutil.copyfile(source, target))
-
-
-@pytest.fixture(params=["calling_process", "ray_tasks"])
-def reread(request: pytest.FixtureRequest) -> str:
-    if request.param == "ray_tasks":
-        request.getfixturevalue("shared_ray_client")
-    return request.param
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -148,7 +141,6 @@ def test_writer_and_reader_roundtrip_preserves_lineage_failures_and_reader_choic
     reader = Mock(wraps=pq.read_table)
     monkeypatch.setattr(validation.pq, "read_table", reader)
     if entry == "validator":
-        monkeypatch.setattr(validation.ray, "is_initialized", Mock(side_effect=AssertionError("Ray queried")))
         assert pdfs.validate() == ACCEPTED
     else:
         stage = page_validator(pdfs.manifest, stream_page_tasks=entry == "streaming-stage")
@@ -224,112 +216,48 @@ def test_faults_keep_the_error_of_the_dataset_reader_loop(
     assert type(raised.value) is error_type
 
 
-@pytest.fixture
-def ready_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
-    get = validation.ray.get
-    # Wait for the real worker result before exercising ready receipt handling.
-    monkeypatch.setattr(validation.ray, "get", lambda reference, **_: get(reference, timeout=60))
-
-
-@pytest.fixture
-def driver_reads():
-    with patch.object(validation, "_file_receipt", wraps=validation._file_receipt) as reader:
-        yield reader
-
-
-@pytest.mark.usefixtures("ready_workers")
-def test_ray_tasks_reread_ready_shares(published: WrittenPDFs, driver_reads: Mock, reread: str):
-    assert published.validate(stream_page_tasks=True) == ACCEPTED
-    expected = published.paths[:1] if reread == "ray_tasks" else published.paths
-    assert driver_reads.call_args_list == list(map(call, expected))
-
-
-@pytest.mark.parametrize("relative_paths", [False, True], ids=["no-cpus", "relative-paths"])
-def test_files_ineligible_for_ray_are_read_by_the_driver(
-    published: WrittenPDFs, monkeypatch: pytest.MonkeyPatch, relative_paths: bool
-):
-    paths = published.paths
-    monkeypatch.setattr(validation.ray, "is_initialized", lambda: True)
-    if relative_paths:
-        monkeypatch.chdir(published.manifest.parent)
-        paths = [str(Path(path).relative_to(published.manifest.parent)) for path in paths]
-    else:
-        monkeypatch.setattr(validation.ray, "available_resources", dict)
-    monkeypatch.setattr(validation._ReceiptReader, "options", Mock(side_effect=AssertionError("task submitted")))
+def test_relative_paths_are_read_on_the_driver(published: WrittenPDFs, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(published.manifest.parent)
+    paths = [str(Path(path).relative_to(published.manifest.parent)) for path in published.paths]
     assert published.validate(paths, stream_page_tasks=True) == ACCEPTED
 
 
-def test_driver_takes_over_a_pending_share(
-    published: WrittenPDFs, driver_reads: Mock, monkeypatch: pytest.MonkeyPatch, reread: str
-):
-    monkeypatch.setattr(validation.ray, "available_resources", lambda: {"CPU": 2})
-    monkeypatch.setattr(validation.ray, "get", Mock(side_effect=validation.ray.exceptions.GetTimeoutError()))
-    assert published.validate(stream_page_tasks=True) == ACCEPTED
-    assert driver_reads.call_args_list == list(map(call, published.paths))
-    if reread == "ray_tasks":
-        validation.ray.get.assert_called_once()
-        assert validation.ray.get.call_args.kwargs["timeout"] == 0
-
-
-@pytest.fixture
-def worker_share(shared_ray_client: None, monkeypatch: pytest.MonkeyPatch) -> Mock:  # noqa: ARG001
-    monkeypatch.setattr(validation.ray, "available_resources", Mock(return_value={"CPU": 2}))
-    worker = Mock()
-    worker.remote.return_value = validation.ray.put([None])
-    factory = Mock()
-    factory.remote.return_value.read = worker
-    monkeypatch.setattr(validation._ReceiptReader, "options", Mock(return_value=factory))
-    monkeypatch.setattr(validation.ray, "kill", Mock())
-    monkeypatch.setattr(validation.ray, "get", Mock(wraps=validation.ray.get))
-    return worker
-
-
-@pytest.mark.parametrize("failed_step", ["resources", "submission", "worker_read"])
-def test_unavailable_ray_read_uses_driver_files(
-    published: WrittenPDFs, driver_reads: Mock, failed_step: str, worker_share: Mock
-):
-    if failed_step == "resources":
-        validation.ray.available_resources.side_effect = validation.RayError("unavailable")
-    elif failed_step == "submission":
-        worker_share.remote.side_effect = validation.RayError("unavailable")
-        driver_reads.attach_mock(validation.ray.kill, "kill")
-
-    assert published.validate(stream_page_tasks=True) == ACCEPTED
-    assert driver_reads.call_args_list == list(map(call, published.paths))
-    assert validation.ray.get.call_count == (1 if failed_step == "worker_read" else 0)
-    if failed_step == "submission":
-        assert driver_reads.mock_calls == [call.kill(ANY), *map(call, published.paths)]
-
-
 @pytest.mark.parametrize("change", ["removed", "replaced", "mtime"])
-def test_driver_rechecks_ready_worker_file_identity(
-    pdfs: WrittenPDFs, tmp_path: Path, driver_reads: Mock, change: str, worker_share: Mock
+def test_driver_rechecks_file_identity_during_read(
+    pdfs: WrittenPDFs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ):
     first, second = map(Path, pdfs.paths)
-    receipt = validation._local_receipt(str(second))
-    assert receipt is not None
-    worker_share.remote.return_value = validation.ray.put([receipt])
-    if change == "removed":
-        second.unlink()
-        expectation = pytest.raises(FileNotFoundError, match=second.stem)
-    elif change == "replaced":
+    if change == "replaced":
         replacement = tmp_path / "replacement.parquet"
         shutil.copyfile(first, replacement)
-        replacement.replace(second)
-        expectation = pytest.raises(ValueError, match="Unexpected or duplicate delivered PDF")
-    else:
-        old = second.stat()
-        os.utime(second, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
-        expectation = nullcontext()
+    read = pq.ParquetFile.read
+
+    def change_after_read(reader: pq.ParquetFile, *args, **kwargs) -> pa.Table:
+        table = read(reader, *args, **kwargs)
+        if table["pdf_name"][0].as_py() == "b.pdf":
+            if change == "removed":
+                second.unlink()
+            elif change == "replaced":
+                replacement.replace(second)
+            else:
+                old = second.stat()
+                os.utime(second, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
+        return table
+
+    monkeypatch.setattr(pq.ParquetFile, "read", change_after_read)
+    fallback = Mock(wraps=pq.read_table)
+    monkeypatch.setattr(pq, "read_table", fallback)
+    expectation = {
+        "removed": pytest.raises(FileNotFoundError, match=second.stem),
+        "replaced": pytest.raises(ValueError, match="Unexpected or duplicate delivered PDF"),
+        "mtime": nullcontext(),
+    }[change]
     with expectation:
         assert pdfs.validate(stream_page_tasks=True) == ACCEPTED
-    assert driver_reads.call_args_list == list(map(call, pdfs.paths))
-    validation.ray.get.assert_called_once()
+    assert [call.args[0] for call in fallback.call_args_list] == [str(second)]
 
 
-@pytest.mark.usefixtures("shared_ray_client", "ready_workers")
-def test_multi_file_share_keeps_the_first_file_error(published: WrittenPDFs, tmp_path: Path):
+def test_readback_keeps_the_first_file_error(published: WrittenPDFs, tmp_path: Path):
     missing = tmp_path / "missing.parquet"
     truncated = tmp_path / "truncated.parquet"
     truncated.write_bytes(b"PAR1truncated")
