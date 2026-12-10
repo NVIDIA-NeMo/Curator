@@ -90,8 +90,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         Give each render range its own Ray task, with separate rendering and HTTP actor pools.
     inference_concurrent_ranges
         Range calls Ray may run at once on each HTTP client worker. They share the worker's
-        client and inference_batch_size request limit, and each postprocess task takes this
-        many finished ranges. Requires range_per_task.
+        client and inference_batch_size request limit. Postprocess tasks then take one CPU each.
+        Requires range_per_task.
     max_pages
         Per-PDF page limit when pages_per_task is unset.
     inference_batch_size
@@ -236,10 +236,10 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             repetition_detection=self.inference_server_repetition_detection,
             concurrent_ranges=self.inference_concurrent_ranges,
         ).with_(num_workers=self.inference_server_client_num_workers)
-        # Ray takes about as long to launch a one-range task as the task takes to run. With concurrent
-        # ranges, hand over as many finished ranges as one HTTP worker serves at once.
+        # Postprocessing runs on one thread. With concurrent ranges each task asks for one CPU, so the
+        # CPUs left beside the fixed render and HTTP pools run several instead of queueing behind one.
         self._postprocessor = NemotronParsePostprocessStage(min_crop_px=self.min_crop_px).with_(
-            batch_size=self.inference_concurrent_ranges if self.inference_concurrent_ranges > 1 else None
+            resources=Resources(cpus=1.0) if self.inference_concurrent_ranges > 1 else None
         )
         self._merger = None
         if self.pages_per_task is not None:

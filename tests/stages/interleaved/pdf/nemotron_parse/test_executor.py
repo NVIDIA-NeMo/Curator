@@ -544,12 +544,14 @@ def test_concurrent_ranges_reject_incompatible_worker_settings(spec: dict, messa
     dataset.map_batches.assert_not_called()
 
 
-def test_concurrent_ranges_hand_postprocess_several_finished_ranges_per_task() -> None:
+def test_concurrent_ranges_give_each_postprocess_task_one_cpu() -> None:
     concurrent = page_reader(range_per_task=True, inference_concurrent_ranges=4)
     one_at_a_time = page_reader(range_per_task=True)
+    default = NemotronParsePostprocessStage()
 
-    assert concurrent._postprocessor.batch_size == 4
-    assert one_at_a_time._postprocessor.batch_size == NemotronParsePostprocessStage().batch_size
+    assert concurrent._postprocessor.resources == Resources(cpus=1.0)
+    assert concurrent._postprocessor.batch_size == default.batch_size
+    assert one_at_a_time._postprocessor.resources == default.resources
 
 
 def test_concurrent_ranges_require_range_tasks() -> None:
