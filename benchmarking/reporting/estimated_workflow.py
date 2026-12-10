@@ -204,6 +204,13 @@ def resource_profile(resources: dict, params: dict) -> dict:
         raise ValueError(message)
     env = "1" if spill else "0"
     captured = resources.get("capture_schema_version") == 1
+    if (
+        captured
+        and gpus > 0
+        and not any(positive(w.get("requested_gpus")) and positive(w.get("cuda_device_count")) for w in workers)
+    ):
+        message = "No observed actual GPU workload worker"
+        raise ValueError(message)
     if captured and resources.get("worker_source_verified") is not True:
         message = "Actual sampled worker source not verified"
         raise ValueError(message)
@@ -230,12 +237,25 @@ def resource_profile(resources: dict, params: dict) -> dict:
                 and not (captured and worker["automatic_object_spilling_enabled_env"] is None)
             )
             or (captured and worker.get("automatic_object_spilling_enabled") is not spill)
+            or (
+                captured
+                and (not nonnegative(worker.get("requested_gpus")) or not nonnegative(worker.get("requested_cpus")))
+            )
+            or (captured and worker["requested_gpus"] > devices)
         ):
             message = "Invalid effective worker resources"
             raise ValueError(message)
         if captured:
             shapes.append(
-                (worker["stage_class"], len(wa), devices, worker["requested_cpus"], worker["requested_gpus"])
+                (
+                    worker["pipeline"],
+                    worker["stage"],
+                    worker["stage_class"],
+                    len(wa),
+                    devices,
+                    worker["requested_cpus"],
+                    worker["requested_gpus"],
+                )
             )
         else:
             shapes.append((len(wa), devices))

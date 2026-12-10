@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from benchmarking.reporting.estimated_workflow import calculate, render
+from benchmarking.reporting.estimated_workflow import calculate, render, resource_profile
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "benchmarking/reporting/example-input.json"
@@ -328,12 +328,17 @@ class TestEstimatedWorkflow:
                     automatic_object_spilling_enabled_env=None,
                     automatic_object_spilling_enabled=False,
                     stage_class="actual.Stage",
+                    stage="actual_work",
+                    pipeline="actual_pipeline",
                     requested_cpus=1,
                     requested_gpus=0,
                 )
         source["runs"][1]["resources"]["workers"] *= 3
         result = calculate(source)
         assert result["comparisons"][0]["comparable"]
+        source["runs"][0]["resources"]["workers"][0]["requested_gpus"] = 1
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+        source["runs"][0]["resources"]["workers"][0]["requested_gpus"] = 0
         source["runs"][0]["resources"]["worker_source_verified"] = False
         assert not calculate(source)["totals"]["platform-a"]["complete"]
 
@@ -355,3 +360,23 @@ class TestEstimatedWorkflow:
         assert calculate(source)["totals"]["platform-a"]["complete"]
         entry["provenance"]["library_revision"] = "f" * 40
         assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_gpu_entry_requires_observed_gpu_workload_process(self):
+        source = fixture()
+        resources = source["runs"][0]["resources"]
+        resources.update(capture_schema_version=1, worker_source_verified=True)
+        resources["ray_resources"]["GPU"] = 1
+        worker = resources["workers"][0]
+        worker.update(
+            stage="gpu_work",
+            pipeline="actual",
+            stage_class="actual.Stage",
+            requested_cpus=1,
+            requested_gpus=0,
+            automatic_object_spilling_enabled=False,
+        )
+        params = dict(result_at(source)["params"], ray_num_gpus=1)
+        with pytest.raises(ValueError, match="No observed actual GPU workload worker"):
+            resource_profile(resources, params)
+        worker.update(requested_gpus=1, cuda_device_count=1)
+        assert resource_profile(resources, params)["ray_gpus"] == 1

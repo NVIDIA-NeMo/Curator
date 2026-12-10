@@ -55,7 +55,10 @@ def test_observer_error_preserves_actual_stage_result(tmp_path: Path, monkeypatc
     monkeypatch.setattr(evidence, "observe_process", broken)
     result = BaseStageAdapter(stage).process_batch([FileGroupTask(dataset_name="test", data=["file"])])
     assert result[0]._metadata["did_work"]
-    assert list(tmp_path.glob("error-*.json"))
+    for _ in range(3):
+        repeated = BaseStageAdapter(stage).process_batch([FileGroupTask(dataset_name="test", data=["file"])])
+        assert repeated[0]._metadata["did_work"]
+    assert len(list(tmp_path.glob("error-*.json"))) == 1
 
 
 def test_partitioner_receipt_matches_emitted_limited_selection(

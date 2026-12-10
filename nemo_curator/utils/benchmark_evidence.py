@@ -17,6 +17,7 @@ from pathlib import Path
 # Set only by the opt-in benchmark driver; serialized onto its actual stages.
 active_capture: dict | None = None
 _observations: dict[tuple, dict] = {}
+_failed_observations: set[tuple] = set()
 
 
 def digest(value: object) -> str:
@@ -129,10 +130,16 @@ def record_selection(stage: object, tasks: list, sizes: dict[str, int]) -> None:
 
 def _best_effort(function: Callable) -> Callable:
     def observed(stage: object, *args) -> object:
+        capture = getattr(stage, "_benchmark_capture", None)
+        if capture is None:
+            return None
+        key = (capture["directory"], capture["scope"], capture["pipeline"], stage.name, os.getpid(), function.__name__)
+        if key in _failed_observations:
+            return None
         try:
             return function(stage, *args)
         except Exception as error:  # noqa: BLE001
-            capture = getattr(stage, "_benchmark_capture", None)
+            _failed_observations.add(key)
             if capture:
                 with suppress(OSError):
                     write_receipt(
