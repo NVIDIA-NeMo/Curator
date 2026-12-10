@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 from dataclasses import dataclass
 
 from nemo_curator.stages.base import ProcessingStage
@@ -109,3 +110,27 @@ def test_get_deterministic_id_defaults_to_none():
     the positional index. ``FileGroupTask`` overrides this — see
     tests/tasks/test_file_group_tasks.py."""
     assert _sample_task().get_deterministic_id() is None
+
+
+def _library_task_classes(base: type[Task] = Task) -> list[type[Task]]:
+    found = []
+    for subclass in base.__subclasses__():
+        if subclass.__module__.startswith("nemo_curator."):
+            found.append(subclass)
+        found.extend(_library_task_classes(subclass))
+    return found
+
+
+def test_library_tasks_keep_cheap_repr():
+    """Ray Data stringifies every stage output while converting it to Arrow.
+    ``@dataclass`` on a subclass regenerates ``__repr__`` over ``Task.__repr__``,
+    which then formats the whole payload (tables, arrays) at every stage, so
+    library tasks must be declared with ``@dataclass(repr=False)``."""
+    with contextlib.suppress(ImportError):  # VideoTask needs the video extra
+        import nemo_curator.tasks.video  # noqa: F401
+    from nemo_curator.stages.audio.io.nemo_speech_reader import _NeMoSpeechShardTask
+
+    classes = _library_task_classes()
+    assert _NeMoSpeechShardTask in classes
+    assert len(classes) >= 10
+    assert [cls.__name__ for cls in classes if cls.__repr__ is not Task.__repr__] == []
