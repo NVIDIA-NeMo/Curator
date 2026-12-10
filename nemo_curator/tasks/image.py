@@ -40,6 +40,7 @@ class ImageObject:
         embedding: Image embedding vector as numpy array
         aesthetic_score: Aesthetic quality score as float
         nsfw_score: NSFW probability score as float
+        image_bytes: Encoded image file bytes, before decoding
     """
 
     image_path: str = ""
@@ -52,6 +53,8 @@ class ImageObject:
     # classification score
     aesthetic_score: float | None = None
     nsfw_score: float | None = None
+    # encoded file, as stored
+    image_bytes: bytes | None = field(default=None, repr=False)
 
 
 @dataclass

@@ -40,3 +40,32 @@ DALI-accelerated
 </Card>
 
 </Cards>
+
+## Images Located by a Catalog
+
+When a table records where each image sits inside a TAR (path, byte offset, byte size), `ImageTarRangeReader` fetches only those images. It works on S3 or any fsspec filesystem and needs no DALI.
+
+```python
+from nemo_curator.stages.image.io import ImageTarRangeReader
+
+reader = ImageTarRangeReader(
+    tar_column="tar_path",
+    offset_column="byte_offset",
+    size_column="byte_size",
+    id_column="image_id",
+)
+```
+
+The stage takes `DocumentBatch` tasks holding the locator rows and returns `ImageBatch` tasks. Each image carries its encoded bytes in `ImageObject.image_bytes` and its input row in `ImageObject.metadata`. Images are not decoded.
+
+Rows are sorted by TAR and offset, and neighbouring images are read with one ranged request.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `images_per_batch` | int | 128 | Most images in one request and one output task |
+| `max_request_bytes` | int | 256 MiB | Largest byte range one request may span |
+| `max_gap_bytes` | int | 4 MiB | Start a new request when the next image begins more than this far after the previous one. Larger values make fewer requests and download more unused bytes |
+| `storage_options` | dict | `{}` | Passed to fsspec, for example S3 credentials or endpoint |
+| `fetch_workers` | int \| None | None | Number of concurrent fetch workers. `None` lets the executor decide |
+
+Rows with a missing TAR, a null or negative locator, or a size above `max_request_bytes` are kept with `image_bytes=None`.
