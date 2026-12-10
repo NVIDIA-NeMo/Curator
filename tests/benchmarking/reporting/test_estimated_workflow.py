@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "benchmarking/reporting/example-input.json"
 
 
+@pytest.fixture(scope="session")
+def shared_ray_cluster() -> None:
+    """Offline reporting must not start the repository's shared Ray cluster."""
+
+
 def fixture() -> dict:
     return json.loads(EXAMPLE.read_text())
 
