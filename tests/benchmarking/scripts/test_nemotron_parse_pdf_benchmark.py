@@ -191,7 +191,7 @@ def test_registered_parse35_benchmark_and_gb200_override_agree(benchmark: tuple)
     (entry,) = [e for e in config["entries"] if e.get("script") == "nemotron_parse_pdf_benchmark.py"]
     (override,) = [e for e in profile["entries"] if "nemotron_parse" in e["name"]]
     assert override["name"] == entry["name"]
-    assert entry["enabled"] is False
+    assert entry["enabled"] is True
     assert "requirements" not in entry
     args = module.create_benchmark_argparser().parse_args(shlex.split(entry["args"]))
     model = "{dataset:nemotron_parse_35_model,files}"
