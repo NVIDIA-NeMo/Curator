@@ -128,7 +128,9 @@ def test_library_tasks_keep_cheap_repr():
     library tasks must be declared with ``@dataclass(repr=False)``."""
     with contextlib.suppress(ImportError):  # VideoTask needs the video extra
         import nemo_curator.tasks.video  # noqa: F401
+    from nemo_curator.stages.audio.io.nemo_speech_reader import _NeMoSpeechShardTask
 
     classes = _library_task_classes()
+    assert _NeMoSpeechShardTask in classes
     assert len(classes) >= 10
     assert [cls.__name__ for cls in classes if cls.__repr__ is not Task.__repr__] == []
