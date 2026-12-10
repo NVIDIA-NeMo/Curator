@@ -73,7 +73,7 @@ def normalize(value: object, roots: dict[str, str]) -> object:
 
 
 def selection_identity(receipts: list[dict], input_root: str) -> tuple[str | None, dict]:
-    root = Path(input_root).resolve()
+    root = Path(input_root).absolute()
     manifests = []
     for receipt in receipts:
         groups = []
@@ -81,7 +81,7 @@ def selection_identity(receipts: list[dict], input_root: str) -> tuple[str | Non
             selected = []
             for name, size in group:
                 try:
-                    relative = Path(name).resolve().relative_to(root)
+                    relative = Path(name).absolute().relative_to(root)
                 except ValueError:
                     continue
                 if not isinstance(size, int) or size < 0:
@@ -197,6 +197,19 @@ class Capture:
         import ray
 
         started = time.perf_counter()
+        refreshed = verify_library(Path(self.source["benchmark_root"]), Path(self.source["imported_library_root"]))
+        if (
+            not refreshed["source_verified"]
+            or refreshed["source_tree_sha256"] != self.source["source_tree_sha256"]
+            or refreshed["benchmark_revision"] != self.source["benchmark_revision"]
+            or refreshed["benchmark_source_files"] != self.source["benchmark_source_files"]
+        ):
+            self.source.update(
+                source_verified=False,
+                library_revision=None,
+                benchmark_revision=None,
+                source_changed_during_capture=True,
+            )
         primary = next(
             (r for r in reversed(self.records) if r["function"] == "run_removal_benchmark"), self.records[-1]
         )
@@ -282,7 +295,9 @@ class Capture:
                 "source": self.source,
                 "preparation_seconds_excluded": self.preparation_seconds,
                 "finalization_seconds_before_final_write_excluded": time.perf_counter() - started,
-                "worker_observation_seconds_sum_not_wall_time": sum(w.get("observation_seconds", 0) for w in workers),
+                "worker_observation_seconds_sum_not_wall_time": sum(
+                    w.get("observation_seconds", 0) for w in {(w["hostname"], w["pid"]): w for w in workers}.values()
+                ),
                 "limitations": [
                     "selection sizes do not prove full corpus contents",
                     "hashing model after run does not prove bytes immutable throughout execution",
@@ -306,7 +321,7 @@ def capture_benchmark(function: object) -> object:
             directory = os.environ["CURATOR_BENCHMARK_EVIDENCE_DIR"]
             output = Path(directory)
             output.mkdir(parents=True, exist_ok=True)
-            for name in ("entry.json", "resources.json", "provenance.json"):
+            for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
                 (output / name).unlink(missing_ok=True)
             try:
                 _active = Capture(output, function)
