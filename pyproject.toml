@@ -295,6 +295,7 @@ math_cuda13 = [
 
 # Multimodal / Interleaved Dependencies
 interleaved_cpu = [
+    "markdown-it-py>=4,<5",
     "matplotlib",
     "open_clip_torch",
     "Pillow",
