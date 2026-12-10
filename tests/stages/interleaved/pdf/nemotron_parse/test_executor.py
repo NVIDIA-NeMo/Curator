@@ -544,6 +544,14 @@ def test_concurrent_ranges_reject_incompatible_worker_settings(spec: dict, messa
     dataset.map_batches.assert_not_called()
 
 
+def test_concurrent_ranges_hand_postprocess_several_finished_ranges_per_task() -> None:
+    concurrent = page_reader(range_per_task=True, inference_concurrent_ranges=4)
+    one_at_a_time = page_reader(range_per_task=True)
+
+    assert concurrent._postprocessor.batch_size == 4
+    assert one_at_a_time._postprocessor.batch_size == NemotronParsePostprocessStage().batch_size
+
+
 def test_concurrent_ranges_require_range_tasks() -> None:
     with pytest.raises(ValueError, match="requires range_per_task"):
         page_reader(inference_concurrent_ranges=2)
