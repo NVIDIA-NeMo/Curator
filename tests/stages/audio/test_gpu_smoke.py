@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 import soundfile as sf
+from huggingface_hub.errors import GatedRepoError
 
 from nemo_curator.stages.audio.filtering import BandFilterStage, SIGMOSFilterStage, UTMOSFilterStage
 from nemo_curator.stages.audio.inference.indic_conformer_hybrid import InferenceIndicConformerHybridStage
@@ -104,7 +105,12 @@ def _hindi_task(wav_filepath: Path) -> AudioTask:
 
 
 def test_indic_conformer_hybrid(wav_filepath: Path) -> None:
-    (out,) = _run(InferenceIndicConformerHybridStage(), _hindi_task(wav_filepath))
+    try:
+        (out,) = _run(InferenceIndicConformerHybridStage(), _hindi_task(wav_filepath))
+    except RuntimeError as exc:
+        if isinstance(exc.__cause__, GatedRepoError):
+            pytest.skip("the default IndicConformer model is gated and this Hugging Face token has no access to it")
+        raise
     assert out.data["asr_prediction"].strip()
     assert not out.data.get("_skipme")
 
