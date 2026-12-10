@@ -685,12 +685,11 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         return outputs
 
     def _finish_parse_task(
-        self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float, *, includes_rendering: bool = False
+        self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float
     ) -> InterleavedBatch:
-        time_metric = "render_parse_time" if includes_rendering else "inference_server_request_time"
         elapsed = time.perf_counter() - started
         result, metrics = self._parse_result(task, rows)
-        self._log_metrics({time_metric: elapsed, **metrics})
+        self._log_metrics({"inference_server_request_time": elapsed, **metrics})
         return result
 
     def _parse_result(self, task: InterleavedBatch, rows: list[dict[str, Any]]) -> tuple[InterleavedBatch, Counter]:

@@ -21,7 +21,6 @@ import multiprocessing
 import os
 import queue
 import signal
-import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -42,7 +41,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
     has_png_batch_provenance,
     png_batch_provenance,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import RenderCancelledError
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import ExtractionConfigMismatchError
 from nemo_curator.tasks import FileGroupTask
 from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, manifest_task, page_reader, partition
@@ -399,35 +397,18 @@ def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path
     assert [row["binary_content"] for row in split_rows] == [row["binary_content"] for row in whole_rows]
 
 
-def test_streamed_ranges_preserve_failures_and_deliver_payloads_before_parent_completion(pdf_stage: Callable) -> None:
+def test_render_ranges_preserve_pixels_and_failures(pdf_stage: Callable) -> None:
     stage = pdf_stage(reuse_encoded_images=True, raster_max_size=(110, 110))
     task = manifest_task({"file_name": "three.pdf", "selected_page_indices": [2, 0]}, {"file_name": "missing.pdf"})
-    delivered = []
-    rendered = stage._process(task, range_sink=delivered.append)
-    assert [[row["page_number"] for row in batch] for batch in delivered] == [[2, 0], [None]]
-    assert json.loads(delivered[1][0]["materialize_error"])["stage"] == "read_pdf"
-    assert all(row["binary_content"] for row in delivered[0])
-    for row in delivered[0]:
+    rendered = stage.process(task)
+    rows = rendered.to_pyarrow().to_pylist()
+    assert [row["page_number"] for row in rows] == [2, 0, None]
+    assert json.loads(rows[2]["materialize_error"])["stage"] == "read_pdf"
+    for row in rows[:2]:
         with Image.open(io.BytesIO(row["binary_content"])) as image:
             assert image.width == 110
             assert image.height <= 110
-    stubs = rendered.to_pyarrow().to_pylist()
-    assert stubs == [{**row, "binary_content": None} for batch in delivered for row in batch]
-    assert PNG_METADATA_KEY not in rendered._metadata
-
-
-def test_cancel_after_first_range_does_not_deliver_sibling_ranges(pdf_stage: Callable) -> None:
-    task = manifest_task({"file_name": "three.pdf"}, {"file_name": "missing.pdf"})
-    cancel_event = threading.Event()
-    batches = []
-
-    def cancel_after_delivery(batch: list[dict]) -> None:
-        batches.append(batch)
-        cancel_event.set()
-
-    with pytest.raises(RenderCancelledError, match="cancelled"):
-        pdf_stage()._process(task, range_sink=cancel_after_delivery, cancel_event=cancel_event)
-    assert [row["page_number"] for batch in batches for row in batch] == [0, 1, 2]
+    assert PNG_METADATA_KEY in rendered._metadata
 
 
 def test_render_contract_checks_final_harness_settings_before_work(extraction_contract: dict):

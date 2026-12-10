@@ -22,19 +22,16 @@ from nemo_curator.backends.ray_data.executor import RayDataExecutor
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import (
     PDFConcurrentRangeAdapter,
     PDFPageExecutor,
-    PDFRenderAheadAdapter,
     _prepack_source,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from nemo_curator.stages.resources import Resources
@@ -294,11 +291,11 @@ def test_real_ray_page_partitioner_on_driver_delivers_the_distributed_fanout_wit
     ]
     assert plans["driver"] == "InputDataBuffer[Input] -> TaskPoolMapOperator[MapBatches(PassThroughStageTask)]"
     seeded, blocks = seeds["driver"]
-    assert blocks == len(seeded) == 8
+    assert blocks == len(seeded) == 12
     assert seeds["worker"] == ([EmptyTask()], 1)
-    assert [task._metadata["partition_index"] for task in seeded] == list(range(8))
+    assert [task._metadata["partition_index"] for task in seeded] == list(range(12))
     assert delivered["driver"] == delivered["worker"]
-    assert [index for index, *_ in delivered["driver"]] == list(range(8))
+    assert [index for index, *_ in delivered["driver"]] == list(range(12))
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -455,60 +452,6 @@ def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path, mon
         PDFPageExecutor().execute([stage, page_validator(manifest)], initial_tasks=chunks)
 
 
-@pytest.fixture
-def render_ahead_stage() -> EarlyAdmissionStage:
-    parser = NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served")
-    return EarlyAdmissionStage(PDFPreprocessStage(), parser, stream_page_tasks=True)
-
-
-@pytest.mark.parametrize("in_flight", [None, 3])
-def test_fixed_pool_renders_one_parent_ahead_and_preserves_worker_options(
-    render_ahead_stage: EarlyAdmissionStage, in_flight: int | None
-) -> None:
-    env = {"env_vars": {"EXAMPLE": "1"}}
-    stage = render_ahead_stage.with_(num_workers=16, resources=Resources(cpus=3), runtime_env=env)
-    dataset = Mock(spec=Dataset)
-    dataset.context.max_tasks_in_flight_per_actor = in_flight
-    PDFRenderAheadAdapter(stage).process_dataset(dataset)
-    (actor_type,) = dataset.map_batches.call_args.args
-
-    assert cloudpickle.loads(cloudpickle.dumps(actor_type)).__name__ == "EarlyAdmissionStageActor"
-    assert dataset.map_batches.call_args.kwargs == {
-        "batch_size": 1,
-        "compute": ActorPoolStrategy(
-            size=16, max_tasks_in_flight_per_actor=in_flight or 2, enable_true_multi_threading=True
-        ),
-        "max_concurrency": 2,
-        "num_cpus": 3,
-        "runtime_env": env,
-    }
-
-
-def test_autoscaling_pool_retains_rays_in_flight_limit(render_ahead_stage: EarlyAdmissionStage) -> None:
-    stage = render_ahead_stage.with_(ray_stage_spec={"min_workers": 2, "max_workers": 8, "initial_workers": 4})
-    dataset = Mock(spec=Dataset)
-    PDFRenderAheadAdapter(stage).process_dataset(dataset)
-    options = dataset.map_batches.call_args.kwargs
-
-    assert options["max_concurrency"] == 2
-    assert options["compute"] == ActorPoolStrategy(
-        min_size=2, max_size=8, initial_size=4, enable_true_multi_threading=True
-    )
-
-
-@pytest.mark.parametrize(
-    ("spec", "message"),
-    [({"is_actor_stage": False}, "actor stage"), ({"ray_remote_args": {"max_concurrency": 3}}, "max_concurrency")],
-)
-def test_incompatible_worker_settings_fail_before_submission(
-    render_ahead_stage: EarlyAdmissionStage, spec: dict, message: str
-) -> None:
-    dataset = Mock(spec=Dataset)
-    with pytest.raises(ValueError, match=message):
-        PDFRenderAheadAdapter(render_ahead_stage.with_(ray_stage_spec=spec)).process_dataset(dataset)
-    dataset.map_batches.assert_not_called()
-
-
 def _range_client(**options) -> NemotronParseHTTPClientStage:
     return NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served", **options)
 
@@ -598,12 +541,12 @@ def _published(directory: Path) -> dict[str, list[dict]]:
 
 
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_concurrent_ranges_publish_a_later_pdf_first_and_match_the_streaming_control(
+def test_real_ray_concurrent_ranges_publish_a_later_pdf_first_and_match_the_grouped_control(
     tmp_path: Path, http_endpoint: SimpleNamespace, served_documents: Callable
 ):
     # PDF image compression shifts channel values slightly, so match colours in coarse steps.
     serve_colours(http_endpoint, step=128)
-    control = served_documents("control", overlap_rendering=True, stream_page_tasks=True).run(PDFPageExecutor())
+    control = served_documents("control").run(PDFPageExecutor())
     control_requests = sorted(http_endpoint.raw)
     assert len(control_requests) == 4
 

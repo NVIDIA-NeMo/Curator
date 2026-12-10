@@ -182,8 +182,8 @@ These are reader defaults. The Parse 3.5 and PNG reuse options are keyword-only,
 | `dpi` | int | `300` | Render DPI for PDF pages. |
 | `raster_max_size` | tuple[int, int] | `(1664, 2048)` | Aspect-preserving render cap in pixels. |
 | `persistent_rendering` | bool | `False` | Reuse an isolated PDFium process across render ranges on the qualified runtime. |
-| `overlap_rendering` | bool | `False` | Submit completed render ranges early in served single-pass page mode with at most 64 pages per task. |
-| `stream_page_tasks` | bool | `False` | Stream page tasks across rendering, inference and document assembly. Requires `overlap_rendering=True`. See [Stream Page Tasks](#stream-page-tasks). |
+| `overlap_rendering` | bool | `False` | Compatibility option for Ray-scheduled render ranges in page mode with at most 64 pages per task. |
+| `stream_page_tasks` | bool | `False` | Compatibility option for early writes with `overlap_rendering=True`. Prefer `range_per_task=True`. |
 | `max_pages` | int | `50` | Per-PDF page limit in PDF-based mode; ignored in page-based mode, which processes the manifest selection. |
 | `inference_batch_size` | int | `4` | Concurrent page requests per HTTP worker. The HTTP stage warns below the validated starting point of 32. |
 | `min_crop_px` | int | `10` | Minimum dimension (pixels) for cropped image regions. |
@@ -476,17 +476,15 @@ Default regrouping waits for every range and has no resume checkpoint. Budget me
 
 ### Stream Page Tasks
 
-For 1–64 pages per task, add `--overlap-rendering --stream-page-tasks` to the [page-based command](#page-based-tasking). In Python set `overlap_rendering=True` and `stream_page_tasks=True` on `NemotronParsePDFReader`, and `stream_page_tasks=True` on `PDFPageBudgetValidationStage`. PDFium process reuse and [PNG reuse](#reuse-rendered-png-bytes) are independent options.
+Add `--range-per-task --inference-concurrent-ranges 4` to the [page-based command](#page-based-tasking). In Python, use `range_per_task=True` and `inference_concurrent_ranges=4` on `NemotronParsePDFReader`. For custom pipelines, enable `stream_page_tasks=True` on `PDFPageBudgetValidationStage`. The older `--overlap-rendering --stream-page-tasks` flags select the same streaming path.
 
-1. The leading partitioner packs tasks on the driver in manifest order, one per input block, unless you configure worker placement.
-2. A worker can render the next task during the current task’s HTTP requests. They share the rendered-input allowance. Each request contains one page.
+1. The leading partitioner packs ranges on the driver in manifest order, one per input block, unless you configure worker placement.
+2. Separate Ray actor pools render ranges and submit completed ranges for HTTP inference. Concurrent range calls within an HTTP actor share its page request limit. Each request contains one page.
 3. The streaming pipeline builder selects a single actor to merge each PDF and write its Parquet file when the last range arrives. Custom pipelines can schedule the merger and writer as separate stages. Placement overrides preserve zero actor restarts and zero task retries because actor loss requires a fresh run.
    If buffered Arrow inputs plus the next range would exceed 512 MiB, the streaming merger stops the run.
    For many overlapping PDFs, retry with a smaller manifest shard and a fresh output directory.
    The limit covers Arrow input buffers. Leave additional memory for merging and writing a complete PDF.
 4. The driver checks every published file. It accepts a same-node Ray worker's readback only after verifying file identity, otherwise it rereads the file.
-
-With page-based tasks, `--range-per-task` assigns each original render range to a Ray actor. A separate pool of HTTP clients processes completed ranges while rendering continues. This option uses the same streaming document merger and final manifest check. Set the client worker count to size both pools.
 
 ### Select a Page Subset
 
@@ -522,23 +520,13 @@ The preprocess stage uses a `multiprocessing` fork-based timeout (`_RENDER_TIMEO
 
 With `parse_mode` unset, rendering uses a single attempt. Served Parse 3.5 can recover a missing, timed-out, or malformed render result by splitting the known page window into smaller windows. Recovery shares an additional 120-second budget, each recovery attempt has at most 60 seconds, and the whole operation uses at most seven child attempts including the initial attempt. Pages that remain unresolved retain their physical page slots and become error rows. If the document cannot be opened and its page count is unknown, the document-level error remains visible instead.
 
-### Fitted rendering and overlap
+### Fitted rendering
 
 - `--raster-max-size 1024 1024` fits the PDF inside a smaller raster while preserving its aspect ratio.
   In page mode record `"raster_max_size": [1024, 1024]` under `render`. Check fine detail on representative pages.
 - `--persistent-rendering` reuses a CPU-only PDFium process across ranges on POSIX with PyPDFium2 5.7.1
   or 5.15.0. It closes native handles and resets PDFium between ranges. If reuse or reset is unavailable,
   a fresh child renders with the remaining time.
-- `--overlap-rendering` sends completed ranges to single-pass HTTP inference while the same task continues
-  rendering, including with fresh render children. One actor reserves both stages’ CPU resources and keeps
-  the HTTP worker count and concurrency. Manifest packing, physical page identities and complete-task
-  assembly still apply.
-
-Overlap encodes ranges before admission and retains parsed pages until the parent task completes.
-Reduce the raster cap or page budget to fit the 256 MiB held-result limit. Use pipeline throughput
-because this mode’s stage clock includes rendering. With [streaming](#stream-page-tasks), the pipeline
-clock also covers rendering during the preceding task.
-
 ## Benchmarking
 
 The generic benchmark uses the tutorial's model and parser defaults. Pass a local `--nemotron-parse-path` for managed Dynamo or reuse an external endpoint.

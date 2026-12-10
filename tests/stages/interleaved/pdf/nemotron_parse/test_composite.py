@@ -27,7 +27,6 @@ import pytest
 from PIL import Image
 
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MODEL_PATH
@@ -35,7 +34,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import outpu
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask
-from nemo_curator.tasks.utils import TaskPerfUtils
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TEST_EXTRACTION_CONFIG,
     page_output_writer,
@@ -195,18 +193,19 @@ def test_overlap_keeps_page_tasking_and_inference_worker_settings() -> None:
         }
     )
 
-    partitioner, overlap, postprocess, merge = reader.decompose_and_apply_with()
+    partitioner, renderer, inference, postprocess, merge = reader.decompose_and_apply_with()
 
     assert partitioner is reader._partitioner
     assert postprocess is reader._postprocessor
     assert merge is reader._merger
-    assert isinstance(overlap, EarlyAdmissionStage)
-    assert overlap.ray_stage_spec()["is_actor_stage"]
-    assert overlap.num_workers() == 5
-    assert overlap.batch_size == 2
-    assert overlap.resources.cpus == 5
-    assert overlap.renderer.raster_max_size == (1024, 1024)
-    assert overlap.renderer.persistent_rendering
+    assert partitioner.range_per_task
+    assert inference.ray_stage_spec()["is_actor_stage"]
+    assert inference.num_workers() == 5
+    assert inference.batch_size == 2
+    assert inference.resources.cpus == 2
+    assert renderer.resources.cpus == 3
+    assert renderer.raster_max_size == (1024, 1024)
+    assert renderer.persistent_rendering
 
 
 def test_repetition_detection_reaches_the_http_stage_and_requires_page_mode() -> None:
@@ -224,7 +223,7 @@ def test_custom_raster_cap_requires_matching_extraction_identity() -> None:
 
 
 @pytest.mark.usefixtures("shared_ray_client")
-def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
+def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
     tmp_path: Path,
     parse_package: ModuleType,
     http_endpoint: SimpleNamespace,
@@ -258,12 +257,13 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
             images[0].save(tmp_path / name, save_all=True, append_images=images[1:])
     manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
     config = served_extraction_config(parse_package)
-    published, requests, rendered_ahead = {}, {}, {}
-    streaming = {"overlap_rendering": True, "stream_page_tasks": True}
+    published, requests = {}, {}
+    streaming = {"range_per_task": True, "inference_concurrent_ranges": 4}
     for arm, options in {
         "separate": {},
         "overlap": {"overlap_rendering": True},
         "streaming": streaming,
+        "compatibility_streaming": {"overlap_rendering": True, "stream_page_tasks": True},
         "streaming_persistent_reuse": {
             **streaming,
             "persistent_rendering": True,
@@ -295,12 +295,14 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
                     page_validator(
                         manifest,
                         expected_output_version=output_version({"pdf_extraction_config": config}),
-                        stream_page_tasks=reader.stream_page_tasks,
+                        stream_page_tasks=reader.stream_documents,
                     ),
                 ],
             )
         tasks = pipeline.run(PDFPageExecutor())
-        assert any(isinstance(stage, EarlyAdmissionStage) for stage in pipeline.stages) is bool(options)
+        assert reader._partitioner.range_per_task is bool(options)
+        if reader.stream_documents:
+            assert reader._inference.concurrent_ranges == 4
         validation = tasks[0]._metadata["pdf_page_budget_validation"]
         assert (validation["documents"], validation["successful_pages"], validation["failed_pages"]) == (4, 15, 3)
         rows = [row for task in tasks for path in task.data for row in pq.read_table(path).to_pylist()]
@@ -315,39 +317,15 @@ def test_real_ray_overlap_publishes_the_same_pages_as_separate_stages(
         assert Counter(served[start:]) == Counter(cell for page, cell in cells.items() if page[0] != "absent.pdf")
         requests[arm] = Counter(http_endpoint.raw[start:])
         published[arm] = sorted(rows, key=lambda row: (row["pdf_name"], row["position"]))
-        rendered_ahead[arm] = TaskPerfUtils.aggregate_task_metrics(tasks).get(
-            f"{reader._inference.name}_custom.render_ahead_pages_sum"
-        )
     request = http_endpoint.requests[0]
     assert request["model"] == "served"
     assert request["messages"][0]["content"][0]["text"] == parse_package.PROMPT
-    for arm in ("overlap", "streaming", "streaming_persistent_reuse"):
+    for arm in published.keys() - {"separate"}:
         assert requests[arm] == requests["separate"]
         assert published[arm] == published["separate"]
-    # Ray Data hands the actor its next task early only when the stage asks for it.
-    assert rendered_ahead["separate"] is None
-    assert not rendered_ahead["overlap"]
-    assert min(rendered_ahead["streaming"], rendered_ahead["streaming_persistent_reuse"]) > 0
 
 
 @pytest.mark.parametrize("override", [{"max_tokens": 17}, {"text_in_pic": True}])
 def test_reader_rejects_unsupported_parser_overrides(override: dict):
     with pytest.raises(ValueError, match="model package"):
         served_reader(**override)
-
-
-@pytest.mark.parametrize(
-    "override",
-    [
-        {"num_workers": 1},
-        {"num_workers_per_node": 1},
-        {"batch_size": 7},
-        {"batch_size": 1},
-        {"ray_stage_spec": {"max_workers": 2}},
-    ],
-)
-def test_overlap_rejects_conflicting_renderer_limits(override: dict):
-    reader = page_reader(overlap_rendering=True)
-    reader.with_({reader._preprocessor.name: override, reader._inference.name: {"batch_size": 2}})
-    with pytest.raises(ValueError, match="compatible renderer"):
-        reader.decompose_and_apply_with()

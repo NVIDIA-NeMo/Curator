@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import copy
-import threading
 from typing import TYPE_CHECKING, Any
 
 import ray
@@ -26,7 +25,6 @@ from nemo_curator.backends.ray_data.diagnostics import DiagnosticsInstallStatus,
 from nemo_curator.backends.ray_data.utils import get_actor_compute_strategy_for_stage, is_actor_stage
 from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
 from nemo_curator.backends.utils import RayStageSpecKeys, execute_setup_on_node, register_loguru_serializer
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PDFPageExecutionStage,
@@ -152,49 +150,6 @@ class _PDFStreamingMergeAdapter(_PDFRayStageAdapter):
             fn = PDFMergeAndWriteActor
 
         return super()._map_batches(dataset, fn, kwargs)
-
-
-class PDFRenderAheadAdapter(_PDFRayStageAdapter):
-    """Let the next parent start rendering while its actor finishes serving the current parent."""
-
-    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
-        compute = kwargs.get("compute")
-        uses_actor_pool = isinstance(compute, ActorPoolStrategy) and isinstance(fn, type)
-        if not uses_actor_pool:
-            msg = "Rendering the next PDF parent ahead requires an actor stage"
-            raise ValueError(msg)
-        if "max_concurrency" in kwargs:
-            msg = "ray_remote_args cannot override max_concurrency when rendering PDF parents ahead"
-            raise ValueError(msg)
-        compute.enable_true_multi_threading = True
-        if compute.min_size == compute.max_size:
-            # A fixed pool needs only the current and next parents. Autoscaling pools retain
-            # Ray's higher in-flight limit so they can reach their scale-up threshold.
-            compute.max_tasks_in_flight_per_actor = dataset.context.max_tasks_in_flight_per_actor or 2
-
-        class EarlyAdmissionStageActor(fn):
-            def __init__(self) -> None:
-                super().__init__()
-                self._calls = threading.Condition()
-                self._arrived = self._served = 0
-
-            def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
-                with self._calls:
-                    self.stage.queue_renders(batch["item"])
-                    turn = self._arrived
-                    self._arrived += 1
-                    self._calls.wait_for(lambda: self._served == turn)
-                try:
-                    # The parser, task IDs and metrics belong to one batch at a time.
-                    return super().__call__(batch)
-                finally:
-                    with self._calls:
-                        self._served += 1
-                        self._calls.notify_all()
-
-        EarlyAdmissionStageActor.__name__ = fn.__name__
-        EarlyAdmissionStageActor.__qualname__ = fn.__qualname__
-        return super()._map_batches(dataset, EarlyAdmissionStageActor, {**kwargs, "max_concurrency": 2})
 
 
 class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
@@ -343,8 +298,6 @@ class PDFPageExecutor(RayDataExecutor):
         if isinstance(stage, PDFDocumentMergeStage):
             adapter = _PDFDocumentGroupAdapter if stage.manifest_path is None else _PDFStreamingMergeAdapter
             return adapter(stage, ignore_head_node=self.ignore_head_node)
-        if isinstance(stage, EarlyAdmissionStage) and stage.stream_page_tasks:
-            return PDFRenderAheadAdapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
             return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)
         return RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)

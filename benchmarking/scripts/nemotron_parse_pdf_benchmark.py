@@ -155,8 +155,6 @@ def _compute_pdf_parse_metrics(
     run_time_taken: float,
     num_inference_gpus: int,
     inference_stage_parallelism: int,
-    *,
-    overlap_rendering: bool = False,
 ) -> dict[str, float]:
     """Compute benchmark-level throughput metrics from additive task stats."""
     task_metrics = TaskPerfUtils.aggregate_task_metrics(output_tasks, prefix="task")
@@ -181,15 +179,13 @@ def _compute_pdf_parse_metrics(
         "throughput_pages_per_sec_per_gpu": _safe_div(throughput_pages_per_sec, num_inference_gpus),
         "throughput_output_tokens_per_sec_per_gpu": _safe_div(throughput_output_tokens_per_sec, num_inference_gpus),
     }
-    # The fused actor's timer includes rendering, so only report inference-stage rates when stages are separate.
-    if not overlap_rendering:
-        inference_seconds = task_metrics.get("task_nemotron_parse_inference_process_time_sum", 0.0)
-        gpu_seconds = _safe_div(inference_seconds, inference_stage_parallelism) * num_inference_gpus
-        metrics.update(
-            inference_stage_pages_per_sec_per_gpu=_safe_div(num_valid_pages, gpu_seconds),
-            inference_stage_input_tokens_per_sec_per_gpu=_safe_div(total_input_tokens, gpu_seconds),
-            inference_stage_output_tokens_per_sec_per_gpu=_safe_div(total_output_tokens, gpu_seconds),
-        )
+    inference_seconds = task_metrics.get("task_nemotron_parse_inference_process_time_sum", 0.0)
+    gpu_seconds = _safe_div(inference_seconds, inference_stage_parallelism) * num_inference_gpus
+    metrics.update(
+        inference_stage_pages_per_sec_per_gpu=_safe_div(num_valid_pages, gpu_seconds),
+        inference_stage_input_tokens_per_sec_per_gpu=_safe_div(total_input_tokens, gpu_seconds),
+        inference_stage_output_tokens_per_sec_per_gpu=_safe_div(total_output_tokens, gpu_seconds),
+    )
     return metrics
 
 
@@ -310,7 +306,6 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             run_time_taken,
             num_inference_gpus,
             inference_stage_parallelism,
-            overlap_rendering=overlap_rendering,
         )
 
         logger.success(f"Benchmark completed in {run_time_taken:.2f}s")
@@ -332,7 +327,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
         run_time_taken = time.perf_counter() - run_start_time
         num_pdfs_processed = 0
         pdf_parse_metrics = _compute_pdf_parse_metrics(
-            [], run_time_taken, num_inference_gpus, inference_stage_parallelism, overlap_rendering=overlap_rendering
+            [], run_time_taken, num_inference_gpus, inference_stage_parallelism
         )
 
     finally:

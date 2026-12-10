@@ -58,7 +58,6 @@ from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable
 
 
 _PAGE_RENDER_ERROR = json.dumps({"stage": "render_pdf", "type": "RenderError", "message": "Page rendering failed"})
@@ -448,23 +447,11 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             row["materialize_error"] = _PAGE_RENDER_ERROR if page_img is None else None
         return row
 
-    def process(self, task: FileGroupTask) -> InterleavedBatch | None:
-        return self._process(task)
-
-    def _process(  # noqa: C901, PLR0912, PLR0915
-        self,
-        task: FileGroupTask,
-        *,
-        range_sink: Callable[[list[dict[str, Any]]], None] | None = None,
-        cancel_event: threading.Event | None = None,
-    ) -> InterleavedBatch | None:
-        """Optionally deliver each finished range and keep only its row metadata."""
-        check_cancel(cancel_event)
+    def process(self, task: FileGroupTask) -> InterleavedBatch | None:  # noqa: C901, PLR0912, PLR0915
         self._check_extraction_settings()
         if self._extraction_config is not None:
             check_task_extraction_identity(task._metadata, self._extraction_config, "renderer")
         rows: list[dict[str, Any]] = []
-        cancel_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
 
         parsed: list[dict] = [json.loads(e) for e in task.data]
         if task._metadata.get("pdf_page_chunks") and not self.retain_failures:
@@ -475,14 +462,6 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             metrics = {"pdf_read_s": 0.0, "pdf_render_s": 0.0, "pdf_source_bytes": 0.0}
             metrics["pdf_source_reads"] = float(len(parsed))
 
-        def emit_rows(range_rows: list[dict[str, Any]]) -> None:
-            check_cancel(cancel_event)
-            if range_sink is None:
-                rows.extend(range_rows)
-            elif range_rows:
-                rows.extend({**row, "binary_content": None} for row in range_rows)
-                range_sink(range_rows)
-
         # Pre-fetch all JSONL PDFs in batch (one file open per source JSONL)
         jsonl_bytes: dict[int, bytes | None] | None = None
         if self.jsonl_base_dir is not None:
@@ -492,7 +471,6 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 metrics["pdf_read_s"] += time.perf_counter() - started
 
         for idx, entry in enumerate(parsed):
-            check_cancel(cancel_event)
             file_name = entry["file_name"]
             url = entry.get("url", "")
             sample_id = file_name.rsplit(".", 1)[0]
@@ -507,7 +485,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 metrics["pdf_source_bytes"] += len(pdf_bytes) if pdf_bytes is not None else 0
             if pdf_bytes is None:
                 if self.retain_failures:
-                    emit_rows(self._failed_rows(entry, sample_id, url, "read_pdf", "Could not read PDF"))
+                    rows.extend(self._failed_rows(entry, sample_id, url, "read_pdf", "Could not read PDF"))
                 logger.warning(f"Could not read PDF: {file_name}")
                 continue
 
@@ -515,21 +493,19 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             if page_indices is not None and not valid_page_indices(page_indices):
                 msg = "selected_page_indices must be a nonempty list of unique nonnegative integers"
                 if self.retain_failures:
-                    emit_rows(self._failed_rows(entry, sample_id, url, "manifest", msg))
+                    rows.extend(self._failed_rows(entry, sample_id, url, "manifest", msg))
                 logger.warning(f"Invalid selected_page_indices for {file_name}: {page_indices!r}")
                 continue
 
             started = time.perf_counter() if metrics is not None else None
             expected_count = entry.get("num_pages") if entry.get("_page_chunk") else None
             count_kwargs = {"expected_page_count": expected_count} if expected_count is not None else {}
-            page_images = self._render_with_timeout(
-                pdf_bytes, file_name, page_indices, **count_kwargs, **cancel_kwargs
-            )
+            page_images = self._render_with_timeout(pdf_bytes, file_name, page_indices, **count_kwargs)
             if metrics is not None:
                 metrics["pdf_render_s"] += time.perf_counter() - started
             if not page_images:
                 if self.retain_failures:
-                    emit_rows(self._failed_rows(entry, sample_id, url, "render_pdf", "No render result"))
+                    rows.extend(self._failed_rows(entry, sample_id, url, "render_pdf", "No render result"))
                 logger.warning(f"No pages rendered from {file_name}; skipping")
                 continue
 
@@ -543,7 +519,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             if chunk := entry.get("_page_chunk"):
                 for row in page_rows:
                     row["document_id"] = chunk["document_id"]
-            emit_rows(page_rows)
+            rows.extend(page_rows)
 
         if not rows:
             return None
@@ -555,7 +531,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             # An unopened document has no page number; without this pandas stores the column as float.
             pages_df["page_number"] = pages_df["page_number"].astype("Int64")
         metadata = {key: value for key, value in task._metadata.items() if key != PNG_METADATA_KEY}
-        if self.reuse_encoded_images and range_sink is None:
+        if self.reuse_encoded_images:
             metadata[PNG_METADATA_KEY] = png_batch_provenance(row["binary_content"] for row in rows)
         return InterleavedBatch(
             dataset_name=task.dataset_name,

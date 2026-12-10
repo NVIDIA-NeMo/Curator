@@ -106,11 +106,11 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
         ("--persistent-rendering", "Reuse an isolated PDFium process across render ranges"),
         (
             "--overlap-rendering",
-            "Submit completed render ranges while rendering continues in served page mode (up to 64 pages per task)",
+            "Compatibility option for Ray-scheduled render ranges (up to 64 pages per task)",
         ),
         (
             "--stream-page-tasks",
-            "Stream page tasks through document publication and validation (requires --overlap-rendering)",
+            "Compatibility option for early writes with --overlap-rendering; prefer --range-per-task",
         ),
     ):
         parser.add_argument(flag, action="store_true", help=help_text)
@@ -136,7 +136,7 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--inference-concurrent-ranges",
         type=int,
-        default=1,
+        default=None,
         help="Range calls Ray runs at once per HTTP client worker with --range-per-task (shares the request limit)",
     )
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Max concurrent sequences (vLLM only)")
@@ -227,7 +227,7 @@ def create_nemotron_parse_pdf_pipeline(
         overlap_rendering=getattr(args, "overlap_rendering", False),
         stream_page_tasks=stream_page_tasks,
         range_per_task=getattr(args, "range_per_task", False),
-        inference_concurrent_ranges=getattr(args, "inference_concurrent_ranges", 1),
+        inference_concurrent_ranges=getattr(args, "inference_concurrent_ranges", None),
         max_pages=args.max_pages,
         inference_batch_size=args.inference_batch_size,
         parse_mode=args.parse_mode,
@@ -249,7 +249,7 @@ def create_nemotron_parse_pdf_pipeline(
     if ranges_per_batch < 1 or (ranges_per_batch != 1 and not reader.range_per_task):
         msg = "inference_ranges_per_batch must be positive and requires range_per_task when greater than one"
         raise ValueError(msg)
-    if ranges_per_batch > 1 and reader.inference_concurrent_ranges > 1:
+    if ranges_per_batch > 1 and (reader.inference_concurrent_ranges or 1) > 1:
         msg = "inference_concurrent_ranges runs one range per call; leave inference_ranges_per_batch at one"
         raise ValueError(msg)
     if ranges_per_batch > 1:

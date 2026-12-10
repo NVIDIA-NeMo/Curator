@@ -59,13 +59,13 @@ and template paths must also be available on the serving nodes.
 For a counted, versioned manifest, add `--pages-per-task 64
 --page-budget-extraction-config extraction.json` and select a fresh output
 directory. Use single-pass mode and the Ray Data executor. Add
-`--overlap-rendering --stream-page-tasks` to render the next task while the
-current requests finish and write each PDF as soon as its ranges are complete.
-The driver checks the final output against the manifest. See
-[page-based tasking](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
+`--range-per-task --inference-concurrent-ranges 4` to run rendering and HTTP
+inference in separate Ray actor pools and publish each PDF as soon as its ranges
+are complete. The driver checks the final output against the manifest. Both pools
+use the configured client worker count. The older
+`--overlap-rendering --stream-page-tasks` flags select the same streaming path.
+See [page-based tasking](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#page-based-tasking)
 and [streaming limits](../../../fern/versions/main/pages/curate-text/load-data/nemotron-parse-pdf.mdx#stream-page-tasks).
-
-To compare Ray-scheduled rendering, use `--range-per-task` in place of the two overlap flags. This runs rendering and HTTP inference in separate Ray actor pools and keeps the same per-document writer. Each pool starts with the configured number of client workers.
 
 When Dynamo and streaming share a Ray cluster, size `--client-num-workers` to
 leave CPU slots for serving, postprocessing, and writing. If inference starts

@@ -18,9 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from nemo_curator.backends.utils import get_configured_actor_pool_sizing_keys
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL_PATH,
@@ -81,17 +79,16 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     persistent_rendering
         Reuse an isolated PDFium process within each render actor.
     overlap_rendering
-        Run HTTP inference as completed render ranges become available. Requires
-        served single mode and a page budget of at most 64 pages.
+        Compatibility option that sends render ranges through separate Ray stages.
+        Use range_per_task for new streaming jobs.
     stream_page_tasks
-        Stream tasks from the partitioner through document publication and validation.
-        Requires overlap_rendering.
+        Compatibility option for early document publication with overlap_rendering.
     range_per_task
         Give each render range its own Ray task, with separate rendering and HTTP actor pools.
     inference_concurrent_ranges
         Range calls Ray may run at once on each HTTP client worker. They share the worker's
         client and inference_batch_size request limit. Postprocess tasks then take one CPU each.
-        Requires range_per_task.
+        Defaults to four with the legacy streaming flags and one otherwise.
     max_pages
         Per-PDF page limit when pages_per_task is unset.
     inference_batch_size
@@ -148,7 +145,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     overlap_rendering: bool = field(default=False, kw_only=True)
     stream_page_tasks: bool = field(default=False, kw_only=True)
     range_per_task: bool = field(default=False, kw_only=True)
-    inference_concurrent_ranges: int = field(default=1, kw_only=True)
+    inference_concurrent_ranges: int | None = field(default=None, kw_only=True)
     max_pages: int = 50
     inference_batch_size: int = 4
     max_num_seqs: int = 64
@@ -172,7 +169,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
     def __post_init__(self) -> None:
         super().__init__()
-        self._validate_overlap()
+        concurrent_ranges = self._resolve_range_concurrency()
+        separate_ranges = self.range_per_task or self.overlap_rendering
         validate_boolean_flags(inference_server_reuse_encoded_images=self.inference_server_reuse_encoded_images)
         if self.inference_server_reuse_encoded_images and self.parse_mode != "single":
             msg = "Encoded image reuse requires served Parse 3.5 single mode"
@@ -197,7 +195,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         self._partitioner = PDFPartitioningStage(
             manifest_path=self.manifest_path,
             pdfs_per_task=self.pdfs_per_task,
-            range_per_task=self.range_per_task,
+            range_per_task=separate_ranges,
             pages_per_task=self.pages_per_task,
             max_pdfs=self.max_pdfs,
             dataset_name=self.dataset_name,
@@ -219,7 +217,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         if self.inference_server_client_num_workers < 1:
             msg = "inference_server_client_num_workers must be at least 1"
             raise ValueError(msg)
-        if self.range_per_task:
+        if separate_ranges:
             self._preprocessor = self._preprocessor.with_(num_workers=self.inference_server_client_num_workers)
         self._inference = NemotronParseHTTPClientStage(
             endpoint=self.inference_server_endpoint,
@@ -234,12 +232,12 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             inference_batch_size=self.inference_batch_size,
             reuse_encoded_images=self.inference_server_reuse_encoded_images,
             repetition_detection=self.inference_server_repetition_detection,
-            concurrent_ranges=self.inference_concurrent_ranges,
+            concurrent_ranges=concurrent_ranges,
         ).with_(num_workers=self.inference_server_client_num_workers)
         # Postprocessing runs on one thread. With concurrent ranges each task asks for one CPU, so the
         # CPUs left beside the fixed render and HTTP pools run several instead of queueing behind one.
         self._postprocessor = NemotronParsePostprocessStage(min_crop_px=self.min_crop_px).with_(
-            resources=Resources(cpus=1.0) if self.inference_concurrent_ranges > 1 else None
+            resources=Resources(cpus=1.0) if concurrent_ranges > 1 else None
         )
         self._merger = None
         if self.pages_per_task is not None:
@@ -254,7 +252,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     def stream_documents(self) -> bool:
         return self.stream_page_tasks or self.range_per_task
 
-    def _validate_overlap(self) -> None:
+    def _resolve_range_concurrency(self) -> int:
         validate_boolean_flags(
             overlap_rendering=self.overlap_rendering,
             stream_page_tasks=self.stream_page_tasks,
@@ -263,8 +261,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         if self.range_per_task and (self.overlap_rendering or self.stream_page_tasks or self.pages_per_task is None):
             msg = "range_per_task requires pages_per_task and separate rendering and HTTP stages"
             raise ValueError(msg)
-        if self.inference_concurrent_ranges != 1 and not self.range_per_task:
-            msg = "inference_concurrent_ranges requires range_per_task"
+        if self.inference_concurrent_ranges not in (None, 1) and not (self.range_per_task or self.overlap_rendering):
+            msg = "inference_concurrent_ranges requires range_per_task or overlap_rendering"
             raise ValueError(msg)
         if self.stream_page_tasks and not self.overlap_rendering:
             msg = "stream_page_tasks requires overlap_rendering"
@@ -274,6 +272,9 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         ):
             msg = "Overlapping rendering requires a page budget between 1 and 64"
             raise ValueError(msg)
+        if self.inference_concurrent_ranges is None:
+            return 4 if self.stream_page_tasks else 1
+        return self.inference_concurrent_ranges
 
     def _configure_page_budget(self) -> None:
         self._partitioner._reader_source = self.stream_documents
@@ -309,56 +310,4 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             # with_ returns a configured copy. Leave it to the regular worker adapter,
             # which applies and validates caller-provided runtime and resource options.
             stages[0]._reader_source = False
-        if not self.overlap_rendering:
-            return stages
-
-        partitioner, renderer, inference, *rest = stages
-        if renderer.resources.requires_gpu or inference.resources.requires_gpu:
-            msg = "Overlapping rendering and served inference use a CPU-only actor"
-            raise ValueError(msg)
-        if renderer.runtime_env and inference.runtime_env and renderer.runtime_env != inference.runtime_env:
-            msg = "Overlapping rendering requires a single compatible Ray runtime environment"
-            raise ValueError(msg)
-        ray_spec = inference.ray_stage_spec()
-        if not ray_spec.get("is_actor_stage"):
-            msg = "Overlapping rendering requires an HTTP inference actor"
-            raise ValueError(msg)
-        render_spec = renderer.ray_stage_spec()
-        if (
-            any(render_spec[key] != ray_spec.get(key) for key in get_configured_actor_pool_sizing_keys(render_spec))
-            or (renderer.num_workers() is not None and renderer.num_workers() != inference.num_workers())
-            or (
-                renderer.num_workers_per_node() is not None
-                and renderer.num_workers_per_node() != inference.num_workers_per_node()
-            )
-            or ("batch_size" in vars(renderer) and renderer.batch_size != inference.batch_size)
-        ):
-            msg = "Overlapping rendering requires compatible renderer and inference worker counts and batch sizes"
-            raise ValueError(msg)
-        renderer_remote_args = render_spec.get("ray_remote_args") or {}
-        inference_remote_args = ray_spec.get("ray_remote_args") or {}
-        if any(
-            renderer_remote_args[key] != inference_remote_args[key]
-            for key in renderer_remote_args.keys() & inference_remote_args.keys()
-        ):
-            msg = "Overlapping rendering requires compatible Ray actor options"
-            raise ValueError(msg)
-        if renderer_remote_args:
-            ray_spec = {**ray_spec, "ray_remote_args": renderer_remote_args | inference_remote_args}
-        render_cpus = render_spec.get("ray_num_cpus")
-        infer_cpus = ray_spec.get("ray_num_cpus")
-        cpus = (renderer.resources.cpus if render_cpus is None else render_cpus) + (
-            inference.resources.cpus if infer_cpus is None else infer_cpus
-        )
-        if render_cpus is not None or infer_cpus is not None:
-            ray_spec = {**ray_spec, "ray_num_cpus": cpus}
-        fused = EarlyAdmissionStage(renderer, inference, stream_page_tasks=self.stream_page_tasks).with_(
-            name=inference.name,
-            resources=Resources(cpus=cpus),
-            batch_size=inference.batch_size,
-            num_workers=inference.num_workers(),
-            num_workers_per_node=inference.num_workers_per_node(),
-            runtime_env=inference.runtime_env or renderer.runtime_env,
-            ray_stage_spec=ray_spec,
-        )
-        return [partitioner, fused, *rest]
+        return stages

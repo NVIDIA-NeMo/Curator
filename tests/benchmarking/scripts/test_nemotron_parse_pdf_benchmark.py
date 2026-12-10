@@ -169,10 +169,7 @@ def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
     assert result["params"]["num_inference_gpus"] == 1
     assert build.call_args.kwargs["inference_server_client_num_workers"] == 8
     inference_rate = "inference_stage_pages_per_sec_per_gpu"
-    if overlap_rendering:
-        assert inference_rate not in result["metrics"]
-    else:
-        assert result["metrics"][inference_rate] == 5.0
+    assert result["metrics"][inference_rate] == 5.0
     assert result["metrics"]["throughput_pages_per_sec_per_gpu"] == result["metrics"]["throughput_pages_per_sec"]
     factory.assert_not_called()
     probe.assert_not_called()
