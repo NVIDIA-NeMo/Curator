@@ -66,11 +66,11 @@ async def _refuse_redirect(response: object) -> None:
 
 
 def _options_for(path: str, storage_options: dict[str, object], *, no_redirects: bool) -> dict[str, object]:
-    """*storage_options* for *path*, with redirects turned off for an HTTP uri when *no_redirects* is set."""
+    """*storage_options* for *path*, with redirects refused for an HTTP uri when *no_redirects* is set."""
     if not (no_redirects and path.lower().startswith(("http://", "https://"))):
         return storage_options
-    client_kwargs = {**(storage_options.get("client_kwargs") or {}), "raise_for_status": _refuse_redirect}
-    return {**storage_options, "allow_redirects": False, "client_kwargs": client_kwargs}
+    # Request options, not session options: fsspec sends them with every request, whatever session the caller set up.
+    return {**storage_options, "allow_redirects": False, "raise_for_status": _refuse_redirect}
 
 
 def _classify_rows(
@@ -129,11 +129,14 @@ def _classify_rows(
 
 
 def _frame_pixel_bytes(img: _Image.Image) -> int:
-    """Bytes the pixels of the current TIFF frame take to decode, read from its header.
+    """Bytes the pixels of the current TIFF frame take once decoded, as its header states them.
 
-    Tags 322 and 323 are the tile size: the decoder holds one whole tile, also when the image is smaller.
+    Tags 256 and 257 are the stored size (``img.size`` is swapped for a rotated frame), 322 and 323 the tile
+    size: the decoder holds one whole tile, also when the image is smaller.
     """
-    return max(img.width, img.tag_v2.get(322, 0)) * max(img.height, img.tag_v2.get(323, 0)) * len(img.getbands())
+    tags = img.tag_v2
+    sample = 4 if img.mode in ("I", "F") else 2 if img.mode.startswith("I;16") else 1
+    return max(tags[256], tags.get(322, 0)) * max(tags[257], tags.get(323, 0)) * len(img.getbands()) * sample
 
 
 def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int, max_bytes: int | None = None) -> bytes | str | None:
@@ -150,6 +153,8 @@ def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int, max_bytes: int | No
                 return None
             img.seek(frame_index)
             # A small compressed frame can decode to gigabytes, so its header decides, before any decode.
+            # shortcut: trusts the header as Pillow parses it, so a crafted TIFF (a huge strip table, a tile size
+            # Pillow skips) still costs far more; a real bound needs the decode in a memory-limited process.
             if max_bytes is not None and _frame_pixel_bytes(img) > max_bytes:
                 return _TOO_LARGE
             # Copy forces a full pixel decode before the context manager closes the source.

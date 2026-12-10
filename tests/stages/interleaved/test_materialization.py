@@ -26,7 +26,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from fsspec.implementations.local import LocalFileSystem
-from PIL import Image
+from PIL import Image, TiffImagePlugin
 
 from nemo_curator.stages.interleaved.utils.materialization import (
     _build_global_range_index,
@@ -156,44 +156,62 @@ def test_materialize_limits_refuse_rows_outside_them(tmp_path: Path, monkeypatch
     }
 
 
-def _tiff_with_one_large_tile(side: int) -> bytes:
-    """A 10x10 grey TIFF stored as one tile of *side* x *side* pixels, which Pillow reads but cannot write."""
-    tile = zlib.compress(bytes(side * side))
-    tags = [(256, 4, 10), (257, 4, 10), (258, 3, 8), (259, 3, 8), (262, 3, 1), (277, 3, 1)]  # size, depth, deflate
-    tags += [(322, 4, side), (323, 4, side), (324, 4, 8), (325, 4, len(tile))]  # tile size, offset and length
+def _tiled_tiff(size: tuple[int, int], tile: tuple[int, int], orientation: int = 1) -> bytes:
+    """A grey TIFF of *size* stored as one tile of *tile* pixels, which Pillow reads but cannot write."""
+    data = zlib.compress(bytes(tile[0] * tile[1]))
+    tags = [(256, 4, size[0]), (257, 4, size[1]), (258, 3, 8), (259, 3, 8), (262, 3, 1)]  # size, depth, deflate
+    tags += [(274, 3, orientation), (277, 3, 1)]
+    tags += [(322, 4, tile[0]), (323, 4, tile[1]), (324, 4, 8), (325, 4, len(data))]  # tile size, offset and length
     ifd = struct.pack("<H", len(tags)) + b"".join(
         struct.pack("<HHII", tag, kind, 1, value) for tag, kind, value in tags
     )
-    return b"II*\x00" + struct.pack("<I", 8 + len(tile)) + tile + ifd + bytes(4)
+    return b"II*\x00" + struct.pack("<I", 8 + len(data)) + data + ifd + bytes(4)
 
 
 def test_max_bytes_refuses_a_frame_by_its_pixels_before_decoding_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A small compressed TIFF can hold a frame that decodes to gigabytes: its header decides, with no decode."""
-    frames = [Image.new("RGB", (100, 100)), Image.new("RGB", (10, 10))]  # 30000 and 300 bytes of pixels
-    cap = 20000  # under the first frame's pixel bytes, over its pixel count: the bands count
+    # 30000, 300, 25600 and 24200 bytes of pixels: three bands of one byte, then one band of four and of two bytes
+    sizes = (("RGB", 100), ("RGB", 10), ("F", 80), ("I;16", 110))
+    frames = [Image.new(mode, (side, side)) for mode, side in sizes]
+    cap = 20000  # under the pixel bytes of frames 0, 2 and 3, over their pixel counts: bands and sample size count
     tiff = BytesIO()
     frames[0].save(tiff, format="TIFF", save_all=True, append_images=frames[1:], compression="tiff_lzw")
     assert len(tiff.getvalue()) < cap  # the file itself is inside the cap
     (tmp_path / "f.tiff").write_bytes(tiff.getvalue())
-    (tmp_path / "tile.tiff").write_bytes(_tiff_with_one_large_tile(256))  # 100 pixels in a tile of 65536
+    tiled = {
+        "tile.tiff": _tiled_tiff((10, 10), (256, 256)),  # 100 pixels in a tile of 65536
+        # Rotated frames of 400 pixels: Pillow reports their size swapped, the header has the stored one.
+        "wide.tiff": _tiled_tiff((200, 2), (200, 2), orientation=6),
+        "tall.tiff": _tiled_tiff((2, 200), (2, 200), orientation=6),
+    }
+    for name, data in tiled.items():
+        (tmp_path / name).write_bytes(data)
     tar = write_tar(tmp_path / "f.tar", {"f.tiff": tiff.getvalue()})
     rows = [
         {**make_image_row(source, member=member, content_type="image/tiff"), "source_frame_index": frame}
         for source, member in ((str(tmp_path / "f.tiff"), None), (tar, "f.tiff"))
-        for frame in (0, 1)
+        for frame in range(len(frames))
     ]
-    rows.append({**make_image_row(str(tmp_path / "tile.tiff"), content_type="image/tiff"), "source_frame_index": 0})
-    decoded = []
-    copy = Image.Image.copy
-    monkeypatch.setattr(Image.Image, "copy", lambda self: decoded.append(self.size) or copy(self))
+    rows += [
+        {**make_image_row(str(tmp_path / name), content_type="image/tiff"), "source_frame_index": 0} for name in tiled
+    ]
+    decoded = set()  # (size, tile width) of every TIFF frame that is decoded: each decode goes through load()
+    load = TiffImagePlugin.TiffImageFile.load
+    monkeypatch.setattr(
+        TiffImagePlugin.TiffImageFile,
+        "load",
+        lambda self: decoded.add((self.size, self.tag_v2.get(322))) or load(self),
+    )
 
     out = materialize_task_binary_content(make_image_task(rows), max_bytes=cap).to_pandas()
 
     errors = [None if pd.isna(error) else error for error in out["materialize_error"]]
-    assert errors == ["larger than max_bytes", None] * 2 + ["larger than max_bytes"]
-    assert decoded == [(10, 10)] * 2
+    refused = "larger than max_bytes"
+    assert errors == [refused, None, refused, refused] * 2 + [refused, None, None]
+    # Only the small frame and the rotated ones, never the tiled one of the same size as the small frame.
+    assert decoded == {((10, 10), None), ((2, 200), 200), ((200, 2), 2)}
     assert materialize_task_binary_content(make_image_task(rows)).to_pandas()["materialize_error"].isna().all()
 
 
@@ -210,7 +228,7 @@ def test_uri_prefixes_do_not_follow_an_http_redirect() -> None:
             self.do_GET()
 
         def do_GET(self) -> None:
-            requested.append(self.path)
+            requested.append((self.path, self.headers.get("X-Caller")))
             redirect = self.path.startswith("/allowed/")
             self.send_response(302 if redirect else 200)
             self.send_header("Location" if redirect else "X-Unused", "/secret")
@@ -227,12 +245,18 @@ def test_uri_prefixes_do_not_follow_an_http_redirect() -> None:
             [make_image_row(f"{base}/allowed/a.jpg"), make_image_row(f"{base}/allowed/a.tar", member="a.jpg")]
         )
 
-        out = materialize_task_binary_content(task, uri_prefixes=f"{base}/allowed/").to_pandas()
-        assert list(out["materialize_error"]) == [
-            f"range read error for member '{base}/allowed/a.jpg'",
-            "failed to read path",
-        ]
-        assert "/secret" not in requested
+        # The caller's own HTTP options stay in force, and none of them brings the redirect back.
+        caller = {"raise_for_status": True, "http": {"client_kwargs": {"headers": {"X-Caller": "1"}}}}
+        for options, header in (({}, None), (caller, "1")):
+            requested.clear()
+            out = materialize_task_binary_content(
+                task, io_kwargs={"storage_options": options}, uri_prefixes=f"{base}/allowed/"
+            ).to_pandas()
+            assert list(out["materialize_error"]) == [
+                f"range read error for member '{base}/allowed/a.jpg'",
+                "failed to read path",
+            ]
+            assert set(requested) == {("/allowed/a.jpg", header), ("/allowed/a.tar", header)}
 
         # Without a prefix list the redirect is followed, as before.
         assert materialize_task_binary_content(task).to_pandas()["binary_content"][0] == b"secret"
