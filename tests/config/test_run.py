@@ -919,7 +919,8 @@ def test_faster_whisper_tutorial_yaml_matches_reference_contract():
         "cpu_compute_type": "int8",
         "beam_size": 5,
         "vad_filter": True,
-        "without_timestamps": True,
+        "without_timestamps": False,
+        "timestamps_min_duration_s": 30.0,
     }
 
     assert writer.__class__.__name__ == "ManifestWriterStage"
