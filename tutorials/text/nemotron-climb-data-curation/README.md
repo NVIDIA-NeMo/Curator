@@ -109,13 +109,12 @@ python 2_cluster.py \
     --output-path /path/to/clusters \
     --text-field "text" \
     --id-field "_curator_climb_id" \
-    --embedding-dim 3072 \
     --centroids-path /path/to/centroids
 ```
 
 At least 1 GPU is required to run this step. Use the `--num-cpus` and `--num-gpus` arguments as desired to control the number of CPUs and GPUs used by the Ray client. The script uses all available resources by default.
 
-The script uses `--n-clusters 1000` as the default. Set the `--embedding-dim` to 2-3x the embedding model's dimension to avoid GPU out-of-memory issues (the default dimension for [NovaSearch/stella_en_400M_v5](https://huggingface.co/NovaSearch/stella_en_400M_v5) is 1024, so set `--embedding-dim 3072`).
+The script uses `--n-clusters 1000` as the default. The embedding dimension is inferred from the input embeddings. If K-Means runs out of GPU memory, lower `--max-samples-per-batch` or fit on a subset of the input files with `--fit-data-fraction`.
 
 The `--id-field` generated from step 1 is required. See script for full list of K-Means parameters.
 
