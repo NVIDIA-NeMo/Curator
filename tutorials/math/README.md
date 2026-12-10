@@ -490,7 +490,7 @@ python tutorials/math/3_llm_cleanup.py \
 
 **Input**: JSONL files from Step 2
 
-**Output**: JSONL files with `cleaned_text` (LLM-processed text). When chunking is enabled, chunks are automatically merged back into one row per document.
+**Output**: JSONL files with `cleaned_text` (LLM-processed text), written to a new `cleanup_<timestamp>/` subdirectory of `--output` on each run. When chunking is enabled, chunks are automatically merged back into one row per document.
 
 **Key flags**:
 - `--chunk_data` / `--chunk_length`: Enable token-based chunking before LLM processing. **These flags must be used together** — `--chunk_length` is required when `--chunk_data` is set, and `--max_model_len` is also required for chunking.
@@ -506,11 +506,11 @@ Classify mathematical content quality using the FineMath model:
 
 ```bash
 python tutorials/math/4_quality_classifier.py \
-  --input "$MATH_DATA_DIR/cleaned/*.jsonl" \
+  --input "$MATH_DATA_DIR/cleaned/cleanup_*/*.jsonl" \
   --output $MATH_DATA_DIR/classified
 ```
 
-**Input**: JSONL files from Step 3. The classifier reads from the `text` field by default; use `--text-field cleaned_text` if your data was processed by the LLM cleanup step.
+**Input**: JSONL files from Step 3. Each Step 3 run writes a new `cleanup_<timestamp>/` directory, so the `cleanup_*` glob matches every earlier run; to classify a single run, replace it with that run's directory (for example `cleanup_<timestamp>`) or remove older runs first. The classifier reads from the `text` field by default; use `--text-field cleaned_text` if your data was processed by the LLM cleanup step.
 
 **Output**: JSONL files with additional columns:
 - `finemath_scores`: float scores (0.0–5.0)
@@ -649,7 +649,7 @@ These prompts convert source text into multi-turn dialogue formats, based on the
 - Ensure you're using the correct `--text-field`. After LLM cleanup, the text is in `cleaned_text`, not `text`:
   ```bash
   python tutorials/math/4_quality_classifier.py \
-    --input "$MATH_DATA_DIR/cleaned/*.jsonl" \
+    --input "$MATH_DATA_DIR/cleaned/cleanup_*/*.jsonl" \
     --output $MATH_DATA_DIR/classified \
     --text-field cleaned_text
   ```
