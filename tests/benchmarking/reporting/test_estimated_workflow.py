@@ -1,0 +1,313 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Offline reporting tests; all measurements in example-input.json are synthetic."""
+
+import copy
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from benchmarking.reporting.estimated_workflow import calculate, render
+
+ROOT = Path(__file__).resolve().parents[3]
+EXAMPLE = ROOT / "benchmarking/reporting/example-input.json"
+
+
+def fixture() -> dict:
+    return json.loads(EXAMPLE.read_text())
+
+
+def result_at(source: dict, platform: int = 0, entry: int = 0) -> dict:
+    return source["runs"][platform]["entries"][entry]["artifacts"]["results.json"]
+
+
+class TestEstimatedWorkflow:
+    def test_independent_decimal_arithmetic_and_volume_chain(self):
+        source = fixture()
+        result = calculate(source)
+        assert result["complete"]
+        docs, text = (Decimal(2430000000), Decimal(12150000000000))
+        total = Decimal(0)
+        for row, doc_yield, byte_yield in zip(
+            result["rows"],
+            [1, ".5", ".8", 1, ".9", 1, ".85", ".7"],
+            [".9", ".5", ".75", 1, ".9", 1, ".85", ".7"],
+            strict=True,
+        ):
+            assert math.isclose(row["input_documents"] / float(docs), 1, rel_tol=1e-12)
+            assert math.isclose(row["input_text_bytes"] / float(text), 1, rel_tol=1e-12)
+            target, measured = (docs, 1000) if row["scale_metric"] == "num_input_documents" else (text, 5000000)
+            expected = Decimal(100) * target / measured
+            assert math.isclose(row["platforms"]["platform-a"]["estimated_seconds"], float(expected), rel_tol=1e-12)
+            assert row["comparisons"][0]["relative_change"] == -0.5
+            total += expected
+            docs *= Decimal(str(doc_yield))
+            text *= Decimal(str(byte_yield))
+            assert math.isclose(row["output_documents"] / float(docs), 1, rel_tol=1e-12)
+            assert math.isclose(row["output_text_bytes"] / float(text), 1, rel_tol=1e-12)
+        assert math.isclose(result["totals"]["platform-a"]["estimated_seconds"], float(total), rel_tol=1e-12)
+        assert math.isclose(sum(r["platforms"]["platform-a"]["share"] for r in result["rows"]), 1, rel_tol=1e-12)
+        assert result["comparisons"][0]["relative_change"] == -0.5
+
+    def test_invalid_metrics_never_become_zero_or_partial_total(self):
+        for key in (
+            "time_taken_s",
+            "num_input_documents",
+            "input_text_bytes",
+            "output_text_bytes",
+            "num_output_documents",
+        ):
+            for bad in (None, -1, True, "null"):
+                source = fixture()
+                result_at(source)["metrics"][key] = bad
+                r = calculate(source)
+                assert r["totals"]["platform-a"]["estimated_seconds"] is None
+                assert r["totals"]["platform-a"]["eligible_stages"] == 7
+                assert r["comparisons"][0]["relative_change"] is None
+                assert r["totals"]["platform-b"]["estimated_seconds"] is not None
+        for key in ("time_taken_s", "num_input_documents", "input_text_bytes"):
+            source = fixture()
+            result_at(source)["metrics"][key] = 0
+            assert not calculate(source)["totals"]["platform-a"]["complete"]
+        for value in (float("inf"), float("nan"), -float("inf")):
+            source = fixture()
+            result_at(source)["metrics"]["time_taken_s"] = value
+            with pytest.raises(ValueError, match=r".+"):
+                calculate(source)
+
+    def test_missing_platform_entry_and_unconfirmed_terminal(self):
+        source = fixture()
+        source["runs"].pop()
+        result = calculate(source)
+        assert not result["complete"]
+        assert result["totals"]["platform-b"]["partial_estimated_seconds"] is None
+        assert result["rows"][0]["platforms"]["platform-b"]["history"]["sample_count"] == 0
+        assert "INCOMPLETE" in render(result)
+        source = fixture()
+        source["runs"][0]["entries"].pop()
+        assert calculate(source)["totals"]["platform-a"]["estimated_seconds"] is None
+        for key, value in [("terminal", False), ("terminal_evidence", None)]:
+            source = fixture()
+            source["runs"][0][key] = value
+            assert calculate(source)["totals"]["platform-a"]["eligible_stages"] == 0
+
+    def test_performance_vs_correctness_and_unclassified_failures(self):
+        source = fixture()
+        entry = result_at(source)
+        entry["requirements_not_met"] = {"throughput_docs_per_sec": "below unchanged floor"}
+        entry["success"] = False
+        result = calculate(source)
+        assert result["complete"]
+        assert result["rows"][0]["platforms"]["platform-a"]["status"] == "performance_warning"
+        assert "below unchanged floor" in render(result)
+        for failures in ({"output_correctness_verified": "wrong output"}, {}):
+            entry["requirements_not_met"] = failures
+            assert not calculate(source)["totals"]["platform-a"]["complete"]
+        for key, value in [("exit_code", 1), ("timed_out", True)]:
+            source = fixture()
+            result_at(source)[key] = value
+            assert not calculate(source)["totals"]["platform-a"]["complete"]
+        source = fixture()
+        result_at(source)["metrics"]["is_success"] = False
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+        source = fixture()
+        result_at(source, entry=4)["metrics"]["output_correctness_verified"] = False
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_unknown_and_incompatible_identities_suppress_ratios_only(self):
+        for key in ("workload_identity", "metric_identity", "timer_identity"):
+            for value in (None, {}, {"unknown": None}, {"different": "recipe"}):
+                source = fixture()
+                source["runs"][1]["entries"][0][key] = value
+                result = calculate(source)
+                assert result["totals"]["platform-b"]["complete"]
+                assert result["rows"][0]["comparisons"][0]["relative_change"] is None
+                assert result["comparisons"][0]["relative_change"] is None
+        source = fixture()
+        source["runs"][0]["provenance"]["benchmark_revision"] = "d" * 40
+        assert calculate(source)["totals"]["platform-a"]["eligible_stages"] == 0
+        source = fixture()
+        del source["runs"][0]["provenance"]["image_digest"]
+        assert calculate(source)["totals"]["platform-a"]["complete"]
+        assert not calculate(source)["comparisons"][0]["comparable"]
+
+    def test_resources_are_observed_and_not_fixed_counts(self):
+        source = fixture()
+        assert calculate(source)["comparisons"][0]["comparable"]
+        source["runs"][1]["resources"]["driver"]["affinity"].append(8)
+        result = calculate(source)
+        assert result["totals"]["platform-b"]["complete"]
+        assert not result["comparisons"][0]["comparable"]
+        for mutation in ("spilling", "worker_gpu", "worker_affinity", "configured_cpu"):
+            source = fixture()
+            resource = source["runs"][0]["resources"]
+            if mutation == "spilling":
+                resource["ray_system_config"]["automatic_object_spilling_enabled"] = True
+            elif mutation == "worker_gpu":
+                resource["workers"][0]["cuda_device_count"] = 1
+            elif mutation == "worker_affinity":
+                resource["workers"][0]["affinity"] = [999]
+            else:
+                result_at(source)["params"]["ray_num_cpus"] = 3
+            assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_history_cohorts_dates_and_explicit_thresholds(self):
+        source = fixture()
+        past = copy.deepcopy(source["runs"][0])
+        past.update(
+            role="history",
+            run_key="synthetic/history",
+            started_at="2026-12-09T18:00:00Z",
+            finished_at="2026-12-09T19:00:00Z",
+        )
+        for e in past["entries"]:
+            e["artifacts"]["results.json"]["metrics"]["time_taken_s"] = 80
+        source["runs"].append(past)
+        policy = source["campaign"]["comparison_policy"]
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert record["sample_count"] == 1
+        assert record["status"] == "history_policy_undecided"
+        policy["history_min_samples"] = 2
+        assert (
+            calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"]
+            == "insufficient_comparable_history"
+        )
+        policy["history_min_samples"] = 1
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert record["status"] == "threshold_undecided"
+        assert record["relative_change"] == 0.25
+        policy["regression_threshold_fraction"] = 0.2
+        assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
+        assert record["samples"][0]["finished_at"] == "2026-12-09T19:00:00Z"
+        past["provenance"]["image_digest"] = "sha256:" + "f" * 64
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert record["sample_count"] == 0
+        assert "historical image_digest" in record["rejected"][0]["reasons"][0]
+
+    def test_staleness_is_policy_not_implicit_history_substitution(self):
+        source = fixture()
+        source["campaign"]["comparison_policy"]["max_age_seconds"] = 1800
+        result = calculate(source)
+        assert result["totals"]["platform-a"]["eligible_stages"] == 0
+        assert "Stale" in render(result)
+
+    def test_invalid_schema_scenario_and_duplicate_selection(self):
+        for mutation in ("version", "retention", "platforms", "entries", "run", "current", "policy"):
+            source = fixture()
+            if mutation == "version":
+                source["schema_version"] = 2
+            elif mutation == "retention":
+                source["campaign"]["scenario"]["language_byte_retention"] = 1.2
+            elif mutation == "platforms":
+                source["campaign"]["expected_platforms"].append("platform-a")
+            elif mutation == "entries":
+                source["runs"][0]["entries"].append(copy.deepcopy(source["runs"][0]["entries"][0]))
+            elif mutation in ("run", "current"):
+                run = copy.deepcopy(source["runs"][0])
+                if mutation == "current":
+                    run["attempt_id"] = "2"
+                source["runs"].append(run)
+            else:
+                source["campaign"]["comparison_policy"]["history_min_samples"] = True
+            with pytest.raises(ValueError, match=r".+"):
+                calculate(source)
+
+    def test_conflicting_artifacts_and_doc_aliases_fail_closed(self):
+        source = fixture()
+        e = source["runs"][0]["entries"][0]
+        e["artifacts"]["metrics.json"] = dict(e["artifacts"]["results.json"]["metrics"], time_taken_s=2)
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+        source = fixture()
+        result_at(source)["metrics"]["num_documents_processed"] = 999
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_real_cli_outputs_and_html_escape(self):
+        source = fixture()
+        source["runs"][0]["platform_label"] = '<script>alert("label")</script>'
+        source["campaign"]["scenario"]["assumption_basis"] = "</pre><img src=x onerror=alert(1)>"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "input.json").write_text(json.dumps(source))
+            subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    str(ROOT / "benchmarking/reporting/estimated_workflow.py"),
+                    "--input",
+                    str(path / "input.json"),
+                    "--output-dir",
+                    str(path / "out"),
+                ],
+                check=True,
+            )
+            analysis = json.loads((path / "out/analysis.json").read_text())
+            html = (path / "out/report.html").read_text()
+            assert analysis["complete"]
+            assert "<script>" not in html
+            assert "<img" not in html
+            assert "&lt;script&gt;" in html
+            assert "SYNTHETIC-EXAMPLE-NOT-A-NIGHTLY" in html
+            assert "100 s" in html
+            assert "history_policy_undecided" in html
+
+    def test_zero_filter_output_is_valid_but_expansion_is_not(self):
+        source = fixture()
+        metrics = result_at(source, entry=1)["metrics"]
+        metrics.update(num_output_documents=0, output_text_bytes=0)
+        assert calculate(source)["totals"]["platform-a"]["complete"]
+        metrics["num_output_documents"] = 1001
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_identity_labels_cannot_replace_hashes_or_measured_volume(self):
+        source = fixture()
+        for run in source["runs"]:
+            run["entries"][0]["workload_identity"] = {"entry": "same-name"}
+        result = calculate(source)
+        assert result["totals"]["platform-a"]["complete"]
+        assert not result["comparisons"][0]["comparable"]
+        source = fixture()
+        result_at(source, platform=1)["metrics"]["input_text_bytes"] += 1
+        assert not calculate(source)["comparisons"][0]["comparable"]
+
+    def test_history_cannot_supply_missing_current_and_resource_conflicts(self):
+        source = fixture()
+        past = copy.deepcopy(source["runs"][0])
+        past.update(
+            role="history",
+            run_key="synthetic/history",
+            started_at="2026-12-09T18:00:00Z",
+            finished_at="2026-12-09T19:00:00Z",
+        )
+        source["runs"].append(past)
+        source["runs"][0]["entries"].pop(0)
+        source["campaign"]["comparison_policy"]["history_min_samples"] = 1
+        result = calculate(source)
+        record = result["rows"][0]["platforms"]["platform-a"]
+        assert record["estimated_seconds"] is None
+        assert record["history"]["sample_count"] == 0
+        source = fixture()
+        entry = source["runs"][0]["entries"][0]
+        entry["resources"] = source["runs"][0]["resources"]
+        entry["artifacts"]["resources.json"] = {"different": True}
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_current_staleness_window_does_not_discard_older_history(self):
+        source = fixture()
+        source["campaign"]["comparison_policy"].update(max_age_seconds=3600, history_min_samples=1)
+        past = copy.deepcopy(source["runs"][0])
+        past.update(
+            role="history",
+            run_key="synthetic/history",
+            started_at="2026-12-09T18:00:00Z",
+            finished_at="2026-12-09T19:00:00Z",
+        )
+        source["runs"].append(past)
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]
+        assert record["history"]["sample_count"] == 1
+        assert record["history"]["median_seconds"] == 100

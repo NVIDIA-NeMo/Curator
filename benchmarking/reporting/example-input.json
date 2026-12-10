@@ -1,0 +1,821 @@
+{
+  "schema_version": 1,
+  "campaign": {
+    "id": "SYNTHETIC-EXAMPLE-NOT-A-NIGHTLY",
+    "curator_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected_platforms": [
+      "platform-a",
+      "platform-b"
+    ],
+    "expected_entries": [
+      "modifier_xenna",
+      "fasttext_language_xenna",
+      "score_filter_xenna",
+      "exact_dedup_identification",
+      "exact_dedup_removal_sample_xenna",
+      "fuzzy_dedup_identification",
+      "dedup_removal_xenna",
+      "fasttext_quality_xenna"
+    ],
+    "scenario": {
+      "snapshot": "CC-MAIN-2024-18",
+      "assumption_basis": "SYNTHETIC TEST ONLY; unvalidated illustrative yields",
+      "published_pages": 2700000000,
+      "extracted_documents_per_page": 0.9,
+      "extracted_utf8_bytes_per_document": 5000,
+      "normalization_byte_retention": 0.9,
+      "language_document_retention": 0.5,
+      "language_byte_retention": 0.5,
+      "heuristic_document_retention": 0.8,
+      "heuristic_byte_retention": 0.75,
+      "exact_document_retention": 0.9,
+      "exact_byte_retention": 0.9,
+      "fuzzy_document_retention": 0.85,
+      "fuzzy_byte_retention": 0.85,
+      "quality_document_retention": 0.7,
+      "quality_byte_retention": 0.7
+    },
+    "comparison_policy": {
+      "max_age_seconds": null,
+      "history_min_samples": null,
+      "regression_threshold_fraction": null
+    }
+  },
+  "collected_at": "2026-12-10T20:00:00Z",
+  "collection": {
+    "status": "complete",
+    "diagnostics": [
+      "Fabricated portable example only"
+    ]
+  },
+  "runs": [
+    {
+      "run_key": "synthetic/platform-a",
+      "attempt_id": "1",
+      "role": "current",
+      "platform_id": "platform-a",
+      "platform_label": "Synthetic platform-a",
+      "results_uri": "artifact://synthetic/platform-a",
+      "started_at": "2026-12-10T18:00:00Z",
+      "finished_at": "2026-12-10T19:00:00Z",
+      "terminal": true,
+      "terminal_evidence": {
+        "status": "success",
+        "source": "synthetic-test"
+      },
+      "provenance": {
+        "library_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "benchmark_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nemo_ci_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "image": "synthetic:test",
+        "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "software_versions": {
+          "runtime": "synthetic-only"
+        }
+      },
+      "resources": {
+        "driver": {
+          "affinity": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "cuda_device_count": 2,
+          "automatic_object_spilling_enabled_env": "0"
+        },
+        "ray_resources": {
+          "CPU": 6,
+          "GPU": 0,
+          "object_store_memory": 1048576
+        },
+        "ray_system_config": {
+          "automatic_object_spilling_enabled": false
+        },
+        "workers": [
+          {
+            "affinity": [
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "cuda_device_count": 0,
+            "automatic_object_spilling_enabled_env": "0"
+          }
+        ]
+      },
+      "metric_identity": {
+        "version": 1,
+        "text_volume": "strict-UTF8",
+        "time_unit": "seconds"
+      },
+      "timer_identity": {
+        "includes": [
+          "reader",
+          "processing",
+          "volume measurement",
+          "writer"
+        ],
+        "excludes": [
+          "queue",
+          "bootstrap"
+        ]
+      },
+      "entries": [
+        {
+          "name": "modifier_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "2c422dbfb6dfed1c941fdf117d0918b5edf516ec910048f0f954de3a4c1bc64a",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 1000,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_language_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "5a1b35eb6957b0335f0e6bbaf750918cd8f68e6063d2083e1254a4e31543a9f8",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "score_filter_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "ccc070f2d5828c36db2965cc985a1eba1b3f19e1cea984e1e3f6d2bd5225f88d",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_identification",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "de5e796badc833a29e72534af22f1607967145af0e76df84b5908021d44543d7",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_removal_sample_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "3b196233498da9843f0d0beb69bfb99dcec853cf4093cb5033a4bda57fbd9712",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fuzzy_dedup_identification",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "777136972254b0c4687d7647edbee9ff6ab746b09d1afefdba92a066be6ff483",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "dedup_removal_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "14505782f1836024acd899d084697058dfd543375c26c4b102c36bf13a246f01",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_quality_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "1b132f7e722e3c0a99116fdffe0bd49ce6d3a189a87ec14ed6cad18d2be63fce",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "run_key": "synthetic/platform-b",
+      "attempt_id": "1",
+      "role": "current",
+      "platform_id": "platform-b",
+      "platform_label": "Synthetic platform-b",
+      "results_uri": "artifact://synthetic/platform-b",
+      "started_at": "2026-12-10T18:00:00Z",
+      "finished_at": "2026-12-10T19:00:00Z",
+      "terminal": true,
+      "terminal_evidence": {
+        "status": "success",
+        "source": "synthetic-test"
+      },
+      "provenance": {
+        "library_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "benchmark_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nemo_ci_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "image": "synthetic:test",
+        "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "software_versions": {
+          "runtime": "synthetic-only"
+        }
+      },
+      "resources": {
+        "driver": {
+          "affinity": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "cuda_device_count": 2,
+          "automatic_object_spilling_enabled_env": "0"
+        },
+        "ray_resources": {
+          "CPU": 6,
+          "GPU": 0,
+          "object_store_memory": 1048576
+        },
+        "ray_system_config": {
+          "automatic_object_spilling_enabled": false
+        },
+        "workers": [
+          {
+            "affinity": [
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "cuda_device_count": 0,
+            "automatic_object_spilling_enabled_env": "0"
+          }
+        ]
+      },
+      "metric_identity": {
+        "version": 1,
+        "text_volume": "strict-UTF8",
+        "time_unit": "seconds"
+      },
+      "timer_identity": {
+        "includes": [
+          "reader",
+          "processing",
+          "volume measurement",
+          "writer"
+        ],
+        "excludes": [
+          "queue",
+          "bootstrap"
+        ]
+      },
+      "entries": [
+        {
+          "name": "modifier_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "2c422dbfb6dfed1c941fdf117d0918b5edf516ec910048f0f954de3a4c1bc64a",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 1000,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_language_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "5a1b35eb6957b0335f0e6bbaf750918cd8f68e6063d2083e1254a4e31543a9f8",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "score_filter_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "ccc070f2d5828c36db2965cc985a1eba1b3f19e1cea984e1e3f6d2bd5225f88d",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_identification",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "de5e796badc833a29e72534af22f1607967145af0e76df84b5908021d44543d7",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_removal_sample_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "3b196233498da9843f0d0beb69bfb99dcec853cf4093cb5033a4bda57fbd9712",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fuzzy_dedup_identification",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "777136972254b0c4687d7647edbee9ff6ab746b09d1afefdba92a066be6ff483",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "dedup_removal_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "14505782f1836024acd899d084697058dfd543375c26c4b102c36bf13a246f01",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_quality_xenna",
+          "workload_identity": {
+            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "recipe_sha256": "1b132f7e722e3c0a99116fdffe0bd49ce6d3a189a87ec14ed6cad18d2be63fce",
+            "model_sha256": []
+          },
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
