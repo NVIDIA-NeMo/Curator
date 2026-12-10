@@ -76,6 +76,7 @@ class RayDataExecutor(BaseExecutor):
         DataContext.get_current().enable_fallback_to_arrow_object_ext_type = True
         # Initialize with initial tasks if provided, otherwise start with EmptyTask
         tasks: list[Task] = initial_tasks or [EmptyTask()]
+        output_tasks: list[Task] = []
         # When runtime_env with pip is used, Ray's pip plugin sets up per-stage virtualenvs
         # lazily on first task dispatch by cloning the current virtualenv. The NeMo Curator
         # container's /opt/venv is created with `uv venv --seed` so pip is available in clones.
@@ -89,41 +90,36 @@ class RayDataExecutor(BaseExecutor):
                 },
             )
 
-            output_tasks = self._execute_stages(stages, tasks)
+            # Convert tasks to dataset
+            current_dataset = self._tasks_to_dataset(tasks)
+
+            # Execute setup on node for all stages
+            execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
+            logger.info(f"Setup on node complete for all stages. Starting Ray Data pipeline with {len(stages)} stages")
+
+            # Process through each stage
+            for i, stage in enumerate(stages):
+                # TODO: add pipeline level config for verbosity
+                logger.info(f"Processing stage {i + 1}/{len(stages)}: {stage}")
+                logger.info(f"  CPU cores: {stage.resources.cpus}, GPU ratio: {stage.resources.gpus}")
+
+                # Create adapter for this stage
+                adapter = RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)
+
+                # Apply stage transformation
+                current_dataset = adapter.process_dataset(current_dataset)
         except Exception as e:
             logger.error(f"Error during pipeline execution: {e}")
             raise
         else:
+            # Convert final dataset back to tasks
+            # TODO: add pipeline configuration to check if user wants to return last stages output to driver
+            output_tasks = self._dataset_to_tasks(current_dataset)
             logger.info(f"Pipeline completed. Final results: {len(output_tasks)} tasks")
         finally:
             # This ensures we unset all the env vars set above during initialize and kill the pending actors.
             ray.shutdown()
         return output_tasks
-
-    def _execute_stages(self, stages: list["ProcessingStage"], tasks: list[Task]) -> list[Task]:
-        """Run a stage sequence inside the executor's active Ray session."""
-        # Convert tasks to dataset
-        current_dataset = self._tasks_to_dataset(tasks)
-
-        # Execute setup on node for all stages
-        execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
-        logger.info(f"Setup on node complete for all stages. Starting Ray Data pipeline with {len(stages)} stages")
-
-        # Process through each stage
-        for i, stage in enumerate(stages):
-            # TODO: add pipeline level config for verbosity
-            logger.info(f"Processing stage {i + 1}/{len(stages)}: {stage}")
-            logger.info(f"  CPU cores: {stage.resources.cpus}, GPU ratio: {stage.resources.gpus}")
-
-            # Create adapter for this stage
-            adapter = self._stage_adapter(stage)
-
-            # Apply stage transformation
-            current_dataset = adapter.process_dataset(current_dataset)
-        return self._dataset_to_tasks(current_dataset)
-
-    def _stage_adapter(self, stage: "ProcessingStage") -> RayDataStageAdapter:
-        return RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)
 
     def _tasks_to_dataset(self, tasks: list[Task]) -> Dataset:
         """Convert list of tasks to Ray Data dataset.

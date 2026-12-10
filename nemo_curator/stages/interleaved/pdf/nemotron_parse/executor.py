@@ -9,12 +9,23 @@ import copy
 import threading
 from typing import TYPE_CHECKING, Any
 
-from ray.data import ActorPoolStrategy
+import ray
+from loguru import logger
+from ray.data import ActorPoolStrategy, DataContext, TaskPoolStrategy
 
 from nemo_curator.backends.base import BaseStageAdapter
+from nemo_curator.backends.failed_task_markers import failed_task_runtime_env_vars
 from nemo_curator.backends.ray_data import RayDataExecutor
-from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
+from nemo_curator.backends.ray_data.adapter import (
+    CURATOR_MANAGED_MAP_BATCHES_KWARGS,
+    RayDataStageAdapter,
+    create_actor_from_stage,
+    create_task_from_stage,
+)
+from nemo_curator.backends.ray_data.diagnostics import DiagnosticsInstallStatus, install_ray_data_diagnostics
+from nemo_curator.backends.ray_data.utils import get_actor_compute_strategy_for_stage, is_actor_stage
 from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
+from nemo_curator.backends.utils import RayStageSpecKeys, execute_setup_on_node, register_loguru_serializer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._early_admission import EarlyAdmissionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
@@ -44,7 +55,50 @@ def _add_document_key(batch: dict[str, Any]) -> dict[str, Any]:
     return {"item": batch["item"], "pdf_document_id": keys}
 
 
-class _PDFPageSourceAdapter(RayDataStageAdapter):
+class _PDFRayStageAdapter(RayDataStageAdapter):
+    """Build Ray operators that need PDF-specific actor options or grouping."""
+
+    def process_dataset(self, dataset: Dataset) -> Dataset:
+        stage = self.stage
+        spec = stage.ray_stage_spec()
+        total_workers = self._total_pool_size()
+        kwargs: dict[str, Any] = {**self._build_resource_kwargs(spec)}
+        worker: Callable
+        if spec.get(RayStageSpecKeys.IS_ACTOR_STAGE, is_actor_stage(stage)):
+            worker = create_actor_from_stage(stage)
+            kwargs["compute"] = (
+                ActorPoolStrategy(size=total_workers)
+                if total_workers is not None
+                else get_actor_compute_strategy_for_stage(stage)
+            )
+        else:
+            worker = create_task_from_stage(stage)
+            workers = stage.num_workers() if total_workers is None else total_workers
+            if workers is not None and workers > 0:
+                kwargs["compute"] = TaskPoolStrategy(size=workers)
+            if (max_calls := spec.get(RayStageSpecKeys.MAX_CALLS_PER_WORKER)) is not None:
+                kwargs["max_calls"] = max_calls
+
+        remote = copy.deepcopy(spec.get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})
+        if stage.runtime_env:
+            remote["runtime_env"] = stage.runtime_env
+        if collisions := sorted(CURATOR_MANAGED_MAP_BATCHES_KWARGS & remote.keys()):
+            msg = f"ray_remote_args for Ray Data stage {stage.name} must not override Curator-managed map_batches arguments {collisions}."
+            raise ValueError(msg)
+        if total_workers is not None:
+            kwargs["scheduling_strategy"] = "SPREAD"
+        kwargs.update(remote)
+
+        result = self._map_batches(dataset, worker, kwargs)
+        if spec.get(RayStageSpecKeys.IS_FANOUT_STAGE, False):
+            result = result.repartition(target_num_rows_per_block=1)
+        return result
+
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        return dataset.map_batches(fn, batch_size=self.batch_size, **kwargs)
+
+
+class _PDFPageSourceAdapter(_PDFRayStageAdapter):
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
         # A pre-started Ray cluster may inherit Slurm array settings that differ from the driver.
         def complete_manifest_options(options: dict[str, Any]) -> dict[str, Any]:
@@ -63,7 +117,7 @@ class _PDFPageSourceAdapter(RayDataStageAdapter):
         return super()._map_batches(dataset, fn, complete_manifest_options(kwargs))
 
 
-class _PDFDocumentGroupAdapter(RayDataStageAdapter):
+class _PDFDocumentGroupAdapter(_PDFRayStageAdapter):
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
         keyed = dataset.map_batches(_add_document_key, batch_format="numpy")
         return keyed.groupby("pdf_document_id").map_groups(fn, batch_format="numpy", **kwargs)
@@ -75,7 +129,7 @@ def _validate_merge_retries(remote: dict[str, Any]) -> None:
         raise ValueError(msg)
 
 
-class _PDFStreamingMergeAdapter(RayDataStageAdapter):
+class _PDFStreamingMergeAdapter(_PDFRayStageAdapter):
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
         # Ray Data enables restarts by default; this actor holds unfinished documents in memory.
         kwargs.update(max_restarts=0, max_task_retries=0)
@@ -100,7 +154,7 @@ class _PDFStreamingMergeAdapter(RayDataStageAdapter):
         return super()._map_batches(dataset, fn, kwargs)
 
 
-class PDFRenderAheadAdapter(RayDataStageAdapter):
+class PDFRenderAheadAdapter(_PDFRayStageAdapter):
     """Let the next parent start rendering while its actor finishes serving the current parent."""
 
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
@@ -143,7 +197,7 @@ class PDFRenderAheadAdapter(RayDataStageAdapter):
         return super()._map_batches(dataset, EarlyAdmissionStageActor, {**kwargs, "max_concurrency": 2})
 
 
-class PDFConcurrentRangeAdapter(RayDataStageAdapter):
+class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
     """Let Ray run several range calls on each HTTP actor. The stage shares one request budget across them."""
 
     def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
@@ -230,10 +284,34 @@ class PDFPageExecutor(RayDataExecutor):
         for stage in admitted:
             stage._run_by_page_executor = True
         try:
-            return super().execute(stages, initial_tasks)
+            return self._run_ray(stages, initial_tasks)
         finally:
             for stage in admitted:
                 stage._run_by_page_executor = False
+
+    def _run_ray(self, stages: list[ProcessingStage], initial_tasks: list[Task] | None) -> list[Task]:
+        if not stages:
+            return []
+        if install_ray_data_diagnostics() is DiagnosticsInstallStatus.UNSUPPORTED:
+            logger.warning(f"Ray Data scheduler diagnostics are unavailable for Ray {ray.__version__}.")
+        register_loguru_serializer()
+        context = DataContext.get_current()
+        previous_object_support = context.enable_fallback_to_arrow_object_ext_type
+        context.enable_fallback_to_arrow_object_ext_type = True
+        try:
+            env_vars = {"RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "", **failed_task_runtime_env_vars()}
+            ray.init(ignore_reinit_error=True, runtime_env={"env_vars": env_vars})
+            return self._execute_stages(stages, initial_tasks or [EmptyTask()])
+        finally:
+            context.enable_fallback_to_arrow_object_ext_type = previous_object_support
+            ray.shutdown()
+
+    def _execute_distributed(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
+        dataset = self._tasks_to_dataset(tasks)
+        execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
+        for stage in stages:
+            dataset = self._stage_adapter(stage).process_dataset(dataset)
+        return self._dataset_to_tasks(dataset)
 
     def _execute_stages(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
         last = next(
@@ -249,7 +327,7 @@ class PDFPageExecutor(RayDataExecutor):
             tasks = _prepack_source(source, tasks)
 
         if distributed and tasks:
-            tasks = super()._execute_stages(distributed, tasks)
+            tasks = self._execute_distributed(distributed, tasks)
         elif not distributed and len(tasks) == 1 and isinstance(tasks[0], EmptyTask):
             tasks = []
         # A map or group never receives an empty stream. Missing whole documents must still fail here.
@@ -269,4 +347,4 @@ class PDFPageExecutor(RayDataExecutor):
             return PDFRenderAheadAdapter(stage, ignore_head_node=self.ignore_head_node)
         if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
             return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)
-        return super()._stage_adapter(stage)
+        return RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)

@@ -176,20 +176,12 @@ class RayDataStageAdapter(BaseStageAdapter):
         # Let Ray Data apply the selected compute strategy and resource requirements.
         logger.info(f"{self.stage.__class__.__name__} stage_is_actor={stage_is_actor} with {map_batches_kwargs=}")
 
-        processed_dataset = self._map_batches(dataset, map_batches_fn, map_batches_kwargs)
+        processed_dataset = dataset.map_batches(map_batches_fn, batch_size=self.batch_size, **map_batches_kwargs)  # type: ignore[reportArgumentType]
 
         if ray_stage_spec.get(RayStageSpecKeys.IS_FANOUT_STAGE, False):
             processed_dataset = processed_dataset.repartition(target_num_rows_per_block=1)
 
         return processed_dataset
-
-    def _map_batches(
-        self,
-        dataset: Dataset,
-        fn: type["RayDataStageAdapter"] | Callable[[dict[str, Any]], dict[str, Any]],
-        kwargs: dict[str, Any],
-    ) -> Dataset:
-        return dataset.map_batches(fn, batch_size=self.batch_size, **kwargs)  # type: ignore[reportArgumentType]
 
 
 def create_actor_from_stage(stage: ProcessingStage) -> type[RayDataStageAdapter]:

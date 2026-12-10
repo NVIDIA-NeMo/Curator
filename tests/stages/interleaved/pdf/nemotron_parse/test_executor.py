@@ -128,7 +128,7 @@ def test_page_executor_admits_its_stages_only_for_its_own_run(
     merger, writer, validator = single_pdf_stages
     fused = PDFMergeAndWriteStage(merger, writer)
     admitted = Mock(side_effect=lambda *_: [fused.setup_on_node(), validator.require_page_executor()])
-    monkeypatch.setattr(RayDataExecutor, "execute", admitted)
+    monkeypatch.setattr(PDFPageExecutor, "_run_ray", admitted)
     PDFPageExecutor().execute([fused, validator])
     admitted.assert_called_once()
     for stage in (merger, fused, validator):
@@ -150,7 +150,7 @@ def test_slurm_array_requires_a_complete_pdf_manifest(
         page_validator(manifest),
     ]
     execute = Mock(return_value=[])
-    monkeypatch.setattr(RayDataExecutor, "execute", execute)
+    monkeypatch.setattr(PDFPageExecutor, "_run_ray", execute)
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "0")
     monkeypatch.setenv("SLURM_ARRAY_TASK_COUNT", "2")
     with pytest.raises(ValueError, match="complete document manifest"):
@@ -203,7 +203,7 @@ def test_prefixed_pdf_source_is_left_in_the_distributed_plan(tmp_path: Path, mon
     source = _page_reader(tmp_path / "manifest.jsonl").decompose_and_apply_with()[0]
     stages = [PassThroughStage(), source, PassThroughStage()]
     distributed = Mock(return_value=[])
-    monkeypatch.setattr(RayDataExecutor, "_execute_stages", distributed)
+    monkeypatch.setattr(PDFPageExecutor, "_execute_distributed", distributed)
     PDFPageExecutor()._execute_stages(stages, [EmptyTask()])
     assert distributed.call_args.args == (stages, [EmptyTask()])
 
@@ -223,7 +223,7 @@ def test_pdf_source_with_worker_settings_runs_in_the_distributed_plan(
     reader.with_({"pdf_partitioning": options})
     source = reader.decompose_and_apply_with()[0]
     distributed = Mock(return_value=[])
-    monkeypatch.setattr(RayDataExecutor, "_execute_stages", distributed)
+    monkeypatch.setattr(PDFPageExecutor, "_execute_distributed", distributed)
     stages = [source, PassThroughStage()]
     PDFPageExecutor()._execute_stages(stages, [EmptyTask()])
     assert distributed.call_args.args == (stages, [EmptyTask()])
@@ -437,7 +437,7 @@ def test_explicit_merger_and_default_writer_stay_separate(
 ):
     merger, writer, _ = single_pdf_stages
     distributed = Mock(return_value=[])
-    monkeypatch.setattr(RayDataExecutor, "_execute_stages", distributed)
+    monkeypatch.setattr(PDFPageExecutor, "_execute_distributed", distributed)
     PDFPageExecutor()._execute_stages([merger, writer], [EmptyTask()])
     assert distributed.call_args.args == ([merger, writer], [EmptyTask()])
 
