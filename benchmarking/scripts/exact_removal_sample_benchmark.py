@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from benchmark_evidence import capture_benchmark
 from dedup_removal_benchmark import run_removal_benchmark
 from exact_dedup_identification_benchmark import run_exact_duplicate_identification_benchmark
 from utils import write_benchmark_results
@@ -82,6 +83,7 @@ def validate_removed_output(path: Path, expected: set[str]) -> None:
         raise ValueError(msg)
 
 
+@capture_benchmark
 def run_sample(source: Path, work: Path, max_text_bytes: int) -> dict:
     corpus, identification, output = work / "corpus", work / "identification", work / "removed"
     start = time.perf_counter()

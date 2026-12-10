@@ -27,6 +27,7 @@ from nemo_curator.backends.slurm_array import (
 from nemo_curator.core.utils import ignore_ray_head_node
 from nemo_curator.tasks import Task
 from nemo_curator.tasks.sentinels import FailedTask, NoneTask
+from nemo_curator.utils.benchmark_evidence import record_worker
 from nemo_curator.utils.performance_utils import StageTimer
 from nemo_curator.utils.resumability_client import (
     completed_resumability_sources,
@@ -103,6 +104,8 @@ class BaseStageAdapter:
             # Use the batch processing logic
             results = self.stage.process_batch(tasks)
 
+        record_worker(self.stage)
+
         # A returned ``None`` ("filter this slot") becomes a NoneTask so every
         # output is a real Task that gets a task_id. Sentinels (NoneTask /
         # FailedTask) carry no identity and are stripped again before this
@@ -116,9 +119,7 @@ class BaseStageAdapter:
         is_source_stage = getattr(self.stage, "is_source_stage", False)
         failed_tasks = [r for r in results if isinstance(r, FailedTask)]
         if failed_tasks and is_source_stage:
-            msg = (
-                f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
-            )
+            msg = f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
             raise ValueError(msg)
 
         # Record failed tasks for later inspection or retry bookkeeping.

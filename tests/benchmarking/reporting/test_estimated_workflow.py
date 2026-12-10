@@ -316,3 +316,42 @@ class TestEstimatedWorkflow:
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]
         assert record["history"]["sample_count"] == 1
         assert record["history"]["median_seconds"] == 100
+
+    def test_observed_receipts_allow_absent_env_but_require_actual_worker_proof(self):
+        source = fixture()
+        for run in source["runs"]:
+            resources = run["resources"]
+            resources.update(capture_schema_version=1, worker_source_verified=True)
+            resources["driver"]["automatic_object_spilling_enabled_env"] = None
+            for worker in resources["workers"]:
+                worker.update(
+                    automatic_object_spilling_enabled_env=None,
+                    automatic_object_spilling_enabled=False,
+                    stage_class="actual.Stage",
+                    requested_cpus=1,
+                    requested_gpus=0,
+                )
+        source["runs"][1]["resources"]["workers"] *= 3
+        result = calculate(source)
+        assert result["comparisons"][0]["comparable"]
+        source["runs"][0]["resources"]["worker_source_verified"] = False
+        assert not calculate(source)["totals"]["platform-a"]["complete"]
+
+    def test_ci_can_complete_only_missing_image_ci_provenance_without_rewriting_source(self):
+        source = fixture()
+        entry = source["runs"][0]["entries"][0]
+        original = dict(
+            source["runs"][0]["provenance"],
+            capture_schema_version=1,
+            source_verified=True,
+            nemo_ci_revision=None,
+            image=None,
+            image_digest=None,
+        )
+        entry["artifacts"]["provenance.json"] = original
+        entry["provenance"] = dict(
+            original, nemo_ci_revision="b" * 40, image="synthetic:test", image_digest="sha256:" + "c" * 64
+        )
+        assert calculate(source)["totals"]["platform-a"]["complete"]
+        entry["provenance"]["library_revision"] = "f" * 40
+        assert not calculate(source)["totals"]["platform-a"]["complete"]

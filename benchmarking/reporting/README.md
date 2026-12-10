@@ -148,3 +148,92 @@ The confcutdir keeps these standard-library reporting tests independent of the
 repository's Ray/GPU session fixtures. Tests cover independent Decimal arithmetic,
 CLI artifacts, missing/failed/stale data, policy/cohort gates, original performance
 versus correctness outcomes, resource validation, and HTML escaping.
+
+## Opt-in evidence for real runs
+
+Set `CURATOR_BENCHMARK_CAPTURE_EVIDENCE=1` in an approved benchmark job. The runner
+sets `CURATOR_BENCHMARK_EVIDENCE_DIR` to that entry's actual result directory.
+Direct local script callers must set both variables. Default execution is
+unchanged. This is capture support, not launch or resource-isolation enforcement.
+
+Capture covers normalization, heuristic filtering, standalone FastText language
+and quality, exact/fuzzy identification, and both removal entries. It writes
+`resources.json`, `provenance.json`, `entry.json` alongside existing metrics.
+Unique raw receipts and identity/coverage/cost details live under `evidence/`.
+Collection must retain those details with the compact artifacts. Errors are
+reported as `evidence-error.json` or raw error receipts; they do not convert
+successful workload results into failures or create valid missing observations.
+Reused entry output directories have stale capture artifacts cleared on opt-in.
+
+Resources come from the actual benchmark driver and actual completed stage work,
+including the shuffle adapter used for GPU identification. There are no probe
+actors. Each process/stage is sampled once; this is not a census of allocated or
+simultaneously active actors. Receipts preserve PID, host, pipeline/stage/class,
+affinity, CUDA runtime-visible device count, requested stage resources, Ray cluster
+resources, and the running GCS spilling setting. CPU-only worker visibility and
+configured-versus-observed counts are still checked. An absent spilling environment
+label is permitted only in the new capture format with the actual GCS observation;
+a contradictory label remains invalid. No requested scheduler flag becomes an
+observed affinity/device count. Actual worker defining source files are verified
+against the source receipt; unknown/mixed source is ineligible.
+
+In this capture format, comparison profiles use unique observed per-stage
+CPU/device/request shapes. The number of collected samples is kept as evidence,
+not mistaken for actor allocation or fixed parallelism. Legacy input profiles
+retain their existing inventory comparison. Differences in effective driver/Ray
+counts, memory store, spilling or stage shapes still suppress ratios. Successful
+capture does not prove the requested profile was enforced by the cluster launcher.
+
+Provenance verifies the imported library's Python file inventory and contents
+against the benchmark checkout, requiring a clean source checkout and recording
+both actual import root and installed distribution version. It does not trust a
+requested SHA/version suffix as proof. Source verification is outside the primary
+processing timer. A different installed library, uncommitted source, missing or
+extra imported Python files leaves source revisions unknown. Code inside native
+binaries/dependencies is not content-attested by this Python-source receipt.
+
+Curator leaves `nemo_ci_revision`, `image`, `image_digest` null. NeMo-CI must fill
+these from independently observed CI and architecture-specific image evidence.
+For capture-schema provenance only, entry metadata may complete these missing
+fields (plus image-attestation/index metadata) while retaining every non-null
+Curator source fact exactly. The original `provenance.json` and source hash remain
+available. It cannot rewrite source revisions or turn `source_verified:false`
+into true. Existing legacy provenance conflict checks are unchanged. Missing CI
+source/image evidence leaves the relevant estimates/comparisons unavailable.
+Image digests are recorded separately per SKU; they need not be equal across SKUs.
+
+Dataset identity comes from the existing partitioner's actual emitted groups and
+listing sizes, with the real partition limit/order. It does not rescan directories,
+reimplement file-cap selection, or hash TB-scale corpus contents. It normalizes
+only the input root, retaining relative names/sizes/grouping and explicit coverage.
+Missing/conflicting/unknown-size selections suppress ratios. Recipe identity uses
+bound benchmark settings/defaults, resolved filter/modifier settings, function
+source and verified library revision. Execution-local paths become named roots;
+workload settings are retained. Selected FastText models are streamed and hashed
+after the measured function, with a 1GiB-per-model ceiling and stat stability
+check during hashing; unused model arguments are not read. These hashes do not
+prove a model was immutable throughout the earlier execution. The receipts state
+that limitation. No arbitrary environment dump or credentials are captured.
+
+For removal entries, the corpus selection alone does not establish full ID and
+registry input identity. The current bounded capture leaves `dataset_sha256:null`
+with a reason, so valid standalone estimates remain possible but removal ratios
+(and therefore a complete cross-SKU total ratio) stay unavailable. Full filtered
+Parquet ID-selection/content attestation is deferred rather than inferred from
+path names, file sizes, or a correctness boolean. This includes the controlled
+exact fixture: its existing output check is retained, not relabeled as equivalent
+performance input attestation. Identification can provide document-based estimates
+and selection-limited comparisons; text bytes remain unmeasured.
+
+Timer identity version2 explicitly describes observation overhead. Primary
+benchmark timers, workloads, metrics and requirements are unchanged. Driver/source
+verification, post-run model hashing and finalization are outside the primary
+function timer and separately timed. Actual-worker receipts occur after the
+adapter's stage-process timer; selection receipts occur in the partitioner.
+Both remain inside pipeline/workflow wall elapsed, including observer import and
+filesystem cost. These costs are not subtracted using sums of parallel-worker
+seconds. Preparation/finalization and worker observation diagnostics are retained;
+worker sums are not elapsed-time corrections. Capture has no zero-overhead claim.
+
+The cross-revision history amendment is still pending. These artifacts do not
+relax source/image/software equality for historical cohorts or fabricate history.

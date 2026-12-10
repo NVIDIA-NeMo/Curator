@@ -270,6 +270,10 @@ class Pipeline:
         """
         self.build()
 
+        from nemo_curator.utils.benchmark_evidence import bind_stages
+
+        bind_stages(self.stages, self.name)
+
         if checkpoint_path is not None:
             non_resumable = [s.name for s in self.stages if not s.is_resumable]
             if non_resumable:

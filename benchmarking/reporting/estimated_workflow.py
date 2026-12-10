@@ -203,7 +203,13 @@ def resource_profile(resources: dict, params: dict) -> dict:
         message = "Configured and observed Ray resources disagree"
         raise ValueError(message)
     env = "1" if spill else "0"
-    if driver["automatic_object_spilling_enabled_env"] != env:
+    captured = resources.get("capture_schema_version") == 1
+    if captured and resources.get("worker_source_verified") is not True:
+        message = "Actual sampled worker source not verified"
+        raise ValueError(message)
+    if driver["automatic_object_spilling_enabled_env"] != env and not (
+        captured and driver["automatic_object_spilling_enabled_env"] is None
+    ):
         message = "Driver spilling policy disagrees"
         raise ValueError(message)
     shapes = []
@@ -219,11 +225,20 @@ def resource_profile(resources: dict, params: dict) -> dict:
             or devices < 0
             or devices > driver["cuda_device_count"]
             or (gpus == 0 and devices != 0)
-            or worker["automatic_object_spilling_enabled_env"] != env
+            or (
+                worker["automatic_object_spilling_enabled_env"] != env
+                and not (captured and worker["automatic_object_spilling_enabled_env"] is None)
+            )
+            or (captured and worker.get("automatic_object_spilling_enabled") is not spill)
         ):
             message = "Invalid effective worker resources"
             raise ValueError(message)
-        shapes.append((len(wa), devices))
+        if captured:
+            shapes.append(
+                (worker["stage_class"], len(wa), devices, worker["requested_cpus"], worker["requested_gpus"])
+            )
+        else:
+            shapes.append((len(wa), devices))
     return {
         "driver_cpus": len(affinity),
         "visible_gpus": driver["cuda_device_count"],
@@ -231,7 +246,10 @@ def resource_profile(resources: dict, params: dict) -> dict:
         "ray_gpus": gpus,
         "object_store_bytes": store,
         "spilling": spill,
-        "workers": sorted(shapes),
+        "workers": sorted(set(shapes)) if captured else sorted(shapes),
+        "worker_profile_basis": "observed stage shapes; multiplicity is sampling only"
+        if captured
+        else "legacy worker inventory",
     }
 
 
@@ -283,7 +301,21 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
         raise ValueError(message)
     for key in ("resources", "provenance"):
         artifact = entry["artifacts"].get(f"{key}.json")
-        if artifact is not None and key in entry and artifact != entry[key]:
+        combined = entry.get(key)
+        fills_only_missing_provenance = (
+            key == "provenance"
+            and isinstance(artifact, dict)
+            and artifact.get("capture_schema_version") == 1
+            and isinstance(combined, dict)
+            and all(combined.get(k) == v for k, v in artifact.items() if v is not None)
+            and all(
+                combined.get(k) is None
+                for k, v in artifact.items()
+                if v is None and k not in {"nemo_ci_revision", "image", "image_digest"}
+            )
+            and all(k in artifact or k in {"image_attestation", "image_index_digest"} for k in combined)
+        )
+        if artifact is not None and key in entry and artifact != combined and not fills_only_missing_provenance:
             message = f"Conflicting {key}.json"
             raise ValueError(message)
     provenance = entry.get("provenance", entry["artifacts"].get("provenance.json", run.get("provenance", {})))
@@ -295,6 +327,9 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
         if not SHA.fullmatch(provenance.get(key) or ""):
             message = f"Missing/invalid provenance {key}"
             raise ValueError(message)
+    if provenance.get("capture_schema_version") == 1 and provenance.get("source_verified") is not True:
+        message = "Imported library source not verified"
+        raise ValueError(message)
     if not provenance.get("image"):
         message = "Missing image provenance"
         raise ValueError(message)

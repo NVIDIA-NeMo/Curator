@@ -25,6 +25,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from benchmark_evidence import capture_benchmark
 from loguru import logger
 from text_metrics import MeasureText, collect_text_metrics
 from utils import load_dataset_files, setup_executor, write_benchmark_results
@@ -43,6 +44,7 @@ from nemo_curator.stages.text.modifiers.string import (
 from nemo_curator.stages.text.modifiers.unicode import UnicodeReformatter
 
 
+@capture_benchmark
 def run_modify_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,

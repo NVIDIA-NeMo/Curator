@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from benchmark_evidence import capture_benchmark
 from loguru import logger
 from text_metrics import MeasureText, collect_text_metrics
 from utils import write_benchmark_results
@@ -37,6 +38,7 @@ class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
         return stages
 
 
+@capture_benchmark
 def run_removal_benchmark(  # noqa: PLR0913
     input_path: str,
     ids_to_remove_path: str,

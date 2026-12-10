@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import hydra
+from benchmark_evidence import capture_benchmark
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -83,6 +84,7 @@ def select_filter_mode(cfg: DictConfig, filter_mode: str) -> DictConfig:
     return cfg
 
 
+@capture_benchmark
 def run_fasttext_filter_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,
