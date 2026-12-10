@@ -165,9 +165,10 @@ class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
             msg = "ray_remote_args cannot override max_concurrency when serving concurrent PDF ranges"
             raise ValueError(msg)
         calls = self.stage.concurrent_ranges
-        # In-flight tasks alone only queue on the actor. Its calls overlap once they may run on separate threads.
         compute.enable_true_multi_threading = True
-        compute.max_tasks_in_flight_per_actor = calls
+        # Autoscaling pools need Ray's prefetch queue so queued work can trigger scale-up.
+        if compute.min_size == compute.max_size:
+            compute.max_tasks_in_flight_per_actor = calls
 
         class ConcurrentRangeActor(fn):
             def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:

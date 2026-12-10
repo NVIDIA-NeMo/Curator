@@ -475,6 +475,28 @@ def test_concurrent_ranges_run_as_overlapping_calls_on_a_fixed_actor_pool() -> N
     }
 
 
+class _SlowRangeClient(NemotronParseHTTPClientStage):
+    def setup(self, worker_metadata: dict | None = None) -> None:
+        pass
+
+    def process_batch(self, tasks: list[Task]) -> list[Task]:
+        time.sleep(0.15)
+        for task in tasks:
+            task._metadata["actor_id"] = ray.get_runtime_context().get_actor_id()
+        return tasks
+
+
+@pytest.mark.usefixtures("shared_ray_client")
+def test_real_ray_adds_pdf_http_workers_when_ranges_queue() -> None:
+    stage = _SlowRangeClient(endpoint="http://unused/v1", model_name="served", concurrent_ranges=2).with_(
+        ray_stage_spec={"is_actor_stage": True, "max_workers": 3, "initial_workers": 1}
+    )
+    tasks = [EmptyTask() for _ in range(120)]
+    results = PDFPageExecutor().execute([stage], initial_tasks=tasks)
+    assert len(results) == len(tasks)
+    assert len({task._metadata["actor_id"] for task in results}) == 3
+
+
 @pytest.mark.parametrize(
     ("spec", "message"),
     [({"is_actor_stage": False}, "actor stage"), ({"ray_remote_args": {"max_concurrency": 3}}, "max_concurrency")],
