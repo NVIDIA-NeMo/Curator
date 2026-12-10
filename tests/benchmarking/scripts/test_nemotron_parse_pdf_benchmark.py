@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from tests.utils.nemotron_parse_pdf_helpers import REPO_ROOT, completed_pdf, load_benchmark, pdf_args
 
 
@@ -27,7 +28,7 @@ def benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple:
             num_replicas=1,
         )
     )
-    pipeline = Mock(**{"run.return_value": []})
+    pipeline = Mock(stages=[], **{"run.return_value": []})
     build = Mock(return_value=pipeline)
     server = Mock(endpoint="http://managed/v1", models=[Mock(engine_kwargs={})])
     factory = Mock(return_value=server)
@@ -150,27 +151,35 @@ def test_invalid_serving_configuration_never_probes_or_launches(benchmark: tuple
 
 
 @pytest.mark.parametrize("client_gpus", [0, 8])
-@pytest.mark.parametrize("overlap_rendering", [False, True])
+@pytest.mark.parametrize("concurrent_ranges", [1, 4])
 def test_remote_replicas_and_gpu_denominator_are_independent_of_client_hardware(
-    benchmark: tuple, client_gpus: int, overlap_rendering: bool
+    benchmark: tuple, client_gpus: int, concurrent_ranges: int
 ):
     module, args, pipeline, build, _, factory, probe = benchmark
     vars(args).update(remote_capacity(2, 1))
-    args.overlap_rendering = overlap_rendering
-    args.stream_page_tasks = overlap_rendering
+    args.overlap_rendering = True
+    args.stream_page_tasks = True
     probe.return_value = client_gpus
+    pipeline.stages = [
+        NemotronParseHTTPClientStage(
+            endpoint=args.inference_server_endpoint, model_name="served", concurrent_ranges=concurrent_ranges
+        )
+    ]
     pipeline.run.return_value = [
         completed_pdf("output.parquet", process_time=16, num_valid_pages=10, total_output_tokens=20)
     ]
     result = module.run_nemotron_parse_pdf_benchmark(args)
     assert result["metrics"]["is_success"]
     assert result["params"]["num_replicas"] == 2
-    assert result["params"]["stream_page_tasks"] is overlap_rendering
+    assert result["params"]["stream_page_tasks"] is True
     assert result["params"]["num_inference_gpus"] == 1
     assert build.call_args.kwargs["inference_server_client_num_workers"] == 8
-    inference_rate = "inference_stage_pages_per_sec_per_gpu"
-    assert result["metrics"][inference_rate] == 5.0
-    assert result["metrics"]["throughput_pages_per_sec_per_gpu"] == result["metrics"]["throughput_pages_per_sec"]
+    metrics = result["metrics"]
+    if concurrent_ranges > 1:
+        assert not any(key.startswith("inference_stage_") for key in metrics)
+    else:
+        assert metrics["inference_stage_pages_per_sec_per_gpu"] == 5.0
+    assert metrics["throughput_pages_per_sec_per_gpu"] == metrics["throughput_pages_per_sec"] > 0
     factory.assert_not_called()
     probe.assert_not_called()
 

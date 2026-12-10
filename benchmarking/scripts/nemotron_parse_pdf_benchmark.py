@@ -47,6 +47,7 @@ from pipeline_utils import (
 
 from nemo_curator.backends.utils import get_available_cpu_gpu_resources
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_parse_inference_server
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.tasks.utils import TaskPerfUtils
 
 
@@ -154,9 +155,9 @@ def _compute_pdf_parse_metrics(
     output_tasks: list,
     run_time_taken: float,
     num_inference_gpus: int,
-    inference_stage_parallelism: int,
+    inference_stage_parallelism: int | None,
 ) -> dict[str, float]:
-    """Compute benchmark-level throughput metrics from additive task stats."""
+    """Compute throughput metrics, omitting stage rates when calls overlap."""
     task_metrics = TaskPerfUtils.aggregate_task_metrics(output_tasks, prefix="task")
     metric_prefix = "task_nemotron_parse_inference_custom"
 
@@ -179,6 +180,9 @@ def _compute_pdf_parse_metrics(
         "throughput_pages_per_sec_per_gpu": _safe_div(throughput_pages_per_sec, num_inference_gpus),
         "throughput_output_tokens_per_sec_per_gpu": _safe_div(throughput_output_tokens_per_sec, num_inference_gpus),
     }
+    if inference_stage_parallelism is None:
+        return metrics
+
     inference_seconds = task_metrics.get("task_nemotron_parse_inference_process_time_sum", 0.0)
     gpu_seconds = _safe_div(inference_seconds, inference_stage_parallelism) * num_inference_gpus
     metrics.update(
@@ -301,11 +305,15 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
         run_time_taken = time.perf_counter() - run_start_time
 
         num_pdfs_processed = _count_unique_pdfs(output_tasks)
+        overlapping_calls = any(
+            isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1
+            for stage in pipeline.stages
+        )
         pdf_parse_metrics = _compute_pdf_parse_metrics(
             output_tasks,
             run_time_taken,
             num_inference_gpus,
-            inference_stage_parallelism,
+            None if overlapping_calls else inference_stage_parallelism,
         )
 
         logger.success(f"Benchmark completed in {run_time_taken:.2f}s")
