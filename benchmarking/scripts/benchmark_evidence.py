@@ -17,6 +17,11 @@ from nemo_curator.utils import benchmark_evidence as runtime
 
 _active = None
 _MAX_MODEL_BYTES = 1024**3
+_WORKFLOW_PIPELINES = {
+    "run_exact_duplicate_identification_benchmark": 2,
+    "run_duplicate_identification_benchmark": 3,
+    "run_removal_benchmark": 1,
+}
 
 
 def git_output(root: Path, *args: str) -> str:
@@ -120,7 +125,94 @@ def model_paths(params: dict) -> list[str]:
     return sorted(set(found))
 
 
-def build_identity(record: dict, selections: list[dict], source: dict) -> tuple[dict, dict]:
+def workflow_identity(receipts: list[dict], roots: dict, function: str) -> dict | None:
+    if any(r["kind"] == "attestation-error" for r in receipts):
+        return None
+    configs = [r for r in receipts if r["kind"] == "configuration"]
+    workflows = {runtime.digest(r["workflow"]): r["workflow"] for r in configs if "workflow" in r}
+    pipelines = {}
+    for record in configs:
+        if "pipeline" in record:
+            name, stages = record["pipeline"], record["stages"]
+            if name in pipelines and pipelines[name] != stages:
+                return None
+            pipelines[name] = stages
+    minimum = _WORKFLOW_PIPELINES[function]
+    if len(workflows) != 1 or len(pipelines) < minimum:
+        return None
+    return normalize({"workflow": next(iter(workflows.values())), "pipelines": pipelines}, roots)
+
+
+def removal_identity(record: dict, receipts: list[dict], selection: str | None, coverage: dict) -> str:  # noqa: C901, PLR0912
+    if selection is None or any(r["kind"] == "attestation-error" for r in receipts):
+        message = "Missing selection or failed/bounded attestation"
+        raise ValueError(message)
+    root = Path(record["arguments"]["input_path"]).absolute()
+
+    def group(files: list[str]) -> str:
+        return runtime.digest([str(Path(path).absolute().relative_to(root)) for path in files])
+
+    expected = {runtime.digest([path for path, _ in files]) for files in coverage["groups"]}
+    readers, removals = {}, {}
+    for receipt in receipts:
+        kind = receipt["kind"]
+        if kind not in ("reader-ids", "removal-ids"):
+            continue
+        origin = receipt if kind == "reader-ids" else receipt["origin"]
+        value = {k: origin[k] for k in ("files", "input_ids", "id_field", "mode", "range")}
+        if kind == "removal-ids":
+            value.update({k: receipt[k] for k in ("selected_ids", "duplicate_id_field", "filter_range")})
+        target = readers if kind == "reader-ids" else removals
+        key = group(origin["files"])
+        if key in target and target[key] != value:
+            message = "Conflicting completed ID receipts"
+            raise ValueError(message)
+        target[key] = value
+    if set(readers) != expected or set(removals) != expected:
+        message = "Incomplete selected reader/removal ID receipt coverage"
+        raise ValueError(message)
+    registries = {r["registry_sha256"] for r in receipts if r["kind"] == "registry"}
+    proofs = []
+    for key in sorted(expected):
+        reader, removed = readers[key], removals[key]
+        if any(removed[k] != v for k, v in reader.items()):
+            message = "Reader/removal receipt conflict"
+            raise ValueError(message)
+        value = dict(removed)
+        value["files"] = [str(Path(path).absolute().relative_to(root)) for path in reader["files"]]
+        if reader["mode"] == "registry":
+            matches = [r for r in receipts if r["kind"] == "lookup" and r["files"] == reader["files"]]
+            lookups = {(r["key"], r["registry_sha256"], tuple(r["range"])) for r in matches}
+            if len(lookups) != 1 or len(registries) != 1:
+                message = "Missing/conflicting actual registry/lookup proof"
+                raise ValueError(message)
+            _actual_key, registry, assigned_range = next(iter(lookups))
+            if not registry or registry not in registries or list(assigned_range) != reader["range"]:
+                message = "Lookup registry differs from loaded registry"
+                raise ValueError(message)
+            # Compare the observed selected mapping, never rewrite opaque registry keys.
+            value["registry_selected_range"] = reader["range"]
+        elif reader["mode"] != "preexisting" or reader["range"] is not None:
+            message = "Unknown ID assignment mode"
+            raise ValueError(message)
+        proofs.append(value)
+    if sum(r["input_ids"]["rows"] for r in readers.values()) != record["metrics"]["num_input_documents"]:
+        message = "ID receipt rows differ from measured input documents"
+        raise ValueError(message)
+    coverage["removal_attestation"] = {
+        "groups": len(proofs),
+        "registry_evidence": [
+            {"raw_key": r["key"], "registry_sha256": r["registry_sha256"]} for r in receipts if r["kind"] == "lookup"
+        ],
+        "coverage": "actual ordered input/filtered ID sequences and loaded registry/lookups; raw registry keys unchanged",
+        "observation_seconds_sum_not_wall_time": sum(r.get("observation_seconds", 0) for r in receipts),
+    }
+    return runtime.digest({"selection": selection, "groups": proofs})
+
+
+def build_identity(
+    record: dict, selections: list[dict], source: dict, receipts: list[dict] | None = None
+) -> tuple[dict, dict]:
     args, params = record["arguments"], record["params"]
     root = str(params.get("input_path", args.get("input_path", "")))
     data_hash, coverage = selection_identity(selections, root) if root else (None, {"limitation": "No input root"})
@@ -129,15 +221,18 @@ def build_identity(record: dict, selections: list[dict], source: dict) -> tuple[
         for key, value in {**args, **params}.items()
         if (key.endswith("_path") or key in ("source", "work")) and isinstance(value, (str, Path))
     }
+    receipts = receipts or []
+    resolved = params.get("resolved_pipeline", params.get("modifier_recipe"))
+    if record["function"] in _WORKFLOW_PIPELINES:
+        resolved = workflow_identity(receipts, roots, record["function"])
     recipe = {
         "function": record["function"],
         "semantic_version": 1,
         "arguments": normalize(args, roots),
-        "resolved_recipe": normalize(params.get("resolved_pipeline", params.get("modifier_recipe", {})), roots),
+        "resolved_recipe": normalize(resolved, roots),
     }
     # Remove diagnostic/output-only fields, not workload settings.
     recipe["arguments"].pop("benchmark_results_path", None)
-    resolved = params.get("resolved_pipeline", params.get("modifier_recipe"))
     if not resolved:
         coverage["recipe_limitation"] = "Workflow defaults not fully resolved; semantic recipe identity unknown"
     coverage["semantic_scope"] = (
@@ -158,13 +253,12 @@ def build_identity(record: dict, selections: list[dict], source: dict) -> tuple[
             return {"dataset_sha256": data_hash, "recipe_sha256": None, "model_sha256": None}, dict(
                 coverage, limitation="Model changed while hashing"
             )
-    # Existing removal IDs/registry were read inside stages, not fully content-hashed.
-    # Do not assert cross-platform equivalence from a corpus manifest alone.
     if args.get("ids_to_remove_path"):
-        data_hash = None
-        coverage["limitation"] = (
-            "Removal ID/registry content identity not attested; input corpus selection alone is insufficient"
-        )
+        try:
+            data_hash = removal_identity(record, receipts, data_hash, coverage)
+        except (KeyError, TypeError, ValueError) as error:
+            data_hash = None
+            coverage["limitation"] = f"Removal ID/registry identity unavailable: {error}"
     return {
         "dataset_sha256": data_hash,
         "recipe_sha256": runtime.digest(recipe) if source.get("source_verified") and resolved else None,
@@ -199,7 +293,7 @@ class Capture:
             self.source["installed_distribution_version"] = None
         self.preparation_seconds = time.perf_counter() - self.started
 
-    def finish(self, result: dict) -> None:
+    def finish(self, result: dict) -> None:  # noqa: C901, PLR0915
         import ray
 
         started = time.perf_counter()
@@ -220,14 +314,18 @@ class Capture:
             (r for r in reversed(self.records) if r["function"] == "run_removal_benchmark"), self.records[-1]
         )
         scope = primary["scope"]
-        workers, selections = [], []
+        workers, selections, receipts = [], [], []
         for path in sorted(self.directory.glob("*.json")):
-            if not path.name.startswith(("worker-", "selection-")):
-                continue
             value = json.loads(path.read_text())
             if value.get("scope") != scope:
                 continue
-            (workers if path.name.startswith("worker-") else selections).append(value)
+            kind = path.stem.rsplit("-", 1)[0]
+            if kind == "worker":
+                workers.append(value)
+            elif kind == "selection":
+                selections.append(value)
+            else:
+                receipts.append(dict(value, kind=kind))
         connected = False
         try:
             if not ray.is_initialized() and os.getenv("RAY_ADDRESS"):
@@ -258,9 +356,10 @@ class Capture:
             "workers": workers,
             "sampling": "first completed workload batch per process/stage; not actor census",
         }
-        identity, coverage = build_identity(primary, selections, self.source)
+        identity, coverage = build_identity(primary, selections, self.source, receipts)
         params = result.get("params", {})
         boundary = params.get("timing_boundary", primary["params"].get("timing_boundary"))
+        workflow_capture = primary["function"] in _WORKFLOW_PIPELINES
         entry = {
             "workload_identity": identity,
             "metric_identity": {
@@ -274,9 +373,13 @@ class Capture:
                 else "strict UTF-8 payload bytes",
             },
             "timer_identity": {
-                "version": 2,
+                "version": 3 if workflow_capture else 2,
                 "primary_boundary": boundary,
-                "evidence_included": "worker receipts and partition selection inside pipeline wall elapsed; no parallel-time subtraction",
+                "evidence_included": (
+                    "worker/configuration/selection receipts and bounded actual ID/registry attestation inside workflow wall elapsed; no parallel-time subtraction"
+                    if workflow_capture
+                    else "worker receipts and partition selection inside pipeline wall elapsed; no parallel-time subtraction"
+                ),
                 "evidence_excluded": "driver/source/model hashing and finalization outside primary function timer",
             },
         }
@@ -304,6 +407,10 @@ class Capture:
                 "worker_observation_seconds_sum_not_wall_time": sum(
                     w.get("observation_seconds", 0) for w in {(w["hostname"], w["pid"]): w for w in workers}.values()
                 ),
+                "attestation_observation_seconds_sum_not_wall_time": sum(
+                    r.get("observation_seconds", 0) for r in receipts
+                ),
+                "attestation_cost_scope": "includes hashing/encoding through pre-write timestamp; receipt write and serialization also inside primary timer, not subtracted",
                 "limitations": [
                     "selection sizes do not prove full corpus contents",
                     "hashing model after run does not prove bytes immutable throughout execution",
@@ -314,7 +421,7 @@ class Capture:
         )
 
 
-def capture_benchmark(function: object) -> object:
+def capture_benchmark(function: object) -> object:  # noqa: C901
     signature = inspect.signature(function)
 
     @functools.wraps(function)
@@ -342,6 +449,10 @@ def capture_benchmark(function: object) -> object:
         bound.apply_defaults()
         arguments = dict(bound.arguments)
         arguments.update(arguments.pop("kwargs", {}))
+        if function.__name__ in _WORKFLOW_PIPELINES:
+            runtime.active_capture["workflow_evidence"] = True
+        if function.__name__ == "run_removal_benchmark":
+            runtime.active_capture["removal_id_field"] = arguments["id_field"]
         result = None
         try:
             result = function(*args, **kwargs)
@@ -352,6 +463,7 @@ def capture_benchmark(function: object) -> object:
                     "source_sha256": runtime.file_digest(inspect.getmodule(function).__file__),
                     "arguments": json.loads(json.dumps(arguments, default=str)),
                     "params": result.get("params", {}),
+                    "metrics": result.get("metrics", {}),
                 }
             )
             return result

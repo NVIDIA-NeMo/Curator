@@ -28,6 +28,7 @@ from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.text.deduplication.removal_workflow import TextDuplicatesRemovalWorkflow
 from nemo_curator.tasks import EmptyTask
 from nemo_curator.tasks.utils import TaskPerfUtils
+from nemo_curator.utils.benchmark_evidence import record_workflow
 
 
 class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
@@ -105,6 +106,7 @@ def run_removal_benchmark(  # noqa: PLR0913
         output_kwargs={},
     )
 
+    record_workflow(workflow)
     initial_tasks = None
     if use_initial_tasks:
         logger.info("Using initial tasks produced by FilePartitioningStage on driver")

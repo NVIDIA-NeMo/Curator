@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import DocumentBatch, FileGroupTask, LanceReadTask
+from nemo_curator.utils.benchmark_evidence import record_reader
 
 ReaderTask: TypeAlias = FileGroupTask | LanceReadTask
 ReaderData: TypeAlias = pd.DataFrame | pa.Table
@@ -95,13 +96,15 @@ class BaseReader(ProcessingStage[ReaderTask, DocumentBatch]):
             data=output.data,
             _metadata=output.metadata if output.metadata is not None else task._metadata,
         )
+        assigned = None
         if self._generate_ids or self._assign_ids:
             batch_key = self._id_generator_key(task)
             if self._generate_ids:
                 self._generate_ids_func(batch_key, batch)
             else:
-                self._assign_ids_func(batch_key, batch)
+                assigned = self._assign_ids_func(batch_key, batch)
 
+        record_reader(self, task, batch, assigned)
         return batch
 
     def _validate_result(self, task: ReaderTask, result: ReaderData) -> None:
@@ -143,14 +146,16 @@ class BaseReader(ProcessingStage[ReaderTask, DocumentBatch]):
         else:
             batch.data = batch.data.append_column(CURATOR_DEDUP_ID_STR, pa.array(ids, type=pa.int64()))
 
-    def _assign_ids_func(self, batch_key: str | list[str], batch: DocumentBatch) -> None:
+    def _assign_ids_func(self, batch_key: str | list[str], batch: DocumentBatch) -> tuple[int, int] | None:
         from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 
         if CURATOR_DEDUP_ID_STR not in batch.get_columns():
             min_id, max_id = ray.get(self.id_generator.get_batch_range.remote(batch_key, None))
             self._append_ids(batch, min_id, max_id - min_id + 1)
+            return min_id, max_id
         else:
             logger.warning(f"Column {CURATOR_DEDUP_ID_STR} already exists in {batch_key}, not re-assigning IDs")
+            return None
 
     def _generate_ids_func(self, batch_key: str | list[str], batch: DocumentBatch) -> None:
         from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR

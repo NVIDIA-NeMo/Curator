@@ -244,34 +244,70 @@ check during hashing; unused model arguments are not read. These hashes do not
 prove a model was immutable throughout the earlier execution. The receipts state
 that limitation. No arbitrary environment dump or credentials are captured.
 
-For removal entries, the corpus selection alone does not establish full ID and
-registry input identity. The current bounded capture leaves `dataset_sha256:null`
-with a reason, so valid standalone estimates remain possible but removal ratios
-(and therefore a complete cross-SKU total ratio) stay unavailable. Full filtered
-Parquet ID-selection/content attestation is deferred rather than inferred from
-path names, file sizes, or a correctness boolean. This includes the controlled
-exact fixture: its existing output check is retained, not relabeled as equivalent
-performance input attestation. Identification can provide document-based estimates;
-its unresolved workflow defaults also suppress comparisons. Text bytes remain unmeasured.
+Exact/fuzzy identification and removal capture the actual constructed workflow
+settings and built pipeline-stage settings, including constructor defaults and
+resolved settings such as exact partition count, fuzzy seed/ngrams/hash/band policy,
+ID fields, readers and writers. This reuses the real pipeline build; it never
+constructs a second workflow or runs a second selection. Automatic resource policies
+remain recorded as policies, not invented observed allocations. Source provenance
+stays separate; operation-meaning changes require a semantic-version change.
 
-Timer identity version2 explicitly describes observation overhead. Primary
-benchmark timers, workloads, metrics and requirements are unchanged. Driver/source
-verification, post-run model hashing and finalization are outside the primary
-function timer and separately timed. Actual-worker receipts occur after the
-adapter's stage-process timer; selection receipts occur in the partitioner.
-Both remain inside pipeline/workflow wall elapsed, including observer import and
-filesystem cost. These costs are not subtracted using sums of parallel-worker
-seconds. Preparation/finalization and worker observation diagnostics are retained;
-worker sums are not elapsed-time corrections. Capture has no zero-overhead claim.
+Removal adds evidence at the existing reads: canonical parsed registry content is
+hashed before it is passed to the real ID actor; its actual key/file-group/range
+lookups are recorded. Actual readers hash ordered typed input ID columns; removal
+rehashes the IDs actually consumed and hashes its existing filtered Parquet ID
+result. No corpus/ID-file rescan, second reader, sorting of global IDs, or model/
+corpus-content hashing is added. Completed reader/removal groups must exactly cover
+the existing selection and measured input-document count; missing, conflicting,
+failed or bounded receipts leave identity null with reasons. Preexisting IDs are
+an explicit mode and do not pretend to use a registry.
 
-The rolling history amendment above permits changed Curator/source/image provenance;
-it retains non-Curator package and meaningful workload/timer/resource controls.
-No history is fabricated. Identification workflows lack fully resolved internal
-config/default receipts, so their semantic recipe hash is null. Removal additionally
-lacks selected ID/registry content identity. Those entries retain standalone estimates
-but cannot yet supply valid comparisons. Configuration hashes declare operation
-semantics v1, not implementation equivalence; changes to operation meaning require
-an explicit semantic-version change, as do metric/timer definition changes.
+Comparison identity binds selected relative file groups, actual ordered typed ID
+sequences, filters/fields and observed assigned ranges. Raw registry keys and full
+parsed-content hashes remain unchanged in receipts/coverage. Semantic registry
+identity uses the **directly observed selected file-group/range mapping**; it never
+reverses or rewrites UUID keys. Different roots can compare only when that observed
+mapping and consumed IDs agree. Unused Parquet IDs/registry entries are outside
+selected-input identity; whole registry loading/hashing cost is nevertheless inside
+the timer and raw registry differences remain visible. This is selected-input
+attestation, not proof of whole-registry/corpus equivalence or immutable files.
+Exact fixture output correctness remains independent and unchanged.
+
+Bounds (fixed, evidence only): at most 1,000,000 IDs per column observation,
+16 MiB encoded data per digest/receipt, 100,000 registry groups, one second of
+cooperatively checked compute per observation, ten seconds cumulative per
+process/scope. IDs stream in chunks of1024; registry encoding streams from already
+loaded data. The next observation after cumulative exhaustion fails closed;
+one failing process/scope stops further attestation attempts. Filesystem writes
+are not interruptible hard deadlines. Errors/bounds preserve workload results and
+are explicit evidence gaps, never valid truncated hashes. No claim that these
+bounds have been calibrated against full CC is made.
+
+Workflow timer identity version3 includes configuration/selection/worker receipts,
+registry hashing/lookups and reader/removal ID attestation in the primary workflow
+wall timer. Existing modifier/FastText/heuristic timer identity remains version2.
+Capture adds real CPU/I/O cost inside reader/removal stage timers too; the original
+I/O-percentage calculation and requirement are unchanged. Driver source/model
+verification and finalization remain outside the primary function timer. Raw
+attestation receipts record observation seconds through the pre-write timestamp
+and encoded ID bytes; identity.json sums observation cost explicitly as **not wall
+time**, excluding receipt-write cost from that sum. The full primary elapsed time
+includes those writes; no observer time is silently subtracted. Tiny/startup-sensitive
+fixtures can have material overhead. Older timer versions are not pooled with3.
+
+All eight selected entries now have implemented recipe/selected-input identity
+capture. Eligibility still depends on real complete receipts, installed-source,
+resource, image, workload and correctness evidence. No new measurements or history
+are supplied by this implementation. The rolling history amendment retains its
+existing checks; no new qualification phase or notification mechanism is added.
+
+Run the focused real actor/reader integration test explicitly in the existing
+Curator environment/image (a local CPU Ray head; no benchmark job):
+
+```sh
+CURATOR_TEST_REAL_ID_ACTOR=1 python -m pytest --confcutdir=tests/benchmarking \
+  tests/benchmarking/scripts/test_benchmark_evidence.py -k actual_registry_actor -q
+```
 
 Ray startup now passes configured `num_gpus=0` explicitly; `None` retains automatic
 GPU discovery. Configured false spilling emits Ray system configuration
