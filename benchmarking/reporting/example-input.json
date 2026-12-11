@@ -1,0 +1,1529 @@
+{
+  "schema_version": 1,
+  "campaign": {
+    "id": "SYNTHETIC-EXAMPLE-NOT-A-NIGHTLY",
+    "curator_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected_platforms": [
+      "platform-a",
+      "platform-b"
+    ],
+    "expected_entries": [
+      "modifier_xenna",
+      "fasttext_language_xenna",
+      "score_filter_xenna",
+      "exact_dedup_identification",
+      "exact_dedup_removal_sample_xenna",
+      "fuzzy_dedup_identification",
+      "dedup_removal_xenna",
+      "fasttext_quality_xenna"
+    ],
+    "scenario": {
+      "snapshot": "CC-MAIN-2024-18",
+      "assumption_basis": "SYNTHETIC TEST ONLY; unvalidated illustrative yields",
+      "published_pages": 2700000000,
+      "extracted_documents_per_page": 0.9,
+      "extracted_utf8_bytes_per_document": 5000,
+      "normalization_byte_retention": 0.9,
+      "language_document_retention": 0.5,
+      "language_byte_retention": 0.5,
+      "heuristic_document_retention": 0.8,
+      "heuristic_byte_retention": 0.75,
+      "exact_document_retention": 0.9,
+      "exact_byte_retention": 0.9,
+      "fuzzy_document_retention": 0.85,
+      "fuzzy_byte_retention": 0.85,
+      "quality_document_retention": 0.7,
+      "quality_byte_retention": 0.7
+    },
+    "comparison_policy": {
+      "max_age_seconds": null,
+      "history_min_samples": null,
+      "regression_threshold_fraction": null
+    }
+  },
+  "collected_at": "2026-12-10T20:00:00Z",
+  "collection": {
+    "status": "complete",
+    "diagnostics": [
+      "Fabricated portable example only"
+    ]
+  },
+  "runs": [
+    {
+      "run_key": "synthetic/platform-a",
+      "attempt_id": "1",
+      "role": "current",
+      "platform_id": "platform-a",
+      "platform_label": "Synthetic platform-a",
+      "results_uri": "artifact://synthetic/platform-a",
+      "started_at": "2026-12-10T18:00:00Z",
+      "finished_at": "2026-12-10T19:00:00Z",
+      "terminal": true,
+      "terminal_evidence": {
+        "status": "success",
+        "source": "synthetic-test"
+      },
+      "provenance": {
+        "library_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "benchmark_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nemo_ci_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "image": "synthetic:test",
+        "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "software_versions": {
+          "runtime": "synthetic-only"
+        },
+        "installed_distribution_version": "synthetic-example-only"
+      },
+      "resources": {
+        "driver": {
+          "affinity": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "cuda_device_count": 2,
+          "automatic_object_spilling_enabled_env": "0"
+        },
+        "ray_resources": {
+          "CPU": 6,
+          "GPU": 0,
+          "object_store_memory": 1048576
+        },
+        "ray_system_config": {
+          "automatic_object_spilling_enabled": false
+        },
+        "workers": [
+          {
+            "affinity": [
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "cuda_device_count": 0,
+            "automatic_object_spilling_enabled_env": "0"
+          }
+        ]
+      },
+      "entries": [
+        {
+          "name": "modifier_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 1000,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.normalize-text",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "input_filetype"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "input_filetype": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_language_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fasttext-language",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides",
+                    "filter_mode",
+                    "fasttext_langid_model_path"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null,
+                  "filter_mode": null,
+                  "fasttext_langid_model_path": "/synthetic/model"
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "score_filter_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.heuristic-filter",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_identification",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.exact-identification",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "registry allocated input ranges"
+                    },
+                    "num_duplicates": {
+                      "unit": "document_ids",
+                      "semantics": "identified duplicate IDs"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run; excludes registry-count aggregation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "input_filetype",
+                    "text_field",
+                    "input_blocksize",
+                    "identification_batchsize",
+                    "assign_id",
+                    "id_field",
+                    "total_nparts",
+                    "rmm_pool_size",
+                    "spill_memory_limit",
+                    "use_async_memory",
+                    "normalize_text"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "input_filetype": null,
+                  "text_field": null,
+                  "input_blocksize": null,
+                  "identification_batchsize": null,
+                  "assign_id": null,
+                  "id_field": null,
+                  "total_nparts": null,
+                  "rmm_pool_size": null,
+                  "spill_memory_limit": null,
+                  "use_async_memory": null,
+                  "normalize_text": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_removal_sample_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.exact-removal",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "source"
+                  ],
+                  "comparison_keys": [
+                    "max_text_bytes"
+                  ]
+                },
+                "dataset_identity": {
+                  "source": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "max_text_bytes": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fuzzy_dedup_identification",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fuzzy-identification",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "registry allocated input ranges"
+                    },
+                    "num_duplicates": {
+                      "unit": "document_ids",
+                      "semantics": "identified duplicate IDs"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run; excludes registry-count aggregation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "input_filetype",
+                    "text_field",
+                    "input_blocksize",
+                    "bands_per_iteration",
+                    "lsh_num_output_partitions",
+                    "lsh_rmm_pool_size",
+                    "lsh_spill_memory_limit",
+                    "use_async_memory",
+                    "normalize_text"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "input_filetype": null,
+                  "text_field": null,
+                  "input_blocksize": null,
+                  "bands_per_iteration": null,
+                  "lsh_num_output_partitions": null,
+                  "lsh_rmm_pool_size": null,
+                  "lsh_spill_memory_limit": null,
+                  "use_async_memory": null,
+                  "normalize_text": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "dedup_removal_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fuzzy-removal",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor",
+                    "input_filetype",
+                    "output_filetype",
+                    "id_field",
+                    "duplicate_id_field",
+                    "files_per_partition",
+                    "blocksize",
+                    "id_generator_path",
+                    "ids_to_remove_path",
+                    "use_initial_tasks",
+                    "use_ray_data_settings"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor": null,
+                  "input_filetype": null,
+                  "output_filetype": null,
+                  "id_field": null,
+                  "duplicate_id_field": null,
+                  "files_per_partition": null,
+                  "blocksize": null,
+                  "id_generator_path": null,
+                  "ids_to_remove_path": null,
+                  "use_initial_tasks": null,
+                  "use_ray_data_settings": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_quality_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 100,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fasttext-quality",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides",
+                    "filter_mode",
+                    "fasttext_quality_model_path"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null,
+                  "filter_mode": null,
+                  "fasttext_quality_model_path": "/synthetic/model"
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        }
+      ],
+      "platform_controls": {
+        "cpu_model": "synthetic-cpu-platform-a",
+        "gpu_model": "synthetic-gpu-platform-a"
+      }
+    },
+    {
+      "run_key": "synthetic/platform-b",
+      "attempt_id": "1",
+      "role": "current",
+      "platform_id": "platform-b",
+      "platform_label": "Synthetic platform-b",
+      "results_uri": "artifact://synthetic/platform-b",
+      "started_at": "2026-12-10T18:00:00Z",
+      "finished_at": "2026-12-10T19:00:00Z",
+      "terminal": true,
+      "terminal_evidence": {
+        "status": "success",
+        "source": "synthetic-test"
+      },
+      "provenance": {
+        "library_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "benchmark_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nemo_ci_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "image": "synthetic:test",
+        "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "software_versions": {
+          "runtime": "synthetic-only"
+        },
+        "installed_distribution_version": "synthetic-example-only"
+      },
+      "resources": {
+        "driver": {
+          "affinity": [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "cuda_device_count": 2,
+          "automatic_object_spilling_enabled_env": "0"
+        },
+        "ray_resources": {
+          "CPU": 6,
+          "GPU": 0,
+          "object_store_memory": 1048576
+        },
+        "ray_system_config": {
+          "automatic_object_spilling_enabled": false
+        },
+        "workers": [
+          {
+            "affinity": [
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "cuda_device_count": 0,
+            "automatic_object_spilling_enabled_env": "0"
+          }
+        ]
+      },
+      "entries": [
+        {
+          "name": "modifier_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 1000,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.normalize-text",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "input_filetype"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "input_filetype": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_language_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fasttext-language",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides",
+                    "filter_mode",
+                    "fasttext_langid_model_path"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null,
+                  "filter_mode": null,
+                  "fasttext_langid_model_path": "/synthetic/model"
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "score_filter_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.heuristic-filter",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_identification",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.exact-identification",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "registry allocated input ranges"
+                    },
+                    "num_duplicates": {
+                      "unit": "document_ids",
+                      "semantics": "identified duplicate IDs"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run; excludes registry-count aggregation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "input_filetype",
+                    "text_field",
+                    "input_blocksize",
+                    "identification_batchsize",
+                    "assign_id",
+                    "id_field",
+                    "total_nparts",
+                    "rmm_pool_size",
+                    "spill_memory_limit",
+                    "use_async_memory",
+                    "normalize_text"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "input_filetype": null,
+                  "text_field": null,
+                  "input_blocksize": null,
+                  "identification_batchsize": null,
+                  "assign_id": null,
+                  "id_field": null,
+                  "total_nparts": null,
+                  "rmm_pool_size": null,
+                  "spill_memory_limit": null,
+                  "use_async_memory": null,
+                  "normalize_text": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "exact_dedup_removal_sample_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.exact-removal",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "source"
+                  ],
+                  "comparison_keys": [
+                    "max_text_bytes"
+                  ]
+                },
+                "dataset_identity": {
+                  "source": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "max_text_bytes": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fuzzy_dedup_identification",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fuzzy-identification",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "registry allocated input ranges"
+                    },
+                    "num_duplicates": {
+                      "unit": "document_ids",
+                      "semantics": "identified duplicate IDs"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run; excludes registry-count aggregation and result serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "input_filetype",
+                    "text_field",
+                    "input_blocksize",
+                    "bands_per_iteration",
+                    "lsh_num_output_partitions",
+                    "lsh_rmm_pool_size",
+                    "lsh_spill_memory_limit",
+                    "use_async_memory",
+                    "normalize_text"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "input_filetype": null,
+                  "text_field": null,
+                  "input_blocksize": null,
+                  "bands_per_iteration": null,
+                  "lsh_num_output_partitions": null,
+                  "lsh_rmm_pool_size": null,
+                  "lsh_spill_memory_limit": null,
+                  "use_async_memory": null,
+                  "normalize_text": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "dedup_removal_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fuzzy-removal",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor",
+                    "input_filetype",
+                    "output_filetype",
+                    "id_field",
+                    "duplicate_id_field",
+                    "files_per_partition",
+                    "blocksize",
+                    "id_generator_path",
+                    "ids_to_remove_path",
+                    "use_initial_tasks",
+                    "use_ray_data_settings"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor": null,
+                  "input_filetype": null,
+                  "output_filetype": null,
+                  "id_field": null,
+                  "duplicate_id_field": null,
+                  "files_per_partition": null,
+                  "blocksize": null,
+                  "id_generator_path": null,
+                  "ids_to_remove_path": null,
+                  "use_initial_tasks": null,
+                  "use_ray_data_settings": null
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        },
+        {
+          "name": "fasttext_quality_xenna",
+          "artifacts": {
+            "results.json": {
+              "exit_code": 0,
+              "timed_out": false,
+              "success": true,
+              "requirements_not_met": {},
+              "metrics": {
+                "is_success": true,
+                "time_taken_s": 50,
+                "num_input_documents": 1000,
+                "num_output_documents": 500,
+                "input_text_bytes": 5000000,
+                "output_text_bytes": 2500000,
+                "num_duplicates": 500,
+                "output_correctness_verified": true
+              },
+              "params": {
+                "ray_num_cpus": 6,
+                "ray_num_gpus": 0,
+                "object_store_size_bytes": 1048576,
+                "ray_enable_object_spilling": false,
+                "measurement_contract": {
+                  "id": "cc.fasttext-quality",
+                  "version": 1,
+                  "metrics": {
+                    "time_taken_s": {
+                      "unit": "seconds",
+                      "semantics": "primary elapsed wall time"
+                    },
+                    "num_input_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "num_output_documents": {
+                      "unit": "documents",
+                      "semantics": "explicit per-batch counts"
+                    },
+                    "input_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "input strict UTF-8 text payload"
+                    },
+                    "output_text_bytes": {
+                      "unit": "utf8_bytes",
+                      "semantics": "output strict UTF-8 text payload"
+                    }
+                  },
+                  "timing": {
+                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+                    "excluded": "driver metadata/resources and capture finalization outside primary timer"
+                  },
+                  "dataset_keys": [
+                    "input_path"
+                  ],
+                  "comparison_keys": [
+                    "executor_name",
+                    "yaml_config",
+                    "overrides",
+                    "filter_mode",
+                    "fasttext_quality_model_path"
+                  ]
+                },
+                "dataset_identity": {
+                  "input_path": "/synthetic/corpus"
+                },
+                "comparison_config": {
+                  "executor_name": null,
+                  "yaml_config": null,
+                  "overrides": null,
+                  "filter_mode": null,
+                  "fasttext_quality_model_path": "/synthetic/model"
+                }
+              }
+            }
+          },
+          "sources": {
+            "results.json": {
+              "sha256": null,
+              "path": "SYNTHETIC-IN-MEMORY-EXAMPLE"
+            }
+          }
+        }
+      ],
+      "platform_controls": {
+        "cpu_model": "synthetic-cpu-platform-b",
+        "gpu_model": "synthetic-gpu-platform-b"
+      }
+    }
+  ]
+}

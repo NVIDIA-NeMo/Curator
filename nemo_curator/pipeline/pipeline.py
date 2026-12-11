@@ -334,10 +334,13 @@ class Pipeline:
                 minimum_shard_index=slurm_array.minimum_shard_index,
             )
 
-        if checkpoint_path is None:
-            result = executor.execute(self.stages, initial_tasks)
-        else:
-            result = self._run_with_resumability(executor, initial_tasks, checkpoint_path)
+        from nemo_curator.utils.worker_metadata import bind_worker_metadata
+
+        with bind_worker_metadata(self.stages):
+            if checkpoint_path is None:
+                result = executor.execute(self.stages, initial_tasks)
+            else:
+                result = self._run_with_resumability(executor, initial_tasks, checkpoint_path)
 
         if completion_manifest is not None:
             if failed_task_manifest_exists():
