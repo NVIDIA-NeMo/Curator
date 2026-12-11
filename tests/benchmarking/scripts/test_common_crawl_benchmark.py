@@ -89,7 +89,12 @@ def test_fresh_complete_warc_download_extract_write(
         "snapshot": "CC-MAIN-2024-18",
         "objects": [{"url": f"http://127.0.0.1:{server.server_port}/{warc.name}", "size_bytes": warc.stat().st_size}],
     }
-    monkeypatch.setattr(benchmark, "verify_warc_manifest", lambda _: manifest)
+
+    def verify_manifest_path(path: Path) -> dict:
+        assert json.loads(path.read_text())["snapshot"] == "CC-MAIN-2024-18"
+        return manifest
+
+    monkeypatch.setattr(benchmark, "verify_warc_manifest", verify_manifest_path)
     monkeypatch.setattr(benchmark, "setup_executor", lambda _: SerialExecutor())
     if interrupted:
         iterate = benchmark.CompletedWarcIterator.iterate
@@ -102,7 +107,7 @@ def test_fresh_complete_warc_download_extract_write(
 
         monkeypatch.setattr(benchmark.CompletedWarcIterator, "iterate", fail_iteration)
     args = argparse.Namespace(
-        warc_manifest=str(tmp_path / "manifest.json"),
+        warc_manifest="cc-main-2024-18-two-warcs.json",
         download_path=str(tmp_path / "downloads"),
         output_path=str(tmp_path / "output"),
         output_format="parquet",

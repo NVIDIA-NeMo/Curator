@@ -1366,7 +1366,7 @@ Standalone timings include reading, measurement, one filter and writing; they
 are independent workloads, not a connected language-then-quality execution.
 
 `common_crawl_2024_18_warc_sample_xenna` uses the checked-in two-object
-`fixtures/cc-main-2024-18-two-warcs.json` manifest (1,924,426,402 compressed bytes).
+`scripts/cc-main-2024-18-two-warcs.json` manifest (1,924,426,402 compressed bytes).
 Manifest mode rechecks sizes/ETags, limits the sample to 1–3 complete files and
 5 GiB, bounds HTTP writes, requires fresh local directories and verifies full
 iteration receipts. It records sequential acquisition time separately from

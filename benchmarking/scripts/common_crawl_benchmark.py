@@ -137,7 +137,7 @@ class BoundedWarcDownloader(CommonCrawlWARCDownloader):
 def run_manifest_benchmark(args: argparse.Namespace) -> dict:
     manifest_path = Path(args.warc_manifest)
     if not manifest_path.is_absolute():
-        manifest_path = Path(__file__).resolve().parents[1] / "fixtures" / manifest_path
+        manifest_path = Path(__file__).resolve().parent / manifest_path
     manifest = verify_warc_manifest(manifest_path)
     download_dir, output_dir = Path(args.download_path).resolve(), Path(args.output_path).resolve()
     # Exclusive directories prevent a repeated submission being labeled a fresh download.
@@ -342,7 +342,8 @@ def main() -> int:
     # Contract arg for nightly driver
     p.add_argument("--benchmark-results-path", required=True, help="Directory to write benchmark results")
     p.add_argument(
-        "--warc-manifest", help="Explicit bounded sample; relative paths resolve under benchmarking/fixtures"
+        "--warc-manifest",
+        help="Explicit bounded sample; relative paths resolve beside this script in benchmarking/scripts",
     )
     # Pipeline configuration
     p.add_argument("--download_path", type=str, default="./common_crawl_downloads")
