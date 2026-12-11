@@ -20,15 +20,12 @@ import os
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import soundfile as sf
 import torch
 from fsspec.core import url_to_fs
 from loguru import logger
-
-# pyannote.core is light; pyannote.audio (torch/lightning) is imported only when a model is used.
-from pyannote.core import Segment
 
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.utils import RayStageSpecKeys
@@ -60,6 +57,9 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
+if TYPE_CHECKING:
+    from pyannote.core import Segment
+
 _AUDIO_EXTRA_HINT = "PyAnnoteDiarizationStage requires the audio_common extra: uv sync --extra audio_common"
 
 
@@ -79,7 +79,7 @@ def ProgressHook() -> Any:  # noqa: ANN401, N802 - module attribute kept for cal
     return _ProgressHook()
 
 
-def has_overlap(turn: Segment, overlaps: list) -> bool:
+def has_overlap(turn: "Segment", overlaps: list) -> bool:
     """Check if a given turn overlaps with any segment in the overlaps list.
 
     Args:
@@ -617,6 +617,8 @@ class PyAnnoteDiarizationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
         diarization = result.speaker_diarization if hasattr(result, "speaker_diarization") else result
 
         overlaps = diarization.get_overlap().segments_list_
+
+        from pyannote.core import Segment
 
         # Crop to audio length (fix for PyAnnote bug)
         diarization = diarization.crop(Segment(0, len(s[0]) / fs))

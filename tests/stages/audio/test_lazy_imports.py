@@ -62,7 +62,7 @@ _SIGMOS = "nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.
             "--extra audio_common",
         ),
         (
-            "pyannote.audio",
+            "pyannote",
             "from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import _load_pyannote_pipeline; _load_pyannote_pipeline('m', None)",
             "--extra audio_common",
         ),
@@ -82,7 +82,7 @@ _SIGMOS = "nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.
             "--extra audio_common",
         ),
         ("onnxruntime", f"from {_SIGMOS} import _audio_module; _audio_module('onnxruntime')", "--extra audio_cpu"),
-        ("librosa", f"from {_SIGMOS} import _audio_module; _audio_module('librosa')", "--extra audio_cpu"),
+        ("librosa", f"from {_SIGMOS} import SigMOS; SigMOS(model_dir='.')", "--extra audio_cpu"),
     ],
 )
 def test_missing_model_package_names_its_extra(blocked: str, call: str, extra: str) -> None:

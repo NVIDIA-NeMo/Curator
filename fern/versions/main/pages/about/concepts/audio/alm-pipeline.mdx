@@ -16,7 +16,7 @@ The Audio Language Model (ALM) pipeline curates training data for audio language
 
 Audio language models require training windows that contain multiple speakers, meet duration targets, and maintain audio quality thresholds. The ALM pipeline automates this extraction process with four stages:
 
-1. **Read**: Stream JSONL manifests line-by-line without loading entire files into memory
+1. **Read**: Parse JSONL manifests line-by-line, one partition of manifest files at a time
 2. **Build**: Create candidate windows from consecutive segments, filtering by sample rate, bandwidth, and speaker count
 3. **Filter**: Remove overlapping windows, keeping those closest to the target duration
 4. **Write**: Output filtered windows as JSONL for downstream training
@@ -75,7 +75,7 @@ The `overlap_percentage` parameter controls filtering aggressiveness:
 1. **`FilePartitioningStage`**: Discovers and partitions manifest files from a path or list of paths
 2. **`ManifestReaderStage`**: Reads each partition line-by-line using fsspec, producing one `AudioTask` per JSONL line
 
-This approach avoids loading entire manifests into memory with Pandas, keeping memory usage proportional to a single line rather than three to five times the file size.
+This approach avoids loading manifests with Pandas. The reader keeps every task of a partition in memory until the whole partition is read, so memory use is proportional to partition size.
 
 ### Writing
 

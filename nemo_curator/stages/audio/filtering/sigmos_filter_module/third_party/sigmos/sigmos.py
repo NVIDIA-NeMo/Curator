@@ -95,6 +95,8 @@ class SigMOS:
         self.window_length = 960
         self.window = np.sqrt(np.hanning(int(self.window_length) + 1)[:-1]).astype(np.float32)
 
+        # Resolved here so a missing package fails setup instead of every row.
+        _audio_module("librosa")
         ort = _audio_module("onnxruntime")
         options = ort.SessionOptions()
         options.inter_op_num_threads = 1
