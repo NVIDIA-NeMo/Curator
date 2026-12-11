@@ -24,6 +24,7 @@ import pytest
 from PIL import Image
 
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import image_to_bytes
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import (
     NemotronParsePostprocessStage,
@@ -31,7 +32,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import (
     crop_to_bbox,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils

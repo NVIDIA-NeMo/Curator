@@ -31,7 +31,11 @@ from loguru import logger
 from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import (
+    PNG_METADATA_KEY,
+    image_to_bytes,
+    png_batch_provenance,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
     DEFAULT_RASTER_MAX_SIZE,
     PersistentPdfRenderer,
@@ -39,19 +43,18 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
     RenderWorkerUnavailableError,
     check_cancel,
     pdf_page_count,
+    render_pdf_pages,
+)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
+    extract_pdf_from_jsonl,
+    extract_pdf_from_zip,
+    extract_pdfs_from_jsonl_batch,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     check_task_extraction_identity,
     valid_page_indices,
     validate_boolean_flags,
-)
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
-    extract_pdf_from_jsonl,
-    extract_pdf_from_zip,
-    extract_pdfs_from_jsonl_batch,
-    image_to_bytes,
-    render_pdf_pages,
 )
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch

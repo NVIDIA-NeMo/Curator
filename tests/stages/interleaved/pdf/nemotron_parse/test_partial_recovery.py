@@ -13,8 +13,8 @@ def test_partial_requires_clean_body_and_known_stop():
     from nemotron_parse.postprocessing import PostprocessOptions
     from tokenizers import Tokenizer, models, pre_tokenizers
 
+    from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import image_to_bytes
     from nemo_curator.stages.interleaved.pdf.nemotron_parse._partial_recovery import recover
-    from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 
     unknown = "[UNK]"
     tokenizer = Tokenizer(models.WordLevel({unknown: 0, "loop": 1}, unk_token=unknown))

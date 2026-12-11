@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Private provenance for unchanged PNG payloads from PDF preprocessing."""
+"""Image encoding and provenance for PNG payloads from PDF preprocessing."""
 
 from __future__ import annotations
 
 import hashlib
+import io
 from typing import TYPE_CHECKING
 
 import PIL
@@ -25,8 +26,17 @@ from PIL import features
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from PIL import Image
+
 PNG_METADATA_KEY = "_nemotron_parse_png"
 _PNG_PROVENANCE_VERSION = "1"
+
+
+def image_to_bytes(image: Image.Image, fmt: str = "PNG") -> bytes:
+    """Serialize a PIL Image to bytes."""
+    buf = io.BytesIO()
+    image.save(buf, format=fmt)
+    return buf.getvalue()
 
 
 def png_batch_provenance(images: Iterable[bytes | None]) -> dict[str, str]:

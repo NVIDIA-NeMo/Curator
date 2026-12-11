@@ -40,14 +40,17 @@ from PIL import Image
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import inference
-from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import PNG_METADATA_KEY, png_batch_provenance
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import (
+    PNG_METADATA_KEY,
+    image_to_bytes,
+    png_batch_provenance,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
     output_version,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse import parser_stand_in

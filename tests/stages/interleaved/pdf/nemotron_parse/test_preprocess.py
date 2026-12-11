@@ -35,10 +35,11 @@ import pyarrow as pa
 import pytest
 from PIL import Image
 
-from nemo_curator.stages.interleaved.pdf.nemotron_parse import preprocess, utils
+from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer, preprocess
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import (
     PNG_METADATA_KEY,
     has_png_batch_provenance,
+    image_to_bytes,
     png_batch_provenance,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import ExtractionConfigMismatchError
@@ -97,7 +98,7 @@ def test_render_failure_preserves_sibling_page_positions(
         assert max_size == (1664, 2048)
         return None if index == 1 else Image.new("RGB", (220, 170), "red")
 
-    monkeypatch.setattr(utils, "_render_page", render)
+    monkeypatch.setattr(_pdf_renderer, "_render_page", render)
     entry = {"file_name": "three.pdf"}
     if selection is not None:
         entry["selected_page_indices"] = selection
@@ -344,7 +345,7 @@ def test_disabled_png_reuse_preserves_content_and_drops_stale_provenance(rendere
     result = stage.process(task)
     assert PNG_METADATA_KEY not in result._metadata
     assert result._metadata == {"source": "test"}
-    assert result.to_pyarrow().column("binary_content").to_pylist() == [utils.image_to_bytes(image)]
+    assert result.to_pyarrow().column("binary_content").to_pylist() == [image_to_bytes(image)]
     assert task._metadata == original_metadata
 
 

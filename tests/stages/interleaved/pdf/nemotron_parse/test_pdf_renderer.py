@@ -15,16 +15,18 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from functools import partial
 from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 import cloudpickle
 import pytest
+from PIL import Image
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import _pdf_renderer
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import image_to_bytes
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, stage_lifecycle
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
+requires_posix = pytest.mark.skipif(os.name != "posix", reason="Reusable worker passes POSIX file descriptors")
 RasterSignature = tuple[list[bytes | None], bool, int | None]
 ActiveRenderer = tuple[Callable[..., RasterSignature], RasterSignature, _pdf_renderer.PersistentPdfRenderer]
 
@@ -69,6 +71,7 @@ def active_renderer(_reusable_pdfium: None) -> Iterator[ActiveRenderer]:
         yield render, before, stage._persistent_renderer
 
 
+@requires_posix
 @pytest.mark.usefixtures("_reusable_pdfium")
 def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() -> None:
     options = {"retain_failures": True, "raster_max_size": (160, 192)}
@@ -88,6 +91,7 @@ def test_reused_worker_matches_fresh_rasters_after_valid_and_adverse_ranges() ->
     _assert_reaped(worker_pid)
 
 
+@requires_posix
 @pytest.mark.parametrize("during_read", [False, True], ids=["idle-worker", "inflight-range"])
 def test_reusable_worker_recovers_after_death_and_releases_oversized_fallback(
     active_renderer: ActiveRenderer, monkeypatch: pytest.MonkeyPatch, during_read: bool
@@ -120,6 +124,7 @@ def test_reusable_worker_recovers_after_death_and_releases_oversized_fallback(
     _assert_reaped(second_pid)
 
 
+@requires_posix
 @pytest.mark.usefixtures("_reusable_pdfium")
 def test_reset_requires_supported_hooks_and_closed_pdfium_handles(monkeypatch: pytest.MonkeyPatch) -> None:
     from pypdfium2 import PdfDocument, _library_scope
@@ -135,6 +140,7 @@ def test_reset_requires_supported_hooks_and_closed_pdfium_handles(monkeypatch: p
     assert calls == ["destroy", "init"]
 
 
+@requires_posix
 def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,6 +172,7 @@ def test_reset_declines_an_unqualified_release_a_missing_tracker_and_a_live_font
         _DefaultSysfontInfo.close()
 
 
+@requires_posix
 @pytest.mark.parametrize("worker_release", [None, "5.8.0", "unqualified"])
 def test_worker_reports_its_own_renderer_choice_once(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, worker_release: str | None
@@ -198,6 +205,7 @@ def test_worker_reports_its_own_renderer_choice_once(
     assert ("reason=" in message) == (not reused)
 
 
+@requires_posix
 def test_cancelled_range_does_not_create_a_worker() -> None:
     stage = PDFPreprocessStage(persistent_rendering=True)
     event = threading.Event()
@@ -207,6 +215,7 @@ def test_cancelled_range_does_not_create_a_worker() -> None:
     assert stage._persistent_renderer is None
 
 
+@requires_posix
 def test_cancellation_reaps_an_inflight_worker(active_renderer: ActiveRenderer) -> None:
     render, _, renderer = active_renderer
     event = threading.Event()
@@ -224,6 +233,7 @@ def test_cancellation_reaps_an_inflight_worker(active_renderer: ActiveRenderer) 
     _assert_reaped(worker_pid)
 
 
+@requires_posix
 def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> None:
     receiver, sender = socket.socketpair()
     with receiver, sender:
@@ -233,6 +243,7 @@ def test_renderer_rejects_invalid_page_dimensions_before_reading_pixels() -> Non
             _pdf_renderer._read_pages(read, 1, (64, 64))
 
 
+@requires_posix
 @pytest.mark.parametrize("persistent", [False, True])
 def test_recovery_marks_only_verified_blank_renders(persistent: bool) -> None:
     pytest.importorskip("pypdfium2")
@@ -257,3 +268,31 @@ trailer <</Root 1 0 R>>
         rows = [stage._page_row("doc", "doc.pdf", "", i, image) for i, image in enumerate(images)]
         assert rows[0]["source_ref"] == '{"verified_blank":true}'
         assert rows[1]["source_ref"] is None
+
+
+class TestRenderPdfPages:
+    def test_fits_large_page_to_single_pixel(self):
+        pdf = blank_pdf([(5000, 8000)])
+        (image,) = _pdf_renderer.render_pdf_pages(pdf, max_size=(1, 1))
+        assert image.size == (1, 1)
+
+    def test_keep_failed_preserves_physical_page_indexes(self, monkeypatch: pytest.MonkeyPatch):
+        pdf = blank_pdf([(100, 100)] * 3)
+        page = Image.new("RGB", (10, 10))
+        monkeypatch.setattr(
+            _pdf_renderer, "_render_page", lambda _doc, index, _scale, _size: None if index == 1 else page
+        )
+        assert _pdf_renderer.render_pdf_pages(pdf) == [page, page]
+        assert _pdf_renderer.render_pdf_pages(pdf, keep_failed=True) == [page, None, page]
+
+    def test_selected_page_indexes_preserve_requested_order(self):
+        pdf = blank_pdf([(72, 72), (144, 72), (216, 72)])
+        with patch.object(_pdf_renderer, "_render_page", wraps=_pdf_renderer._render_page) as render:
+            pages = _pdf_renderer.render_pdf_pages(pdf, dpi=72, page_indices=[2, 0])
+        assert [call.args[1] for call in render.call_args_list] == [2, 0]
+        assert [page.size for page in pages] == [(216, 72), (72, 72)]
+
+    def test_keep_failed_still_accepts_a_positional_argument(self, monkeypatch: pytest.MonkeyPatch):
+        pdf = blank_pdf([(100, 100)])
+        monkeypatch.setattr(_pdf_renderer, "_render_page", lambda *_args: None)
+        assert _pdf_renderer.render_pdf_pages(pdf, 300, 50, (1664, 2048), True) == [None]

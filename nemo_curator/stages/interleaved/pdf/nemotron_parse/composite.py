@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL_PATH,
@@ -32,7 +33,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import DEFAULT_RASTER_MAX_SIZE, PDFPreprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch

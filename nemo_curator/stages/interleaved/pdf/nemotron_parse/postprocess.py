@@ -26,13 +26,13 @@ import pyarrow as pa
 from PIL import Image
 
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import image_to_bytes
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PROVENANCE_FIELDS,
     ordered_chunk_pages,
     output_version,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 

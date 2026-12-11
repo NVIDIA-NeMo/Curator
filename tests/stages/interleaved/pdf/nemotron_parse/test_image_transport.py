@@ -103,3 +103,12 @@ def test_invalid_payload_does_not_become_valid_provenance():
     with pytest.raises(TypeError, match="bytes or None"):
         transport.png_batch_provenance(["not bytes"])
     assert not transport.has_png_batch_provenance(marked([b"png"]), ["not bytes"])
+
+
+class TestImageToBytes:
+    def test_roundtrip(self):
+        img = Image.new("RGB", (10, 10), color="red")
+        data = transport.image_to_bytes(img)
+        assert len(data) > 0
+        restored = Image.open(io.BytesIO(data))
+        assert restored.size == (10, 10)

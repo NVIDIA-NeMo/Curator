@@ -41,6 +41,7 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import (
     PNG_METADATA_KEY,
     has_png_batch_provenance,
+    image_to_bytes,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
@@ -49,7 +50,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     validate_boolean_flags,
     validate_extraction_config,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 

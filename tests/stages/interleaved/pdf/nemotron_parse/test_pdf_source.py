@@ -12,69 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for Nemotron-Parse utility functions."""
+"""Tests for PDF input from ZIP and JSONL corpus files."""
 
 from __future__ import annotations
 
 import base64
-import io
 import json
 import zipfile
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    import pytest
-
-from PIL import Image
-
-from nemo_curator.stages.interleaved.pdf.nemotron_parse import utils
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
     extract_pdfs_from_jsonl_batch,
-    image_to_bytes,
-    render_pdf_pages,
     resolve_cc_pdf_zip_path,
 )
-from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf
 
-
-class TestImageToBytes:
-    def test_roundtrip(self):
-        img = Image.new("RGB", (10, 10), color="red")
-        data = image_to_bytes(img)
-        assert len(data) > 0
-        restored = Image.open(io.BytesIO(data))
-        assert restored.size == (10, 10)
-
-
-class TestRenderPdfPages:
-    def test_fits_large_page_to_single_pixel(self):
-        pdf = blank_pdf([(5000, 8000)])
-        (image,) = render_pdf_pages(pdf, max_size=(1, 1))
-        assert image.size == (1, 1)
-
-    def test_keep_failed_preserves_physical_page_indexes(self, monkeypatch: pytest.MonkeyPatch):
-        pdf = blank_pdf([(100, 100)] * 3)
-        page = Image.new("RGB", (10, 10))
-        monkeypatch.setattr(utils, "_render_page", lambda _doc, index, _scale, _size: None if index == 1 else page)
-        assert render_pdf_pages(pdf) == [page, page]
-        assert render_pdf_pages(pdf, keep_failed=True) == [page, None, page]
-
-    def test_selected_page_indexes_preserve_requested_order(self):
-        pdf = blank_pdf([(72, 72), (144, 72), (216, 72)])
-        with patch.object(utils, "_render_page", wraps=utils._render_page) as render:
-            pages = render_pdf_pages(pdf, dpi=72, page_indices=[2, 0])
-        assert [call.args[1] for call in render.call_args_list] == [2, 0]
-        assert [page.size for page in pages] == [(216, 72), (72, 72)]
-
-    def test_keep_failed_still_accepts_a_positional_argument(self, monkeypatch: pytest.MonkeyPatch):
-        pdf = blank_pdf([(100, 100)])
-        monkeypatch.setattr(utils, "_render_page", lambda *_args: None)
-        assert render_pdf_pages(pdf, 300, 50, (1664, 2048), True) == [None]
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestCCPDFZipHelpers:
