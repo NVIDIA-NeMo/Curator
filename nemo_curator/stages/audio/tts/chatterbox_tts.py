@@ -821,8 +821,8 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         }
         if self.adapter_target != _DEFAULT_ADAPTER_TARGET:
             # Another adapter makes other audio; the default adapter keeps its cache keys.
-            manifest["adapter_target"] = self.adapter_target
-            manifest["adapter_kwargs"] = self.adapter_kwargs
+            # A digest keeps adapter settings (a token, a Path) out of the sidecar file.
+            manifest["adapter"] = self._hash_manifest({"target": self.adapter_target, "kwargs": self.adapter_kwargs})
         return manifest
 
     @staticmethod

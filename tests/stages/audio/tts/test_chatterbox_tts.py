@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import types
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -52,7 +53,6 @@ from nemo_curator.utils.performance_utils import StagePerfStats
 if TYPE_CHECKING:
     from multiprocessing.queues import Queue
     from multiprocessing.synchronize import Event
-    from pathlib import Path
 
     from filelock import AcquireReturnProxy
 
@@ -1003,9 +1003,19 @@ class TestTextToSpeechStage:
         assert filename_fr != baseline
 
         # Another adapter makes other audio, so it must not reuse the default adapter's files.
-        other = _build_stage(output_dir, ref_dataset, adapter_target="unittest.mock.MagicMock")
-        assert TextToSpeechStage._output_filename(other._cache_manifest(**base)) != baseline
-        assert "adapter_target" not in stage._cache_manifest(**base)
+        other = _build_stage(
+            output_dir,
+            ref_dataset,
+            adapter_target="unittest.mock.MagicMock",
+            adapter_kwargs={"api_key": "secret-token", "checkpoint": Path("/models/tts")},
+        )
+        manifest = other._cache_manifest(**base)
+        assert TextToSpeechStage._output_filename(manifest) != baseline
+        # The sidecar stores this manifest: it must reload unchanged and hold no adapter setting.
+        saved = json.dumps(manifest, sort_keys=True)
+        assert json.loads(saved) == manifest
+        assert "secret-token" not in saved
+        assert "adapter" not in stage._cache_manifest(**base)
 
     def test_process_batch_regenerates_on_invalid_sidecar(self, output_dir: str, ref_dataset: str) -> None:
         with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
