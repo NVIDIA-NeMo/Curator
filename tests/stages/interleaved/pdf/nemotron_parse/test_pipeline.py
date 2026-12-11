@@ -8,7 +8,6 @@ import pytest
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFConcurrentRangeAdapter, PDFPageExecutor
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from tests.stages.interleaved.pdf.nemotron_parse.utils import page_reader
 
 
@@ -23,12 +22,7 @@ def test_page_pipeline_selects_document_sink(tmp_path: Path, mode: str):
     )
     pipeline = build_pdf_pipeline(reader, str(tmp_path / "output"))
     pipeline.build()
-    if stream:
-        source, *extraction, _, sink, validator = pipeline.stages
-        assert isinstance(sink, PDFMergeAndWriteStage)
-        merge, writer = sink.merger, sink.writer
-    else:
-        source, *extraction, _, merge, writer, validator = pipeline.stages
+    source, *extraction, _, merge, writer, validator = pipeline.stages
     renderer, client = extraction
     executor = PDFPageExecutor()
     assert type(executor._stage_adapter(renderer)) is RayDataStageAdapter
@@ -38,6 +32,11 @@ def test_page_pipeline_selects_document_sink(tmp_path: Path, mode: str):
     assert client.concurrent_ranges == (4 if mode == "stream" else 1)
     assert source.range_per_task
     assert (merge.manifest_path is not None) is stream
+    assert type(executor._stage_adapter(writer)) is RayDataStageAdapter
+    assert writer.num_workers() == (1 if stream else None)
+    assert writer.ray_stage_spec().get("is_actor_stage", False) is stream
+    if stream:
+        assert merge.resources.cpus + writer.resources.cpus == 1.0
     assert writer.schema is not None
     assert writer.mode == "error"
     assert validator.stream_page_tasks is stream

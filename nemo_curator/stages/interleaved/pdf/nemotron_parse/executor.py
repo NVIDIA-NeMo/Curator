@@ -33,7 +33,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from nemo_curator.tasks import EmptyTask
 
 if TYPE_CHECKING:
@@ -182,7 +181,7 @@ class PDFPageExecutor(RayDataExecutor):
         ):
             msg = "PDF driver validation must follow all distributed stages"
             raise ValueError(msg)
-        merges = [stage for stage in stages if isinstance(stage, (PDFDocumentMergeStage, PDFMergeAndWriteStage))]
+        merges = [stage for stage in stages if isinstance(stage, PDFDocumentMergeStage)]
         page_sources = [
             stage for stage in stages if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None
         ]
@@ -208,8 +207,7 @@ class PDFPageExecutor(RayDataExecutor):
                 msg = "Required final driver validation is missing for the selected PDF manifest"
                 raise ValueError(msg)
         for stage in merges:
-            merger = stage.merger if isinstance(stage, PDFMergeAndWriteStage) else stage
-            if merger.manifest_path is not None:
+            if stage.manifest_path is not None:
                 spec = stage.ray_stage_spec()
                 if stage.num_workers() != 1 or spec.get("is_actor_stage") is not True:
                     msg = "Streaming PDF merge requires one actor"
@@ -217,7 +215,6 @@ class PDFPageExecutor(RayDataExecutor):
                 _validate_merge_retries(spec.get("ray_remote_args") or {})
         # These stages refuse every other backend, which cannot keep a document whole or check the manifest.
         admitted = [stage for stage in stages if isinstance(stage, PDFPageExecutionStage)]
-        admitted += [stage.merger for stage in stages if isinstance(stage, PDFMergeAndWriteStage)]
         for stage in admitted:
             stage._run_by_page_executor = True
         try:
@@ -269,7 +266,7 @@ class PDFPageExecutor(RayDataExecutor):
             stage = _complete_manifest_source(stage)
         if isinstance(stage, PDFDocumentMergeStage) and stage.manifest_path is None:
             return _PDFDocumentGroupAdapter(stage, ignore_head_node=self.ignore_head_node)
-        if isinstance(stage, (PDFDocumentMergeStage, PDFMergeAndWriteStage)):
+        if isinstance(stage, PDFDocumentMergeStage):
             return _streaming_merge_adapter(stage, self.ignore_head_node)
         if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
             return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)

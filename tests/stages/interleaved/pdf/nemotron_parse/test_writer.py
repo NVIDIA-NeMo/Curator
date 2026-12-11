@@ -9,11 +9,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
-from nemo_curator.stages.resources import Resources
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
 from nemo_curator.tasks import EmptyTask, InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse.utils import pdf, projected_ranges, stage_lifecycle
 
@@ -29,13 +29,14 @@ def test_streamed_files_match_grouped_outputs_and_keep_component_metrics(tmp_pat
     manifest, (a1, a2, b1) = projected_ranges(tmp_path, [pdf("a.pdf", 2), pdf("b.pdf")], 1, failed={1})
     writer = PDFPageParquetWriter(str(tmp_path / "streamed"))
     merger = PDFDocumentMergeStage(manifest_path=str(manifest))
-    sink = PDFMergeAndWriteStage(merger, writer)
+    merge = BaseStageAdapter(merger)
+    write = BaseStageAdapter(writer)
     a1.task_id, a2.task_id, b1.task_id = "a1", "a2", "b1"
-    with stage_lifecycle(sink, setup=True):
-        assert sink.process_batch([a2]) == []
+    with stage_lifecycle(merger, setup=True):
+        assert merge.process_batch([a2]) == []
         assert list((tmp_path / "streamed").iterdir()) == []
-        (b_file,) = sink.process_batch([b1])
-        (a_file,) = sink.process_batch([a1])
+        (b_file,) = write.process_batch(merge.process_batch([b1]))
+        (a_file,) = write.process_batch(merge.process_batch([a1]))
     assert (a_file.task_id, b_file.task_id) == ("a1_0_0", "b1_0_0")
 
     separate_writer = PDFPageParquetWriter(str(tmp_path / "grouped"))
@@ -127,24 +128,3 @@ def test_pdf_writer_refuses_undeclared_columns(tmp_path: Path, document: Interle
 def test_pdf_output_requires_a_local_filesystem():
     with pytest.raises(ValueError, match="local filesystem"):
         PDFPageParquetWriter("memory://outputs")
-
-
-@pytest.mark.parametrize(
-    ("child", "settings"),
-    [
-        ("writer", {"resources": Resources(cpus=3), "runtime_env": {"env_vars": {"WRITER_MODE": "test"}}}),
-        ("writer", {"num_workers_per_node": 2}),
-        ("writer", {"batch_size": 2}),
-        ("writer", {"ray_stage_spec": {"ray_num_cpus": 0.5}}),
-        ("merger", {"num_workers": 2}),
-    ],
-)
-def test_combined_stage_refuses_child_worker_overrides(tmp_path: Path, child: str, settings: dict):
-    merger = PDFDocumentMergeStage(manifest_path=str(tmp_path / "manifest"))
-    writer = PDFPageParquetWriter(str(tmp_path / "out"))
-    if child == "writer":
-        writer = writer.with_(**settings)
-    else:
-        merger = merger.with_(**settings)
-    with pytest.raises(ValueError, match="custom worker settings"):
-        PDFMergeAndWriteStage(merger, writer)

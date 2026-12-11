@@ -22,7 +22,8 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage, PDFPageParquetWriter
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
+from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
     from nemo_curator.stages.base import ProcessingStage
@@ -33,12 +34,15 @@ def build_pdf_pipeline(reader: NemotronParsePDFReader, output_dir: str) -> Pipel
     """Select the writer and final validation for the reader's execution mode."""
     stages: list[ProcessingStage] = [reader]
     if reader.pages_per_task is not None:
-        writer = PDFPageParquetWriter(path=output_dir)
+        writer: ProcessingStage = PDFPageParquetWriter(path=output_dir)
         if reader.stream_documents:
             *stages, merger = reader.decompose_and_apply_with()
-            stages.append(PDFMergeAndWriteStage(merger, writer))
-        else:
-            stages.append(writer)
+            # Reserve both actors without increasing the sink's total CPU reservation.
+            stages.append(merger.with_(resources=Resources(cpus=0.5)))
+            writer = writer.with_(
+                resources=Resources(cpus=0.5), num_workers=1, ray_stage_spec={"is_actor_stage": True}
+            )
+        stages.append(writer)
         stages.append(
             PDFPageBudgetValidationStage(
                 manifest_path=reader.manifest_path,

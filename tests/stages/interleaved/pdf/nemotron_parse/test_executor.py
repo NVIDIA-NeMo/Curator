@@ -32,7 +32,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFP
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pdf_pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFMergeAndWriteStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch, Task
 from tests.backends.utils import capture_logs
@@ -86,7 +85,7 @@ def test_real_ray_other_backends_reject_page_stages_before_publishing(
         return executor().execute(stages, initial_tasks=chunks)
 
     # Without the final check, a backend that ran these stages would publish short.pdf and report success.
-    for stages in ([merger, writer], [PDFMergeAndWriteStage(merger, writer)], [PassThroughStage(), validator]):
+    for stages in ([merger, writer], [PassThroughStage(), validator]):
         with pytest.raises(TypeError, match="requires PDFPageExecutor"):
             run(stages)
     assert not list((tmp_path / "out").glob("*.parquet"))
@@ -112,9 +111,10 @@ def test_real_ray_page_stages_refuse_a_backend_that_skips_node_setup(tmp_path: P
 def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path, single_pdf_stages: list[ProcessingStage]):
     merger, writer, validator = single_pdf_stages
     # A resumed run would replay ranges into a merger that no longer holds their siblings.
-    for stages in ([merger, writer, validator], [PDFMergeAndWriteStage(merger, writer), validator]):
-        with pytest.raises(ValueError, match="not marked resumable"):
-            Pipeline(name="test", stages=stages).run(PDFPageExecutor(), checkpoint_path=tmp_path / "checkpoint")
+    with pytest.raises(ValueError, match="not marked resumable"):
+        Pipeline(name="test", stages=[merger, writer, validator]).run(
+            PDFPageExecutor(), checkpoint_path=tmp_path / "checkpoint"
+        )
     assert not list((tmp_path / "out").glob("*.parquet"))
 
 
@@ -122,12 +122,11 @@ def test_page_executor_admits_its_stages_only_for_its_own_run(
     single_pdf_stages: list[ProcessingStage], monkeypatch: pytest.MonkeyPatch
 ):
     merger, writer, validator = single_pdf_stages
-    fused = PDFMergeAndWriteStage(merger, writer)
-    admitted = Mock(side_effect=lambda *_: [fused.setup_on_node(), validator.require_page_executor()])
+    admitted = Mock(side_effect=lambda *_: [merger.setup_on_node(), validator.require_page_executor()])
     monkeypatch.setattr(PDFPageExecutor, "_run_ray", admitted)
-    PDFPageExecutor().execute([fused, validator])
+    PDFPageExecutor().execute([merger, writer, validator])
     admitted.assert_called_once()
-    for stage in (merger, fused, validator):
+    for stage in (merger, validator):
         with pytest.raises(TypeError, match="requires PDFPageExecutor"):
             stage.setup_on_node()
     with pytest.raises(TypeError, match="requires PDFPageExecutor"):
@@ -178,15 +177,13 @@ def test_streaming_merge_rejects_replay_or_multiple_workers(single_pdf_manifest:
         PDFPageExecutor().execute([merger, page_validator(manifest)])
 
 
-@pytest.mark.parametrize("write_in_actor", [False, True])
-def test_streaming_merge_forwards_placement_but_prevents_retries(tmp_path: Path, write_in_actor: bool):
+def test_streaming_merge_forwards_placement_but_prevents_retries(tmp_path: Path):
     dynamic = iter([{"scheduling_strategy": "SPREAD"}, {"max_task_retries": 1}])
     merger = PDFDocumentMergeStage(manifest_path=str(tmp_path / "manifest.jsonl")).with_(
         ray_stage_spec={"ray_remote_args": {"memory": 1024**3, "ray_remote_args_fn": lambda: next(dynamic)}}
     )
-    stage = PDFMergeAndWriteStage(merger, page_output_writer(tmp_path / "out")) if write_in_actor else merger
     dataset = Mock(spec=Dataset)
-    PDFPageExecutor()._stage_adapter(stage).process_dataset(dataset)
+    PDFPageExecutor()._stage_adapter(merger).process_dataset(dataset)
     options = dataset.map_batches.call_args.kwargs
     assert options["max_task_retries"] == options["max_restarts"] == 0
     assert options["memory"] == 1024**3
@@ -263,23 +260,22 @@ def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, la
         expected_documents, expected_pages = 5, 10
 
     merger, writer, validator = _page_output_stages(tmp_path, manifest)
-    if large:
-        stages = [PDFMergeAndWriteStage(merger, writer), validator]
-    else:
-        stages = [merger, writer.with_(resources=Resources(cpus=0.5)), validator]
+    if not large:
+        writer = writer.with_(resources=Resources(cpus=0.5))
+    stages = [merger, writer, validator]
     with capture_logs() as logs:
         results = PDFPageExecutor().execute(stages, initial_tasks=chunks)
     plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
-    assert ("PDFMergeAndWriteStageActor" in plan) is large
-    assert ("PDFPageParquetWriterTask" in plan) is not large
+    assert "PDFDocumentMergeStageActor" in plan
+    assert "PDFPageParquetWriterTask" in plan
     assert len(results) == len({path for task in results for path in task.data}) == expected_documents
     assert all(task._metadata["pdf_page_budget_validation"]["pages"] == expected_pages for task in results)
-    # Writing has its own timing in either placement.
     for task in results:
-        expected = ["pdf_document_merge", "interleaved_parquet_writer"]
-        if large:
-            expected.append("pdf_merge_and_write")
-        assert [stats.stage_name for stats in task._stage_perf] == [*expected, "pdf_page_budget_validation"]
+        assert [stats.stage_name for stats in task._stage_perf] == [
+            "pdf_document_merge",
+            "interleaved_parquet_writer",
+            "pdf_page_budget_validation",
+        ]
 
 
 def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]:
@@ -330,7 +326,7 @@ def test_real_ray_loss_of_buffered_pdf_actor_fails_the_run(tmp_path: Path):
         ray_stage_spec={"ray_remote_args": {"scheduling_strategy": "SPREAD"}}
     )
     with pytest.raises(ray.exceptions.RayActorError):
-        PDFPageExecutor().execute([PDFMergeAndWriteStage(merger, writer), validator], initial_tasks=chunks)
+        PDFPageExecutor().execute([merger, writer, validator], initial_tasks=chunks)
     assert not list((tmp_path / "out").glob("*.parquet"))
 
 
