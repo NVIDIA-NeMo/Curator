@@ -183,6 +183,7 @@ stages:
     nested_audio: slice
     min_nested_duration_s: 1.0
     nested_on_error: raise
+    fail_on_audio_error: true
     pred_text_key: ${text_key2}
     batch_size: 64
     max_audio_sec_per_actor: 640

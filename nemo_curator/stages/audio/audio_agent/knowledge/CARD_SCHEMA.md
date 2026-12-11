@@ -346,6 +346,10 @@ Current calibration may **raise** a card/default estimate when the measured valu
 higher; it does not lower that baseline. A bounded smoke measurement does not prove that
 the full configured workload fits.
 
+The planner matches a calibration entry to a stage by the stage's class name or its `name`.
+An entry under any other name is ignored, so measure again after a stage's class or `name`
+changes.
+
 ## Gate (what is enforced)
 
 `python -m nemo_curator.stages.audio.audio_agent.card_conformance` fails if any card:

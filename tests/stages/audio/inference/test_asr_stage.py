@@ -262,6 +262,30 @@ def test_actor_audio_budget_is_enforced_with_bucketing_on_or_off(
     assert all(len(call) * max(call) <= 8.0 for call in call_durations)
 
 
+@pytest.mark.parametrize("local_bucketing", [False, True])
+def test_unbounded_inference_gives_each_input_over_the_budget_its_own_call(local_bucketing: bool) -> None:
+    stage = _make_stage(
+        input_residency="waveform",
+        keep_waveform=True,
+        max_audio_sec_per_actor=2.0,
+        max_inference_duration_s=None,
+        local_bucketing=local_bucketing,
+    )
+    durations = [1.0, 5.0, 3.0]
+    tasks = [_make_waveform_task(waveform=np.zeros(int(duration * _SR), dtype=np.float32)) for duration in durations]
+    stage._adapter.transcribe_batch.side_effect = lambda items: [
+        ASRResult(text=str(item["audio_seconds"])) for item in items
+    ]
+
+    results = stage.process_batch(tasks)
+
+    call_durations = [
+        [item["audio_seconds"] for item in call.args[0]] for call in stage._adapter.transcribe_batch.call_args_list
+    ]
+    assert sorted(call_durations) == [[1.0], [3.0], [5.0]]
+    assert [task.data["pred_text"] for task in results] == ["1.0", "5.0", "3.0"]
+
+
 def test_local_bucketing_minimizes_padded_seconds_after_call_count() -> None:
     stage = _make_stage(
         input_residency="waveform",

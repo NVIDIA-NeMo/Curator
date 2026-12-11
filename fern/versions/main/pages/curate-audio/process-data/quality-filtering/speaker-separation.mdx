@@ -140,7 +140,7 @@ pyannote = InferenceDiarizationStage(
 )
 ```
 
-Overlapped turns always count toward `num_speakers`, go into the RTTM and become fan-out children; `overlap_segments_key` also stores them on the manifest. Set `rttm_next_to_audio=True` to write `<audio>.rttm` beside each audio file, or `rttm_out_dir` to write RTTM files below that directory with each file's path under `rttm_filepath`. RTTM files list PyAnnote's whole turns, with `waveform` as the recording name. The adapter cuts long turns into chunks of random length seeded from each turn's start and end, so a rerun gives the same chunks. With `fail_on_audio_error=True`, an audio file that cannot be decoded raises an error; with the default `False`, it gets empty segments and the note `audio_load_error`.
+Overlapped turns always count toward `num_speakers`, go into the RTTM and become fan-out children; `overlap_segments_key` also stores them on the manifest. Set `rttm_next_to_audio=True` to write `<audio file name>.rttm` (for example `a.wav.rttm`) beside each audio file, or `rttm_out_dir` to write RTTM files below that directory with each file's path under `rttm_filepath`. RTTM files list PyAnnote's whole turns, with `waveform` as the recording name. The adapter cuts long turns into chunks of random length seeded from each turn's start and end, so a rerun gives the same chunks. With `fail_on_audio_error=True`, an audio file that cannot be decoded raises an error; with the default `False`, it gets empty segments and the note `audio_load_error`.
 
 ### `InferenceDiarizationStage` Parameters
 
@@ -152,7 +152,7 @@ Overlapped turns always count toward `num_speakers`, go into the RTTM and become
 | `allow_audio_filepath_fallback` | bool | `False` | Read `audio_filepath` when `audio_filepath_key` is missing or empty. |
 | `diar_segments_key` | str | `"diar_segments"` | Output manifest key for the diarization segment list. |
 | `rttm_out_dir` | str \| None | `None` | Optional directory to write per-file RTTM. |
-| `rttm_next_to_audio` | bool | `False` | Write `<audio>.rttm` beside each audio file (local or cloud). Cannot be combined with `rttm_out_dir`. |
+| `rttm_next_to_audio` | bool | `False` | Write `<audio file name>.rttm` (for example `a.wav.rttm`) beside each audio file (local or cloud). Cannot be combined with `rttm_out_dir`. |
 | `fail_on_audio_error` | bool | `False` | Raise when an audio file cannot be read or decoded. `False` writes empty segments, `num_speakers` 0 and the note `audio_load_error`, and the pipeline continues. |
 | `scale_pcm_waveform` | bool | `False` | Scale integer PCM in `waveform_key` to [-1, 1] and reject bfloat16, as `fanout=True` always does. `False` casts in-memory audio to float32 without scaling. |
 | `adapter_kwargs` | dict | `{}` | Adapter options. For `NeMoSortformerAdapter`: `cache_dir`, and the streaming knobs `chunk_len` (340), `chunk_left_context` (1), `chunk_right_context` (40), `fifo_len` (40), `spkcache_update_period` (300), `spkcache_len` (188), `inference_batch_size` (1). |

@@ -468,6 +468,7 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
             nested_audio="slice",
             min_nested_duration_s=1.0,
             nested_on_error="raise",
+            fail_on_audio_error=True,
             pred_text_key="text_2",
             batch_size=64,
             max_audio_sec_per_actor=asr2_max_audio_sec_per_actor,

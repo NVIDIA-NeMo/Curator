@@ -452,12 +452,34 @@ def _accepted_params(cls: type) -> list[str]:
     return [n for n, p in sig.parameters.items() if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
+def _adapter_import_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any] | None:
+    """The issue for a stage whose ``adapter_target`` cannot be imported, else None."""
+    import hydra.utils
+
+    adapter_target = getattr(stage, "adapter_target", None)
+    if not isinstance(adapter_target, str) or not adapter_target:
+        return None
+    try:
+        hydra.utils.get_class(adapter_target)
+    except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
+        return {
+            "code": "adapter_import_error",
+            "severity": "error",
+            "stage_index": idx,
+            "stage": ref,
+            "message": f"{ref!r} cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
+            "fix": "check adapter_target against the stage's card, or install the audio extra it needs",
+        }
+    return None
+
+
 def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dict[str, Any]]]:
     """Instantiate a recipe's stages, returning ``(stages, issues)``.
 
     Instantiation doubles as a pre-flight check: a ``ref`` whose module failed to
     import (missing optional dep) or whose required params are absent yields an
-    actionable issue instead of a stage. ``resources`` is applied via ``.with_()``.
+    actionable issue instead of a stage, and so does an ``adapter_target`` that
+    cannot be imported. ``resources`` is applied via ``.with_()``.
     Returns ``(None, issues)`` if any stage could not be built.
     """
     from nemo_curator.stages.audio.audio_agent._resolve import resolve_stage_class
@@ -546,6 +568,10 @@ def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dic
                     "fix": "see the stage's card for valid parameter ranges",
                 }
             )
+            continue
+        adapter_issue = _adapter_import_issue(idx, s.ref, inst)
+        if adapter_issue is not None:
+            issues.append(adapter_issue)
             continue
         stages.append(inst)
 

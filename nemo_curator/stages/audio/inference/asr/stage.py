@@ -185,6 +185,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     ``"retry"`` (the default) transcribes that group's mappings one at a time
     and leaves a mapping that still fails with empty text and words;
     ``"raise"`` fails the batch with a ``ValueError`` naming the rows' audio.
+    Audio that cannot be read follows ``fail_on_audio_error`` in both modes.
 
     ``audio_read_threads`` reads a batch's audio files on that many threads
     before inference; the default 1 reads each file in turn.
@@ -726,7 +727,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         """Return ``(adapter item, target mapping, time offset)`` for one task's nested mappings.
 
         In slice mode the task audio is read once, on the first mapping long enough to transcribe,
-        through ``read_file`` when the batch's files were handed to reader threads.
+        through ``read_file`` when the batch's files were handed to reader threads. Task audio that
+        cannot be read fails the run with ``fail_on_audio_error``; otherwise that task's mappings
+        get empty text and words, and the other tasks are still transcribed.
         """
         entries = task.data.get(self.nested_key)
         if not isinstance(entries, list):
@@ -752,12 +755,38 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             if end - start < self.min_nested_duration_s:
                 continue
             if parent_audio is None:
-                parent_audio = read_file() if read_file is not None else self._task_audio(task)
+                parent_audio = self._slice_parent_audio(task, entries, read_file)
+                if parent_audio is None:
+                    return []
             waveform, sample_rate = parent_audio
             audio_slice = waveform[..., int(start * sample_rate) : int(end * sample_rate)]
             if audio_slice.shape[-1] > 0:
                 planned.append(({**base, "waveform": audio_slice, "sample_rate": sample_rate}, entry, start))
         return planned
+
+    def _slice_parent_audio(
+        self, task: AudioTask, entries: list[Any], read_file: Callable[[], tuple[np.ndarray, int]] | None
+    ) -> tuple[np.ndarray, int] | None:
+        """Return the task audio to slice; if its file cannot be read, leave its mappings empty and return None."""
+        if read_file is None:
+            return self._task_audio(task)
+        try:
+            return read_file()
+        except Exception as exc:
+            if self.fail_on_audio_error:
+                msg = f"ASRStage ({self.adapter_target}): failed to prepare audio for task {task.task_id}"
+                raise _AudioPreparationError(msg) from exc
+            logger.warning(
+                "ASRStage ({}): failed to prepare audio for task {}: {}", self.adapter_target, task.task_id, exc
+            )
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if float(entry.get("end", 0)) - float(entry.get("start", 0)) >= self.min_nested_duration_s:
+                entry[self.pred_text_key] = ""
+                if self.words_key is not None:
+                    entry[self.words_key] = []
+        return None
 
     def _task_audio(self, task: AudioTask) -> tuple[np.ndarray, int]:
         """Return the task's own (file or resident) audio for slicing."""
@@ -954,7 +983,8 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         for start in range(item_count - 1, -1, -1):
             for stop in range(start + 1, item_count + 1):
                 padded_seconds = indexed_items[stop - 1][2] * (stop - start)
-                if not self._fits_audio_budget(padded_seconds):
+                # One input always gets a call, even when it alone is over the budget.
+                if stop - start > 1 and not self._fits_audio_budget(padded_seconds):
                     break
 
                 suffix_score = best_score[stop]

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 from pathlib import Path  # noqa: TC003
@@ -110,8 +111,9 @@ def test_rttm_contains_speech_and_overlap_turns(tmp_path: Path, monkeypatch: pyt
     lines = (tmp_path / "rttm" / task.data["rttm_filepath"]).read_text().splitlines()
     # The RTTM keeps PyAnnote's own labels; only manifest labels get the prefix.
     assert [line.split()[7] for line in lines] == ["A", "B"]
-    assert task.data["overlap_segments"] == [{"start": 0.4, "end": 0.9, "speaker": "durable_B"}]
-    assert {segment["speaker"] for segment in task.data["segments"]} == {"durable_A", "no-speaker"}
+    prefix = f"durable_{hashlib.sha256(str(audio_path).encode()).hexdigest()[:8]}"
+    assert task.data["overlap_segments"] == [{"start": 0.4, "end": 0.9, "speaker": f"{prefix}_B"}]
+    assert {segment["speaker"] for segment in task.data["segments"]} == {f"{prefix}_A", "no-speaker"}
     assert task.data["num_speakers"] == 2
 
 
@@ -169,7 +171,7 @@ def test_rttm_next_to_audio_is_pyannotes_own_rttm(tmp_path: Path, monkeypatch: p
     expected = io.StringIO()
     _real_annotation("waveform").crop(Segment(0, 12 / rh._SAMPLE_RATE)).write_rttm(expected)
     assert expected.getvalue().startswith("SPEAKER waveform 1 0.012 0.486 <NA> <NA> SPEAKER_00 <NA> <NA>\n")
-    assert (tmp_path / "my clip.rttm").read_bytes() == expected.getvalue().encode()
+    assert (tmp_path / "my clip.wav.rttm").read_bytes() == expected.getvalue().encode()
 
 
 def test_audio_filepath_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,7 +190,7 @@ def test_audio_filepath_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     result = stage.process_batch([task])[0]
     assert seen == [12]
     assert result.data["num_speakers"] == 1
-    assert (tmp_path / "original.rttm").is_file()
+    assert (tmp_path / "original.wav.rttm").is_file()
     contract = stage.describe()
     assert any(spec.data_keys == ["audio_filepath"] for spec in contract.reads_one_of)
 

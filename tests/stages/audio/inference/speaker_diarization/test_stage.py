@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -466,7 +467,7 @@ def test_rttm_next_to_audio_writes_whole_turns_beside_cloud_audio(monkeypatch: p
 
     try:
         result = stage.process_batch([task])[0]
-        rttm = memory.cat("/rttm-next-to-audio/rec.rttm").decode()
+        rttm = memory.cat("/rttm-next-to-audio/rec.wav.rttm").decode()
     finally:
         memory.rm("/rttm-next-to-audio", recursive=True)
 
@@ -491,7 +492,7 @@ def test_resume_reruns_a_row_until_its_rttm_exists_beside_the_audio(monkeypatch:
 
     try:
         stage.process_batch([AudioTask(task_id="first", data=dict(done))])
-        written = memory.isfile("/rttm-resume/rec.rttm")
+        written = memory.isfile("/rttm-resume/rec.wav.rttm")
         stage._adapter.items = []
         stage.process_batch([AudioTask(task_id="again", data=dict(done))])
     finally:
@@ -499,6 +500,54 @@ def test_resume_reruns_a_row_until_its_rttm_exists_beside_the_audio(monkeypatch:
 
     assert written
     assert stage._adapter.items == []
+
+
+def test_rttm_next_to_audio_keeps_one_file_per_audio_extension(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("soundfile.info", lambda _path: SimpleNamespace(frames=16000, samplerate=16000))
+    stage = InferenceDiarizationStage(rttm_next_to_audio=True, skip_if_output_exists=True)
+    stage._adapter = _RecordingAdapter()  # labels each recording's turn with its task ID
+    done = {"diar_segments": [], "num_speakers": 0}
+
+    def rows(**data: object) -> list[AudioTask]:
+        return [
+            AudioTask(task_id=suffix, data={"audio_filepath": f"memory://rttm-same-stem/meeting.{suffix}", **data})
+            for suffix in ("wav", "flac")
+        ]
+
+    memory = fsspec.filesystem("memory")
+    try:
+        stage.process_batch(rows())
+        speakers = {
+            suffix: memory.cat(f"/rttm-same-stem/meeting.{suffix}.rttm").decode().split()[7]
+            for suffix in ("wav", "flac")
+        }
+        memory.rm("/rttm-same-stem/meeting.flac.rttm")
+        stage.process_batch(rows(**done))
+        rerun = [item["task_id"] for item in stage._adapter.items]
+    finally:
+        memory.rm("/rttm-same-stem", recursive=True)
+
+    assert speakers == {"wav": "wav", "flac": "flac"}
+    assert rerun == ["flac"]  # the WAV's RTTM does not stand in for the FLAC's
+
+
+def test_global_speaker_ids_differ_for_one_file_name_in_two_folders(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("soundfile.info", lambda _path: SimpleNamespace(frames=16000, samplerate=16000))
+    stage = InferenceDiarizationStage(global_speaker_ids=True)
+    turn = DiarizationResult(segments=[{"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"}])
+    stage._adapter = _RecordingAdapter(results=[turn, turn, turn])
+    tasks = [
+        AudioTask(task_id="a", data={"audio_filepath": "/data/a/meeting.wav"}),
+        AudioTask(task_id="b", data={"audio_filepath": "/data/b/meeting.wav"}),
+        AudioTask(task_id="c", data={"audio_filepath": "/data/c/meeting.wav", "audio_item_id": "call_7"}),
+    ]
+
+    first, second, explicit = (task.data["diar_segments"][0]["speaker"] for task in stage.process_batch(tasks))
+
+    assert first != second
+    assert re.fullmatch(r"meeting_[0-9a-f]{8}_SPEAKER_00", first)
+    assert re.fullmatch(r"meeting_[0-9a-f]{8}_SPEAKER_00", second)
+    assert explicit == "call_7_SPEAKER_00"
 
 
 @pytest.mark.parametrize("rttm_naming", ["task_id", "source_hash"])

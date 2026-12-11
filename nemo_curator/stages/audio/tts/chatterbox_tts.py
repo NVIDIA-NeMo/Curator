@@ -112,6 +112,8 @@ _CHATTERBOX_RUNTIME_ENV: dict[str, Any] = {
     },
 }
 
+_DEFAULT_ADAPTER_TARGET = "nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter"
+
 # Bump whenever a code change alters what audio a given cache manifest
 # produces in a way the manifest fields don't otherwise capture (e.g. a
 # generation-algorithm change). This invalidates every existing cache entry
@@ -212,7 +214,7 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     top_p: float = 1.0
     normalize_audio: bool = True
     normalize_level: float = -20.0
-    adapter_target: str = field(default="nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter", kw_only=True)
+    adapter_target: str = field(default=_DEFAULT_ADAPTER_TARGET, kw_only=True)
     adapter_kwargs: dict[str, Any] = field(default_factory=dict, kw_only=True, repr=False)
     utterance_key: str = "utterance"
     text_key: str = "text"
@@ -795,7 +797,7 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         real config change (e.g. ``language``) silently return stale cached
         audio from a previous, different configuration.
         """
-        return {
+        manifest = {
             "schema_version": _CACHE_SCHEMA_VERSION,
             "model_repo_id": _CHATTERBOX_REPO_ID,
             "model_revision": _CHATTERBOX_MODEL_REVISION,
@@ -817,6 +819,11 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             "normalize_level": self.normalize_level,
             "sample_rate": self.sample_rate,
         }
+        if self.adapter_target != _DEFAULT_ADAPTER_TARGET:
+            # Another adapter makes other audio; the default adapter keeps its cache keys.
+            manifest["adapter_target"] = self.adapter_target
+            manifest["adapter_kwargs"] = self.adapter_kwargs
+        return manifest
 
     @staticmethod
     def _hash_manifest(manifest: dict[str, Any]) -> str:

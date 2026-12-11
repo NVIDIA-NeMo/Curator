@@ -425,6 +425,39 @@ def test_nested_slice_mode_reads_row_files_on_audio_read_threads(tmp_path: Path)
     assert [task.data["segments"][0]["pred_text"] for task in tasks] == ["hello 0.5", "hello 1.0", "hello 1.5"]
 
 
+@pytest.mark.parametrize("words_key", [None, "words"])
+def test_nested_slice_mode_keeps_the_batch_when_one_row_file_is_unreadable(
+    tmp_path: Path, words_key: str | None
+) -> None:
+    stage = _stage(words_key=words_key, nested_key="segments", nested_audio="slice", min_nested_duration_s=1.0)
+    readable = AudioTask(
+        data={"resampled_audio_filepath": _wav(tmp_path / "ok.wav", 2.0), "segments": [{"start": 0.0, "end": 2.0}]}
+    )
+    segments = [{"start": 0.0, "end": 2.0}, {"start": 2.0, "end": 2.5}, {"start": 3.0, "end": 5.0}]
+    unreadable = AudioTask(data={"resampled_audio_filepath": str(tmp_path / "missing.wav"), "segments": segments})
+
+    stage.process_batch([unreadable, readable])
+
+    assert readable.data["segments"][0]["pred_text"] == "hello 2.0"
+    failed = {"pred_text": "", **({"words": []} if words_key else {})}
+    assert segments == [
+        {"start": 0.0, "end": 2.0, **failed},
+        {"start": 2.0, "end": 2.5},  # shorter than min_nested_duration_s: left untouched
+        {"start": 3.0, "end": 5.0, **failed},
+    ]
+
+
+def test_nested_slice_mode_fails_strict_runs_on_an_unreadable_row_file(tmp_path: Path) -> None:
+    stage = _stage(nested_key="segments", nested_audio="slice", fail_on_audio_error=True)
+    tasks = [
+        AudioTask(data={"resampled_audio_filepath": path, "segments": [{"start": 0.0, "end": 1.0}]})
+        for path in (_wav(tmp_path / "ok.wav", 1.0), str(tmp_path / "missing.wav"))
+    ]
+
+    with pytest.raises(RuntimeError, match="failed to prepare audio"):
+        stage.process_batch(tasks)
+
+
 def test_nested_slice_mode_reads_the_row_file_by_default(tmp_path: Path) -> None:
     stage = _stage(words_key="words", nested_key="segments", nested_audio="slice")
     segments = [{"start": 1.0, "end": 3.0}]

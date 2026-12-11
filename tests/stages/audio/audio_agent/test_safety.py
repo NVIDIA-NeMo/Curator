@@ -497,6 +497,22 @@ class TestDualPurposePathParams:
         )
         assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == 1
 
+    @pytest.mark.parametrize(
+        ("model_id", "violations"),
+        [("/etc/evil.nemo", 1), ("nvidia/diar_streaming_sortformer_4spk-v2", 0)],
+    )
+    def test_a_stage_model_id_is_locked_only_when_it_is_a_local_path(
+        self,
+        monkeypatch,  # noqa: ANN001
+        tmp_path,  # noqa: ANN001
+        model_id: str,
+        violations: int,
+    ) -> None:
+        """A stage's own ``model_id`` names a checkpoint file or a hub id, like the adapter's."""
+        monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
+        recipe = Recipe.from_dict({"stages": [{"ref": "InferenceDiarizationStage", "params": {"model_id": model_id}}]})
+        assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == violations
+
     def test_an_adapter_model_file_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         """Filter model files moved into ``adapter_kwargs``; the lock follows them there."""
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))

@@ -1002,6 +1002,11 @@ class TestTextToSpeechStage:
         filename_fr = TextToSpeechStage._output_filename(stage_fr._cache_manifest(**base))
         assert filename_fr != baseline
 
+        # Another adapter makes other audio, so it must not reuse the default adapter's files.
+        other = _build_stage(output_dir, ref_dataset, adapter_target="unittest.mock.MagicMock")
+        assert TextToSpeechStage._output_filename(other._cache_manifest(**base)) != baseline
+        assert "adapter_target" not in stage._cache_manifest(**base)
+
     def test_process_batch_regenerates_on_invalid_sidecar(self, output_dir: str, ref_dataset: str) -> None:
         with patch.object(ChatterboxTTSAdapter, "load_model", _inject_model):
             stage = _build_stage(output_dir, ref_dataset)

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -250,11 +251,13 @@ def test_mixed_pipeline_never_claims_cpu_when_one_leaf_is_gpu_only() -> None:
     ],
 )
 def test_sortformer_preflight_and_planner_honor_adapter_cpu_constraints(
-    adapter_target: str, adapter_kwargs: dict, cpu_supported: bool
+    adapter_target: str, adapter_kwargs: dict, cpu_supported: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from nemo_curator.stages.audio import agent as foundation
     from nemo_curator.stages.audio.audio_agent import planner
 
+    # A recipe builds only when its adapter can be imported.
+    monkeypatch.setitem(sys.modules, "third_party", SimpleNamespace(UnknownAdapter=type("UnknownAdapter", (), {})))
     stages = _build(
         (
             "InferenceDiarizationStage",

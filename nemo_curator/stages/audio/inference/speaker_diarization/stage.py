@@ -152,7 +152,8 @@ def _write_rttm(
 
 
 def _rttm_next_to_audio_path(audio_filepath: str) -> str:
-    return os.path.splitext(os.path.expanduser(audio_filepath))[0] + ".rttm"
+    # The audio extension stays in the name, so a.wav and a.flac in one folder get separate files.
+    return os.path.expanduser(audio_filepath) + ".rttm"
 
 
 def _write_rttm_next_to_audio(
@@ -162,14 +163,14 @@ def _write_rttm_next_to_audio(
     *,
     file_id: str | None = None,
 ) -> None:
-    """Write ``<audio stem>.rttm`` beside a local or cloud audio file; rows name ``file_id`` or ``session_name``."""
+    """Write ``<audio file name>.rttm`` beside a local or cloud audio file; rows name ``file_id`` or ``session_name``."""
     fs, path = url_to_fs(_rttm_next_to_audio_path(audio_filepath))
     with fs.open(path, "w", encoding="utf-8") as stream:
         stream.writelines(_rttm_lines(segments, session_name if file_id is None else file_id))
 
 
 def _rttm_next_to_audio_exists(audio_filepath: str) -> bool:
-    """Whether ``<audio stem>.rttm`` exists beside the audio; a failed lookup counts as missing."""
+    """Whether ``<audio file name>.rttm`` exists beside the audio; a failed lookup counts as missing."""
     try:
         fs, path = url_to_fs(_rttm_next_to_audio_path(audio_filepath))
         return bool(fs.isfile(path))
@@ -237,8 +238,8 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
         store_segments: Store intervals in the task in addition to any RTTM.
         rttm_out_dir: Optional RTTM root; task_id naming uses the existing shard
             and a task-ID digest, while source_hash uses selected source identity.
-        rttm_next_to_audio: Write ``<audio stem>.rttm`` beside each task's audio
-            file (local or cloud). No manifest key is written; tasks without an
+        rttm_next_to_audio: Write ``<audio file name>.rttm`` (``a.wav.rttm``) beside each
+            task's audio file (local or cloud). No manifest key is written; tasks without an
             audio file, and tasks read from in-memory audio, get no RTTM.
             Cannot be combined with ``rttm_out_dir``, and does not replace it for
             ``store_segments=False``.
@@ -262,8 +263,9 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
         overlap_key: Boolean fan-out child field set when ``overlap_segments_key`` is enabled.
         global_speaker_ids: Prefix speaker labels on the manifest and fan-out children
             with the recording identity (``audio_item_id_key``, ``speaker_id``, source
-            path stem, session name, or a content hash) so labels are unique across
-            recordings. PyAnnote's RTTM keeps its own whole turns and labels.
+            path stem plus a digest of the full path, session name, or a content hash)
+            so labels are unique across recordings. PyAnnote's RTTM keeps its own whole
+            turns and labels.
         non_speaker_segment_max_length: When set, fill time not covered by
             ``diar_segments_key`` with ``speaker="no-speaker"`` intervals of at
             most this many seconds. The fill runs to ``duration_key`` for file
@@ -573,7 +575,7 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
                 ),
                 lifecycle_side_effects=True,
                 requires_stable_task_id=self.rttm_out_dir is not None and self.rttm_naming == "task_id",
-                # RTTM beside the audio is named by stem, so a.wav and a.flac in one folder share a.rttm.
+                # Rows that name the same audio file share the RTTM written beside it.
                 per_row_independent=not self.rttm_next_to_audio
                 and (self.rttm_out_dir is None or self.rttm_naming == "source_hash"),
             ),
@@ -905,11 +907,12 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
         path = (None if self._uses_resident(task) else self._audio_filepath(task)) or _stable_source_path(
             task.data, self.original_file_key
         )
-        if path or any(task.data.get(key) is not None and str(task.data.get(key)) for key in explicit_keys):
+        explicit = any(task.data.get(key) is not None and str(task.data.get(key)) for key in explicit_keys)
+        if path or explicit:
             waveform, rate = None, 0
         else:
             waveform, rate = self._source_audio(task)
-        return _stable_audio_identity(
+        identity = _stable_audio_identity(
             task.data,
             waveform,
             rate,
@@ -917,6 +920,10 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
             explicit_keys=explicit_keys,
             fallback_keys=(self.session_name_key,),
         )
+        if path and not explicit:
+            # Files with one name in different folders must not share speaker labels.
+            identity += f"_{hashlib.sha256(path.encode()).hexdigest()[:8]}"
+        return identity
 
     def _retained(self, segments: list[DiarizationSegment], prefix: str) -> list[DiarizationSegment]:
         retained = []
