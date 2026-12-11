@@ -954,7 +954,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
@@ -987,7 +987,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
