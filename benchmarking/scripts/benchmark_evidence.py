@@ -9,6 +9,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from importlib import metadata
 from pathlib import Path
@@ -18,8 +19,47 @@ from loguru import logger
 from nemo_curator.utils import benchmark_evidence as runtime
 
 _active = None
-# Volumes are normalized by measured bytes/documents. Output locations are not inputs.
-_DIAGNOSTIC_ARGUMENTS = {"output_path", "benchmark_results_path", "work", "dataset_size_gb", "limit", "save_tasks"}
+
+
+def measurement_contract(  # noqa: PLR0913
+    operation: str,
+    *,
+    version: int,
+    timing: str,
+    comparison_keys: tuple[str, ...],
+    dataset_keys: tuple[str, ...] = ("input_path",),
+    identification: bool = False,
+) -> dict:
+    """Declare an interface, not proof of scaling or runtime behavior."""
+    metrics = {
+        "time_taken_s": {"unit": "seconds", "semantics": "primary elapsed wall time"},
+        "num_input_documents": {
+            "unit": "documents",
+            "semantics": "registry allocated input ranges" if identification else "explicit per-batch counts",
+        },
+    }
+    if identification:
+        metrics["num_duplicates"] = {"unit": "document_ids", "semantics": "identified duplicate IDs"}
+    else:
+        metrics.update(
+            {
+                "num_output_documents": {"unit": "documents", "semantics": "explicit per-batch counts"},
+                "input_text_bytes": {"unit": "utf8_bytes", "semantics": "input strict UTF-8 text payload"},
+                "output_text_bytes": {"unit": "utf8_bytes", "semantics": "output strict UTF-8 text payload"},
+            }
+        )
+    return {
+        "id": operation,
+        "version": version,
+        "metrics": metrics,
+        "timing": {
+            "boundary": timing,
+            "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+            "excluded": "driver metadata/resources and capture finalization outside primary timer",
+        },
+        "dataset_keys": list(dataset_keys),
+        "comparison_keys": list(comparison_keys),
+    }
 
 
 def imported_library() -> dict:
@@ -34,14 +74,33 @@ def imported_library() -> dict:
         }
 
 
-def workload_identity(record: dict) -> dict:
-    arguments = {k: v for k, v in record["arguments"].items() if k not in _DIAGNOSTIC_ARGUMENTS}
-    # Only the YAML path is installation-relative; dataset/model paths are kept verbatim.
-    config = arguments.get("yaml_config")
-    if config:
+def measurement_metadata(contract: dict, arguments: dict) -> dict:
+    values = dict(arguments)
+    for key in (*contract["dataset_keys"], *contract["comparison_keys"]):
+        value = values.get(key)
+        if (
+            (key in contract["dataset_keys"] or key.endswith("_path"))
+            and isinstance(value, (str, Path))
+            and str(value)
+            and "://" not in str(value)
+        ):
+            values[key] = str(Path(value).absolute())
+    config = {key: values[key] for key in contract["comparison_keys"] if key in values}
+    if config.get("yaml_config"):
         with suppress(ValueError):
-            arguments["yaml_config"] = str(Path(config).resolve().relative_to(Path(__file__).resolve().parents[2]))
-    return {"basis": "configured-paths-and-arguments-v1", "benchmark": record["function"], "arguments": arguments}
+            config["yaml_config"] = str(
+                Path(config["yaml_config"]).resolve().relative_to(Path(__file__).resolve().parents[2])
+            )
+    return json.loads(
+        json.dumps(
+            {
+                "measurement_contract": contract,
+                "dataset_identity": {key: values.get(key) for key in contract["dataset_keys"]},
+                "comparison_config": config,
+            },
+            default=str,
+        )
+    )
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -58,15 +117,20 @@ class Capture:
         self.records = []
         started = time.perf_counter()
         self.source = imported_library()
-        self.driver = runtime.observe_process()
+        try:
+            self.driver = runtime.observe_process()
+        except Exception as error:
+            self.driver = {"error": f"{type(error).__name__}: {error}"}
         self.preparation_seconds = time.perf_counter() - started
 
-    def finish(self, result: dict) -> None:
+    def finish(self, timed_function: str | None) -> None:
         import ray
 
         started = time.perf_counter()
-        primary = next(
-            (r for r in reversed(self.records) if r["function"] == "run_removal_benchmark"), self.records[-1]
+        primary = (
+            next(r for r in reversed(self.records) if r["function"] == timed_function)
+            if timed_function
+            else self.records[-1]
         )
         scope = primary["scope"]
         workers = []
@@ -91,27 +155,6 @@ class Capture:
             "workers": workers,
             "sampling": "first completed workload batch per process/stage; not actor census",
         }
-        boundary = result.get("params", {}).get("timing_boundary", primary["params"].get("timing_boundary"))
-        entry = {
-            # The outer sample's configured source replaces its generated temporary paths.
-            "workload_identity": workload_identity(self.records[-1]),
-            "metric_identity": {
-                "version": 1,
-                "time_unit": "seconds",
-                "documents": "registry allocated input ranges"
-                if "identification" in primary["function"]
-                else "explicit per-batch counts",
-                "text_volume": "unmeasured"
-                if "identification" in primary["function"]
-                else "strict UTF-8 payload bytes",
-            },
-            "timer_identity": {
-                "version": 4,
-                "primary_boundary": boundary,
-                "evidence_included": "actual worker resource observations and receipts inside primary wall timer; no subtraction",
-                "evidence_excluded": "driver metadata/resource observation and finalization outside primary timer",
-            },
-        }
         provenance = dict(
             self.source,
             capture_schema_version=1,
@@ -124,7 +167,6 @@ class Capture:
         )
         write_json(self.output / "resources.json", resources)
         write_json(self.output / "provenance.json", provenance)
-        write_json(self.output / "entry.json", entry)
         write_json(
             self.directory / "identity.json",
             {
@@ -145,60 +187,62 @@ class Capture:
         )
 
 
-def capture_benchmark(function: object) -> object:
-    signature = inspect.signature(function)
+def capture_benchmark(contract: dict, *, variant: str | None = None, timed_function: str | None = None) -> Callable:
+    def decorate(function: object) -> object:
+        signature = inspect.signature(function)
 
-    @functools.wraps(function)
-    def wrapped(*args, **kwargs) -> dict:
-        global _active  # noqa: PLW0603
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        arguments = dict(bound.arguments)
-        arguments.update(arguments.pop("kwargs", {}))
-        owner = _active is None
-        if owner:
-            output = None
-            try:
-                output = Path(arguments["benchmark_results_path"]).absolute()
-                output.mkdir(parents=True, exist_ok=True)
-                for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
-                    (output / name).unlink(missing_ok=True)
-                _active = Capture(output)
-            except Exception as error:
-                logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
-                if output is not None:
-                    with suppress(OSError):
-                        write_json(output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
-                return function(*args, **kwargs)
-        capture = _active
-        previous = runtime.active_capture
-        scope = uuid.uuid4().hex
-        runtime.active_capture = {"directory": str(capture.directory), "scope": scope}
-        result = None
-        try:
-            result = function(*args, **kwargs)
-            capture.records.append(
-                {
-                    "scope": scope,
-                    "function": function.__name__,
-                    "arguments": json.loads(json.dumps(arguments, default=str)),
-                    "params": result.get("params", {}),
-                }
-            )
-            return result
-        finally:
-            runtime.active_capture = previous
+        @functools.wraps(function)
+        def wrapped(*args, **kwargs) -> dict:
+            global _active  # noqa: PLW0603
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            arguments = dict(bound.arguments)
+            arguments.update(arguments.pop("kwargs", {}))
+            declared = contract[arguments[variant]] if variant else contract
+            metadata_record = measurement_metadata(declared, arguments)
+            owner = _active is None
             if owner:
+                output = None
                 try:
-                    if result is not None:
-                        capture.finish(result)
+                    output = Path(arguments["benchmark_results_path"]).absolute()
+                    output.mkdir(parents=True, exist_ok=True)
+                    for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
+                        (output / name).unlink(missing_ok=True)
+                    write_json(output / "entry.json", metadata_record)
+                    _active = Capture(output)
                 except Exception as error:
                     logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
-                    with suppress(OSError):
-                        write_json(
-                            capture.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"}
-                        )
-                finally:
-                    _active = None
+                    if output is not None:
+                        with suppress(OSError):
+                            write_json(output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
+                    result = function(*args, **kwargs)
+                    result.setdefault("params", {}).update(metadata_record)
+                    return result
+            capture = _active
+            previous = runtime.active_capture
+            scope = uuid.uuid4().hex
+            runtime.active_capture = {"directory": str(capture.directory), "scope": scope}
+            result = None
+            try:
+                result = function(*args, **kwargs)
+                capture.records.append({"scope": scope, "function": function.__name__})
+                result.setdefault("params", {}).update(metadata_record)
+                return result
+            finally:
+                runtime.active_capture = previous
+                if owner:
+                    try:
+                        if result is not None:
+                            capture.finish(timed_function)
+                    except Exception as error:
+                        logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
+                        with suppress(OSError):
+                            write_json(
+                                capture.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"}
+                            )
+                    finally:
+                        _active = None
 
-    return wrapped
+        return wrapped
+
+    return decorate

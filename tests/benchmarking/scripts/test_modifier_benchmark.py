@@ -129,11 +129,28 @@ def test_benchmark_measures_real_pipeline_and_writes_metrics(
     assert not (result_path / "tasks.pkl").exists()
     params = json.loads((result_path / "params.json").read_text())
     assert params == results["params"]
+    declaration = json.loads((result_path / "entry.json").read_text())
+    assert declaration["measurement_contract"] == benchmark.MEASUREMENT_CONTRACT
+    assert params["measurement_contract"] == declaration["measurement_contract"]
+    # Round-trip the actual tiny reader/modifier/writer measurement through the offline renderer.
+    from benchmarking.reporting.estimated_workflow import calculate
+
+    bundle = json.loads(
+        (Path(__file__).resolve().parents[3] / "benchmarking/reporting/example-input.json").read_text()
+    )
+    entry = bundle["runs"][0]["entries"][0]
+    entry["artifacts"] = {
+        "results.json": {"success": True, "exit_code": 0, "timed_out": False, "requirements_not_met": {}},
+        "params.json": params,
+        "metrics.json": saved_metrics,
+        "entry.json": declaration,
+    }
+    report = calculate(bundle)
+    measured = report["rows"][0]["platforms"]["platform-a"]
+    assert measured["estimated_seconds"] == 4.0 * report["rows"][0]["input_text_bytes"] / metrics["input_text_bytes"]
+
     assert params["input_filetype"] == input_filetype
     assert params["dataset_size_gb"] == size_cap
-    recipe = params["modifier_recipe"]
-    assert recipe[0]["settings"]["remove_if_at_top_or_bottom"] is True
-    assert recipe[4]["settings"]["normalization"] is None
 
 
 def test_size_cap_measures_only_selected_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,6 +231,9 @@ def test_real_backend_preserves_measurements(tmp_path: Path, monkeypatch: pytest
             results = benchmark.run_modify_benchmark(source, tmp_path / "output", executor, tmp_path / "results")
             metrics = results["metrics"]
             assert metrics["is_success"]
+            saved = json.loads((tmp_path / "results/entry.json").read_text())
+            assert saved["measurement_contract"] == results["params"]["measurement_contract"]
+            assert saved["measurement_contract"] == benchmark.MEASUREMENT_CONTRACT
             assert metrics["num_input_documents"] == metrics["num_output_documents"] == 6
             assert metrics["input_text_bytes"] == 59
             assert metrics["output_text_bytes"] == 20

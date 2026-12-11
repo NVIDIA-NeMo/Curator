@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from loguru import logger
 from text_metrics import MeasureText, collect_text_metrics
 from utils import write_benchmark_results
@@ -38,7 +38,27 @@ class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
         return stages
 
 
-@capture_benchmark
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.fuzzy-removal",
+    version=1,
+    timing="workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+    comparison_keys=(
+        "executor",
+        "input_filetype",
+        "output_filetype",
+        "id_field",
+        "duplicate_id_field",
+        "files_per_partition",
+        "blocksize",
+        "id_generator_path",
+        "ids_to_remove_path",
+        "use_initial_tasks",
+        "use_ray_data_settings",
+    ),
+)
+
+
+@capture_benchmark(MEASUREMENT_CONTRACT)
 def run_removal_benchmark(  # noqa: PLR0913
     input_path: str,
     ids_to_remove_path: str,

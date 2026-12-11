@@ -1,240 +1,183 @@
-# Offline estimated curation workflow report
+# Estimated Common Crawl curation workflow
 
 ```sh
 python benchmarking/reporting/estimated_workflow.py \
   --input benchmarking/reporting/example-input.json --output-dir /tmp/workflow-example
 ```
 
-Outputs: `report.html` and `analysis.json`. The checked-in input contains **synthetic
-measurements**, not nightly evidence. Python 3.11+ standard library only; no
-Curator import, cluster access, workstation service, provider, or credentials.
-Run from a pinned Curator checkout. Collection, bounded waits and artifact retention
-belong to NeMo-CI. Keep the exact input alongside both outputs. The original
-work-ops prototype is unchanged; its scenario chain, scaling arithmetic, outcome
-checks and escaped evidence presentation are adapted here.
+Outputs `report.html` and `analysis.json`. Retain the exact input with both outputs.
+The example contains **synthetic measurements**, not nightly evidence. Rendering
+uses Python 3.11+ standard library only; no Curator import, cluster, workstation,
+credentials or network access. Collection, job/attempt selection and retention
+belong to NeMo-CI. Arithmetic/presentation adapt the existing work-ops prototype;
+the original prototype and older measured artifacts remain unchanged.
 
-## Input contract v1
+## Measurement declarations
 
-The complete example is executable documentation. Required top-level fields:
+The selected scripts declare `MEASUREMENT_CONTRACT` beside their benchmark
+function. FastText declares its language/quality variants and existing combined
+mode. Common metric/timer vocabulary comes from `measurement_contract` in
+`benchmark_evidence.py`. There is no registry, plugin system or inference of
+operation meaning from a benchmark function name.
 
-- `schema_version`: integer `1`.
-- `campaign`: `id`, full lowercase 40-character `curator_revision`, unique opaque
-  `expected_platforms`, the eight `expected_entries` in the example, exact
-  `scenario`, and `comparison_policy`.
-- `collected_at`: UTC ISO 8601 observation time, distinct from measurement times.
-- `collection`: object with `status: complete|incomplete` and collection diagnostics.
-- `runs`: explicit execution/attempt records, never silently pooled. Fields:
-  `run_key`, `attempt_id`, `role: current|history`, `platform_id`, `platform_label`,
-  `results_uri`, UTC `started_at`/`finished_at`, `terminal`, `terminal_evidence`,
-  `provenance`, `resources`, identities below, and `entries`.
+Declarations contain:
 
-Only one selected current attempt per platform is allowed. Duplicate selections,
-malformed schema/scenarios and nonfinite JSON fail generation. Missing or failed
-measurements produce a report with reasons and null estimates. A partial sum is
-explicitly labeled and never presented as a complete total. History cannot fill
-missing current data. Unknown input values are null, never fabricated zeroes.
+- `id`, `version`: operation identity and integer compatibility version.
+- `metrics`: metric names, units and semantics. Elapsed wall time uses seconds;
+  text volumes use strict UTF-8 payload bytes; identification uses documents and
+  emitted duplicate IDs. Input/output counts are distinguished explicitly.
+- `timing`: primary boundary, included worker-resource observation/receipt costs,
+  excluded setup/finalization. Exact-removal preparation, identification and output
+  verification are excluded from its removal timer.
+- `dataset_keys`: input-path arguments identifying the configured dataset.
+- `comparison_keys`: the small set of relevant settings/model/config paths.
 
-Each entry has `name`, `artifacts` (original compact JSON keyed by filename),
-`sources` (file SHA256 and relative staging path per artifact), and optionally
-`log_uri`, `resources`, `provenance`, and per-entry identity overrides.
-`results.json` must preserve `exit_code`, `timed_out`, `success`,
-`requirements_not_met`, and `metrics`. Parameters may be embedded as `params`
-or provided as `params.json`; likewise `metrics.json`. Conflicting duplicated
-metrics/parameters or entry-versus-artifact resources/provenance are rejected. Entry resources/provenance override run records;
-original artifacts and source metadata remain in analysis. Source references are
-rendered as text, never fetched or executed. Do not include secrets/signed URLs.
+Capture saves a copy of the declaration as `measurement_contract`, the dataset
+argument values as `dataset_identity`, and relevant settings as `comparison_config`
+in **both params and entry.json**. Local dataset/model paths are made absolute at
+capture time; URI strings are preserved. Nested results retain their own declaration.
+The exact sample publishes its sample contract and explicitly selects its inner
+CPU-removal resource scope. Paths are recorded, not content-attested. YAML config
+paths inside the checkout are installation-relative; dataset/model roots are never
+silently equated. Missing declared comparison keys are unknown; null defaults are
+legitimate settings. Capture adds no corpus/model/source/registry/ID hashing;
+the original fixture correctness checks remain unchanged.
 
-Provenance is informational. Capture records `installed_distribution_version` via
-Python package metadata; only when unavailable does it record
-`imported_module_path`. Missing both produces a warning, not an invalid estimate.
-No Git command, source inventory, file verification or package-inventory scan is
-performed. CI owns selecting/building the intended installed library. CI may
-supply `library_revision`, `benchmark_revision`, `nemo_ci_revision`, `image` and
-architecture-specific `image_digest` as recorded build facts, without implying
-that the benchmark independently verified them. Missing/different values do not
-exclude estimates or comparisons. Original artifacts remain preserved; CI can
-complete explicit null revision/image fields without rewriting recorded facts.
+**Maintainers:** change the compatibility version when operation, metric or timer
+semantics change, updating the consuming recipe explicitly. Ordinary refactors or
+performance improvements do not automatically change it. Runtime setting/dataset
+values are recorded per run, not new versions for each value. Changes to the set
+of comparison settings also need an explicit compatibility review. Contracts do
+not prove linear scaling, equivalent quality or complete runtime behavior.
 
-Observed resources follow the existing prototype shape, without fixed counts:
-`driver.affinity`, `driver.cuda_device_count`,
-`driver.automatic_object_spilling_enabled_env` (`"0"`/`"1"`),
-`ray_resources.CPU/GPU/object_store_memory`,
-`ray_system_config.automatic_object_spilling_enabled`, and `workers[]` containing
-affinity, device count and the same environment key. CPU-only workers must expose
-zero GPUs; worker affinity must be within driver affinity. Ray observations must
-agree with entry parameters `ray_num_cpus`, `ray_num_gpus`,
-`object_store_size_bytes`, `ray_enable_object_spilling`. Scheduler reservations,
-architecture and storage details may be retained alongside these fields. They
-are displayed, not silently equated with effective resources or cost.
+## Saved-input contract
 
-### Comparison identities and policies
+The existing JSON envelope stays `schema_version: 1`:
 
-Comparisons require equal configured workloads, metric/timer definitions and
-observed effective resource profiles. They do not require source/model/data hashes,
-matching dependency inventories, image digests or cache/storage attestations.
+- `campaign`: `id`, full `curator_revision` (informational CI pin), unique
+  `expected_platforms`, the eight `expected_entries`, `scenario`, `comparison_policy`.
+- `collected_at`: UTC observation timestamp.
+- `collection`: `status: complete|incomplete`, with transport diagnostics.
+- `runs`: explicitly selected `run_key`, `attempt_id`, `role: current|history`,
+  `platform_id`, optional label/URI, UTC start/finish times, `terminal`,
+  `terminal_evidence`, `entries`, and optional resource/provenance/platform metadata.
 
-`workload_identity` contains:
+Each entry contains `name`, `artifacts` and optional `sources`/log URI. Artifacts
+retain original results/params/metrics and optional compact/raw evidence references.
+`results.json` retains exit code, timeout, success, original requirements and metrics.
+Params/metrics may be embedded or separate; conflicting copies are invalid.
+The new measurement fields can be in saved params, entry.json or copied entry
+metadata. Conflicting copies are invalid. The renderer only reads saved facts;
+it never imports a current declaration to annotate an old run. Legacy timer,
+metric or workload identity labels alone are unknown. No legacy mapping or
+backfill is supplied; a future mapping must be explicit and reviewed.
 
-- `basis`: `configured-paths-and-arguments-v1`.
-- `benchmark`: benchmark function name.
-- `arguments`: bound CLI/function settings, including dataset/model paths. Null
-  defaults are legitimate settings. Output/result paths and `work` are excluded.
-  Volume caps (`dataset_size_gb`, `limit`) are excluded because the measured
-  denominator supplies the volume normalization. The YAML config location is
-  relative to the script checkout when inside it; dataset/model paths are kept
-  verbatim. The exact-removal sample uses its outer source/cap configuration,
-  rather than generated temporary corpus/ID/registry paths. Its text-byte cap is
-  retained, as its small-fixture workload is particularly startup sensitive.
+Duplicate/ambiguous current selections, malformed scenarios/schema, nonfinite JSON
+and conflicting measurement data remain rejected. A missing/failed/incompatible
+stage produces a reason, partial sum and null complete total. History cannot fill
+current gaps. Missing supporting resource/provenance metadata alone must not
+invalidate a valid current estimate or cause campaign-wide report refusal.
+Analysis `complete` describes current measurements; the original collection status
+and diagnostics remain separate and visible, including incomplete optional evidence.
 
-This assumes stable contents at those paths; replacing a model/config/dataset in
-place or changing unrecorded library defaults is not detected. Different mount
-paths are not asserted equivalent. Matching bytes/documents does not normalize
-text difficulty, document length, duplicate prevalence or nonlinear scaling.
-Existing resolved YAML/modifier configuration in params remains diagnostic; no
-additional workflow/stage introspection or consumed ID/registry hashing occurs.
-Legacy hash-only identities remain recorded but are not silently promoted to the
-configured-workload policy. Timer versions with different capture overhead do not
-compare automatically.
+Source references are escaped text, never executed or fetched. Do not include
+secrets or signed URLs. Source/image/package information remains informational;
+Curator reports installed distribution version or module-path fallback, without
+Git or imported-file verification. CI owns selecting/building the intended code.
 
-`metric_identity` defines document counts, text units and seconds;
-`timer_identity` records the primary boundary and included/excluded work. Unknown
-or differing identities suppress comparisons, not standalone valid estimates.
-Profiles compare observed driver/Ray/worker resource shapes, not host-specific
-CPU IDs or sample multiplicity. Cross-SKU comparisons describe whole platforms,
-not isolated GPU speedups. Hardware/cache/storage observations remain useful
-context and are not additional mandatory history gates.
+## Recipe consumption and scaling
 
-History policy `rolling-nightly-v2-configured-workload` selects the latest
-compatible execution per distinct scheduled `campaign_id`, then up to five prior
-nightly campaigns within 14 days, minimum three. Ad hoc/replay campaigns stay
-truthfully labeled and are not nightly history. Prior executions must finish
-strictly before the current execution starts. Missing history never fills or
-blocks current estimates. Rejection reasons remain visible.
+`ENTRIES` and `scenario_targets` declare the required operation/version and scaling
+metric/unit for each CC stage. Current measurements require success, compatible
+saved declarations/units and finite, meaningful metrics. The version check is a
+declared-interface check, not runtime proof that the timer was implemented correctly.
 
-History compares **estimated step runtimes at the current scenario target
-volume**, using each measurement's own time and input denominator. Thus doubling
-measured volume and runtime is not a regression. `history.median_seconds` and
-accepted sample `seconds` are scaled estimates; samples also retain
-`measured_seconds` and `measured_input`. `history.policy.basis` makes this explicit.
-An increase strictly above 10% of the median is annotated. No separate historical
-regression assessment of the summed workflow total or causal attribution is made.
+Each estimate is `measured seconds * target input / measured input`.
+Identification scales by input documents; other steps use input UTF-8 payload
+bytes. The denominator must be positive. Input/output counts and volumes must be
+nonnegative integers, output cannot exceed input, and normalization preserves
+documents. Identification includes a valid duplicate-ID count. Existing
+`num_documents_processed` remains an input-count alias, with conflict detection.
+Exact-removal output correctness must still be explicitly verified.
 
-The existing `comparison_policy` fields remain required; no new CLI flags or
-schema version are needed:
+Exit zero, no timeout, functional success and no correctness requirement failures
+are required. Original throughput/I/O-percentage requirement failures remain
+performance warnings; unknown failures are not valid timing anchors. Nothing here
+changes benchmark workloads, original checks, thresholds or timeouts.
 
-- `max_age_seconds`: positive current-measurement age limit relative to
-  `collected_at`, or null (no age exclusion; unchanged).
-- `history_min_samples`: positive integer, or null for the approved default **3**.
-- `regression_threshold_fraction`: nonnegative fraction, or null for the approved
-  default **0.10**. Increase must be strictly above the threshold.
+The scenario remains CC-MAIN-2024-18 with published pages, extracted documents per
+page, extracted UTF-8 bytes per document, and explicit document/byte retention
+assumptions. All yields must be positive and at most one. Identification leaves
+scenario volume unchanged; removal applies its assumed yield. This is a curation
+estimate over prepared inputs, excluding download/extraction. Exact fixtures are
+startup/cache sensitive; language confidence does not select English; quality
+policy, yields and scaling to a connected CC cascade remain uncalibrated.
 
-Use explicit 3 and 0.10 in the nightly collector plan. Existing explicit overrides
-are retained and displayed; they are not new reference-group controls. The fixed
-five-sample cap means a larger minimum never becomes assessed. Insufficient or
-unavailable history reports sample count and reasons; it never replaces or blocks
-current estimates. Transport diagnostics remain in `collection.diagnostics`.
-Named/release baselines, statistical calibration and causal attribution are deferred.
+## Resources and comparisons
 
-Findings stay in artifacts. No notification destinations or schedules are enabled.
+Capture retains actual driver/Ray/workload-worker observations, not probe actors.
+A sample is not an actor census or proof of simultaneous allocation. Worker counts,
+affinities, visible GPUs, requested stage resources and observed spilling remain
+available for diagnosis, without report suitability certification. In particular,
+CPU timed removal is valid on a GPU-equipped cluster used for prerequisite work.
 
-### Scaling and validity
+The old `resource_profile(resources, params)` certification API is removed.
+`observed_budget(resources)` only summarizes driver CPU/device counts and Ray
+CPU/GPU/store/spilling values. Unknown/malformed observations mean unknown
+comparison context, not invalid current measurements. Requested-versus-observed
+execution-budget enforcement belongs to an explicit launcher/execution contract.
+**NeMo-CI must retire its obsolete post-run report gate before adopting this
+candidate**, rather than treating the summary as an execution validator.
 
-The scenario's snapshot is `CC-MAIN-2024-18`. It includes `published_pages`,
-`extracted_documents_per_page`, `extracted_utf8_bytes_per_document`,
-`normalization_byte_retention`, and document/byte retention pairs for `language`,
-`heuristic`, `exact`, `fuzzy`, and `quality`. Positive yields at most one are
-required. The same target chain is used on every platform. Identification emits
-IDs without changing scenario volume; removal applies the assumed retention.
-No acquisition time or historical assumed benchmark rate enters this report.
+Comparisons match saved operation/version, declared dataset/configuration values,
+and known equal observed resource budgets. Cross-SKU comparisons allow different
+hardware models and describe whole platforms at matched budgets. Same-SKU history
+also matches platform ID and known CPU/GPU model names in `platform_controls`.
+Unknown/incompatible context gets a clear exclusion reason. Source SHA, image,
+cache/storage and dependency equality are not gates. Volume normalization does
+not remove differences in data difficulty, document lengths or duplicate rates.
 
-Each estimate is `measured processing seconds * target input / measured input`.
-Identification scales by actual input documents; other stages use strict UTF-8
-input bytes. Runtime and denominator must be positive finite values. Explicit
-input/output documents and bytes are required for curation; output may be zero,
-but expansion is rejected and normalization must preserve documents. Identification
-requires input documents and duplicate IDs; unknown text bytes remain unknown.
-Existing `num_documents_processed` is accepted as an input-document alias, with
-conflict detection. Exact-removal output correctness must be explicitly verified.
+`rolling-nightly-v3-measurement-contract` preserves the latest compatible attempt
+per distinct scheduled campaign, up to five campaigns within 14 days, minimum
+three, median estimated step time, increase **strictly above 10%**. Prior runs must
+finish before the current run starts. Ad hoc/replay results retain their true
+kind; never manufacture nightly history. The comparison normalizes each measured
+runtime by its own input volume to the current scenario target. Accepted history
+retains measured seconds/input alongside estimated seconds; `policy.basis` states
+this. Missing history never blocks current estimates. There is no separate total
+regression screen or causal/statistical claim.
 
-Exit zero, no timeout, functional `metrics.is_success: true`, and no correctness
-requirement failures are necessary. Only the original `throughput_docs_per_sec`
-and `io_percentage` failures are performance warnings. Runner `success: false`
-is allowed only with such enumerated failures; the failures remain displayed.
-Unknown failures never become valid timing anchors. No benchmark requirement,
-metric implementation, threshold or workload is changed by this generator.
+The existing `comparison_policy` fields remain: `max_age_seconds` positive or null
+(no age exclusion), `history_min_samples` positive integer or null (default3),
+`regression_threshold_fraction` nonnegative or null (default0.10). Explicit
+existing overrides remain visible. No new baseline-selection features are added.
 
-These remain unvalidated scenario estimates of independent prepared workloads,
-not connected CC end-to-end measurements. Exact fixtures are tiny/startup sensitive;
-language confidence filtering does not select English; quality policy/yields,
-caches, scaling and hardware transfer remain uncalibrated. One sample establishes
-neither sustained GPU utilization nor statistical significance.
+## Capture and local validation
 
-## Focused tests
+Supported scripts capture automatically using `--benchmark-results-path`; no
+capture environment variables or extra CLI flag. Direct Python calls supply the
+same `benchmark_results_path`; nested calls share the outer capture directory.
+Compact metadata lives beside metrics, worker receipts under
+`evidence/<unique-capture-id>/`. Processed dataset output directories are not used.
+Normal Curator pipelines outside a benchmark do not activate capture.
+
+Worker observations/writes remain inside the primary wall timer, never subtracted.
+Driver metadata/observation and finalization are outside it. Recorded observation
+sums are not wall time or exhaustive capture overhead; declaration construction
+and serialization are also outside the primary timer. Errors preserve original outcomes and report evidence gaps;
+lightweight declarations persist in params/entry.json even when observation fails.
+CPU Ray-zero-GPU and explicit false-spilling startup fixes remain independent.
 
 In an existing Curator environment/image:
 
 ```sh
-python -m pytest --confcutdir=tests/benchmarking/reporting \
-  tests/benchmarking/reporting/test_estimated_workflow.py -q
+python -m pytest --confcutdir=tests/benchmarking \
+  tests/benchmarking/reporting/test_estimated_workflow.py \
+  tests/benchmarking/scripts/test_benchmark_evidence.py -q
 ```
 
-The confcutdir keeps these standard-library reporting tests independent of the
-repository's Ray/GPU session fixtures. Tests cover independent Decimal arithmetic,
-CLI artifacts, missing/failed/stale data, policy/cohort gates, original performance
-versus correctness outcomes, resource validation, and HTML escaping.
-
-## Automatic benchmark evidence
-
-Capture runs automatically for the supported benchmark scripts, using the existing
-`--benchmark-results-path`. No evidence environment variables or additional CLI
-flags are needed. Direct Python calls supply the same `benchmark_results_path`
-argument; nested benchmark calls share the outer capture directory. Compact
-metadata lives beside the metrics, and worker receipts live under
-`<benchmark_results_path>/evidence/<unique-capture-id>/`. Capture never uses the
-processed dataset's `output_path`. Normal Curator pipelines do not activate observations.
-This is capture support, not launch or resource-isolation enforcement.
-
-Capture covers normalization, heuristic filtering, standalone FastText language
-and quality, exact/fuzzy identification, and both removal entries. It writes
-`resources.json`, `provenance.json`, `entry.json` alongside existing metrics.
-Unique raw receipts and identity/coverage/cost details live under `evidence/`.
-Collection must retain those details with the compact artifacts. Errors are
-reported as `evidence-error.json` or raw error receipts; they do not convert
-successful workload results into failures or create valid missing observations.
-Reused entry output directories have stale compact capture artifacts cleared before execution.
-
-Resources come from the actual benchmark driver and actual completed stage work,
-including the shuffle adapter used for GPU identification. There are no probe
-actors. Each process/stage is sampled once; this is not a census of allocated or
-simultaneously active actors. Receipts preserve PID, host, pipeline/stage/class,
-affinity, CUDA runtime-visible device count, requested stage resources, Ray cluster
-resources, and the running GCS spilling setting. CPU-only worker visibility and
-configured-versus-observed counts are still checked. An absent spilling environment
-label is permitted only in the new capture format with the actual GCS observation;
-a contradictory label remains invalid. No requested scheduler flag becomes an
-observed affinity/device count. Worker source files are not inspected or verified.
-
-In this capture format, comparison profiles use unique observed per-stage
-CPU/device/request shapes. The number of collected samples is kept as evidence,
-not mistaken for actor allocation or fixed parallelism. Legacy input profiles
-retain their existing inventory comparison. Differences in effective driver/Ray
-counts, memory store, spilling or stage shapes still suppress ratios. Successful
-capture does not prove the requested profile was enforced by the cluster launcher.
-
-Imported-version metadata and driver resources are captured before the measured
-function. Finalization writes metadata after it. Worker observation/receipt writes
-remain inside the primary wall timer and are not subtracted; their observation
-seconds are recorded as a sum, not wall time. Timer identity version4 explicitly
-separates this resource-only observer from older hashing/attestation capture.
-There are no selection, model, source, registry or ID hashing passes in capture.
-The exact-removal sample's original fixture/output correctness checks remain
-unchanged; they are benchmark correctness, not optional reporting verification.
-
-Missing resource observations remain explicit gaps. Original workload correctness,
-metric validation and configured-versus-observed resource checks are retained.
-Capture exceptions preserve the original workload result and write an error receipt.
-No arbitrary environment dump, probe actors or extra corpus scan is added.
-
-Ray startup passes configured `num_gpus=0` explicitly; `None` retains discovery.
-False spilling emits `automatic_object_spilling_enabled:false` in Ray system
-configuration. These initialization fixes also apply outside the benchmark scripts.
+Tests cover saved declarations, tiny real reader/operator/writer round-trip,
+independent scaling arithmetic, units/metrics, missing legacy data, resource
+metadata versus execution policy, same-SKU/cross-SKU selection, bounded history,
+original outcomes, incomplete HTML and escaped content. No schedule, launch,
+hosted publication or external notification is installed by this renderer.

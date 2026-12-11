@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from benchmarking.reporting.estimated_workflow import calculate, render, resource_profile
+from benchmarking.reporting.estimated_workflow import calculate, render
 
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "benchmarking/reporting/example-input.json"
@@ -160,43 +160,6 @@ class TestEstimatedWorkflow:
         result_at(source, entry=4)["metrics"]["output_correctness_verified"] = False
         assert not calculate(source)["totals"]["platform-a"]["complete"]
 
-    def test_unknown_and_incompatible_identities_suppress_ratios_only(self):
-        for key in ("workload_identity", "metric_identity", "timer_identity"):
-            for value in (None, {}, {"unknown": None}, {"different": "recipe"}):
-                source = fixture()
-                source["runs"][1]["entries"][0][key] = value
-                result = calculate(source)
-                assert result["totals"]["platform-b"]["complete"]
-                assert result["rows"][0]["comparisons"][0]["relative_change"] is None
-                assert result["comparisons"][0]["relative_change"] is None
-        source = fixture()
-        source["runs"][0]["provenance"]["benchmark_revision"] = "d" * 40
-        assert calculate(source)["totals"]["platform-a"]["eligible_stages"] == 8
-        source = fixture()
-        del source["runs"][0]["provenance"]["image_digest"]
-        assert calculate(source)["totals"]["platform-a"]["complete"]
-        assert calculate(source)["comparisons"][0]["comparable"]
-
-    def test_resources_are_observed_and_not_fixed_counts(self):
-        source = fixture()
-        assert calculate(source)["comparisons"][0]["comparable"]
-        source["runs"][1]["resources"]["driver"]["affinity"].append(8)
-        result = calculate(source)
-        assert result["totals"]["platform-b"]["complete"]
-        assert not result["comparisons"][0]["comparable"]
-        for mutation in ("spilling", "worker_gpu", "worker_affinity", "configured_cpu"):
-            source = fixture()
-            resource = source["runs"][0]["resources"]
-            if mutation == "spilling":
-                resource["ray_system_config"]["automatic_object_spilling_enabled"] = True
-            elif mutation == "worker_gpu":
-                resource["workers"][0]["cuda_device_count"] = 1
-            elif mutation == "worker_affinity":
-                resource["workers"][0]["affinity"] = [999]
-            else:
-                result_at(source)["params"]["ray_num_cpus"] = 3
-            assert not calculate(source)["totals"]["platform-a"]["complete"]
-
     def test_history_cohorts_dates_and_explicit_thresholds(self):
         source = history_fixture()
         past = copy.deepcopy(source["runs"][0])
@@ -304,18 +267,7 @@ class TestEstimatedWorkflow:
         metrics["num_output_documents"] = 1001
         assert not calculate(source)["totals"]["platform-a"]["complete"]
 
-    def test_workload_paths_required_but_measured_volumes_can_differ(self):
-        source = fixture()
-        for run in source["runs"]:
-            run["entries"][0]["workload_identity"] = {"entry": "same-name"}
-        result = calculate(source)
-        assert result["totals"]["platform-a"]["complete"]
-        assert not result["comparisons"][0]["comparable"]
-        source = fixture()
-        result_at(source, platform=1)["metrics"]["input_text_bytes"] += 1
-        assert calculate(source)["comparisons"][0]["comparable"]
-
-    def test_history_cannot_supply_missing_current_and_resource_conflicts(self):
+    def test_history_cannot_supply_missing_current_or_certify_resources(self):
         source = fixture()
         past = copy.deepcopy(source["runs"][0])
         past.update(
@@ -336,7 +288,10 @@ class TestEstimatedWorkflow:
         entry = source["runs"][0]["entries"][0]
         entry["resources"] = source["runs"][0]["resources"]
         entry["artifacts"]["resources.json"] = {"different": True}
-        assert not calculate(source)["totals"]["platform-a"]["complete"]
+        result = calculate(source)
+        assert result["totals"]["platform-a"]["complete"]
+        assert not result["comparisons"][0]["comparable"]
+        assert "Conflicting resource metadata" in render(result)
 
     def test_current_staleness_window_does_not_discard_older_history(self):
         source = history_fixture()
@@ -353,70 +308,6 @@ class TestEstimatedWorkflow:
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]
         assert record["history"]["sample_count"] == 1
         assert record["history"]["median_seconds"] == record["estimated_seconds"]
-
-    def test_observed_receipts_allow_absent_env_but_require_actual_worker_proof(self):
-        source = fixture()
-        for run in source["runs"]:
-            resources = run["resources"]
-            resources.update(capture_schema_version=1, worker_source_verified=True)
-            resources["driver"]["automatic_object_spilling_enabled_env"] = None
-            for worker in resources["workers"]:
-                worker.update(
-                    automatic_object_spilling_enabled_env=None,
-                    automatic_object_spilling_enabled=False,
-                    stage_class="actual.Stage",
-                    stage="actual_work",
-                    pipeline="actual_pipeline",
-                    requested_cpus=1,
-                    requested_gpus=0,
-                )
-        source["runs"][1]["resources"]["workers"] *= 3
-        result = calculate(source)
-        assert result["comparisons"][0]["comparable"]
-        source["runs"][0]["resources"]["workers"][0]["requested_gpus"] = 1
-        assert not calculate(source)["totals"]["platform-a"]["complete"]
-        source["runs"][0]["resources"]["workers"][0]["requested_gpus"] = 0
-        source["runs"][0]["resources"]["worker_source_verified"] = False
-        assert calculate(source)["totals"]["platform-a"]["complete"]
-
-    def test_ci_can_complete_only_missing_image_ci_provenance_without_rewriting_source(self):
-        source = fixture()
-        entry = source["runs"][0]["entries"][0]
-        original = dict(
-            source["runs"][0]["provenance"],
-            capture_schema_version=1,
-            source_verified=True,
-            nemo_ci_revision=None,
-            image=None,
-            image_digest=None,
-        )
-        entry["artifacts"]["provenance.json"] = original
-        entry["provenance"] = dict(
-            original, nemo_ci_revision="b" * 40, image="synthetic:test", image_digest="sha256:" + "c" * 64
-        )
-        assert calculate(source)["totals"]["platform-a"]["complete"]
-        entry["provenance"]["library_revision"] = "f" * 40
-        assert not calculate(source)["totals"]["platform-a"]["complete"]
-
-    def test_gpu_entry_requires_observed_gpu_workload_process(self):
-        source = fixture()
-        resources = source["runs"][0]["resources"]
-        resources.update(capture_schema_version=1, worker_source_verified=True)
-        resources["ray_resources"]["GPU"] = 1
-        worker = resources["workers"][0]
-        worker.update(
-            stage="gpu_work",
-            pipeline="actual",
-            stage_class="actual.Stage",
-            requested_cpus=1,
-            requested_gpus=0,
-            automatic_object_spilling_enabled=False,
-        )
-        params = dict(result_at(source)["params"], ray_num_gpus=1)
-        with pytest.raises(ValueError, match="No observed actual GPU workload worker"):
-            resource_profile(resources, params)
-        worker.update(requested_gpus=1, cuda_device_count=1)
-        assert resource_profile(resources, params)["ray_gpus"] == 1
 
 
 class TestRollingNightlyHistory:
@@ -468,9 +359,9 @@ class TestRollingNightlyHistory:
             "same_campaign",
             "overlap",
             "old",
-            "recipe",
-            "timer",
-            "metric",
+            "contract",
+            "config",
+            "dataset",
             "failure",
         ],
     )
@@ -485,12 +376,14 @@ class TestRollingNightlyHistory:
             past["finished_at"] = source["runs"][0]["started_at"]
         elif mutation == "old":
             past.update(started_at="2026-11-25T18:00:00Z", finished_at="2026-11-25T19:00:00Z")
-        elif mutation in ("recipe", "timer", "metric"):
-            key = "workload_identity" if mutation == "recipe" else mutation + "_identity"
-            if mutation == "recipe":
-                past["entries"][0][key]["arguments"]["input_path"] = "/changed"
-            else:
-                past[key]["version"] = "changed"
+        elif mutation == "contract":
+            past["entries"][0]["artifacts"]["results.json"]["params"]["measurement_contract"]["version"] = 2
+        elif mutation == "config":
+            past["entries"][0]["artifacts"]["results.json"]["params"]["comparison_config"]["input_filetype"] = (
+                "changed"
+            )
+        elif mutation == "dataset":
+            past["entries"][0]["artifacts"]["results.json"]["params"]["dataset_identity"]["input_path"] = "/other"
         elif mutation == "failure":
             past["entries"][0]["artifacts"]["results.json"]["metrics"]["is_success"] = False
         result = calculate(source)
@@ -516,14 +409,12 @@ class TestSimplifiedReportingPolicy:
         source["campaign"]["comparison_policy"]["history_min_samples"] = 1
         past = add_history(source, 1)
         past["provenance"] = {"installed_distribution_version": "old"}
-        past["platform_controls"] = None
         for run in source["runs"][:2]:
             run["provenance"] = {}
         result = calculate(source)
         assert result["complete"]
         assert result["comparisons"][0]["comparable"]
         record = result["rows"][0]["platforms"]["platform-a"]
-        assert record["warnings"]
         assert record["history"]["sample_count"] == 1
 
     def test_volume_normalization_does_not_flag_larger_benchmark_as_regression(self):
@@ -541,15 +432,6 @@ class TestSimplifiedReportingPolicy:
         result_at(source)["metrics"]["time_taken_s"] *= 1.11
         assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
 
-    @pytest.mark.parametrize("setting", ["input_path", "model_path", "threshold"])
-    def test_changed_configured_workload_excludes_history(self, setting: str):
-        source = history_fixture()
-        past = add_history(source, 1)
-        past["entries"][0]["workload_identity"]["arguments"][setting] = "changed"
-        history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
-        assert history["sample_count"] == 0
-        assert "workload_identity" in str(history["rejected"])
-
     def test_regression_annotation_is_visible_without_opening_details(self):
         source = history_fixture()
         source["campaign"]["comparison_policy"]["history_min_samples"] = 1
@@ -564,3 +446,116 @@ class TestSimplifiedReportingPolicy:
         result = calculate(source)
         assert not result["complete"]
         assert "No current platform run" in render(result)
+
+
+class TestMeasurementContracts:
+    @pytest.mark.parametrize("mutation", ["missing", "version", "operation", "unit", "timing"])
+    def test_unknown_or_incompatible_contract_produces_partial_report(self, mutation: str):
+        source = fixture()
+        params = result_at(source)["params"]
+        contract = params["measurement_contract"]
+        if mutation == "missing":
+            params.pop("measurement_contract")
+        elif mutation == "version":
+            contract["version"] = 2
+        elif mutation == "operation":
+            contract["id"] = "different-operation"
+        elif mutation == "unit":
+            contract["metrics"]["input_text_bytes"]["unit"] = "compressed_bytes"
+        else:
+            contract.pop("timing")
+        result = calculate(source)
+        assert result["totals"]["platform-a"]["eligible_stages"] == 7
+        assert result["totals"]["platform-a"]["estimated_seconds"] is None
+        assert result["rows"][0]["platforms"]["platform-a"]["reasons"]
+        assert "INCOMPLETE" in render(result)
+
+    def test_irrelevant_config_and_optimization_remain_comparable(self):
+        source = history_fixture()
+        past = add_history(source, 1)
+        source["campaign"]["comparison_policy"]["history_min_samples"] = 1
+        result_at(source)["params"].update(unrelated_diagnostic="new")
+        source["runs"][0]["provenance"] = {"library_revision": "changed", "image": "new"}
+        past["provenance"] = {"library_revision": "old", "image": "old"}
+        result_at(source)["metrics"]["time_taken_s"] = 80
+        result = calculate(source)
+        record = result["rows"][0]["platforms"]["platform-a"]
+        assert record["history"]["sample_count"] == 1
+        assert record["history"]["relative_change"] == pytest.approx(-0.2)
+        past["entries"][0]["artifacts"]["results.json"]["params"]["comparison_config"]["input_filetype"] = "parquet"
+        assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["sample_count"] == 0
+
+    def test_same_sku_history_matches_hardware_cross_sku_allows_different_models(self):
+        source = history_fixture()
+        past = add_history(source, 1)
+        past["platform_controls"]["gpu_model"] = "different-gpu"
+        result = calculate(source)
+        assert result["comparisons"][0]["comparable"]
+        history = result["rows"][0]["platforms"]["platform-a"]["history"]
+        assert history["sample_count"] == 0
+        assert "Different same-SKU gpu_model" in str(history["rejected"])
+        past["platform_controls"] = None
+        assert "Unknown same-SKU" in str(calculate(source)["rows"][0]["platforms"]["platform-a"]["history"])
+        source["runs"][1]["resources"]["ray_resources"]["CPU"] += 1
+        result = calculate(source)
+        assert result["complete"]
+        assert not result["comparisons"][0]["comparable"]
+
+    @pytest.mark.parametrize("support", ["resources", "provenance"])
+    def test_absent_supporting_metadata_does_not_block_current_estimates(self, support: str):
+        source = fixture()
+        for run in source["runs"]:
+            run.pop(support)
+        result = calculate(source)
+        assert result["complete"]
+        assert result["totals"]["platform-a"]["eligible_stages"] == 8
+        if support == "resources":
+            assert not result["comparisons"][0]["comparable"]
+            assert "resource budget unavailable" in render(result)
+            source["collection"].update(status="incomplete", diagnostics=["optional resources unavailable"])
+            result = calculate(source)
+            assert result["complete"]
+            assert "Artifact collection: incomplete" in render(result)
+
+    def test_cpu_timed_removal_is_valid_on_gpu_equipped_cluster(self):
+        source = fixture()
+        resources = source["runs"][0]["resources"]
+        resources["driver"]["cuda_device_count"] = 4
+        resources["ray_resources"]["GPU"] = 4
+        resources["workers"] = [{"requested_gpus": 0, "cuda_device_count": 0, "stage": "timed_cpu_removal"}]
+        result_at(source, entry=4)["params"].update(ray_num_gpus=4)
+        record = calculate(source)["rows"][4]["platforms"]["platform-a"]
+        assert record["status"] == "eligible"
+        assert record["estimated_seconds"] > 0
+        assert record["resources"]["workers"][0]["cuda_device_count"] == 0
+
+    def test_legacy_history_and_current_results_are_not_backfilled(self):
+        source = history_fixture()
+        past = add_history(source, 1)
+        params = past["entries"][0]["artifacts"]["results.json"]["params"]
+        params.pop("measurement_contract")
+        params["workload_identity"] = {"entry": "legacy"}
+        result = calculate(source)
+        assert result["complete"]
+        assert "legacy metadata is unknown" in str(result["rows"][0]["platforms"]["platform-a"]["history"])
+        result_at(source)["params"].pop("measurement_contract")
+        assert calculate(source)["rows"][0]["platforms"]["platform-a"]["estimated_seconds"] is None
+
+    def test_conflicting_saved_declarations_are_not_silently_selected(self):
+        source = fixture()
+        entry = source["runs"][0]["entries"][0]
+        entry["measurement_contract"] = dict(result_at(source)["params"]["measurement_contract"], version=2)
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]
+        assert record["estimated_seconds"] is None
+        assert "Conflicting saved measurement_contract" in str(record["reasons"])
+
+    @pytest.mark.parametrize(
+        ("field", "value"), [("dataset_identity", {"input_path": 0}), ("comparison_config", None)]
+    )
+    def test_unknown_comparison_values_preserve_current_measurement(self, field: str, value: object):
+        source = fixture()
+        result_at(source)["params"][field] = value
+        result = calculate(source)
+        assert result["complete"]
+        assert not result["comparisons"][0]["comparable"]
+        assert f"Unknown {field}" in str(result["rows"][0]["comparisons"])

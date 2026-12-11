@@ -17,17 +17,29 @@ from html import escape
 from pathlib import Path
 
 ENTRIES = (
-    ("modifier_xenna", "Normalize text", "normalization"),
-    ("fasttext_language_xenna", "Language selection", "language"),
-    ("score_filter_xenna", "Heuristic filtering", "heuristic"),
-    ("exact_dedup_identification", "Exact duplicate identification", None),
-    ("exact_dedup_removal_sample_xenna", "Exact duplicate removal", "exact"),
-    ("fuzzy_dedup_identification", "Fuzzy duplicate identification", None),
-    ("dedup_removal_xenna", "Fuzzy removal and write", "fuzzy"),
-    ("fasttext_quality_xenna", "Quality filtering", "quality"),
+    ("modifier_xenna", "Normalize text", "normalization", "cc.normalize-text", "input_text_bytes"),
+    ("fasttext_language_xenna", "Language selection", "language", "cc.fasttext-language", "input_text_bytes"),
+    ("score_filter_xenna", "Heuristic filtering", "heuristic", "cc.heuristic-filter", "input_text_bytes"),
+    (
+        "exact_dedup_identification",
+        "Exact duplicate identification",
+        None,
+        "cc.exact-identification",
+        "num_input_documents",
+    ),
+    ("exact_dedup_removal_sample_xenna", "Exact duplicate removal", "exact", "cc.exact-removal", "input_text_bytes"),
+    (
+        "fuzzy_dedup_identification",
+        "Fuzzy duplicate identification",
+        None,
+        "cc.fuzzy-identification",
+        "num_input_documents",
+    ),
+    ("dedup_removal_xenna", "Fuzzy removal and write", "fuzzy", "cc.fuzzy-removal", "input_text_bytes"),
+    ("fasttext_quality_xenna", "Quality filtering", "quality", "cc.fasttext-quality", "input_text_bytes"),
 )
 PERFORMANCE_REQUIREMENTS = {"throughput_docs_per_sec", "io_percentage"}
-IDENTITIES = ("workload_identity", "metric_identity", "timer_identity")
+MEASUREMENT_FIELDS = ("measurement_contract", "dataset_identity", "comparison_config")
 SHA = re.compile(r"[0-9a-f]{40}")
 HISTORY_MAXIMUM = 5
 
@@ -70,7 +82,7 @@ def scenario_targets(scenario: dict) -> list[dict]:
     docs = scenario["published_pages"] * scenario["extracted_documents_per_page"]
     text = docs * scenario["extracted_utf8_bytes_per_document"]
     targets = []
-    for name, label, retention in ENTRIES:
+    for name, label, retention, operation, scale_metric in ENTRIES:
         out_docs, out_text = docs, text
         if retention:
             byte_retention = scenario.get(f"{retention}_byte_retention")
@@ -86,11 +98,13 @@ def scenario_targets(scenario: dict) -> list[dict]:
             {
                 "entry": name,
                 "stage": label,
+                "measurement_contract": {"id": operation, "version": 1},
+                "scale_unit": "documents" if scale_metric == "num_input_documents" else "utf8_bytes",
                 "input_documents": docs,
                 "input_text_bytes": text,
                 "output_documents": out_docs,
                 "output_text_bytes": out_text,
-                "scale_metric": "num_input_documents" if retention is None else "input_text_bytes",
+                "scale_metric": scale_metric,
             }
         )
         docs, text = out_docs, out_text
@@ -175,103 +189,97 @@ def merged_artifact(entry: dict, result: dict, filename: str, key: str) -> dict:
     return value
 
 
-def resource_profile(resources: dict, params: dict) -> dict:
-    driver, ray = resources["driver"], resources["ray_resources"]
-    affinity = driver["affinity"]
-    workers = resources["workers"]
-    cpus, gpus, store = ray["CPU"], ray.get("GPU", 0), ray["object_store_memory"]
-    spill = resources["ray_system_config"]["automatic_object_spilling_enabled"]
-    if (
-        not isinstance(affinity, list)
-        or not affinity
-        or any(type(v) is not int or v < 0 for v in affinity)
-        or len(set(affinity)) != len(affinity)
-        or not isinstance(workers, list)
-        or not workers
-        or not positive(cpus)
-        or cpus > len(affinity)
-        or not nonnegative(gpus)
-        or not positive(store)
-        or type(driver["cuda_device_count"]) is not int
-        or driver["cuda_device_count"] < gpus
-        or type(spill) is not bool
-    ):
-        message = "Invalid effective driver/Ray resources"
-        raise ValueError(message)
-    if (
-        params["ray_num_cpus"] != cpus
-        or params["ray_num_gpus"] != gpus
-        or params["object_store_size_bytes"] != store
-        or params["ray_enable_object_spilling"] is not spill
-    ):
-        message = "Configured and observed Ray resources disagree"
-        raise ValueError(message)
-    env = "1" if spill else "0"
-    captured = resources.get("capture_schema_version") == 1
-    if (
-        captured
-        and gpus > 0
-        and not any(positive(w.get("requested_gpus")) and positive(w.get("cuda_device_count")) for w in workers)
-    ):
-        message = "No observed actual GPU workload worker"
-        raise ValueError(message)
-    if driver["automatic_object_spilling_enabled_env"] != env and not (
-        captured and driver["automatic_object_spilling_enabled_env"] is None
-    ):
-        message = "Driver spilling policy disagrees"
-        raise ValueError(message)
-    shapes = []
-    for worker in workers:
-        wa, devices = worker["affinity"], worker["cuda_device_count"]
-        if (
-            not isinstance(wa, list)
-            or not wa
-            or any(type(v) is not int for v in wa)
-            or len(set(wa)) != len(wa)
-            or not set(wa) <= set(affinity)
-            or type(devices) is not int
-            or devices < 0
-            or devices > driver["cuda_device_count"]
-            or (gpus == 0 and devices != 0)
-            or (
-                worker["automatic_object_spilling_enabled_env"] != env
-                and not (captured and worker["automatic_object_spilling_enabled_env"] is None)
-            )
-            or (captured and worker.get("automatic_object_spilling_enabled") is not spill)
-            or (
-                captured
-                and (not nonnegative(worker.get("requested_gpus")) or not nonnegative(worker.get("requested_cpus")))
-            )
-            or (captured and worker["requested_gpus"] > devices)
-        ):
-            message = "Invalid effective worker resources"
-            raise ValueError(message)
-        if captured:
-            shapes.append(
-                (
-                    worker["pipeline"],
-                    worker["stage"],
-                    worker["stage_class"],
-                    len(wa),
-                    devices,
-                    worker["requested_cpus"],
-                    worker["requested_gpus"],
-                )
-            )
-        else:
-            shapes.append((len(wa), devices))
-    return {
-        "driver_cpus": len(affinity),
-        "visible_gpus": driver["cuda_device_count"],
-        "ray_cpus": cpus,
-        "ray_gpus": gpus,
-        "object_store_bytes": store,
-        "spilling": spill,
-        "workers": sorted(set(shapes)) if captured else sorted(shapes),
-        "worker_profile_basis": "observed stage shapes; multiplicity is sampling only"
-        if captured
-        else "legacy worker inventory",
+def observed_budget(resources: object) -> dict | None:
+    """Summarize observed budgets for comparison; never certify stage suitability."""
+    if not isinstance(resources, dict):
+        return None
+    driver = resources.get("driver") or {}
+    ray = resources.get("ray_resources") or {}
+    config = resources.get("ray_system_config") or {}
+    if not all(isinstance(v, dict) for v in (driver, ray, config)):
+        return None
+    affinity = driver.get("affinity")
+    if not isinstance(affinity, list) or not affinity or any(type(v) is not int or v < 0 for v in affinity):
+        return None
+    profile = {
+        "driver_cpus": len(set(affinity)),
+        "visible_gpus": driver.get("cuda_device_count"),
+        "ray_cpus": ray.get("CPU"),
+        "ray_gpus": ray.get("GPU", 0),
+        "object_store_bytes": ray.get("object_store_memory"),
+        "spilling": config.get("automatic_object_spilling_enabled"),
     }
+    if not all(positive(profile[k]) for k in ("driver_cpus", "ray_cpus", "object_store_bytes")):
+        return None
+    if not all(nonnegative(profile[k]) for k in ("visible_gpus", "ray_gpus")) or type(profile["spilling"]) is not bool:
+        return None
+    return profile
+
+
+def saved_measurement(entry: dict, params: dict) -> dict:
+    metadata = entry["artifacts"].get("entry.json", {})
+    if not isinstance(metadata, dict):
+        message = "Malformed saved measurement metadata"
+        raise TypeError(message)
+    saved = {}
+    for key in MEASUREMENT_FIELDS:
+        values = [source[key] for source in (params, metadata, entry) if key in source]
+        if values and any(v != values[0] for v in values[1:]):
+            message = f"Conflicting saved {key}"
+            raise ValueError(message)
+        saved[key] = values[0] if values else None
+    return saved
+
+
+def validate_contract(contract: object, target: dict) -> None:
+    required = {"time_taken_s": "seconds", "num_input_documents": "documents"}
+    if target["scale_unit"] == "documents":
+        required["num_duplicates"] = "document_ids"
+    else:
+        required.update(
+            num_output_documents="documents", input_text_bytes="utf8_bytes", output_text_bytes="utf8_bytes"
+        )
+    expected = target["measurement_contract"]
+    if (
+        not isinstance(contract, dict)
+        or contract.get("id") != expected["id"]
+        or type(contract.get("version")) is not int
+        or contract["version"] != expected["version"]
+    ):
+        message = "Missing or incompatible saved measurement contract; legacy metadata is unknown"
+        raise ValueError(message)
+    metrics = contract.get("metrics")
+    timing = contract.get("timing")
+    if (
+        not isinstance(metrics, dict)
+        or not isinstance(timing, dict)
+        or not isinstance(timing.get("boundary"), str)
+        or not timing["boundary"].strip()
+    ):
+        message = "Missing declared metrics or timing boundary"
+        raise ValueError(message)
+    for name, unit in required.items():
+        definition = metrics.get(name)
+        if (
+            not isinstance(definition, dict)
+            or definition.get("unit") != unit
+            or not isinstance(definition.get("semantics"), str)
+            or not definition["semantics"].strip()
+        ):
+            message = f"Missing/incompatible declared metric unit or meaning: {name} ({unit})"
+            raise ValueError(message)
+    for key in ("dataset_keys", "comparison_keys"):
+        keys = contract.get(key)
+        if (
+            not isinstance(keys, list)
+            or any(not isinstance(k, str) or not k for k in keys)
+            or len(set(keys)) != len(keys)
+        ):
+            message = f"Invalid declared {key}"
+            raise ValueError(message)
+    if not contract["dataset_keys"]:
+        message = "Missing declared dataset keys"
+        raise ValueError(message)
 
 
 def metric_value(metrics: dict, key: str, alias: str | None = None) -> object:
@@ -295,6 +303,7 @@ def evaluate(run: dict, entry: dict | None, target: dict, source: dict) -> dict:
         "campaign_id": run.get("campaign_id"),
         "campaign_kind": run.get("campaign_kind"),
         "platform_controls": run.get("platform_controls"),
+        "platform_id": run["platform_id"],
         "results_uri": run.get("results_uri"),
         "evidence": entry,
     }
@@ -322,38 +331,23 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
     if run["role"] == "current" and age_limit is not None and (observed - finished).total_seconds() > age_limit:
         message = "Stale measurement"
         raise ValueError(message)
-    for key in ("resources", "provenance"):
-        artifact = entry["artifacts"].get(f"{key}.json")
-        combined = entry.get(key)
-        fills_only_missing_provenance = (
-            key == "provenance"
-            and isinstance(artifact, dict)
-            and artifact.get("capture_schema_version") == 1
-            and isinstance(combined, dict)
-            and all(combined.get(k) == v for k, v in artifact.items() if v is not None)
-            and all(
-                combined.get(k) is None
-                for k, v in artifact.items()
-                if v is None
-                and k not in {"library_revision", "benchmark_revision", "nemo_ci_revision", "image", "image_digest"}
-            )
-            and all(k in artifact or k in {"image_attestation", "image_index_digest"} for k in combined)
-        )
-        if artifact is not None and key in entry and artifact != combined and not fills_only_missing_provenance:
-            message = f"Conflicting {key}.json"
-            raise ValueError(message)
-    provenance = entry.get("provenance", entry["artifacts"].get("provenance.json", run.get("provenance", {})))
-    if not isinstance(provenance, dict):
-        message = "Missing provenance"
-        raise TypeError(message)
-    record["provenance"] = provenance
-    if not provenance.get("installed_distribution_version"):
-        record["warnings"].append("Imported Curator version unavailable; see module path/CI provenance if recorded")
     artifacts = entry["artifacts"]
+    record["provenance"] = entry.get("provenance", artifacts.get("provenance.json", run.get("provenance")))
+    record["resources"] = entry.get("resources", artifacts.get("resources.json", run.get("resources")))
+    record["resource_budget"] = observed_budget(record["resources"])
+    if "resources" in entry and "resources.json" in artifacts and entry["resources"] != artifacts["resources.json"]:
+        record["resource_budget"] = None
+        record["warnings"].append("Conflicting resource metadata; comparisons unavailable")
+    if record["resource_budget"] is None:
+        record["warnings"].append(
+            "Observed resource budget unavailable; current estimate retained, comparisons unavailable"
+        )
     result = artifacts["results.json"]
     metrics = merged_artifact(entry, result, "metrics.json", "metrics")
     params = merged_artifact(entry, result, "params.json", "params")
     record.update(metrics=metrics, params=params)
+    record.update(saved_measurement(entry, params))
+    validate_contract(record["measurement_contract"], target)
     failures = result.get("requirements_not_met")
     if not isinstance(failures, dict):
         message = "Missing original requirement outcomes"
@@ -374,11 +368,6 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
         raise ValueError(message)
     if failures:
         record["warnings"].append("Original performance requirements unmet: " + ", ".join(sorted(failures)))
-    resources = entry.get("resources", artifacts.get("resources.json", run.get("resources")))
-    record["resources"] = resources
-    record["resource_profile"] = resource_profile(resources, params)
-    for key in IDENTITIES:
-        record[key] = entry.get(key, run.get(key))
     seconds = metrics.get("time_taken_s")
     docs = metric_value(metrics, "num_input_documents", "num_documents_processed")
     if not positive(seconds) or not positive(docs) or int(docs) != docs:
@@ -431,42 +420,54 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
     )
 
 
-def valid_workload(identity: object) -> bool:
-    return (
-        isinstance(identity, dict)
-        and identity.get("basis") == "configured-paths-and-arguments-v1"
-        and isinstance(identity.get("benchmark"), str)
-        and bool(identity["benchmark"])
-        and isinstance(identity.get("arguments"), dict)
-        and any(identity["arguments"].get(key) for key in ("input_path", "source"))
-    )
-
-
-def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:  # noqa: C901
-    reasons = []
+def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:
     if any(r["estimated_seconds"] is None for r in (left, right)):
         return ["Ineligible measurement", *left.get("reasons", []), *right.get("reasons", [])]
-    for key in IDENTITIES:
-        if (
-            not isinstance(left.get(key), dict)
-            or not (valid_workload(left[key]) if key == "workload_identity" else known(left[key]))
-            or not (valid_workload(right.get(key)) if key == "workload_identity" else known(right.get(key)))
-            or left[key] != right[key]
-        ):
-            reasons.append(f"Unknown or different {key}")
-    if left["resource_profile"] != right["resource_profile"]:
-        reasons.append("Different effective resources")
+    reasons = []
+    contracts = [r["measurement_contract"] for r in (left, right)]
+    if any(contracts[0][key] != contracts[1][key] for key in ("id", "version")):
+        reasons.append("Different measurement contract")
+    for key, declared in (("dataset_identity", "dataset_keys"), ("comparison_config", "comparison_keys")):
+        for record in (left, right):
+            value = record.get(key)
+            if (
+                not isinstance(value, dict)
+                or set(value) != set(record["measurement_contract"][declared])
+                or (key == "dataset_identity" and any(not isinstance(v, str) or not v.strip() for v in value.values()))
+            ):
+                reasons.append(f"Unknown {key}")
+                break
+        if left.get(key) != right.get(key):
+            reasons.append(f"Different {key}")
+    if left["resource_budget"] is None or right["resource_budget"] is None:
+        reasons.append("Unknown observed resource budget")
+    elif left["resource_budget"] != right["resource_budget"]:
+        reasons.append("Different observed resource budgets")
     if history:
-        if not left.get("campaign_id") or not right.get("campaign_id"):
-            reasons.append("Missing scheduled campaign identity")
-        elif left["campaign_id"] == right["campaign_id"]:
-            reasons.append("Same campaign as current measurement")
-        if left.get("campaign_kind") != "nightly" or right.get("campaign_kind") != "nightly":
-            reasons.append("Not an attested scheduled nightly campaign (ad hoc/replay/synthetic excluded)")
-        if utc(right["finished_at"]) >= utc(left["started_at"]):
-            reasons.append("Historical execution overlaps or is not earlier than current execution")
-        if utc(right["finished_at"]) < utc(left["started_at"]) - timedelta(days=14):
-            reasons.append("Historical sample outside 14-day lookback")
+        reasons.extend(history_compatibility(left, right))
+    return reasons
+
+
+def history_compatibility(left: dict, right: dict) -> list[str]:
+    reasons = []
+    if left["platform_id"] != right["platform_id"]:
+        reasons.append("Different history platform")
+    controls = [r.get("platform_controls") for r in (left, right)]
+    for key in ("cpu_model", "gpu_model"):
+        if any(not isinstance(c, dict) or not known(c.get(key)) for c in controls):
+            reasons.append(f"Unknown same-SKU {key}")
+        elif controls[0][key] != controls[1][key]:
+            reasons.append(f"Different same-SKU {key}")
+    if not left.get("campaign_id") or not right.get("campaign_id"):
+        reasons.append("Missing scheduled campaign identity")
+    elif left["campaign_id"] == right["campaign_id"]:
+        reasons.append("Same campaign as current measurement")
+    if left.get("campaign_kind") != "nightly" or right.get("campaign_kind") != "nightly":
+        reasons.append("Not a scheduled nightly campaign (ad hoc/replay/synthetic excluded)")
+    if utc(right["finished_at"]) >= utc(left["started_at"]):
+        reasons.append("Historical execution overlaps or is not earlier than current execution")
+    if utc(right["finished_at"]) < utc(left["started_at"]) - timedelta(days=14):
+        reasons.append("Historical sample outside 14-day lookback")
     return reasons
 
 
@@ -511,7 +512,7 @@ def historical(current: dict, samples: list[dict], policy: dict) -> dict:
         "status": "insufficient_comparable_history",
         "reason": f"Need {minimum} compatible prior nightly campaigns; found {len(accepted)}",
         "policy": {
-            "version": "rolling-nightly-v2-configured-workload",
+            "version": "rolling-nightly-v3-measurement-contract",
             "basis": "step estimates at the current scenario target volume",
             "maximum_samples": HISTORY_MAXIMUM,
             "lookback_days": 14,
@@ -614,7 +615,7 @@ def calculate(source: dict) -> dict:  # noqa: C901
         "rows": rows,
         "totals": totals,
         "comparisons": comparisons,
-        "complete": source["collection"]["status"] == "complete" and all(t["complete"] for t in totals.values()),
+        "complete": all(t["complete"] for t in totals.values()),
     }
 
 
@@ -693,16 +694,21 @@ def render(result: dict) -> str:
     deltas = "; ".join(
         f"{c['platform']} vs {c['reference']}: {relative(c['relative_change'])}" for c in result["comparisons"]
     )
-    status = "Complete evidence" if result["complete"] else "INCOMPLETE evidence — complete totals may be unavailable"
+    status = (
+        "Complete measurements"
+        if result["complete"]
+        else "INCOMPLETE measurements — complete totals may be unavailable"
+    )
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Estimated Common Crawl curation workflow</title><style>
 body{{font:16px/1.5 system-ui;color:#22303b;background:#f4f6f7;margin:2rem auto;padding:0 1rem;max-width:1200px}}table{{border-collapse:collapse;width:100%;background:white}}th,td{{padding:1rem;text-align:left;border-bottom:1px solid #ccd}}small{{display:block}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40rem;overflow:auto}}.scroll{{overflow:auto}}.scope{{background:#fff2ce;padding:1rem}}details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:bold}}
 </style></head><body><h1>Estimated Common Crawl curation workflow</h1>
 <p>{esc(campaign["id"])} · {esc(result["generated_at"])}</p><h2>{esc(status)}</h2>
+<p>Artifact collection: {esc(source["collection"]["status"])}; see retained collection diagnostics.</p>
 <p class="scope">Illustrative, unvalidated linear scaling of standalone benchmarks to CC-MAIN-2024-18. Curation only: download and extraction excluded. This is not an end-to-end CC measurement or calibrated planning prediction. Target yields are assumptions, not measured retention. Missing data is never zero or replaced with history.</p>
 <div class="scroll"><table><thead><tr><th>Stage</th>{headers}<th>Relative elapsed change</th></tr></thead><tbody>{"".join(table)}</tbody><tfoot><tr><th>Curation total</th>{total_cells}<td>{esc(deltas)}</td></tr></tfoot></table></div>
 <p>Changes are (platform - reference) / reference; negative means less estimated elapsed time. Comparisons describe whole CPU, memory, GPU and I/O platforms; no pure-GPU speedup or statistical significance is established. Exact-removal fixtures are small and startup/cache sensitive. Language confidence filtering does not select English. Quality-model policy and workload transfer to a connected CC cascade are unvalidated. Processing timers exclude queueing/bootstrap; exact-removal preparation and identification are excluded from removal timing. Identification scales by documents; other stages use UTF-8 payload bytes, not compressed file bytes or tokens.</p>
-<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median estimated step runtime at the current scenario target volume, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Comparisons assume stable dataset/model/configuration paths and do not verify source or contents. Volume scaling does not normalize workload difficulty. Package, image, cache and storage differences are not exclusion gates; equal effective counts do not imply equal cost or hardware.</p>
+<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median estimated step runtime at the current scenario target volume, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Comparisons use saved operation/version contracts and declared dataset/configuration values, assuming stable paths. Cross-SKU comparisons match observed resource budgets but allow different hardware models; same-SKU history also matches CPU/GPU models. No source/content verification or worker-GPU suitability certification is performed. Volume scaling does not normalize workload difficulty. Package, image, cache and storage differences are not exclusion gates; equal effective counts do not imply equal cost or hardware.</p>
 {"".join(panels)}<details><summary>Exact scenario, policies, sources and collection diagnostics</summary><pre>{esc(json.dumps(source, indent=2, allow_nan=False))}</pre></details>
 </body></html>"""  # noqa: S608
 

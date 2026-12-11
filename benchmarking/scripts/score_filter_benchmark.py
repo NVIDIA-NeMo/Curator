@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import hydra
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -62,7 +62,15 @@ def create_pipeline_from_yaml(cfg: DictConfig, file_paths: list[str] | None = No
     return pipeline
 
 
-@capture_benchmark
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.heuristic-filter",
+    version=1,
+    timing="Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+    comparison_keys=("executor_name", "yaml_config", "overrides"),
+)
+
+
+@capture_benchmark(MEASUREMENT_CONTRACT)
 def run_score_filter_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,

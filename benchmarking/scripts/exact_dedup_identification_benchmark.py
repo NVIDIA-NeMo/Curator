@@ -23,15 +23,35 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from loguru import logger
 from text_metrics import count_registry_documents
 from utils import parse_memory_size, write_benchmark_results
 
 from nemo_curator.stages.deduplication.exact.workflow import ExactDeduplicationWorkflow
 
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.exact-identification",
+    version=1,
+    timing="workflow construction and run; excludes registry-count aggregation and result serialization",
+    comparison_keys=(
+        "input_filetype",
+        "text_field",
+        "input_blocksize",
+        "identification_batchsize",
+        "assign_id",
+        "id_field",
+        "total_nparts",
+        "rmm_pool_size",
+        "spill_memory_limit",
+        "use_async_memory",
+        "normalize_text",
+    ),
+    identification=True,
+)
 
-@capture_benchmark
+
+@capture_benchmark(MEASUREMENT_CONTRACT)
 def run_exact_duplicate_identification_benchmark(  # noqa: PLR0913
     input_path: str,
     output_path: str,

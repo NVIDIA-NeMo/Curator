@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from dedup_removal_benchmark import run_removal_benchmark
 from exact_dedup_identification_benchmark import run_exact_duplicate_identification_benchmark
 from utils import write_benchmark_results
@@ -83,7 +83,16 @@ def validate_removed_output(path: Path, expected: set[str]) -> None:
         raise ValueError(msg)
 
 
-@capture_benchmark
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.exact-removal",
+    version=1,
+    timing="Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+    comparison_keys=("max_text_bytes",),
+    dataset_keys=("source",),
+)
+
+
+@capture_benchmark(MEASUREMENT_CONTRACT, timed_function="run_removal_benchmark")
 def run_sample(
     source: Path,
     work: Path,

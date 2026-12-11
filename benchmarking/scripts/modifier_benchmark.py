@@ -19,13 +19,12 @@ with comprehensive metrics collection using various executors and logs results t
 """
 
 import argparse
-import inspect
 import time
 import traceback
 from pathlib import Path
 from typing import Any
 
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from loguru import logger
 from text_metrics import MeasureText, collect_text_metrics
 from utils import load_dataset_files, setup_executor, write_benchmark_results
@@ -43,8 +42,15 @@ from nemo_curator.stages.text.modifiers.string import (
 )
 from nemo_curator.stages.text.modifiers.unicode import UnicodeReformatter
 
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.normalize-text",
+    version=1,
+    timing="Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+    comparison_keys=("executor_name", "input_filetype"),
+)
 
-@capture_benchmark
+
+@capture_benchmark(MEASUREMENT_CONTRACT)
 def run_modify_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,
@@ -89,14 +95,8 @@ def run_modify_benchmark(  # noqa: PLR0913
         UnicodeReformatter,
         UrlRemover,
     )
-    recipe = []
     for modifier_class in modifier_classes:
-        settings = inspect.signature(modifier_class).bind()
-        settings.apply_defaults()
-        recipe.append(
-            {"class": f"{modifier_class.__module__}.{modifier_class.__name__}", "settings": settings.arguments}
-        )
-        pipeline.add_stage(Modify(modifier_class(**settings.arguments)))
+        pipeline.add_stage(Modify(modifier_class()))
 
     pipeline.add_stage(MeasureText("output"))
     pipeline.add_stage(ParquetWriter(output_path))
@@ -138,7 +138,6 @@ def run_modify_benchmark(  # noqa: PLR0913
             "dataset_size_gb": dataset_size_gb,
             "dataset_size_unit": "GiB cap on selected files, not measured text bytes",
             "text_field": "text",
-            "modifier_recipe": recipe,
             "timing_boundary": (
                 "Pipeline.run including text measurement; excludes executor/stage construction, "
                 "file selection and result aggregation/serialization"

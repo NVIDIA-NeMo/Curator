@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import hydra
-from benchmark_evidence import capture_benchmark
+from benchmark_evidence import capture_benchmark, measurement_contract
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -84,7 +84,22 @@ def select_filter_mode(cfg: DictConfig, filter_mode: str) -> DictConfig:
     return cfg
 
 
-@capture_benchmark
+MEASUREMENT_CONTRACTS = {
+    mode: measurement_contract(
+        operation,
+        version=1,
+        timing="Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+        comparison_keys=("executor_name", "yaml_config", "overrides", "filter_mode", *models),
+    )
+    for mode, operation, models in (
+        ("language", "cc.fasttext-language", ("fasttext_langid_model_path",)),
+        ("quality", "cc.fasttext-quality", ("fasttext_quality_model_path",)),
+        ("combined", "cc.fasttext-combined", ("fasttext_langid_model_path", "fasttext_quality_model_path")),
+    )
+}
+
+
+@capture_benchmark(MEASUREMENT_CONTRACTS, variant="filter_mode")
 def run_fasttext_filter_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,
