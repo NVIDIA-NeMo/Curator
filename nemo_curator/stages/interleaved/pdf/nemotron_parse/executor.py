@@ -120,6 +120,17 @@ class _PDFDocumentGroupAdapter(_PDFRayStageAdapter):
         return keyed.groupby("pdf_document_id").map_groups(fn, batch_format="numpy", **kwargs)
 
 
+def _validate_dynamic_remote_args(remote: dict[str, Any], validate: Callable[[dict[str, Any]], None]) -> None:
+    if (remote_args_fn := remote.get("ray_remote_args_fn")) is not None:
+
+        def checked_remote_args() -> dict[str, Any]:
+            options = remote_args_fn()
+            validate(options)
+            return options
+
+        remote["ray_remote_args_fn"] = checked_remote_args
+
+
 def _validate_merge_retries(remote: dict[str, Any]) -> None:
     if any(remote.get(key, 0) != 0 for key in ("max_restarts", "max_task_retries")):
         msg = "Streaming PDF merge requires max_restarts=0 and max_task_retries=0"
@@ -130,16 +141,15 @@ def _streaming_merge_adapter(stage: ProcessingStage, ignore_head_node: bool) -> 
     # An actor that loses buffered ranges cannot resume by replaying only its current call.
     remote = {**(stage.ray_stage_spec().get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})}
     remote.update(max_restarts=0, max_task_retries=0)
-    if (remote_args_fn := remote.get("ray_remote_args_fn")) is not None:
-
-        def checked_remote_args() -> dict[str, Any]:
-            options = remote_args_fn()
-            _validate_merge_retries(options)
-            return options
-
-        remote["ray_remote_args_fn"] = checked_remote_args
+    _validate_dynamic_remote_args(remote, _validate_merge_retries)
     stage = stage.with_(ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: remote})
     return RayDataStageAdapter(stage, ignore_head_node=ignore_head_node)
+
+
+def _validate_range_concurrency(remote: dict[str, Any]) -> None:
+    if "max_concurrency" in remote:
+        msg = "ray_remote_args cannot override max_concurrency when serving concurrent PDF ranges"
+        raise ValueError(msg)
 
 
 class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
@@ -151,9 +161,8 @@ class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
         if not uses_actor_pool:
             msg = "Concurrent PDF ranges require an actor stage"
             raise ValueError(msg)
-        if "max_concurrency" in kwargs:
-            msg = "ray_remote_args cannot override max_concurrency when serving concurrent PDF ranges"
-            raise ValueError(msg)
+        _validate_range_concurrency(kwargs)
+        _validate_dynamic_remote_args(kwargs, _validate_range_concurrency)
         calls = self.stage.concurrent_ranges
         compute.enable_true_multi_threading = True
         # Autoscaling pools need Ray's prefetch queue so queued work can trigger scale-up.

@@ -436,6 +436,21 @@ def test_concurrent_ranges_reject_incompatible_worker_settings(spec: dict, messa
     dataset.map_batches.assert_not_called()
 
 
+def test_concurrent_ranges_validate_dynamic_worker_options() -> None:
+    options = {"max_restarts": 0}
+    stage = _range_client(concurrent_ranges=2).with_(
+        ray_stage_spec={"ray_remote_args": {"ray_remote_args_fn": lambda: options}}
+    )
+    dataset = Mock(spec=Dataset)
+    PDFConcurrentRangeAdapter(stage).process_dataset(dataset)
+    remote_args_fn = dataset.map_batches.call_args.kwargs["ray_remote_args_fn"]
+    assert remote_args_fn() == options
+
+    options["max_concurrency"] = 1
+    with pytest.raises(ValueError, match="max_concurrency"):
+        remote_args_fn()
+
+
 def test_concurrent_ranges_give_each_postprocess_task_one_cpu() -> None:
     concurrent = page_reader(range_per_task=True, inference_concurrent_ranges=4)
     one_at_a_time = page_reader(range_per_task=True)
