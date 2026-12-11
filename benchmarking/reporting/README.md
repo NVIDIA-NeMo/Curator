@@ -8,9 +8,68 @@ python benchmarking/reporting/estimated_workflow.py \
 Outputs `report.html` and `analysis.json`. Retain the exact input with both outputs.
 The example contains **synthetic measurements**, not nightly evidence. Rendering
 uses Python 3.11+ standard library only; no Curator import, cluster, workstation,
-credentials or network access. Collection, job/attempt selection and retention
-belong to NeMo-CI. Arithmetic/presentation adapt the existing work-ops prototype;
+credentials or network access. Local artifact collection lives beside the renderer;
+job/attempt selection, transport, execution pins, retention and publishing belong
+to NeMo-CI. Arithmetic/presentation adapt the existing work-ops prototype;
 the original prototype and older measured artifacts remain unchanged.
+
+## Collecting staged results
+
+```sh
+python benchmarking/reporting/collect_estimated_workflow.py \
+  --manifest /path/to/staged/manifest.json --output-dir /path/to/new-report
+```
+
+The collector embeds selected local JSON artifacts into `input.json`, then invokes
+its sibling renderer to produce `report.html` and `analysis.json`. Use a fresh output
+directory; existing report artifacts are never overwritten. `--collect-only` stops
+after `input.json`. Existing `--wait-seconds` (default zero) and `--poll-seconds`
+(default 30) optionally wait for missing local artifacts, not remote jobs. Collection
+coverage and benchmark success are separate: failed results are retained unchanged.
+A missing artifact produces diagnostics and can leave a partial report; malformed JSON,
+nonfinite numbers, duplicate attempts and unexpected artifact fields are rejected.
+
+The staging manifest uses `schema_version: 1`, the same `campaign` object as the
+saved input below, optional `diagnostics`, and `runs` bindings:
+
+```json
+{
+  "metadata_path": "run.json",
+  "entries": {
+    "modifier_xenna": {
+      "results.json": "normalize/results.json",
+      "params.json": "normalize/params.json"
+    }
+  },
+  "entry_metadata": {"modifier_xenna": "normalize/entry.json"},
+  "retained_evidence": {"modifier_xenna": {"identity.json": "normalize/identity.json"}}
+}
+```
+
+Each binding's metadata file contains the selected run's fields, excluding entries.
+Paths are relative to the manifest directory (absolute staged paths also work).
+`entry_metadata` and `retained_evidence` are optional. Embeddable artifacts are
+`results.json`, `params.json`, `metrics.json`, `resources.json` and `provenance.json`.
+Entry metadata accepts the saved measurement fields, resource/provenance metadata,
+log URI and legacy identity fields; retaining a legacy field does not qualify it.
+Retained evidence is referenced with its local path and SHA-256, not embedded.
+These hashes identify the small staged JSON artifacts, not dataset/model contents.
+Stage files atomically so collection never sees a partial write; do not stage
+credentials, environment dumps or signed URLs. Refer to large logs by URI.
+
+NeMo-CI selects current/history attempts and stages run metadata and artifacts;
+there is no cluster, scheduler, storage or credential logic here. Any CI provenance
+completion happens before staging; the old `ci_provenance` binding is rejected
+rather than silently ignored. The collector does not accept `--curator-dir` or
+`--renderer-revision`: NeMo-CI selects the checkout and records its execution and
+renderer pins itself. This keeps the collector and renderer from that checkout
+together without requiring Git at report time.
+
+`example-input.json` remains synthetic test data and a runnable preview, not a
+second format specification. Tests stage its artifacts, collect them and run the
+real renderer, checking complete estimates and unchanged totals. Incompatible
+format changes must update code and this sample together in the same repository;
+there is no separate example generator or copied NeMo-CI collector to synchronize.
 
 ## Measurement declarations
 
