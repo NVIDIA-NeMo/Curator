@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import tarfile
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -29,7 +30,6 @@ from nemo_curator.stages.interleaved.utils.materialization import (
     _extract_tiff_frame,
     _fill_range_read_rows,
     _fill_tar_extract_rows,
-    _get_frame_index,
     _init_materialization_buffers,
     _scatter_range_blobs,
     materialize_task_binary_content,
@@ -39,21 +39,6 @@ from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
 from .conftest import build_jpeg_in_tiff, build_multi_frame_tiff, make_image_row, make_image_task, write_tar
 
-# --- _get_frame_index ---
-
-
-@pytest.mark.parametrize(
-    ("val", "expected"),
-    [
-        pytest.param(None, None, id="none_value"),
-        pytest.param(float("nan"), None, id="nan_value"),
-    ],
-)
-def test_get_frame_index_returns_none_for_missing_values(val: object, expected: None) -> None:
-    df = pd.DataFrame({"_src_frame_index": [val], "other": [1]})
-    assert _get_frame_index(df, 0) is expected
-
-
 # --- _classify_rows edge cases ---
 
 
@@ -61,31 +46,81 @@ def test_get_frame_index_returns_none_for_missing_values(val: object, expected: 
     "path_val",
     [pytest.param(float("nan"), id="nan_path"), pytest.param("", id="empty_path")],
 )
-def test_classify_rows_missing_path_variants(path_val: object) -> None:
+def test_classify_rows_missing_uri_variants(path_val: object) -> None:
     df = pd.DataFrame(
         {
-            "_src_path": [path_val],
+            "_src_uri": [path_val],
             "_src_member": [None],
-            "_src_byte_offset": [None],
-            "_src_byte_size": [None],
+            "_src_offset": [None],
+            "_src_size": [None],
         }
     )
     result = _classify_rows(df, pd.Series([True]))
     assert result.missing == [0]
 
 
-def test_classify_rows_range_with_zero_size() -> None:
+@pytest.mark.parametrize("damage", ["truncated", "garbage", "link loop"])
+def test_broken_tar_marks_its_rows(tmp_path: Path, damage: str) -> None:
+    """Whatever a broken or crafted archive raises is its rows' error, so the error policy can drop them."""
+    tar_path = write_tar(tmp_path / "s.tar.gz", {"img.jpg": np.random.default_rng(0).bytes(1 << 16)}, "w:gz")
+    data = Path(tar_path).read_bytes()
+    if damage == "truncated":  # EOFError
+        Path(tar_path).write_bytes(data[: len(data) // 2])
+    elif damage == "garbage":  # zlib.error
+        Path(tar_path).write_bytes(data[:64] + b"\xff" * 64 + data[128:])
+    else:  # RecursionError: a symbolic link to itself
+        link = tarfile.TarInfo("img.jpg")
+        link.type, link.linkname = tarfile.SYMTYPE, "img.jpg"
+        with tarfile.open(tar_path, "w") as tf:
+            tf.addfile(link)
+    binary_values, error_values = [None], [None]
+    _fill_tar_extract_rows({tar_path: [(0, "img.jpg", None)]}, {}, binary_values, error_values)
+    assert error_values == ["failed to read path"]
+
+
+def test_materialize_leaves_no_helper_columns(tmp_path: Path) -> None:
+    path = tmp_path / "img.jpg"
+    path.write_bytes(b"abc")
+    task = make_image_task([make_image_row(path=str(path))])
+    assert list(materialize_task_binary_content(task).to_pandas().columns) == INTERLEAVED_SCHEMA.names
+
+
+@pytest.mark.parametrize(("frame", "expected"), [(None, None), (float("nan"), None), (pd.NA, None), (2.0, 2)])
+def test_classify_rows_frame_index(frame: object, expected: int | None) -> None:
     df = pd.DataFrame(
         {
-            "_src_path": ["/shard.tar"],
+            "_src_uri": ["/img.tiff"],
+            "_src_member": [None],
+            "_src_offset": [None],
+            "_src_size": [None],
+            "_src_frame_index": pd.Series([frame], dtype=object),
+        }
+    )
+    assert _classify_rows(df, pd.Series([True])).range_read["/img.tiff"][0][-1] == expected
+
+
+def test_classify_rows_zero_size_member_is_extracted_from_the_tar() -> None:
+    df = pd.DataFrame(
+        {
+            "_src_uri": ["/shard.tar"],
             "_src_member": ["img.jpg"],
-            "_src_byte_offset": [100],
-            "_src_byte_size": [0],
+            "_src_offset": [100],
+            "_src_size": [0],
         }
     )
     result = _classify_rows(df, pd.Series([True]))
     assert "/shard.tar" in result.tar_extract
     assert not result.range_read
+
+
+def test_materialize_size_without_offset_reads_prefix(tmp_path: Path) -> None:
+    path = tmp_path / "image.bin"
+    path.write_bytes(b"abcTRAILING")
+    task = make_image_task([make_image_row(path=str(path), byte_size=3)])
+
+    result = materialize_task_binary_content(task).to_pandas()
+
+    assert result.loc[0, "binary_content"] == b"abc"
 
 
 # --- _extract_tiff_frame ---
@@ -193,8 +228,8 @@ def _make_range_setup(
     ("blob", "expected_error_substr"),
     [
         pytest.param(RuntimeError("fail"), "range read error", id="exception_blob"),
-        pytest.param(None, "empty range read", id="none_blob"),
-        pytest.param(b"", "empty range read", id="empty_blob"),
+        pytest.param(None, "incomplete range read", id="none_blob"),
+        pytest.param(b"cut", "incomplete range read", id="short_blob"),
     ],
 )
 def test_scatter_range_blobs_error_cases(blob: object, expected_error_substr: str) -> None:
@@ -202,6 +237,13 @@ def test_scatter_range_blobs_error_cases(blob: object, expected_error_substr: st
     _scatter_range_blobs([blob], range_keys, unique_ranges, binary_values, error_values)
     assert error_values[0] is not None
     assert expected_error_substr in error_values[0]
+
+
+def test_scatter_range_blobs_accepts_empty_range() -> None:
+    range_keys, unique_ranges, binary_values, error_values = _make_range_setup("empty", 0, 0)
+    _scatter_range_blobs([b""], range_keys, unique_ranges, binary_values, error_values)
+    assert binary_values[0] == b""
+    assert error_values[0] is None
 
 
 def test_scatter_range_blobs_bytearray_conversion() -> None:
@@ -404,7 +446,7 @@ def test_materialize_with_only_missing_binary_false(tmp_path: Path) -> None:
             "content_type": "image/jpeg",
             "text_content": None,
             "binary_content": b"old-bytes",
-            "source_ref": InterleavedBatch.build_source_ref(path=str(img_path), member=None),
+            "source_ref": InterleavedBatch.build_source_ref(str(img_path)),
             "materialize_error": None,
         }
     ]
@@ -434,7 +476,7 @@ def test_materialize_preserves_passthrough_columns_with_src_prefix(tmp_path: Pat
             "content_type": "image/jpeg",
             "text_content": None,
             "binary_content": None,
-            "source_ref": InterleavedBatch.build_source_ref(path=str(img_path), member=None),
+            "source_ref": InterleavedBatch.build_source_ref(str(img_path)),
             "materialize_error": None,
             "_src_html": "keep-me",
             "_src_metadata": "also-keep-me",
