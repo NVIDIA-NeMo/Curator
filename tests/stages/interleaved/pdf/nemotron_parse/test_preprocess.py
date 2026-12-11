@@ -14,6 +14,7 @@
 
 """Retain rendering failures only for the opted-in served pipeline."""
 
+import base64
 import io
 import json
 import multiprocessing
@@ -471,9 +472,14 @@ class TestPDFPreprocessStage:
         assert len(result.to_pandas()) >= 1
 
     @pytest.mark.parametrize("index_field", ["byte_offset", "line_idx"])
-    def test_jsonl_mode(self, write_pdf_jsonl: Callable, index_field: str):
-        source, (_, offset) = write_pdf_jsonl([b"not a PDF", blank_pdf([(100, 100)])])
-        index = offset if index_field == "byte_offset" else 1
+    def test_jsonl_mode(self, tmp_path: Path, index_field: str):
+        source = tmp_path / "data.jsonl"
+        lines = [
+            (json.dumps({"content": base64.b64encode(pdf).decode("ascii")}) + "\n").encode()
+            for pdf in (b"not a PDF", blank_pdf([(100, 100)]))
+        ]
+        source.write_bytes(b"".join(lines))
+        index = len(lines[0]) if index_field == "byte_offset" else 1
         task = manifest_task(
             {"file_name": "test.pdf", "url": "http://test", "jsonl_file": source.name, index_field: index}
         )
