@@ -64,4 +64,4 @@ def test_failed_identification_never_starts_removal(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(benchmark, "run_removal_benchmark", unexpected_removal)
     with pytest.raises(ValueError, match="Exact identification"):
-        benchmark.run_sample(source, tmp_path / "work", 100)
+        benchmark.run_sample(source, tmp_path / "work", 100, benchmark_results_path=tmp_path / "results")

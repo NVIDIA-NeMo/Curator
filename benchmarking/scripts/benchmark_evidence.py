@@ -159,12 +159,7 @@ def capture_benchmark(function: object) -> object:
         if owner:
             output = None
             try:
-                output = Path(
-                    os.getenv("CURATOR_BENCHMARK_EVIDENCE_DIR")
-                    or arguments.get("benchmark_results_path")
-                    or arguments.get("work")
-                    or arguments.get("output_path")
-                )
+                output = Path(arguments["benchmark_results_path"]).absolute()
                 output.mkdir(parents=True, exist_ok=True)
                 for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
                     (output / name).unlink(missing_ok=True)

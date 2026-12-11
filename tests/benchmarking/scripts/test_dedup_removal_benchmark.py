@@ -77,6 +77,13 @@ def test_io_percentage_preserves_original_stage_boundary(
     )
     monkeypatch.setattr(xenna, "XennaExecutor", SerialExecutor)
     monkeypatch.setattr(MeasuredRemovalWorkflow, "run", lambda *_, **__: result)
-    measured = run_removal_benchmark("input", "ids", str(tmp_path), "xenna", blocksize="1GiB")
+    measured = run_removal_benchmark(
+        "input",
+        "ids",
+        str(tmp_path / "output"),
+        "xenna",
+        blocksize="1GiB",
+        benchmark_results_path=tmp_path / "results",
+    )
     assert measured["metrics"]["io_percentage"] == 80.0
     assert measured["metrics"]["num_removed_documents"] == 2

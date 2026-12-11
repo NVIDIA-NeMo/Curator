@@ -185,12 +185,13 @@ versus correctness outcomes, resource validation, and HTML escaping.
 
 ## Automatic benchmark evidence
 
-Capture runs automatically for the supported benchmark scripts; there is no
-capture-enable switch. The runner passes `CURATOR_BENCHMARK_EVIDENCE_DIR` solely
-as an internal output location, pointing to the entry's result directory. Direct
-CLI invocation uses the existing `--benchmark-results-path` without environment
-setup. Direct Python calls without that argument fall back to their `work` or
-`output_path`. Normal Curator pipelines do not activate benchmark observations.
+Capture runs automatically for the supported benchmark scripts, using the existing
+`--benchmark-results-path`. No evidence environment variables or additional CLI
+flags are needed. Direct Python calls supply the same `benchmark_results_path`
+argument; nested benchmark calls share the outer capture directory. Compact
+metadata lives beside the metrics, and worker receipts live under
+`<benchmark_results_path>/evidence/<unique-capture-id>/`. Capture never uses the
+processed dataset's `output_path`. Normal Curator pipelines do not activate observations.
 This is capture support, not launch or resource-isolation enforcement.
 
 Capture covers normalization, heuristic filtering, standalone FastText language

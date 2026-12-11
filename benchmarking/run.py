@@ -340,7 +340,6 @@ def run_entry(  # noqa: PLR0913
         subprocess_env, configured_env_names = build_subprocess_environment(
             entry, session_entry_path, path_resolver, dataset_resolver
         )
-        subprocess_env["CURATOR_BENCHMARK_EVIDENCE_DIR"] = str(session_entry_path.absolute())
         with gpu_stats_recorder_ctx:
             run_data = run_command_with_timeout(
                 command=cmd,
