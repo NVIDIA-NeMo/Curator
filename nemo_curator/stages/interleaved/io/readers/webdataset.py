@@ -443,10 +443,21 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
                         continue
                     member_rows = self._rows_from_member(tf=tf, member=member, read_ctx=read_ctx)
                     if member_rows:
-                        sample_id_to_tar.setdefault(member_rows[0]["sample_id"], tar_path)
+                        sample_id = member_rows[0]["sample_id"]
+                        if sample_id in sample_id_to_tar:
+                            # Later stages group rows by sample_id, so a repeated id would merge two samples.
+                            msg = (
+                                f"Duplicate sample_id {sample_id!r}: '{member.name}' in {tar_path}, first seen in "
+                                f"{sample_id_to_tar[sample_id]}. The default id is the JSON member's file stem; "
+                                "set sample_id_field to a JSON key that is unique per sample."
+                            )
+                            raise ValueError(msg)
+                        sample_id_to_tar[sample_id] = tar_path
                     rows.extend(member_rows)
 
         if rows:
+            # from_pylist takes the column names from the first row only, so give it every key seen.
+            rows[0] = {**dict.fromkeys(k for r in rows for k in r), **rows[0]}
             table = pa.Table.from_pylist(rows)
             table = self._align_output(table)
         else:

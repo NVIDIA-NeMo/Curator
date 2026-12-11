@@ -199,6 +199,33 @@ def test_reader_reads_all_fields_by_default(tmp_path: Path) -> None:
     assert "frames" not in df.columns
 
 
+def test_reader_keeps_field_missing_from_first_sample(tmp_path: Path) -> None:
+    """A passthrough key that only a later sample has still becomes a column."""
+    tar_path = tmp_path / "late-field.tar"
+    write_tar(
+        tar_path,
+        {
+            "a.json": json.dumps({"texts": ["one"]}).encode(),
+            "b.json": json.dumps({"texts": ["two"], "license": "cc-by"}).encode(),
+        },
+    )
+    batch = InterleavedWebdatasetReaderStage().process(task_for_tar(str(tar_path)))
+    assert isinstance(batch, InterleavedBatch)
+    # rows: a metadata, a text, b metadata, b text
+    assert batch.to_pyarrow().column("license").to_pylist() == [None, None, "cc-by", None]
+
+
+def test_reader_duplicate_sample_id_raises(tmp_path: Path) -> None:
+    """Two JSON members with the same file stem are an error, not one merged sample."""
+    payloads = {"x/0001.json": {"id": "x1", "texts": ["one"]}, "y/0001.json": {"id": "y1", "texts": ["two"]}}
+    task = task_for_tar(write_tar(tmp_path / "dup.tar", {k: json.dumps(v).encode() for k, v in payloads.items()}))
+    with pytest.raises(ValueError, match="sample_id_field"):
+        InterleavedWebdatasetReaderStage().process(task)
+    batch = InterleavedWebdatasetReaderStage(sample_id_field="id").process(task)
+    assert isinstance(batch, InterleavedBatch)
+    assert batch.num_items == 2
+
+
 def test_reader_uses_resolved_content_key_for_content_type(tmp_path: Path) -> None:
     tar_path = tmp_path / "content-type-resolve.tar"
     payload = {
@@ -1046,9 +1073,8 @@ def test_parquet_reader_wds_to_pq_to_wds_roundtrip(tmp_path: Path) -> None:
         df_pq, image_vals=['{"page": 1}', '{"page": 2}'], text_vals=["conf:0.9"], sample_val="doc A"
     )
 
-    wds2_task = InterleavedWebdatasetWriterStage(
-        path=str(tmp_path / "wds_out"), materialize_on_write=False, mode="overwrite"
-    ).process(batch_pq)
+    # The tar writer lists only images it has bytes for, so fetch them from the source tar.
+    wds2_task = InterleavedWebdatasetWriterStage(path=str(tmp_path / "wds_out"), mode="overwrite").process(batch_pq)
     batch_final = wds_reader.process(FileGroupTask(dataset_name="d", data=wds2_task.data))
     assert isinstance(batch_final, InterleavedBatch)
     _assert_field_alignment(
