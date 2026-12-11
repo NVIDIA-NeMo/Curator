@@ -13,7 +13,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     output_version,
     selected_pages,
 )
-from tests.stages.interleaved.pdf.nemotron_parse import utils as page_fixtures
+from tests.stages.interleaved.pdf.nemotron_parse.utils import TEST_OUTPUT_VERSION
+from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG
 
 
 def test_document_identity_is_independent_of_task_layout_and_manifest_metadata():
@@ -71,17 +72,17 @@ def test_effective_extraction_changes_change_output_identity(
 ):
     config = extraction_contract
     config[section][key] = value
-    assert output_version({"pdf_extraction_config": config}) != page_fixtures.TEST_OUTPUT_VERSION
+    assert output_version({"pdf_extraction_config": config}) != TEST_OUTPUT_VERSION
 
 
 def test_ignored_arguments_and_task_layout_do_not_change_extraction_identity():
     metadata = {
-        "pdf_extraction_config": page_fixtures.TEST_EXTRACTION_CONFIG,
+        "pdf_extraction_config": TEST_EXTRACTION_CONFIG,
         "pages_per_task": 128,
         "model_path": "ignored alias",
         "pdf_parser_config": {"max_tokens": 100, "text_in_pic": True, "max_pages": 1},
     }
-    assert output_version(metadata) == page_fixtures.TEST_OUTPUT_VERSION
+    assert output_version(metadata) == TEST_OUTPUT_VERSION
 
 
 def test_unresolved_extraction_identity_fails_closed():

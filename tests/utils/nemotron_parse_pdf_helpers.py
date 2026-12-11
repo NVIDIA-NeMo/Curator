@@ -3,6 +3,7 @@
 
 import importlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -15,6 +16,43 @@ from nemo_curator.utils.performance_utils import StagePerfStats
 
 REPO_ROOT = Path(__file__).parents[2]
 TUTORIAL = REPO_ROOT / "tutorials/interleaved/nemotron_parse_pdf"
+
+TEST_EXTRACTION_CONFIG = {
+    "schema": "pdf-page-extraction.v1",
+    "parser": {"version": "test-parser", "source_sha256": "a" * 64},
+    "model": {"revision": "test-immutable-model", "artifacts_sha256": "b" * 64},
+    "request": {
+        "model": "model@immutable",
+        "stage": "fullpage",
+        "prompt": "test prompt",
+        "generation": {"max_tokens": 8744, "temperature": 0.2, "seed": 0},
+    },
+    "render": {
+        "dpi": 300,
+        "proc_size": [2048, 1664],
+        "timeout_s": 60,
+        "recovery_budget_s": 120,
+        "retry_timeout_s": 60,
+        "max_attempts": 7,
+    },
+    "transport": {"request_timeout_s": 300.0, "max_retries": 3, "retry_base_delay_s": 1.0},
+    "projection": {"schema": "pdf-page-budget.v1", "min_crop_px": 10},
+}
+
+
+def write_manifest(tmp_path: Path, entries: list[dict]) -> Path:
+    manifest = tmp_path / "manifest.jsonl"
+    records = [
+        {
+            "source_locator": f"file:///corpus/{entry['file_name']}",
+            "source_version": "test-immutable-version",
+            "url": "https://example.test/document",
+            **entry,
+        }
+        for entry in entries
+    ]
+    manifest.write_text("".join(json.dumps(entry) + "\n" for entry in records))
+    return manifest
 
 
 def completed_pdf(path: str | Path, *, process_time: float = 0.0, **metrics: int) -> FileGroupTask:

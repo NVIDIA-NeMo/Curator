@@ -32,13 +32,121 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     output_version,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
-    DEFAULT_MIN_CROP_PX,
-    build_interleaved_rows,
-    build_metadata_row,
-)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
+
+DEFAULT_MIN_CROP_PX = 10
+
+
+def crop_to_bbox(
+    canvas: Image.Image,
+    bbox: list[float] | None,
+    proc_size: tuple[int, int],
+    min_crop_px: int = DEFAULT_MIN_CROP_PX,
+) -> Image.Image | None:
+    """Crop a region from the padded canvas using normalized bbox coordinates.
+
+    Returns None if the crop is too small (likely a degenerate bbox).
+    """
+    if bbox is None:
+        return canvas
+    proc_h, proc_w = proc_size
+    x0 = int(bbox[0] * proc_w)
+    y0 = int(bbox[1] * proc_h)
+    x1 = int(bbox[2] * proc_w)
+    y1 = int(bbox[3] * proc_h)
+    x0, x1 = max(0, min(x0, x1)), min(proc_w, max(x0, x1))
+    y0, y1 = max(0, min(y0, y1)), min(proc_h, max(y0, y1))
+    if x1 - x0 < min_crop_px or y1 - y0 < min_crop_px:
+        return None
+    return canvas.crop((x0, y0, x1, y1))
+
+
+def build_metadata_row(sample_id: str, url: str, pdf_name: str, num_pages: int, **details: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Return the document-level metadata row, which always sits at position -1."""
+    return {
+        "sample_id": sample_id,
+        "position": -1,
+        "modality": "metadata",
+        "content_type": "application/json",
+        "text_content": json.dumps({"url": url, "pdf_name": pdf_name, "num_pages": num_pages, **details}),
+        "binary_content": None,
+        "source_ref": None,
+        "url": url,
+        "page_number": None,
+        "pdf_name": pdf_name,
+        "element_class": None,
+    }
+
+
+def build_interleaved_rows(  # noqa: PLR0913
+    sample_id: str,
+    url: str,
+    pdf_name: str,
+    page_images: list[Image.Image],
+    page_outputs: list[list[dict]],
+    min_crop_px: int = DEFAULT_MIN_CROP_PX,
+    *,
+    page_numbers: list[int] | None = None,
+    include_metadata: bool = True,
+) -> list[dict[str, Any]]:
+    """Convert Nemotron-Parse page outputs into interleaved-schema rows.
+
+    Args:
+        sample_id: Unique identifier for this PDF.
+        url: Source URL of the PDF.
+        pdf_name: Original PDF filename.
+        page_images: Rendered page images.
+        page_outputs: Decoded Parse 3.5 blocks in original image coordinates.
+        min_crop_px: Minimum pixel dimension for image crops.
+        page_numbers: PDF page index of each image. Defaults to ``0..n-1``.
+        include_metadata: Include a document header when projecting whole documents.
+    """
+    rows = [build_metadata_row(sample_id, url, pdf_name, len(page_images))] if include_metadata else []
+
+    position = 0
+    numbers = range(len(page_images)) if page_numbers is None else page_numbers
+    for page_num, page_img, elements in zip(numbers, page_images, page_outputs, strict=True):
+        for elem in elements:
+            cls = elem["class"]
+            bbox = elem["bbox"]
+            source_ref = json.dumps({"page": page_num, "bbox": bbox})
+
+            if cls == "Picture":
+                modality, content_type = "image", "image/png"
+                cropped = crop_to_bbox(page_img, bbox, (page_img.height, page_img.width), min_crop_px)
+                if cropped is None:
+                    continue
+                binary = image_to_bytes(cropped)
+                if cropped is not page_img:
+                    cropped.close()
+                text = elem["content"]
+            elif cls == "Table":
+                modality, content_type = "table", "text/html"
+                binary, text = None, elem["content"]
+            else:
+                modality, content_type = "text", "text/markdown"
+                binary, text = None, elem["content"]
+
+            rows.append(
+                {
+                    "sample_id": sample_id,
+                    "position": position,
+                    "modality": modality,
+                    "content_type": content_type,
+                    "text_content": text,
+                    "binary_content": binary,
+                    "source_ref": source_ref,
+                    "url": url,
+                    "page_number": page_num,
+                    "pdf_name": pdf_name,
+                    "element_class": cls,
+                }
+            )
+            position += 1
+
+    return rows
 
 
 @dataclass

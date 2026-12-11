@@ -43,8 +43,8 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     projected_ranges,
     serve_colours,
     served_extraction_config,
-    write_manifest,
 )
+from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
 
 class PassThroughStage(ProcessingStage[Task, Task]):

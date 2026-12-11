@@ -12,7 +12,8 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.tasks import EmptyTask
-from tests.stages.interleaved.pdf.nemotron_parse.utils import partition, pdf, write_manifest
+from tests.stages.interleaved.pdf.nemotron_parse.utils import partition, pdf
+from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
 
 @pytest.mark.parametrize("size", [64, 128])

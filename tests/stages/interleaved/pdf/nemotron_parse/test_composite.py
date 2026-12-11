@@ -35,7 +35,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.pipeline import build_pd
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
-    TEST_EXTRACTION_CONFIG,
     page_output_writer,
     page_reader,
     page_validator,
@@ -43,8 +42,8 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     serve_colours,
     served_extraction_config,
     served_reader,
-    write_manifest,
 )
+from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG, write_manifest
 
 _positional_reader = partial(NemotronParsePDFReader, "input.jsonl", None, "pdfs", None, DEFAULT_MODEL_PATH, "vllm")
 PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"

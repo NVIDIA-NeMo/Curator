@@ -53,7 +53,6 @@ from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse import parser_stand_in
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     TABLE,
-    TEST_EXTRACTION_CONFIG,
     chat_request_spec,
     fullpage_request,
     manifest_task,
@@ -61,6 +60,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     stage_lifecycle,
     warn_writer,
 )
+from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG
 
 PARSED_TABLE = {"raw_out": TABLE, "blocks": [{"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"}]}
 MODE_STAGES = [

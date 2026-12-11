@@ -27,30 +27,10 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_by
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
+from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG, write_manifest
 
 TABLE = r"<x_0.1><y_0.1>\begin{tabular}{cc}A & B\\1 & 2\end{tabular}<x_0.9><y_0.9><class_Table>"
 
-TEST_EXTRACTION_CONFIG = {
-    "schema": "pdf-page-extraction.v1",
-    "parser": {"version": "test-parser", "source_sha256": "a" * 64},
-    "model": {"revision": "test-immutable-model", "artifacts_sha256": "b" * 64},
-    "request": {
-        "model": "model@immutable",
-        "stage": "fullpage",
-        "prompt": "test prompt",
-        "generation": {"max_tokens": 8744, "temperature": 0.2, "seed": 0},
-    },
-    "render": {
-        "dpi": 300,
-        "proc_size": [2048, 1664],
-        "timeout_s": 60,
-        "recovery_budget_s": 120,
-        "retry_timeout_s": 60,
-        "max_attempts": 7,
-    },
-    "transport": {"request_timeout_s": 300.0, "max_retries": 3, "retry_base_delay_s": 1.0},
-    "projection": {"schema": "pdf-page-budget.v1", "min_crop_px": 10},
-}
 TEST_OUTPUT_VERSION = output_version({"pdf_extraction_config": TEST_EXTRACTION_CONFIG})
 
 
@@ -149,21 +129,6 @@ def manifest_task(*records: dict, metadata: dict | None = None) -> FileGroupTask
 
 def pdf(name: str, pages: int = 1) -> dict:
     return {"file_name": name, "num_pages": pages}
-
-
-def write_manifest(tmp_path: Path, entries: list[dict]) -> Path:
-    manifest = tmp_path / "manifest.jsonl"
-    records = [
-        {
-            "source_locator": f"file:///corpus/{entry['file_name']}",
-            "source_version": "test-immutable-version",
-            "url": "https://example.test/document",
-            **entry,
-        }
-        for entry in entries
-    ]
-    manifest.write_text("".join(json.dumps(entry) + "\n" for entry in records))
-    return manifest
 
 
 def partition(tmp_path: Path, entries: list[dict], size: int = 64, pdfs: int = 8) -> tuple[Path, list]:

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Model-owned content and landscape crop geometry."""
+"""Tests for model content and interleaved row projection."""
 
 import io
 import json
@@ -25,7 +25,11 @@ from PIL import Image
 
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import (
+    NemotronParsePostprocessStage,
+    build_interleaved_rows,
+    crop_to_bbox,
+)
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import image_to_bytes
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
@@ -212,3 +216,65 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
     # InterleavedBatch.num_items counts unique documents, not page rows.
     assert stages["nemotron_parse_postprocess"]["num_items_processed"].sum() == sum(task.num_items for task in initial)
     assert (stages["nemotron_parse_postprocess"]["process_time"] > 0).all()
+
+
+class TestCropToBbox:
+    def test_none_bbox_returns_full_canvas(self):
+        canvas = Image.new("RGB", (100, 100))
+        result = crop_to_bbox(canvas, None, (100, 100))
+        assert result is not None
+        assert result.size == (100, 100)
+
+    def test_valid_bbox_crops(self):
+        canvas = Image.new("RGB", (100, 100), color="green")
+        result = crop_to_bbox(canvas, [0.0, 0.0, 0.5, 0.5], (100, 100))
+        assert result is not None
+        assert result.size == (50, 50)
+
+    def test_tiny_bbox_returns_none(self):
+        canvas = Image.new("RGB", (100, 100))
+        result = crop_to_bbox(canvas, [0.0, 0.0, 0.01, 0.01], (100, 100), min_crop_px=10)
+        assert result is None
+
+
+class TestBuildInterleavedRows:
+    def test_basic_output(self):
+        img = Image.new("RGB", (100, 100), color="white")
+        blocks = [{"class": "Text", "bbox": [0.0, 0.0, 1.0, 1.0], "content": "Hello"}]
+        rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [img], [blocks])
+        assert len(rows) >= 2
+        assert rows[0]["modality"] == "metadata"
+        assert rows[0]["sample_id"] == "s1"
+        text_rows = [r for r in rows if r["modality"] == "text"]
+        assert len(text_rows) == 1
+        assert text_rows[0]["text_content"] == "Hello"
+
+    def test_empty_pages(self):
+        rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [], [])
+        assert len(rows) == 1
+        assert rows[0]["modality"] == "metadata"
+
+
+class TestBuildInterleavedRowsExtended:
+    def test_table_element(self):
+        with Image.new("RGB", (100, 100), color="white") as image:
+            blocks = [
+                {"class": "Table", "bbox": [0.0, 0.0, 1.0, 1.0], "content": "<table><tr><td>A</td></tr></table>"}
+            ]
+            rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [image], [blocks])
+        assert rows[1]["modality"] == "table"
+        assert rows[1]["content_type"] == "text/html"
+        assert rows[1]["text_content"] == blocks[0]["content"]
+
+    def test_picture_and_caption_keep_reading_order(self):
+        with Image.new("RGB", (100, 100), color="white") as image:
+            blocks = [
+                {"class": "Text", "bbox": [0.0, 0.0, 1.0, 0.1], "content": "Intro"},
+                {"class": "Picture", "bbox": [0.1, 0.2, 0.9, 0.5], "content": ""},
+                {"class": "Caption", "bbox": [0.1, 0.55, 0.9, 0.6], "content": "Fig. 1"},
+            ]
+            rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [image], [blocks])
+        assert [row["modality"] for row in rows] == ["metadata", "text", "image", "text"]
+        assert rows[1]["text_content"] == "Intro"
+        assert rows[2]["binary_content"]
+        assert rows[3]["text_content"] == "Fig. 1"

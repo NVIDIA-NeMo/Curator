@@ -20,14 +20,14 @@ import pytest
 
 @pytest.fixture
 def single_pdf_manifest(tmp_path: Path) -> Path:
-    from tests.stages.interleaved.pdf.nemotron_parse.utils import pdf, write_manifest
+    from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
-    return write_manifest(tmp_path, [pdf("a.pdf")])
+    return write_manifest(tmp_path, [{"file_name": "a.pdf", "num_pages": 1}])
 
 
 @pytest.fixture
 def extraction_contract() -> dict:
-    from tests.stages.interleaved.pdf.nemotron_parse.utils import TEST_EXTRACTION_CONFIG
+    from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG
 
     return copy.deepcopy(TEST_EXTRACTION_CONFIG)
 

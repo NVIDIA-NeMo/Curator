@@ -15,12 +15,12 @@ import pytest
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from tests.backends.utils import capture_logs
-from tests.stages.interleaved.pdf.nemotron_parse.utils import write_manifest
 from tests.utils.nemotron_parse_pdf_helpers import (
     completed_pdf,
     invoke_pdf,
     load_benchmark,
     load_tutorial,
+    write_manifest,
 )
 
 
