@@ -220,7 +220,8 @@ def test_render_timeout_obeys_recovery_limits(
 def test_result_of_a_child_that_exits_between_parent_checks_is_kept(
     monkeypatch: pytest.MonkeyPatch, three_page_pdf: bytes, resumes_after: str, past_deadline: bool
 ):
-    stage = preprocess.PDFPreprocessStage(retain_failures=True, dpi=72, raster_max_size=(64, 64))
+    # The child must exit before the parent drains the queue, so the raster must fit in the pipe.
+    stage = preprocess.PDFPreprocessStage(retain_failures=True, dpi=72, raster_max_size=(32, 32))
     expected, _, _ = stage._render_once(three_page_pdf, [0])
     fork = multiprocessing.get_context("fork")
     release = fork.Event()
