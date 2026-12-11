@@ -18,12 +18,10 @@ from pathlib import Path
 
 import pytest
 from jinja2 import Environment, StrictUndefined, Template, TemplateError
+from ray.runtime_env import RuntimeEnv
 
 from nemo_curator.core.serve.dynamo.vllm import dynamo_runtime_env, merge_model_runtime_envs
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.server import (
-    _check_parse_worker_dependencies,
-    create_nemotron_parse_inference_server,
-)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.server import create_nemotron_parse_inference_server
 
 
 def test_dynamo_server_requires_local_parse_package() -> None:
@@ -65,7 +63,8 @@ def test_local_parse_model_configures_dynamo_workers(
         ["--extra-index-url", "https://flashinfer.ai/whl"] + (reinstall if driver_torch.endswith("+cpu") else [])
     )
     for runtime_env in (dynamo_runtime_env(model), merge_model_runtime_envs([model])):
-        assert runtime_env["worker_process_setup_hook"] is _check_parse_worker_dependencies
+        serialized = RuntimeEnv(**runtime_env).serialize()
+        assert RuntimeEnv.deserialize(serialized)["uv"]["packages"] == runtime_env["uv"]["packages"]
         assert "--override" in runtime_env["uv"]["uv_pip_install_options"]
         assert "https://flashinfer.ai/whl" in runtime_env["uv"]["uv_pip_install_options"]
     assert model.engine_kwargs["tensor_parallel_size"] == 1
@@ -83,30 +82,6 @@ def test_local_parse_model_configures_dynamo_workers(
     template_path = Path(model.dynamo_kwargs["custom_jinja_template"])
     assert template_path.is_file()
     assert model.dynamo_kwargs["enable_multimodal"] is True
-
-
-def test_worker_preflight_imports_installed_flashinfer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FLASHINFER_WORKSPACE_BASE", str(tmp_path))
-    pytest.importorskip("flashinfer")
-    _check_parse_worker_dependencies()
-
-
-def test_worker_preflight_rejects_mismatched_flashinfer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib.metadata
-
-    distributions = {}
-    for package, version in (
-        ("flashinfer-python", "0.6.14"),
-        ("flashinfer-cubin", "0.6.11.post2"),
-        ("vllm", "0.26.0"),
-    ):
-        path = tmp_path / f"{package}.dist-info"
-        path.mkdir()
-        (path / "METADATA").write_text(f"Name: {package}\nVersion: {version}\n")
-        distributions[package] = importlib.metadata.PathDistribution(path)
-    monkeypatch.setattr(importlib.metadata, "distribution", distributions.__getitem__)
-    with pytest.raises(RuntimeError, match="matching FlashInfer Python/cubin versions"):
-        _check_parse_worker_dependencies()
 
 
 def test_python_frontend_uses_model_template_without_native_override(tmp_path: Path) -> None:

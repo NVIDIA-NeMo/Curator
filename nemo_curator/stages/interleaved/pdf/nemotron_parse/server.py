@@ -22,8 +22,6 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from loguru import logger
-
 from nemo_curator.core.serve import (
     DynamoRouterConfig,
     DynamoServerConfig,
@@ -45,21 +43,6 @@ _DEFAULT_ENGINE_KWARGS: dict[str, Any] = {
     "max_model_len": 16384,
     "max_num_batched_tokens": 16384,
 }
-
-
-def _check_parse_worker_dependencies() -> None:
-    """Check FlashInfer inside the actor's installed environment before serving."""
-    versions: dict[str, str] = {}
-    for package in ("flashinfer-python", "flashinfer-cubin", "vllm"):
-        distribution = importlib.metadata.distribution(package)
-        versions[package] = distribution.version
-        logger.info("Parse worker: {}=={} at {}", package, distribution.version, distribution.locate_file(""))
-    if versions["flashinfer-python"] != versions["flashinfer-cubin"]:
-        msg = f"Parse worker requires matching FlashInfer Python/cubin versions, got {versions}"
-        raise RuntimeError(msg)
-    for name in ("flashinfer", "flashinfer_cubin"):
-        module = importlib.import_module(name)
-        logger.info("Parse worker imported {} from {}", name, module.__file__)
 
 
 def _dynamo_options(
@@ -150,7 +133,7 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
         model_identifier=model_path,
         model_name=model_name,
         engine_kwargs={**_DEFAULT_ENGINE_KWARGS, **(engine_kwargs or {})},
-        runtime_env={"uv": worker_install, "worker_process_setup_hook": _check_parse_worker_dependencies},
+        runtime_env={"uv": worker_install},
         num_replicas=num_replicas,
         dynamo_kwargs=dynamo_kwargs,
     )
