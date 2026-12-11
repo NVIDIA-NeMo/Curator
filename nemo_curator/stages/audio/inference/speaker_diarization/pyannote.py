@@ -20,17 +20,12 @@ import os
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import soundfile as sf
 import torch
 from fsspec.core import url_to_fs
 from loguru import logger
-
-# Import pyannote components
-from pyannote.audio import Pipeline as PyAnnotePipeline
-from pyannote.audio.pipelines.utils.hook import ProgressHook
-from pyannote.core import Segment
 
 from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.backends.utils import RayStageSpecKeys
@@ -62,8 +57,29 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
+if TYPE_CHECKING:
+    from pyannote.core import Segment
 
-def has_overlap(turn: Segment, overlaps: list) -> bool:
+_AUDIO_EXTRA_HINT = "PyAnnoteDiarizationStage requires the audio_common extra: uv sync --extra audio_common"
+
+
+def _load_pyannote_pipeline(model_name: str, token: str | None) -> Any:  # noqa: ANN401
+    try:
+        from pyannote.audio import Pipeline as PyAnnotePipeline
+    except ImportError as exc:
+        raise ImportError(_AUDIO_EXTRA_HINT) from exc
+    return PyAnnotePipeline.from_pretrained(model_name, token=token)
+
+
+def ProgressHook() -> Any:  # noqa: ANN401, N802 - module attribute kept for callers and tests that replace it
+    try:
+        from pyannote.audio.pipelines.utils.hook import ProgressHook as _ProgressHook
+    except ImportError as exc:
+        raise ImportError(_AUDIO_EXTRA_HINT) from exc
+    return _ProgressHook()
+
+
+def has_overlap(turn: "Segment", overlaps: list) -> bool:
     """Check if a given turn overlaps with any segment in the overlaps list.
 
     Args:
@@ -421,7 +437,7 @@ class PyAnnoteDiarizationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
     ) -> None:
         """Download model weights (called once per node)."""
         if self._pipeline is None:
-            self._pipeline = PyAnnotePipeline.from_pretrained(self.model_name, token=self.hf_token)
+            self._pipeline = _load_pyannote_pipeline(self.model_name, self.hf_token)
         if self._vad_model is None:
             self._vad_model = WhisperXVADModel(
                 device="cpu",
@@ -432,7 +448,7 @@ class PyAnnoteDiarizationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
     def setup(self, _: WorkerMetadata | None = None) -> None:
         """Load models to device (called per replica before processing)."""
         if self._pipeline is None:
-            self._pipeline = PyAnnotePipeline.from_pretrained(self.model_name, token=self.hf_token)
+            self._pipeline = _load_pyannote_pipeline(self.model_name, self.hf_token)
         self._pipeline.segmentation_batch_size = self.segmentation_batch_size
         self._pipeline.embedding_batch_size = self.embedding_batch_size
 
@@ -601,6 +617,8 @@ class PyAnnoteDiarizationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]
         diarization = result.speaker_diarization if hasattr(result, "speaker_diarization") else result
 
         overlaps = diarization.get_overlap().segments_list_
+
+        from pyannote.core import Segment
 
         # Crop to audio length (fix for PyAnnote bug)
         diarization = diarization.crop(Segment(0, len(s[0]) / fs))
