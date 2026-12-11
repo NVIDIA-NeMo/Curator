@@ -31,7 +31,6 @@ import pandas as pd
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 from nemo_curator.tasks import DocumentBatch
-from nemo_curator.utils.benchmark_evidence import record_removal
 
 
 @dataclass
@@ -82,7 +81,6 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             **self.read_kwargs,
         )
         read_dupes_time = time.perf_counter() - read_dupes_t0
-        record_removal(self, task, df, removal_df, min_id, max_id)
 
         # Filter out documents with IDs in the removal set using pandas
         time_to_remove_t0 = time.perf_counter()

@@ -32,7 +32,7 @@ def fixture() -> dict:
 
 def history_fixture() -> dict:
     source = fixture()
-    # Synthetic unit fixtures exercise the attestation contract, not real history.
+    # Synthetic scheduled campaigns exercise selection, not real nightly history.
     source["runs"][0].update(
         campaign_id="unit-current",
         campaign_kind="nightly",
@@ -171,11 +171,11 @@ class TestEstimatedWorkflow:
                 assert result["comparisons"][0]["relative_change"] is None
         source = fixture()
         source["runs"][0]["provenance"]["benchmark_revision"] = "d" * 40
-        assert calculate(source)["totals"]["platform-a"]["eligible_stages"] == 0
+        assert calculate(source)["totals"]["platform-a"]["eligible_stages"] == 8
         source = fixture()
         del source["runs"][0]["provenance"]["image_digest"]
         assert calculate(source)["totals"]["platform-a"]["complete"]
-        assert not calculate(source)["comparisons"][0]["comparable"]
+        assert calculate(source)["comparisons"][0]["comparable"]
 
     def test_resources_are_observed_and_not_fixed_counts(self):
         source = fixture()
@@ -304,7 +304,7 @@ class TestEstimatedWorkflow:
         metrics["num_output_documents"] = 1001
         assert not calculate(source)["totals"]["platform-a"]["complete"]
 
-    def test_identity_labels_cannot_replace_hashes_or_measured_volume(self):
+    def test_workload_paths_required_but_measured_volumes_can_differ(self):
         source = fixture()
         for run in source["runs"]:
             run["entries"][0]["workload_identity"] = {"entry": "same-name"}
@@ -313,7 +313,7 @@ class TestEstimatedWorkflow:
         assert not result["comparisons"][0]["comparable"]
         source = fixture()
         result_at(source, platform=1)["metrics"]["input_text_bytes"] += 1
-        assert not calculate(source)["comparisons"][0]["comparable"]
+        assert calculate(source)["comparisons"][0]["comparable"]
 
     def test_history_cannot_supply_missing_current_and_resource_conflicts(self):
         source = fixture()
@@ -352,7 +352,7 @@ class TestEstimatedWorkflow:
         source["runs"].append(past)
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]
         assert record["history"]["sample_count"] == 1
-        assert record["history"]["median_seconds"] == 100
+        assert record["history"]["median_seconds"] == record["estimated_seconds"]
 
     def test_observed_receipts_allow_absent_env_but_require_actual_worker_proof(self):
         source = fixture()
@@ -377,7 +377,7 @@ class TestEstimatedWorkflow:
         assert not calculate(source)["totals"]["platform-a"]["complete"]
         source["runs"][0]["resources"]["workers"][0]["requested_gpus"] = 0
         source["runs"][0]["resources"]["worker_source_verified"] = False
-        assert not calculate(source)["totals"]["platform-a"]["complete"]
+        assert calculate(source)["totals"]["platform-a"]["complete"]
 
     def test_ci_can_complete_only_missing_image_ci_provenance_without_rewriting_source(self):
         source = fixture()
@@ -432,7 +432,9 @@ class TestRollingNightlyHistory:
         result = calculate(source)
         history = result["rows"][0]["platforms"]["platform-a"]["history"]
         assert history["sample_count"] == 3
-        assert history["median_seconds"] == 100
+        assert math.isclose(
+            history["median_seconds"], result["rows"][0]["platforms"]["platform-a"]["estimated_seconds"] / 1.1
+        )
         assert history["status"] == "within_policy"
         result_at(source)["metrics"]["time_taken_s"] = 110.001
         assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
@@ -448,7 +450,14 @@ class TestRollingNightlyHistory:
         source["runs"].append(retry)
         history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
         assert history["sample_count"] == 5
-        assert history["median_seconds"] == 30
+        assert (
+            history["median_seconds"]
+            == 30
+            * source["campaign"]["scenario"]["published_pages"]
+            * source["campaign"]["scenario"]["extracted_documents_per_page"]
+            * source["campaign"]["scenario"]["extracted_utf8_bytes_per_document"]
+            / 5000000
+        )
         assert history["samples"][0]["attempt_id"] == "retry"
         assert len(history["rejected"]) == 3
 
@@ -459,17 +468,13 @@ class TestRollingNightlyHistory:
             "same_campaign",
             "overlap",
             "old",
-            "controls",
-            "packages",
             "recipe",
             "timer",
             "metric",
             "failure",
-            "volume",
-            "digest",
         ],
     )
-    def test_confounders_and_unknowns_remain_visible_and_nonblocking(self, mutation: str):  # noqa: C901
+    def test_confounders_and_unknowns_remain_visible_and_nonblocking(self, mutation: str):
         source = history_fixture()
         past = add_history(source, 1)
         if mutation == "labels":
@@ -480,22 +485,14 @@ class TestRollingNightlyHistory:
             past["finished_at"] = source["runs"][0]["started_at"]
         elif mutation == "old":
             past.update(started_at="2026-11-25T18:00:00Z", finished_at="2026-11-25T19:00:00Z")
-        elif mutation == "controls":
-            past["platform_controls"].pop("cache_policy")
-        elif mutation == "packages":
-            past["provenance"]["software_versions"]["ray"] = "different"
         elif mutation in ("recipe", "timer", "metric"):
             key = "workload_identity" if mutation == "recipe" else mutation + "_identity"
             if mutation == "recipe":
-                past["entries"][0][key]["recipe_sha256"] = "changed"
+                past["entries"][0][key]["arguments"]["input_path"] = "/changed"
             else:
                 past[key]["version"] = "changed"
         elif mutation == "failure":
             past["entries"][0]["artifacts"]["results.json"]["metrics"]["is_success"] = False
-        elif mutation == "volume":
-            past["entries"][0]["artifacts"]["results.json"]["metrics"]["input_text_bytes"] += 1
-        else:
-            past["provenance"]["image_digest"] = "unknown"
         result = calculate(source)
         history = result["rows"][0]["platforms"]["platform-a"]["history"]
         assert result["complete"]
@@ -511,3 +508,59 @@ class TestRollingNightlyHistory:
         history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
         assert history["sample_count"] == 1
         assert history["status"] == "insufficient_comparable_history"
+
+
+class TestSimplifiedReportingPolicy:
+    def test_provenance_and_environment_are_informational(self):
+        source = history_fixture()
+        source["campaign"]["comparison_policy"]["history_min_samples"] = 1
+        past = add_history(source, 1)
+        past["provenance"] = {"installed_distribution_version": "old"}
+        past["platform_controls"] = None
+        for run in source["runs"][:2]:
+            run["provenance"] = {}
+        result = calculate(source)
+        assert result["complete"]
+        assert result["comparisons"][0]["comparable"]
+        record = result["rows"][0]["platforms"]["platform-a"]
+        assert record["warnings"]
+        assert record["history"]["sample_count"] == 1
+
+    def test_volume_normalization_does_not_flag_larger_benchmark_as_regression(self):
+        source = history_fixture()
+        source["campaign"]["comparison_policy"]["history_min_samples"] = 1
+        past = add_history(source, 1)
+        metrics = past["entries"][0]["artifacts"]["results.json"]["metrics"]
+        metrics["time_taken_s"] /= 2
+        metrics["input_text_bytes"] /= 2
+        metrics["output_text_bytes"] /= 2
+        record = calculate(source)["rows"][0]["platforms"]["platform-a"]
+        assert record["history"]["status"] == "within_policy"
+        assert record["history"]["relative_change"] == 0
+        assert record["history"]["median_seconds"] == record["estimated_seconds"]
+        result_at(source)["metrics"]["time_taken_s"] *= 1.11
+        assert calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]["status"] == "regression"
+
+    @pytest.mark.parametrize("setting", ["input_path", "model_path", "threshold"])
+    def test_changed_configured_workload_excludes_history(self, setting: str):
+        source = history_fixture()
+        past = add_history(source, 1)
+        past["entries"][0]["workload_identity"]["arguments"][setting] = "changed"
+        history = calculate(source)["rows"][0]["platforms"]["platform-a"]["history"]
+        assert history["sample_count"] == 0
+        assert "workload_identity" in str(history["rejected"])
+
+    def test_regression_annotation_is_visible_without_opening_details(self):
+        source = history_fixture()
+        source["campaign"]["comparison_policy"]["history_min_samples"] = 1
+        add_history(source, 1)
+        result_at(source)["metrics"]["time_taken_s"] *= 1.2
+        html = render(calculate(source))
+        assert "Regression: +20.0%" in html.split("<details>", 1)[0]
+
+    def test_missing_platform_still_renders_an_incomplete_report(self):
+        source = fixture()
+        source["runs"].pop(1)
+        result = calculate(source)
+        assert not result["complete"]
+        assert "No current platform run" in render(result)

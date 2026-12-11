@@ -30,7 +30,6 @@ from text_metrics import count_registry_documents
 from utils import parse_memory_size, write_benchmark_results
 
 from nemo_curator.stages.deduplication.fuzzy.workflow import FuzzyDeduplicationWorkflow
-from nemo_curator.utils.benchmark_evidence import record_workflow
 
 
 @capture_benchmark
@@ -74,7 +73,6 @@ def run_duplicate_identification_benchmark(  # noqa: PLR0913
         normalize_text=normalize_text,
     )
 
-    record_workflow(workflow)
     # Run the workflow, extract metrics from the WorkflowRunResult object
     workflow_run_result = workflow.run(initial_tasks=None)
 

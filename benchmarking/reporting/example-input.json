@@ -71,7 +71,8 @@
         "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "software_versions": {
           "runtime": "synthetic-only"
-        }
+        },
+        "installed_distribution_version": "synthetic-example-only"
       },
       "resources": {
         "driver": {
@@ -130,9 +131,12 @@
         {
           "name": "modifier_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "modifier_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -168,9 +172,12 @@
         {
           "name": "fasttext_language_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fasttext_language_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": "/synthetic/model"
+            }
           },
           "artifacts": {
             "results.json": {
@@ -206,9 +213,12 @@
         {
           "name": "score_filter_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "score_filter_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -244,9 +254,12 @@
         {
           "name": "exact_dedup_identification",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "exact_dedup_identification",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -282,9 +295,12 @@
         {
           "name": "exact_dedup_removal_sample_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "exact_dedup_removal_sample_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -320,9 +336,12 @@
         {
           "name": "fuzzy_dedup_identification",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fuzzy_dedup_identification",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -358,9 +377,12 @@
         {
           "name": "dedup_removal_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "dedup_removal_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -396,9 +418,12 @@
         {
           "name": "fasttext_quality_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fasttext_quality_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": "/synthetic/model"
+            }
           },
           "artifacts": {
             "results.json": {
@@ -455,7 +480,8 @@
         "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "software_versions": {
           "runtime": "synthetic-only"
-        }
+        },
+        "installed_distribution_version": "synthetic-example-only"
       },
       "resources": {
         "driver": {
@@ -514,9 +540,12 @@
         {
           "name": "modifier_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "modifier_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -552,9 +581,12 @@
         {
           "name": "fasttext_language_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fasttext_language_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": "/synthetic/model"
+            }
           },
           "artifacts": {
             "results.json": {
@@ -590,9 +622,12 @@
         {
           "name": "score_filter_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "score_filter_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -628,9 +663,12 @@
         {
           "name": "exact_dedup_identification",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "exact_dedup_identification",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -666,9 +704,12 @@
         {
           "name": "exact_dedup_removal_sample_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "exact_dedup_removal_sample_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -704,9 +745,12 @@
         {
           "name": "fuzzy_dedup_identification",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fuzzy_dedup_identification",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -742,9 +786,12 @@
         {
           "name": "dedup_removal_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "dedup_removal_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": null
+            }
           },
           "artifacts": {
             "results.json": {
@@ -780,9 +827,12 @@
         {
           "name": "fasttext_quality_xenna",
           "workload_identity": {
-            "dataset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "recipe_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
-            "model_sha256": []
+            "basis": "configured-paths-and-arguments-v1",
+            "benchmark": "fasttext_quality_xenna",
+            "arguments": {
+              "input_path": "/synthetic/corpus",
+              "model_path": "/synthetic/model"
+            }
           },
           "artifacts": {
             "results.json": {

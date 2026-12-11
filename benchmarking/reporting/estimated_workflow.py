@@ -30,7 +30,6 @@ PERFORMANCE_REQUIREMENTS = {"throughput_docs_per_sec", "io_percentage"}
 IDENTITIES = ("workload_identity", "metric_identity", "timer_identity")
 SHA = re.compile(r"[0-9a-f]{40}")
 HISTORY_MAXIMUM = 5
-DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def positive(value: object) -> bool:
@@ -216,9 +215,6 @@ def resource_profile(resources: dict, params: dict) -> dict:
     ):
         message = "No observed actual GPU workload worker"
         raise ValueError(message)
-    if captured and resources.get("worker_source_verified") is not True:
-        message = "Actual sampled worker source not verified"
-        raise ValueError(message)
     if driver["automatic_object_spilling_enabled_env"] != env and not (
         captured and driver["automatic_object_spilling_enabled_env"] is None
     ):
@@ -316,11 +312,9 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
     if not run["terminal"] or not known(run.get("terminal_evidence")):
         message = "Run lacks confirmed terminal evidence"
         raise ValueError(message)
-    started, finished, observed = (
-        utc(run.get("started_at")),
-        utc(run.get("finished_at")),
-        utc(source["collected_at"]),
-    )
+    started = utc(run.get("started_at"))
+    finished = utc(run.get("finished_at"))
+    observed = utc(source["collected_at"])
     if not started <= finished <= observed:
         message = "Invalid measurement/collection timestamp order"
         raise ValueError(message)
@@ -340,7 +334,8 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
             and all(
                 combined.get(k) is None
                 for k, v in artifact.items()
-                if v is None and k not in {"nemo_ci_revision", "image", "image_digest"}
+                if v is None
+                and k not in {"library_revision", "benchmark_revision", "nemo_ci_revision", "image", "image_digest"}
             )
             and all(k in artifact or k in {"image_attestation", "image_index_digest"} for k in combined)
         )
@@ -352,21 +347,8 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
         message = "Missing provenance"
         raise TypeError(message)
     record["provenance"] = provenance
-    for key in ("library_revision", "benchmark_revision", "nemo_ci_revision"):
-        if not SHA.fullmatch(provenance.get(key) or ""):
-            message = f"Missing/invalid provenance {key}"
-            raise ValueError(message)
-    if provenance.get("capture_schema_version") == 1 and provenance.get("source_verified") is not True:
-        message = "Imported library source not verified"
-        raise ValueError(message)
-    if not provenance.get("image"):
-        message = "Missing image provenance"
-        raise ValueError(message)
-    if run["role"] == "current" and any(
-        provenance[key] != source["campaign"]["curator_revision"] for key in ("library_revision", "benchmark_revision")
-    ):
-        message = "Current library/benchmark does not match pinned candidate"
-        raise ValueError(message)
+    if not provenance.get("installed_distribution_version"):
+        record["warnings"].append("Imported Curator version unavailable; see module path/CI provenance if recorded")
     artifacts = entry["artifacts"]
     result = artifacts["results.json"]
     metrics = merged_artifact(entry, result, "metrics.json", "metrics")
@@ -450,61 +432,31 @@ def populate_record(run: dict, entry: dict | None, target: dict, source: dict, r
 
 
 def valid_workload(identity: object) -> bool:
-    if not isinstance(identity, dict):
-        return False
-    models = identity.get("model_sha256")
-    hashes = [identity.get("dataset_sha256"), identity.get("recipe_sha256")]
-    return isinstance(models, list) and all(
-        isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in [*hashes, *models]
+    return (
+        isinstance(identity, dict)
+        and identity.get("basis") == "configured-paths-and-arguments-v1"
+        and isinstance(identity.get("benchmark"), str)
+        and bool(identity["benchmark"])
+        and isinstance(identity.get("arguments"), dict)
+        and any(identity["arguments"].get(key) for key in ("input_path", "source"))
     )
 
 
-def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:  # noqa: C901, PLR0912
+def compatibility(left: dict, right: dict, history: bool = False) -> list[str]:  # noqa: C901
     reasons = []
     if any(r["estimated_seconds"] is None for r in (left, right)):
         return ["Ineligible measurement", *left.get("reasons", []), *right.get("reasons", [])]
     for key in IDENTITIES:
         if (
             not isinstance(left.get(key), dict)
-            or not known(left[key])
-            or not known(right.get(key))
+            or not (valid_workload(left[key]) if key == "workload_identity" else known(left[key]))
+            or not (valid_workload(right.get(key)) if key == "workload_identity" else known(right.get(key)))
             or left[key] != right[key]
         ):
             reasons.append(f"Unknown or different {key}")
     if left["resource_profile"] != right["resource_profile"]:
         reasons.append("Different effective resources")
-    for record in (left, right):
-        if not DIGEST.fullmatch(record["provenance"].get("image_digest") or ""):
-            reasons.append("Missing immutable image digest")
-    if left["measured_input"] != right["measured_input"]:
-        reasons.append("Different measured input volume")
-    if not valid_workload(left.get("workload_identity")) or not valid_workload(right.get("workload_identity")):
-        reasons.append("Missing dataset/recipe/model digest identity")
     if history:
-        for record in (left, right):
-            controls = record.get("platform_controls")
-            if not isinstance(controls, dict) or not all(
-                known(controls.get(key))
-                for key in ("cpu_model", "gpu_model", "memory_bytes", "storage", "cache_policy")
-            ):
-                reasons.append("Unknown same-platform hardware/storage/cache controls")
-                break
-        if left.get("platform_controls") != right.get("platform_controls"):
-            reasons.append("Different same-platform controls")
-        versions = []
-        for record in (left, right):
-            packages = record["provenance"].get("software_versions")
-            versions.append(
-                {
-                    k.lower().replace("_", "-"): v
-                    for k, v in packages.items()
-                    if k.lower().replace("_", "-") != "nemo-curator"
-                }
-                if isinstance(packages, dict)
-                else None
-            )
-        if not all(known(v) for v in versions) or versions[0] != versions[1]:
-            reasons.append("Unknown or different non-Curator software versions")
         if not left.get("campaign_id") or not right.get("campaign_id"):
             reasons.append("Missing scheduled campaign identity")
         elif left["campaign_id"] == right["campaign_id"]:
@@ -527,7 +479,14 @@ def historical(current: dict, samples: list[dict], policy: dict) -> dict:
         if reasons:
             rejected.append(dict(identity, reasons=reasons))
         else:
-            candidates.append(dict(identity, seconds=sample["seconds"]))
+            candidates.append(
+                dict(
+                    identity,
+                    seconds=sample["estimated_seconds"],
+                    measured_seconds=sample["seconds"],
+                    measured_input=sample["measured_input"],
+                )
+            )
     campaigns = set()
     for sample in sorted(
         candidates, key=lambda s: (utc(s["finished_at"]), s["run_key"], s["attempt_id"]), reverse=True
@@ -552,7 +511,8 @@ def historical(current: dict, samples: list[dict], policy: dict) -> dict:
         "status": "insufficient_comparable_history",
         "reason": f"Need {minimum} compatible prior nightly campaigns; found {len(accepted)}",
         "policy": {
-            "version": "rolling-nightly-v1",
+            "version": "rolling-nightly-v2-configured-workload",
+            "basis": "step estimates at the current scenario target volume",
             "maximum_samples": HISTORY_MAXIMUM,
             "lookback_days": 14,
             "minimum_samples": minimum,
@@ -564,12 +524,12 @@ def historical(current: dict, samples: list[dict], policy: dict) -> dict:
     }
     if len(accepted) >= minimum:
         median = statistics.median(sample["seconds"] for sample in accepted)
-        change = current["seconds"] / median - 1
+        change = current["estimated_seconds"] / median - 1
         result.update(
             median_seconds=median,
             relative_change=change,
             reason="Nonblocking runtime screen; not statistical significance or causal attribution",
-            status="regression" if current["seconds"] - median > median * threshold else "within_policy",
+            status="regression" if current["estimated_seconds"] - median > median * threshold else "within_policy",
         )
     return result
 
@@ -682,10 +642,16 @@ def render(result: dict) -> str:
     for index, row in enumerate(result["rows"]):
         cells, evidence = [], []
         for platform, record in row["platforms"].items():
-            share = f"; {record['share']:.1%} of total" if record["share"] is not None else ""
+            share = f"; {record['share']:.1%} of total" if record.get("share") is not None else ""
             reasons = "; ".join(record.get("reasons", []) + record.get("warnings", []))
+            history = record["history"]
+            annotation = (
+                f"Regression: {relative(history['relative_change'])} vs prior estimated step runtime"
+                if history["status"] == "regression"
+                else f"History: {history['status']}"
+            )
             cells.append(
-                f"<td>{esc(duration(record['estimated_seconds']))}<small>{esc(record['status'] + share)} {esc(reasons)}</small></td>"
+                f"<td>{esc(duration(record['estimated_seconds']))}<small>{esc(record['status'] + share)} {esc(reasons)}</small><small>{esc(annotation)}</small></td>"
             )
             metrics = record.get("metrics", {})
             volumes = {
@@ -704,7 +670,7 @@ def render(result: dict) -> str:
                 f"<pre>{esc(json.dumps(volumes, indent=2))}</pre>"
                 f"<p>History: {esc(record['history']['status'])}; comparable samples: {record['history']['sample_count']}; "
                 f"{esc(record['history'].get('reason', ''))}; "
-                f"median runtime: {esc(duration(record['history'].get('median_seconds')))}; "
+                f"median estimated step runtime: {esc(duration(record['history'].get('median_seconds')))}; "
                 f"change: {esc(relative(record['history'].get('relative_change')))}</p>"
                 f"<pre>{esc(json.dumps(record, indent=2, allow_nan=False))}</pre>"
             )
@@ -736,7 +702,7 @@ body{{font:16px/1.5 system-ui;color:#22303b;background:#f4f6f7;margin:2rem auto;
 <p class="scope">Illustrative, unvalidated linear scaling of standalone benchmarks to CC-MAIN-2024-18. Curation only: download and extraction excluded. This is not an end-to-end CC measurement or calibrated planning prediction. Target yields are assumptions, not measured retention. Missing data is never zero or replaced with history.</p>
 <div class="scroll"><table><thead><tr><th>Stage</th>{headers}<th>Relative elapsed change</th></tr></thead><tbody>{"".join(table)}</tbody><tfoot><tr><th>Curation total</th>{total_cells}<td>{esc(deltas)}</td></tr></tfoot></table></div>
 <p>Changes are (platform - reference) / reference; negative means less estimated elapsed time. Comparisons describe whole CPU, memory, GPU and I/O platforms; no pure-GPU speedup or statistical significance is established. Exact-removal fixtures are small and startup/cache sensitive. Language confidence filtering does not select English. Quality-model policy and workload transfer to a connected CC cascade are unvalidated. Processing timers exclude queueing/bootstrap; exact-removal preparation and identification are excluded from removal timing. Identification scales by documents; other stages use UTF-8 payload bytes, not compressed file bytes or tokens.</p>
-<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median runtime, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Reservation, architecture, dependency, cache and storage differences remain in provenance; equal effective counts do not imply equal cost or hardware.</p>
+<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median estimated step runtime at the current scenario target volume, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Comparisons assume stable dataset/model/configuration paths and do not verify source or contents. Volume scaling does not normalize workload difficulty. Package, image, cache and storage differences are not exclusion gates; equal effective counts do not imply equal cost or hardware.</p>
 {"".join(panels)}<details><summary>Exact scenario, policies, sources and collection diagnostics</summary><pre>{esc(json.dumps(source, indent=2, allow_nan=False))}</pre></details>
 </body></html>"""  # noqa: S608
 

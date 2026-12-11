@@ -44,10 +44,16 @@ metrics/parameters or entry-versus-artifact resources/provenance are rejected. E
 original artifacts and source metadata remain in analysis. Source references are
 rendered as text, never fetched or executed. Do not include secrets/signed URLs.
 
-Provenance: `library_revision`, `benchmark_revision`, `nemo_ci_revision`, `image`,
-`image_digest` (`sha256:…`), and `software_versions`. Current library and benchmark
-revisions must both match the campaign candidate. A missing digest prevents
-comparisons; missing source revisions prevent timing eligibility.
+Provenance is informational. Capture records `installed_distribution_version` via
+Python package metadata; only when unavailable does it record
+`imported_module_path`. Missing both produces a warning, not an invalid estimate.
+No Git command, source inventory, file verification or package-inventory scan is
+performed. CI owns selecting/building the intended installed library. CI may
+supply `library_revision`, `benchmark_revision`, `nemo_ci_revision`, `image` and
+architecture-specific `image_digest` as recorded build facts, without implying
+that the benchmark independently verified them. Missing/different values do not
+exclude estimates or comparisons. Original artifacts remain preserved; CI can
+complete explicit null revision/image fields without rewriting recorded facts.
 
 Observed resources follow the existing prototype shape, without fixed counts:
 `driver.affinity`, `driver.cuda_device_count`,
@@ -63,55 +69,55 @@ are displayed, not silently equated with effective resources or cost.
 
 ### Comparison identities and policies
 
-Known, exactly equal per-entry `workload_identity`, `metric_identity` and
-`timer_identity` objects are required for cross-platform ratios and history.
-Use entry overrides for heterogeneous workloads. Required workload keys:
+Comparisons require equal configured workloads, metric/timer definitions and
+observed effective resource profiles. They do not require source/model/data hashes,
+matching dependency inventories, image digests or cache/storage attestations.
 
-- `dataset_sha256`: SHA256 of a documented corpus/selection identity manifest.
-  Preserve whether this proves contents or only selected paths/sizes; a manifest
-  hash does not turn an unhashed multi-TB corpus into content-verified data.
-- `recipe_sha256`: SHA256 of resolved recipe/config, not the entry name.
-- `model_sha256`: list of actual model SHA256s; empty means no models.
+`workload_identity` contains:
 
-Each hash is lowercase, 64 characters. Unknown or differing identities suppress
-comparisons, while otherwise eligible standalone estimates remain visible.
-Metric identity should specify version, document/strict UTF-8 units and processing
-seconds. Timer identity must specify inclusions/exclusions (reader, processing,
-measurement, writer versus bootstrap, fixture preparation, etc.). Do not label
-unverified identities as known. Matching measured input volumes, immutable image
-digest evidence and equal effective resource profiles are also required. Profiles
-compare driver CPU/device counts, Ray CPU/GPU/store/spilling and worker
-CPU/device counts, not host-specific CPU IDs. Different binary/dependency images
-are allowed across platforms and preserved in provenance: these are whole-platform
-elapsed comparisons, not pure GPU speedup claims.
+- `basis`: `configured-paths-and-arguments-v1`.
+- `benchmark`: benchmark function name.
+- `arguments`: bound CLI/function settings, including dataset/model paths. Null
+  defaults are legitimate settings. Output/result paths and `work` are excluded.
+  Volume caps (`dataset_size_gb`, `limit`) are excluded because the measured
+  denominator supplies the volume normalization. The YAML config location is
+  relative to the script checkout when inside it; dataset/model paths are kept
+  verbatim. The exact-removal sample uses its outer source/cap configuration,
+  rather than generated temporary corpus/ID/registry paths. Its text-byte cap is
+  retained, as its small-fixture workload is particularly startup sensitive.
 
-History uses the nonblocking `rolling-nightly-v1` screen. Source revisions,
-Curator package version and architecture-specific image digests are **recorded,
-not required equal**. Current source pin verification and immutable digest validity
-still apply. Known equal non-Curator Python distribution inventories are required.
-Image changes can include unobserved OS/native-driver changes: this screen does
-not establish causality or equivalent native environments.
+This assumes stable contents at those paths; replacing a model/config/dataset in
+place or changing unrecorded library defaults is not detected. Different mount
+paths are not asserted equivalent. Matching bytes/documents does not normalize
+text difficulty, document length, duplicate prevalence or nonlinear scaling.
+Existing resolved YAML/modifier configuration in params remains diagnostic; no
+additional workflow/stage introspection or consumed ID/registry hashing occurs.
+Legacy hash-only identities remain recorded but are not silently promoted to the
+configured-workload policy. Timer versions with different capture overhead do not
+compare automatically.
 
-History run metadata (also on the current run):
+`metric_identity` defines document counts, text units and seconds;
+`timer_identity` records the primary boundary and included/excluded work. Unknown
+or differing identities suppress comparisons, not standalone valid estimates.
+Profiles compare observed driver/Ray/worker resource shapes, not host-specific
+CPU IDs or sample multiplicity. Cross-SKU comparisons describe whole platforms,
+not isolated GPU speedups. Hardware/cache/storage observations remain useful
+context and are not additional mandatory history gates.
 
-- `campaign_id`: stable identity of the scheduled campaign, shared by its retries
-  and platforms; distinct from job/run/attempt identity.
-- `campaign_kind`: exactly `nightly`, from the scheduler/CI evidence. Ad hoc,
-  synthetic and replay campaigns must retain their true kind; never relabel them.
-- `platform_controls`: known, equal `cpu_model`, `gpu_model`, `memory_bytes`,
-  `storage`, `cache_policy` fields. Use stable observed values, keeping per-execution evidence references separately
-  in retained run metadata so changing receipt URLs do not change control identity. Unknown facts are null/absent, not guessed from platform names or
-  reservations. Memory describes observed host memory, not Ray object store.
-  These controls apply only within one platform's history, not across SKUs.
+History policy `rolling-nightly-v2-configured-workload` selects the latest
+compatible execution per distinct scheduled `campaign_id`, then up to five prior
+nightly campaigns within 14 days, minimum three. Ad hoc/replay campaigns stay
+truthfully labeled and are not nightly history. Prior executions must finish
+strictly before the current execution starts. Missing history never fills or
+blocks current estimates. Rejection reasons remain visible.
 
-Existing observed effective resources, measured input, semantic workload/model,
-metric/timer identities and correctness gates remain required. Unknown controls
-or identities produce explicit exclusions, not invented equivalence. Select the
-latest compatible execution per scheduled campaign, then the latest five campaigns
-whose execution finished strictly before the current execution started and no more
-than 14 days earlier (boundary inclusive). Campaign/attempt selection and rejection
-reasons remain in analysis JSON and HTML evidence. Median uses raw processing
-seconds, never scaled estimates or samples from other platforms/stages.
+History compares **estimated step runtimes at the current scenario target
+volume**, using each measurement's own time and input denominator. Thus doubling
+measured volume and runtime is not a regression. `history.median_seconds` and
+accepted sample `seconds` are scaled estimates; samples also retain
+`measured_seconds` and `measured_input`. `history.policy.basis` makes this explicit.
+An increase strictly above 10% of the median is annotated. No separate historical
+regression assessment of the summed workflow total or causal attribution is made.
 
 The existing `comparison_policy` fields remain required; no new CLI flags or
 schema version are needed:
@@ -202,8 +208,7 @@ resources, and the running GCS spilling setting. CPU-only worker visibility and
 configured-versus-observed counts are still checked. An absent spilling environment
 label is permitted only in the new capture format with the actual GCS observation;
 a contradictory label remains invalid. No requested scheduler flag becomes an
-observed affinity/device count. Actual worker defining source files are verified
-against the source receipt; unknown/mixed source is ineligible.
+observed affinity/device count. Worker source files are not inspected or verified.
 
 In this capture format, comparison profiles use unique observed per-stage
 CPU/device/request shapes. The number of collected samples is kept as evidence,
@@ -212,106 +217,20 @@ retain their existing inventory comparison. Differences in effective driver/Ray
 counts, memory store, spilling or stage shapes still suppress ratios. Successful
 capture does not prove the requested profile was enforced by the cluster launcher.
 
-Provenance verifies the imported library's Python file inventory and contents
-against the benchmark checkout, requiring a clean source checkout and recording
-both actual import root and installed distribution version. It does not trust a
-requested SHA/version suffix as proof. Source verification is outside the primary
-processing timer. A different installed library, uncommitted source, missing or
-extra imported Python files leaves source revisions unknown. Code inside native
-binaries/dependencies is not content-attested by this Python-source receipt.
+Imported-version metadata and driver resources are captured before the measured
+function. Finalization writes metadata after it. Worker observation/receipt writes
+remain inside the primary wall timer and are not subtracted; their observation
+seconds are recorded as a sum, not wall time. Timer identity version4 explicitly
+separates this resource-only observer from older hashing/attestation capture.
+There are no selection, model, source, registry or ID hashing passes in capture.
+The exact-removal sample's original fixture/output correctness checks remain
+unchanged; they are benchmark correctness, not optional reporting verification.
 
-Curator leaves `nemo_ci_revision`, `image`, `image_digest` null. NeMo-CI must fill
-these from independently observed CI and architecture-specific image evidence.
-For capture-schema provenance only, entry metadata may complete these missing
-fields (plus image-attestation/index metadata) while retaining every non-null
-Curator source fact exactly. The original `provenance.json` and source hash remain
-available. It cannot rewrite source revisions or turn `source_verified:false`
-into true. Existing legacy provenance conflict checks are unchanged. Missing CI
-source/image evidence leaves the relevant estimates/comparisons unavailable.
-Image digests are recorded separately per SKU; they need not be equal across SKUs.
+Missing resource observations remain explicit gaps. Original workload correctness,
+metric validation and configured-versus-observed resource checks are retained.
+Capture exceptions preserve the original workload result and write an error receipt.
+No arbitrary environment dump, probe actors or extra corpus scan is added.
 
-Dataset identity comes from the existing partitioner's actual emitted groups and
-listing sizes, with the real partition limit/order. It does not rescan directories,
-reimplement file-cap selection, or hash TB-scale corpus contents. It normalizes
-only the input root, retaining relative names/sizes/grouping and explicit coverage.
-Missing/conflicting/unknown-size selections suppress ratios. Recipe identity uses
-bound benchmark settings/defaults, resolved filter/modifier settings, function
-configuration with a declared semantic version, independently of script hashes or
-library revisions (retained as provenance). Execution-local paths become named roots;
-workload settings are retained. Selected FastText models are streamed and hashed
-after the measured function, with a 1GiB-per-model ceiling and stat stability
-check during hashing; unused model arguments are not read. These hashes do not
-prove a model was immutable throughout the earlier execution. The receipts state
-that limitation. No arbitrary environment dump or credentials are captured.
-
-Exact/fuzzy identification and removal capture the actual constructed workflow
-settings and built pipeline-stage settings, including constructor defaults and
-resolved settings such as exact partition count, fuzzy seed/ngrams/hash/band policy,
-ID fields, readers and writers. This reuses the real pipeline build; it never
-constructs a second workflow or runs a second selection. Automatic resource policies
-remain recorded as policies, not invented observed allocations. Source provenance
-stays separate; operation-meaning changes require a semantic-version change.
-
-Removal adds evidence at the existing reads: canonical parsed registry content is
-hashed before it is passed to the real ID actor; its actual key/file-group/range
-lookups are recorded. Actual readers hash ordered typed input ID columns; removal
-rehashes the IDs actually consumed and hashes its existing filtered Parquet ID
-result. No corpus/ID-file rescan, second reader, sorting of global IDs, or model/
-corpus-content hashing is added. Completed reader/removal groups must exactly cover
-the existing selection and measured input-document count; missing, conflicting,
-failed or bounded receipts leave identity null with reasons. Preexisting IDs are
-an explicit mode and do not pretend to use a registry.
-
-Comparison identity binds selected relative file groups, actual ordered typed ID
-sequences, filters/fields and observed assigned ranges. Raw registry keys and full
-parsed-content hashes remain unchanged in receipts/coverage. Semantic registry
-identity uses the **directly observed selected file-group/range mapping**; it never
-reverses or rewrites UUID keys. Different roots can compare only when that observed
-mapping and consumed IDs agree. Unused Parquet IDs/registry entries are outside
-selected-input identity; whole registry loading/hashing cost is nevertheless inside
-the timer and raw registry differences remain visible. This is selected-input
-attestation, not proof of whole-registry/corpus equivalence or immutable files.
-Exact fixture output correctness remains independent and unchanged.
-
-Bounds (fixed, evidence only): at most 1,000,000 IDs per column observation,
-16 MiB encoded data per digest/receipt, 100,000 registry groups, one second of
-cooperatively checked compute per observation, ten seconds cumulative per
-process/scope. IDs stream in chunks of1024; registry encoding streams from already
-loaded data. The next observation after cumulative exhaustion fails closed;
-one failing process/scope stops further attestation attempts. Filesystem writes
-are not interruptible hard deadlines. Errors/bounds preserve workload results and
-are explicit evidence gaps, never valid truncated hashes. No claim that these
-bounds have been calibrated against full CC is made.
-
-Workflow timer identity version3 includes configuration/selection/worker receipts,
-registry hashing/lookups and reader/removal ID attestation in the primary workflow
-wall timer. Existing modifier/FastText/heuristic timer identity remains version2.
-Capture adds real CPU/I/O cost inside reader/removal stage timers too; the original
-I/O-percentage calculation and requirement are unchanged. Driver source/model
-verification and finalization remain outside the primary function timer. Raw
-attestation receipts record observation seconds through the pre-write timestamp
-and encoded ID bytes; identity.json sums observation cost explicitly as **not wall
-time**, excluding receipt-write cost from that sum. The full primary elapsed time
-includes those writes; no observer time is silently subtracted. Tiny/startup-sensitive
-fixtures can have material overhead. Older timer versions are not pooled with3.
-
-All eight selected entries now have implemented recipe/selected-input identity
-capture. Eligibility still depends on real complete receipts, installed-source,
-resource, image, workload and correctness evidence. No new measurements or history
-are supplied by this implementation. The rolling history amendment retains its
-existing checks; no new qualification phase or notification mechanism is added.
-
-Run the focused real actor/reader integration test explicitly in the existing
-Curator environment/image (a local CPU Ray head; no benchmark job):
-
-```sh
-CURATOR_TEST_REAL_ID_ACTOR=1 python -m pytest --confcutdir=tests/benchmarking \
-  tests/benchmarking/scripts/test_benchmark_evidence.py -k actual_registry_actor -q
-```
-
-Ray startup now passes configured `num_gpus=0` explicitly; `None` retains automatic
-GPU discovery. Configured false spilling emits Ray system configuration
-`automatic_object_spilling_enabled:false`; true retains the existing filesystem
-policy with valid nested JSON. These correct the shared initialization contract,
-including ordinary callers; evidence capture remains opt-in. Externally connected
-clusters are unchanged and must still pass actual runtime observation checks.
+Ray startup passes configured `num_gpus=0` explicitly; `None` retains discovery.
+False spilling emits `automatic_object_spilling_enabled:false` in Ray system
+configuration. These initialization fixes remain independent of opt-in capture.

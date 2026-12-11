@@ -21,7 +21,6 @@ from loguru import logger
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask
-from nemo_curator.utils.benchmark_evidence import record_selection
 from nemo_curator.utils.file_utils import (
     _split_files_as_per_blocksize,
     get_all_file_paths_and_size_under,
@@ -195,7 +194,6 @@ class FilePartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
             )
             tasks.append(file_task)
 
-        record_selection(self, tasks, path_to_size)
         logger.info(f"Created {len(tasks)} file groups from {len(files)} files")
         return tasks
 

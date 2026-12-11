@@ -22,7 +22,6 @@ from loguru import logger
 from ray.actor import ActorHandle
 
 from nemo_curator.backends.utils import register_loguru_serializer
-from nemo_curator.utils.benchmark_evidence import record_lookup, record_registry
 
 CURATOR_DEDUP_ID_STR = "_curator_dedup_id"
 CURATOR_ID_GENERATOR_ACTOR_NAME = "curator_deduplication_id_generator"
@@ -31,13 +30,7 @@ CURATOR_ID_GENERATOR_ACTOR_NAME = "curator_deduplication_id_generator"
 class IdGeneratorBase:
     """Base IdGenerator class without Ray decorator for testing and direct use."""
 
-    def __init__(
-        self,
-        start_id: int = 0,
-        batch_registry: dict[str, tuple[int, int]] | None = None,
-        _benchmark_capture: dict | None = None,
-    ):
-        self._benchmark_capture = _benchmark_capture
+    def __init__(self, start_id: int = 0, batch_registry: dict[str, tuple[int, int]] | None = None):
         self.next_id = start_id
         self.batch_registry = batch_registry or {}  # {batch_hash: (min_id, max_id)}
 
@@ -63,9 +56,7 @@ class IdGeneratorBase:
         if files is not None:
             key = self.hash_files(files)
 
-        assigned = self.batch_registry[key]
-        record_lookup(getattr(self, "_benchmark_capture", None), files, key, assigned)
-        return assigned
+        return self.batch_registry[key]
 
     def to_disk(self, filepath: str, storage_options: dict[str, Any] | None = None) -> None:
         storage_options = storage_options or {}
@@ -83,12 +74,7 @@ class IdGeneratorBase:
         storage_options = storage_options or {}
         with fsspec.open(filepath, mode="r", **storage_options) as f:
             data = json.load(f)
-        capture = record_registry(data)
-        return cls(
-            start_id=data["next_id"],
-            batch_registry=data["batch_registry"],
-            **({"_benchmark_capture": capture} if capture else {}),
-        )
+        return cls(start_id=data["next_id"], batch_registry=data["batch_registry"])
 
 
 @ray.remote
@@ -131,14 +117,9 @@ def create_id_generator_actor(filepath: str | None = None, storage_options: dict
             with fsspec.open(filepath, mode="r", **storage_options) as f:
                 data = json.load(f)
             # Create actor with loaded data
-            capture = record_registry(data)
             actor_handle = IdGenerator.options(
                 name=CURATOR_ID_GENERATOR_ACTOR_NAME, namespace=CURATOR_ID_GENERATOR_ACTOR_NAME, lifetime="detached"
-            ).remote(
-                start_id=data["next_id"],
-                batch_registry=data["batch_registry"],
-                **({"_benchmark_capture": capture} if capture else {}),
-            )
+            ).remote(start_id=data["next_id"], batch_registry=data["batch_registry"])
         # Wait for the actor to be ready, so next call to get_id_generator_actor
         # will always work.
         ray.get(actor_handle.wait.remote())

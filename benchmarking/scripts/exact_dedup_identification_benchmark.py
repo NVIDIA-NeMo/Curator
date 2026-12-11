@@ -29,7 +29,6 @@ from text_metrics import count_registry_documents
 from utils import parse_memory_size, write_benchmark_results
 
 from nemo_curator.stages.deduplication.exact.workflow import ExactDeduplicationWorkflow
-from nemo_curator.utils.benchmark_evidence import record_workflow
 
 
 @capture_benchmark
@@ -74,7 +73,6 @@ def run_exact_duplicate_identification_benchmark(  # noqa: PLR0913
             use_async_memory=use_async_memory,
             normalize_text=normalize_text,
         )
-        record_workflow(workflow)
         workflow_result = workflow.run(initial_tasks=None)
         run_time_taken = time.perf_counter() - run_start_time
 
