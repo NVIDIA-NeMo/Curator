@@ -406,6 +406,7 @@ class TestRollingNightlyHistory:
 class TestSimplifiedReportingPolicy:
     def test_provenance_and_environment_are_informational(self):
         source = history_fixture()
+        source["campaign"].pop("curator_revision")
         source["campaign"]["comparison_policy"]["history_min_samples"] = 1
         past = add_history(source, 1)
         past["provenance"] = {"installed_distribution_version": "old"}

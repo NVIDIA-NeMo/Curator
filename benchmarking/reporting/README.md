@@ -54,7 +54,7 @@ not prove linear scaling, equivalent quality or complete runtime behavior.
 
 The existing JSON envelope stays `schema_version: 1`:
 
-- `campaign`: `id`, full `curator_revision` (informational CI pin), unique
+- `campaign`: `id`, optional `curator_revision` (informational CI pin), unique
   `expected_platforms`, the eight `expected_entries`, `scenario`, `comparison_policy`.
 - `collected_at`: UTC observation timestamp.
 - `collection`: `status: complete|incomplete`, with transport diagnostics.

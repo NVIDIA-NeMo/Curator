@@ -10,7 +10,6 @@ and build_nmcur519_progress.py. No collection, launch, or notification side effe
 import argparse
 import json
 import math
-import re
 import statistics
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -40,7 +39,6 @@ ENTRIES = (
 )
 PERFORMANCE_REQUIREMENTS = {"throughput_docs_per_sec", "io_percentage"}
 MEASUREMENT_FIELDS = ("measurement_contract", "dataset_identity", "comparison_config")
-SHA = re.compile(r"[0-9a-f]{40}")
 HISTORY_MAXIMUM = 5
 
 
@@ -118,8 +116,8 @@ def validate_bundle(source: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
         message = "Unsupported schema_version"
         raise ValueError(message)
     campaign = source["campaign"]
-    if not campaign.get("id") or not SHA.fullmatch(campaign.get("curator_revision", "")):
-        message = "Campaign needs id and full pinned curator_revision"
+    if not isinstance(campaign.get("id"), str) or not campaign["id"]:
+        message = "Campaign needs an id"
         raise ValueError(message)
     for key in ("expected_platforms", "expected_entries"):
         values = campaign[key]
