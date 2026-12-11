@@ -68,7 +68,7 @@ def load_benchmark_results(
 
         for proxy_dir in sorted(input_path.iterdir(), key=lambda p: _natural_key(p.name)):
             # Initialize a Series with the same columns as the DataFrame
-            series = pd.Series(index=df.columns)
+            series = pd.Series(index=df.columns, dtype=object)
             # Grab model name from model directory name, e.g., n1, n2, etc.
             model_name = proxy_dir.name
 
