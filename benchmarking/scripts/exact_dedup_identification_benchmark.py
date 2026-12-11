@@ -46,6 +46,7 @@ def run_exact_duplicate_identification_benchmark(  # noqa: PLR0913
     spill_memory_limit: int | Literal["auto"] | None = "auto",
     use_async_memory: bool = True,
     normalize_text: bool = False,
+    benchmark_results_path: Path | None = None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Run the exact duplicate identification benchmark and collect comprehensive metrics."""
 
@@ -224,6 +225,7 @@ def main() -> int:
             spill_memory_limit=args.spill_memory_limit,
             use_async_memory=args.use_async_memory,
             normalize_text=args.normalize_text,
+            benchmark_results_path=args.benchmark_results_path,
         )
     finally:
         write_benchmark_results(results, args.benchmark_results_path, save_tasks=save_tasks)

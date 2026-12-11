@@ -1,7 +1,7 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in workload configuration and observations from actual benchmark workers."""
+"""Workload configuration and observations from actual benchmark workers."""
 
 import functools
 import inspect
@@ -12,6 +12,8 @@ import uuid
 from contextlib import suppress
 from importlib import metadata
 from pathlib import Path
+
+from loguru import logger
 
 from nemo_curator.utils import benchmark_evidence as runtime
 
@@ -149,27 +151,34 @@ def capture_benchmark(function: object) -> object:
     @functools.wraps(function)
     def wrapped(*args, **kwargs) -> dict:
         global _active  # noqa: PLW0603
-        if os.getenv("CURATOR_BENCHMARK_CAPTURE_EVIDENCE") != "1":
-            return function(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        arguments = dict(bound.arguments)
+        arguments.update(arguments.pop("kwargs", {}))
         owner = _active is None
         if owner:
-            output = Path(os.environ["CURATOR_BENCHMARK_EVIDENCE_DIR"])
-            output.mkdir(parents=True, exist_ok=True)
-            for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
-                (output / name).unlink(missing_ok=True)
+            output = None
             try:
+                output = Path(
+                    os.getenv("CURATOR_BENCHMARK_EVIDENCE_DIR")
+                    or arguments.get("benchmark_results_path")
+                    or arguments.get("work")
+                    or arguments.get("output_path")
+                )
+                output.mkdir(parents=True, exist_ok=True)
+                for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
+                    (output / name).unlink(missing_ok=True)
                 _active = Capture(output)
             except Exception as error:
-                write_json(output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
+                logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
+                if output is not None:
+                    with suppress(OSError):
+                        write_json(output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
                 return function(*args, **kwargs)
         capture = _active
         previous = runtime.active_capture
         scope = uuid.uuid4().hex
         runtime.active_capture = {"directory": str(capture.directory), "scope": scope}
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        arguments = dict(bound.arguments)
-        arguments.update(arguments.pop("kwargs", {}))
         result = None
         try:
             result = function(*args, **kwargs)
@@ -189,7 +198,11 @@ def capture_benchmark(function: object) -> object:
                     if result is not None:
                         capture.finish(result)
                 except Exception as error:
-                    write_json(capture.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
+                    logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
+                    with suppress(OSError):
+                        write_json(
+                            capture.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"}
+                        )
                 finally:
                     _active = None
 

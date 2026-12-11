@@ -1,7 +1,7 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in receipts from real pipeline execution; never schedules probe work."""
+"""Benchmark receipts from real pipeline execution; never schedules probe work."""
 
 import json
 import os
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-# Set only by the opt-in benchmark driver; serialized onto its actual stages.
+# Set only by the benchmark driver; serialized onto its actual stages.
 active_capture: dict | None = None
 _observations: dict[tuple, dict] = {}
 _failed_observations: set[tuple] = set()

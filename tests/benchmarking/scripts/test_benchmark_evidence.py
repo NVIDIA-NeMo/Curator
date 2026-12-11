@@ -59,16 +59,6 @@ def test_workload_compares_paths_and_settings_without_reading_inputs(tmp_path: P
     assert evidence.workload_identity(record) != first
 
 
-def test_disabled_capture_does_not_probe_or_require_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CURATOR_BENCHMARK_CAPTURE_EVIDENCE", raising=False)
-
-    @evidence.capture_benchmark
-    def workload() -> dict:
-        return {"metrics": {"is_success": True}}
-
-    assert workload() == {"metrics": {"is_success": True}}
-
-
 def test_copied_runtime_without_git_captures_real_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Reproduce CI's copied script tree, outside a checkout. Git must never be called.
     copied = tmp_path / "runtime.py"
@@ -82,7 +72,7 @@ class Work(ProcessingStage):
         task._metadata["done"] = True
         return task
 @capture_benchmark
-def workload(input_path):
+def workload(input_path, benchmark_results_path=None):
     from nemo_curator.utils import benchmark_evidence as runtime
     stage = Work()
     runtime.bind_stages([stage], "actual")
@@ -100,8 +90,7 @@ def run_sample(source, work, max_text_bytes):
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    monkeypatch.setenv("CURATOR_BENCHMARK_CAPTURE_EVIDENCE", "1")
-    monkeypatch.setenv("CURATOR_BENCHMARK_EVIDENCE_DIR", str(tmp_path / "results"))
+    monkeypatch.delenv("CURATOR_BENCHMARK_EVIDENCE_DIR", raising=False)
 
     # Observe real current-process resources; any subprocess would indicate a regression.
     def forbidden(*_args, **_kwargs) -> None:
@@ -109,7 +98,7 @@ def run_sample(source, work, max_text_bytes):
         raise AssertionError(message)
 
     monkeypatch.setattr(subprocess, "check_output", forbidden)
-    assert module.workload("/unmounted/corpus")["metrics"]["is_success"]
+    assert module.workload("/unmounted/corpus", tmp_path / "results")["metrics"]["is_success"]
     output = tmp_path / "results"
     assert not (output / "evidence-error.json").exists()
     resources = json.loads((output / "resources.json").read_text())
@@ -124,6 +113,7 @@ def run_sample(source, work, max_text_bytes):
     assert list((output / "evidence").glob("*/worker-*.json"))
     identities = []
     for label in ("first", "second"):
+        monkeypatch.setenv("CURATOR_BENCHMARK_EVIDENCE_DIR", str(output))
         assert module.run_sample("/configured/source", tmp_path / label, 1024)["metrics"]["is_success"]
         metadata = json.loads((output / "entry.json").read_text())
         identities.append(metadata["workload_identity"])
@@ -134,7 +124,6 @@ def run_sample(source, work, max_text_bytes):
 
 
 def test_observation_failure_preserves_workload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CURATOR_BENCHMARK_CAPTURE_EVIDENCE", "1")
     monkeypatch.setenv("CURATOR_BENCHMARK_EVIDENCE_DIR", str(tmp_path))
 
     def broken() -> dict:
@@ -149,3 +138,18 @@ def test_observation_failure_preserves_workload(tmp_path: Path, monkeypatch: pyt
 
     assert workload()["metrics"]["is_success"]
     assert "resource observation unavailable" in (tmp_path / "evidence-error.json").read_text()
+
+
+def test_unwritable_capture_destination_does_not_change_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "not-a-directory"
+    output.write_text("existing data")
+    monkeypatch.setenv("CURATOR_BENCHMARK_EVIDENCE_DIR", str(output))
+
+    @evidence.capture_benchmark
+    def workload() -> dict:
+        return {"metrics": {"is_success": True}}
+
+    assert workload()["metrics"]["is_success"]
+    assert output.read_text() == "existing data"

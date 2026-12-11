@@ -17,6 +17,7 @@ import pickle
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pyarrow as pa
@@ -104,7 +105,7 @@ def test_benchmark_measures_real_pipeline_and_writes_metrics(
 
     monkeypatch.setattr(benchmark, "setup_executor", lambda _: SerialExecutor())
     ticks = iter([100.0, 104.0])
-    monkeypatch.setattr(benchmark.time, "perf_counter", lambda: next(ticks))
+    monkeypatch.setattr(benchmark, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
     result_path = tmp_path / "results"
     results = benchmark.run_modify_benchmark(
         input_path, tmp_path / "output", "xenna", result_path, size_cap, input_filetype

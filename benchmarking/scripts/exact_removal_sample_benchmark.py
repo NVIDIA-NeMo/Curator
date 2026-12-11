@@ -84,7 +84,12 @@ def validate_removed_output(path: Path, expected: set[str]) -> None:
 
 
 @capture_benchmark
-def run_sample(source: Path, work: Path, max_text_bytes: int) -> dict:
+def run_sample(
+    source: Path,
+    work: Path,
+    max_text_bytes: int,
+    benchmark_results_path: Path | None = None,  # noqa: ARG001
+) -> dict:
     corpus, identification, output = work / "corpus", work / "identification", work / "removed"
     start = time.perf_counter()
     fixture, expected = prepare_fixture(source, corpus, max_text_bytes)
@@ -171,7 +176,12 @@ def main() -> int:
         "tasks": [],
     }
     try:
-        result = run_sample(args.source_path, args.work_path, args.max_source_text_bytes)
+        result = run_sample(
+            args.source_path,
+            args.work_path,
+            args.max_source_text_bytes,
+            benchmark_results_path=args.benchmark_results_path,
+        )
     finally:
         write_benchmark_results(result, args.benchmark_results_path, save_tasks=args.save_tasks)
     return 0 if result["metrics"]["is_success"] else 1

@@ -63,3 +63,35 @@ def test_run_entry_forwards_only_resolved_configured_environment(
         "HF_HOME": str(entry_path / "scratch" / "hf_cache"),
     }
     assert setup.call_args.kwargs["ray_data_log_level"] == "WARNING"
+
+
+def test_run_entry_always_routes_capture_to_entry_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CURATOR_BENCHMARK_PATH_MODE", "host")
+    session = Session.from_dict(
+        {
+            "paths": [{"name": "results_path", "host_path": str(tmp_path)}],
+            "entries": [{"name": "test_entry", "script": "benchmark.py"}],
+        }
+    )
+    monkeypatch.setattr(benchmark_run, "setup_ray_cluster_and_env", lambda **_: (None, None))
+    monkeypatch.setattr(benchmark_run, "teardown_ray_cluster_and_env", Mock())
+    monkeypatch.setattr(benchmark_run, "get_ray_cluster_data", dict)
+    monkeypatch.setattr(benchmark_run, "get_gpu_stats", list)
+    monkeypatch.setattr(benchmark_run, "log_gpu_stats", lambda *_, **__: [])
+    entry_path = tmp_path / "test_entry"
+
+    def subprocess_boundary(**kwargs) -> None:
+        assert kwargs["env"]["CURATOR_BENCHMARK_EVIDENCE_DIR"] == str(entry_path)
+        message = "checked subprocess environment without starting a workload"
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(benchmark_run, "run_command_with_timeout", subprocess_boundary)
+    with pytest.raises(RuntimeError, match="checked subprocess environment"):
+        benchmark_run.run_entry(
+            session.entries[0],
+            session.path_resolver,
+            session.dataset_resolver,
+            entry_path,
+            {},
+            gpu_stats_recorder_interval_s=0,
+        )

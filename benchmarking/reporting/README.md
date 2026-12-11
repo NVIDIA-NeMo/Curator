@@ -183,12 +183,15 @@ repository's Ray/GPU session fixtures. Tests cover independent Decimal arithmeti
 CLI artifacts, missing/failed/stale data, policy/cohort gates, original performance
 versus correctness outcomes, resource validation, and HTML escaping.
 
-## Opt-in evidence for real runs
+## Automatic benchmark evidence
 
-Set `CURATOR_BENCHMARK_CAPTURE_EVIDENCE=1` in an approved benchmark job. The runner
-sets `CURATOR_BENCHMARK_EVIDENCE_DIR` to that entry's actual result directory.
-Direct local script callers must set both variables. Default execution is
-unchanged. This is capture support, not launch or resource-isolation enforcement.
+Capture runs automatically for the supported benchmark scripts; there is no
+capture-enable switch. The runner passes `CURATOR_BENCHMARK_EVIDENCE_DIR` solely
+as an internal output location, pointing to the entry's result directory. Direct
+CLI invocation uses the existing `--benchmark-results-path` without environment
+setup. Direct Python calls without that argument fall back to their `work` or
+`output_path`. Normal Curator pipelines do not activate benchmark observations.
+This is capture support, not launch or resource-isolation enforcement.
 
 Capture covers normalization, heuristic filtering, standalone FastText language
 and quality, exact/fuzzy identification, and both removal entries. It writes
@@ -197,7 +200,7 @@ Unique raw receipts and identity/coverage/cost details live under `evidence/`.
 Collection must retain those details with the compact artifacts. Errors are
 reported as `evidence-error.json` or raw error receipts; they do not convert
 successful workload results into failures or create valid missing observations.
-Reused entry output directories have stale capture artifacts cleared on opt-in.
+Reused entry output directories have stale compact capture artifacts cleared before execution.
 
 Resources come from the actual benchmark driver and actual completed stage work,
 including the shuffle adapter used for GPU identification. There are no probe
@@ -233,4 +236,4 @@ No arbitrary environment dump, probe actors or extra corpus scan is added.
 
 Ray startup passes configured `num_gpus=0` explicitly; `None` retains discovery.
 False spilling emits `automatic_object_spilling_enabled:false` in Ray system
-configuration. These initialization fixes remain independent of opt-in capture.
+configuration. These initialization fixes also apply outside the benchmark scripts.
