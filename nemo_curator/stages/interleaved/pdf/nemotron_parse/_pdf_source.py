@@ -123,3 +123,23 @@ def extract_pdfs_from_jsonl_batch(
         for offset in offsets:
             results[offset] = None
     return results
+
+
+def read_jsonl_entries(base_dir: str, entries: list[dict]) -> list[bytes | None]:
+    """Read entries in manifest order, batching byte-offset reads per source file."""
+    payloads: list[bytes | None] = [None] * len(entries)
+    by_file: dict[str, list[tuple[int, int]]] = {}
+    line_reads: list[tuple[int, str, int | None]] = []
+    for index, entry in enumerate(entries):
+        path = os.path.join(base_dir, entry["jsonl_file"])
+        if "byte_offset" in entry:
+            by_file.setdefault(path, []).append((index, entry["byte_offset"]))
+        else:
+            line_reads.append((index, path, entry.get("line_idx")))
+    for path, locations in by_file.items():
+        fetched = extract_pdfs_from_jsonl_batch(path, [offset for _, offset in locations])
+        for index, offset in locations:
+            payloads[index] = fetched.get(offset)
+    for index, path, line in line_reads:
+        payloads[index] = extract_pdf_from_jsonl(path, line_idx=line)
+    return payloads

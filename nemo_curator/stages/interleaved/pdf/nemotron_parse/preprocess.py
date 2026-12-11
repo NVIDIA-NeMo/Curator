@@ -46,9 +46,8 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import (
     render_pdf_pages,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
-    extract_pdf_from_jsonl,
     extract_pdf_from_zip,
-    extract_pdfs_from_jsonl_batch,
+    read_jsonl_entries,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ExtractionConfigMismatchError,
@@ -170,16 +169,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
 
-    def _get_pdf_bytes(self, file_name: str, entry: dict | None = None) -> bytes | None:
+    def _get_pdf_bytes(self, file_name: str) -> bytes | None:
         if self.zip_base_dir is not None:
             return extract_pdf_from_zip(file_name, self.zip_base_dir)
-        if self.jsonl_base_dir is not None and entry is not None:
-            jsonl_file = os.path.join(self.jsonl_base_dir, entry["jsonl_file"])
-            return extract_pdf_from_jsonl(
-                jsonl_file,
-                line_idx=entry.get("line_idx"),
-                byte_offset=entry.get("byte_offset"),
-            )
         if self.pdf_dir is not None:
             path = os.path.join(self.pdf_dir, file_name)
             try:
@@ -189,43 +181,6 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 return None
         msg = "One of zip_base_dir, pdf_dir, or jsonl_base_dir must be set"
         raise ValueError(msg)
-
-    def _batch_fetch_jsonl(self, entries: list[dict]) -> dict[str, bytes | None]:
-        """Fetch PDF bytes for all JSONL-mode entries using one file open per JSONL.
-
-        Groups entries by jsonl_file, then calls extract_pdfs_from_jsonl_batch so
-        each source file is opened exactly once.  Entries without byte_offset fall
-        back to the single-entry path.
-
-        Returns a dict mapping entry index (position in `entries`) -> pdf_bytes.
-        """
-        # Separate entries that have byte_offset (fast path) from those that don't
-        by_file: dict[str, list[tuple[int, int]]] = {}  # jsonl_path -> [(idx, offset)]
-        fallback: list[int] = []  # indices needing line_idx scan
-
-        for idx, entry in enumerate(entries):
-            if "byte_offset" in entry:
-                jsonl_path = os.path.join(self.jsonl_base_dir, entry["jsonl_file"])
-                by_file.setdefault(jsonl_path, []).append((idx, entry["byte_offset"]))
-            else:
-                fallback.append(idx)
-
-        results: dict[int, bytes | None] = {}
-
-        # Batch path: one file open per JSONL file
-        for jsonl_path, idx_offset_pairs in by_file.items():
-            offsets = [offset for _, offset in idx_offset_pairs]
-            fetched = extract_pdfs_from_jsonl_batch(jsonl_path, offsets)
-            for idx, offset in idx_offset_pairs:
-                results[idx] = fetched.get(offset)
-
-        # Fallback: legacy line_idx scan (one open per entry)
-        for idx in fallback:
-            entry = entries[idx]
-            jsonl_path = os.path.join(self.jsonl_base_dir, entry["jsonl_file"])
-            results[idx] = extract_pdf_from_jsonl(jsonl_path, line_idx=entry.get("line_idx"))
-
-        return results
 
     _RENDER_TIMEOUT_S: int = 60
     _RENDER_RECOVERY_BUDGET_S: ClassVar[float] = 120
@@ -465,11 +420,10 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             metrics = {"pdf_read_s": 0.0, "pdf_render_s": 0.0, "pdf_source_bytes": 0.0}
             metrics["pdf_source_reads"] = float(len(parsed))
 
-        # Pre-fetch all JSONL PDFs in batch (one file open per source JSONL)
-        jsonl_bytes: dict[int, bytes | None] | None = None
+        jsonl_bytes: list[bytes | None] | None = None
         if self.jsonl_base_dir is not None:
             started = time.perf_counter() if metrics is not None else None
-            jsonl_bytes = self._batch_fetch_jsonl(parsed)
+            jsonl_bytes = read_jsonl_entries(self.jsonl_base_dir, parsed)
             if metrics is not None:
                 metrics["pdf_read_s"] += time.perf_counter() - started
 
@@ -479,10 +433,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
             sample_id = file_name.rsplit(".", 1)[0]
 
             started = time.perf_counter() if metrics is not None else None
-            if jsonl_bytes is not None:
-                pdf_bytes = jsonl_bytes.get(idx)
-            else:
-                pdf_bytes = self._get_pdf_bytes(file_name, entry=entry)
+            pdf_bytes = jsonl_bytes[idx] if jsonl_bytes is not None else self._get_pdf_bytes(file_name)
             if metrics is not None:
                 metrics["pdf_read_s"] += time.perf_counter() - started
                 metrics["pdf_source_bytes"] += len(pdf_bytes) if pdf_bytes is not None else 0

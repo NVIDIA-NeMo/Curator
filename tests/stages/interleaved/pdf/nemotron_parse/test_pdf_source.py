@@ -25,6 +25,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
     extract_pdfs_from_jsonl_batch,
+    read_jsonl_entries,
     resolve_cc_pdf_zip_path,
 )
 
@@ -137,3 +138,16 @@ class TestExtractPdfsFromJsonlBatch:
         result = extract_pdfs_from_jsonl_batch(str(jsonl_file), offsets)
         assert result[0] == pdf_bytes
         assert result[99999] is None
+
+
+def test_jsonl_entries_preserve_positions_across_sources(tmp_path: Path):
+    for name, payload in (("a", b"A"), ("b", b"B")):
+        (tmp_path / name).write_text(json.dumps({"content": base64.b64encode(payload).decode()}) + "\n")
+    entries = [
+        {"jsonl_file": "b", "byte_offset": 0},
+        {"jsonl_file": "a", "line_idx": 0},
+        {"jsonl_file": "missing", "byte_offset": 0},
+        {"jsonl_file": "b", "byte_offset": 0},
+        {"jsonl_file": "a", "byte_offset": 0},
+    ]
+    assert read_jsonl_entries(str(tmp_path), entries) == [b"B", b"A", None, b"B", b"A"]
