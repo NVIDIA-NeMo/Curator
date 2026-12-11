@@ -11,14 +11,16 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
+from contextvars import ContextVar
 from importlib import metadata
 from pathlib import Path
 
 from loguru import logger
 
-from nemo_curator.utils import benchmark_evidence as runtime
+from nemo_curator.tasks.utils import TaskPerfUtils
+from nemo_curator.utils import worker_metadata as runtime
 
-_active = None
+_active: ContextVar = ContextVar("benchmark_capture", default=None)
 
 
 def measurement_contract(  # noqa: PLR0913
@@ -54,7 +56,7 @@ def measurement_contract(  # noqa: PLR0913
         "metrics": metrics,
         "timing": {
             "boundary": timing,
-            "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
+            "included": "worker observations and task metadata transport inside primary timer; no subtraction",
             "excluded": "driver metadata/resources and capture finalization outside primary timer",
         },
         "dataset_keys": list(dataset_keys),
@@ -123,6 +125,24 @@ class Capture:
             self.driver = {"error": f"{type(error).__name__}: {error}"}
         self.preparation_seconds = time.perf_counter() - started
 
+    def record(self, function: str, result: dict, scope: str) -> None:
+        workers = []
+        try:
+            samples = TaskPerfUtils.collect_worker_metadata(result.get("tasks"), scope)
+            workers = [
+                dict(
+                    value["observations"] or {},
+                    **{key: item for key, item in value.items() if key != "observations"},
+                    scope=scope,
+                )
+                for value in samples
+            ]
+        except Exception as error:
+            logger.warning(f"Worker metadata export unavailable: {type(error).__name__}: {error}")
+            with suppress(OSError):
+                write_json(self.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"})
+        self.records.append({"scope": scope, "function": function, "workers": workers})
+
     def finish(self, timed_function: str | None) -> None:
         import ray
 
@@ -133,11 +153,7 @@ class Capture:
             else self.records[-1]
         )
         scope = primary["scope"]
-        workers = []
-        for path in sorted(self.directory.glob("worker-*.json")):
-            value = json.loads(path.read_text())
-            if value.get("scope") == scope:
-                workers.append(value)
+        workers = primary["workers"]
         connected = False
         try:
             if not ray.is_initialized() and os.getenv("RAY_ADDRESS"):
@@ -153,7 +169,7 @@ class Capture:
             "ray_resources": after["ray_resources"],
             "ray_system_config": {"automatic_object_spilling_enabled": after["automatic_object_spilling_enabled"]},
             "workers": workers,
-            "sampling": "first completed workload batch per process/stage; not actor census",
+            "sampling": "cached worker observations on surviving output tasks; not actor census",
         }
         provenance = dict(
             self.source,
@@ -174,14 +190,18 @@ class Capture:
                 "preparation_seconds_excluded": self.preparation_seconds,
                 "finalization_seconds_before_final_write_excluded": time.perf_counter() - started,
                 "worker_observation_seconds_sum_not_wall_time": sum(
-                    w.get("observation_seconds", 0) for w in {(w["hostname"], w["pid"]): w for w in workers}.values()
+                    w.get("observation_seconds", 0)
+                    for w in {
+                        (w.get("hostname"), w.get("pid"), w["stage_class"], w["stage"]): w for w in workers
+                    }.values()
                 ),
                 "limitations": [
                     "dataset/model/config paths are assumed stable; contents and resolved defaults are not verified",
                     "volume scaling does not normalize input difficulty, document lengths or duplicate prevalence",
-                    "actual sampled stages only; never a whole-cluster inventory",
+                    "surviving task metadata only; dropped/replaced tasks and empty outputs may lose observations",
+                    "cached per worker metadata object; never a whole-cluster inventory",
                     "installed version is informational; no Git/source/model/ID verification",
-                    "worker observation and receipt writes add cost inside the primary timer; not subtracted",
+                    "worker observation and task metadata transport add cost inside the primary timer; not subtracted",
                 ],
             },
         )
@@ -193,14 +213,14 @@ def capture_benchmark(contract: dict, *, variant: str | None = None, timed_funct
 
         @functools.wraps(function)
         def wrapped(*args, **kwargs) -> dict:
-            global _active  # noqa: PLW0603
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             arguments = dict(bound.arguments)
             arguments.update(arguments.pop("kwargs", {}))
             declared = contract[arguments[variant]] if variant else contract
             metadata_record = measurement_metadata(declared, arguments)
-            owner = _active is None
+            capture = _active.get()
+            owner = capture is None
             if owner:
                 output = None
                 try:
@@ -209,7 +229,7 @@ def capture_benchmark(contract: dict, *, variant: str | None = None, timed_funct
                     for name in ("entry.json", "resources.json", "provenance.json", "evidence-error.json"):
                         (output / name).unlink(missing_ok=True)
                     write_json(output / "entry.json", metadata_record)
-                    _active = Capture(output)
+                    capture = Capture(output)
                 except Exception as error:
                     logger.warning(f"Benchmark evidence unavailable: {type(error).__name__}: {error}")
                     if output is not None:
@@ -218,18 +238,16 @@ def capture_benchmark(contract: dict, *, variant: str | None = None, timed_funct
                     result = function(*args, **kwargs)
                     result.setdefault("params", {}).update(metadata_record)
                     return result
-            capture = _active
-            previous = runtime.active_capture
-            scope = uuid.uuid4().hex
-            runtime.active_capture = {"directory": str(capture.directory), "scope": scope}
+            token = _active.set(capture)
             result = None
             try:
-                result = function(*args, **kwargs)
-                capture.records.append({"scope": scope, "function": function.__name__})
+                with runtime.collect_worker_metadata() as scope:
+                    result = function(*args, **kwargs)
+                capture.record(function.__name__, result, scope)
                 result.setdefault("params", {}).update(metadata_record)
                 return result
             finally:
-                runtime.active_capture = previous
+                _active.reset(token)
                 if owner:
                     try:
                         if result is not None:
@@ -240,8 +258,6 @@ def capture_benchmark(contract: dict, *, variant: str | None = None, timed_funct
                             write_json(
                                 capture.output / "evidence-error.json", {"error": f"{type(error).__name__}: {error}"}
                             )
-                    finally:
-                        _active = None
 
         return wrapped
 

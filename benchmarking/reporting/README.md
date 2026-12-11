@@ -85,7 +85,7 @@ Declarations contain:
 - `metrics`: metric names, units and semantics. Elapsed wall time uses seconds;
   text volumes use strict UTF-8 payload bytes; identification uses documents and
   emitted duplicate IDs. Input/output counts are distinguished explicitly.
-- `timing`: primary boundary, included worker-resource observation/receipt costs,
+- `timing`: primary boundary, included worker observation/task metadata transport costs,
   excluded setup/finalization. Exact-removal preparation, identification and output
   verification are excluded from its removal timer.
 - `dataset_keys`: input-path arguments identifying the configured dataset.
@@ -175,7 +175,10 @@ policy, yields and scaling to a connected CC cascade remain uncalibrated.
 ## Resources and comparisons
 
 Capture retains actual driver/Ray/workload-worker observations, not probe actors.
-A sample is not an actor census or proof of simultaneous allocation. Worker counts,
+Worker observations extend the existing `WorkerMetadata` setup object and travel
+in the existing `Task._metadata` path. `TaskPerfUtils.collect_worker_metadata`
+exports structured records separately from numeric metrics; no numeric aggregation
+format is changed. A sample is not an actor census or proof of simultaneous allocation. Worker counts,
 affinities, visible GPUs, requested stage resources and observed spilling remain
 available for diagnosis, without report suitability certification. In particular,
 CPU timed removal is valid on a GPU-equipped cluster used for prerequisite work.
@@ -216,11 +219,36 @@ existing overrides remain visible. No new baseline-selection features are added.
 Supported scripts capture automatically using `--benchmark-results-path`; no
 capture environment variables or extra CLI flag. Direct Python calls supply the
 same `benchmark_results_path`; nested calls share the outer capture directory.
-Compact metadata lives beside metrics, worker receipts under
-`evidence/<unique-capture-id>/`. Processed dataset output directories are not used.
-Normal Curator pipelines outside a benchmark do not activate capture.
+Compact metadata lives beside metrics; only a driver-written cost/limitations
+record remains under `evidence/<unique-capture-id>/identity.json`. There are no
+worker-side receipt files or shared-filesystem requirement for worker observations.
+Processed dataset output directories are not used. Normal Curator pipelines outside
+a benchmark do not activate observation. Existing imports of `WorkerMetadata` from
+`nemo_curator.backends.base` remain supported.
 
-Worker observations/writes remain inside the primary wall timer, never subtracted.
+Outside benchmarks, callers can use the same generic runtime facility:
+
+```python
+from nemo_curator.tasks.utils import TaskPerfUtils
+from nemo_curator.utils.worker_metadata import collect_worker_metadata
+
+with collect_worker_metadata() as collection_id:
+    tasks = pipeline.run(executor=executor)
+workers = TaskPerfUtils.collect_worker_metadata(tasks, collection_id)
+```
+
+The driver context is scoped and restored on exit; pipeline execution temporarily
+serializes its collection ID onto stages and restores reused stages afterward.
+Each worker metadata object caches its observation on its first successful batch
+with surviving outputs. Records are attached to outputs and deduplicated by the
+driver across worker/stage/collection identities. Backend-provided worker/node IDs
+are retained where available, without interpreting backend-specific allocation objects.
+Observations can be lost when a stage drops all outputs or replaces/discards task
+metadata; zero samples means unknown, not a fabricated complete inventory. Carried
+metadata adds serialization/payload cost per task, not just the once-per-worker
+observation cost. There is no new collector actor, environment variable or probe.
+
+Worker observations and task metadata transport remain inside the primary wall timer, never subtracted.
 Driver metadata/observation and finalization are outside it. Recorded observation
 sums are not wall time or exhaustive capture overhead; declaration construction
 and serialization are also outside the primary timer. Errors preserve original outcomes and report evidence gaps;

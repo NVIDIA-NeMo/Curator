@@ -71,12 +71,12 @@ class Work(ProcessingStage):
         return task
 @capture_benchmark(NORMAL)
 def workload(input_path, benchmark_results_path=None):
-    from nemo_curator.utils import benchmark_evidence as runtime
+    from nemo_curator.utils.worker_metadata import bind_worker_metadata
     stage = Work()
-    runtime.bind_stages([stage], "actual")
-    result = BaseStageAdapter(stage).process_batch([FileGroupTask(dataset_name="test", data=[input_path])])
+    with bind_worker_metadata([stage]):
+        result = BaseStageAdapter(stage).process_batch([FileGroupTask(dataset_name="test", data=[input_path])])
     assert result[0]._metadata["done"]
-    return {"metrics": {"is_success": True}, "params": {"timing_boundary": "actual test workload"}}
+    return {"metrics": {"is_success": True}, "params": {"timing_boundary": "actual test workload"}, "tasks": result}
 @capture_benchmark(REMOVAL)
 def run_removal_benchmark(input_path):
     return workload.__wrapped__(input_path)
@@ -107,7 +107,8 @@ def run_sample(source, work, max_text_bytes, benchmark_results_path):
     entry = json.loads((output / "entry.json").read_text())
     assert entry["dataset_identity"]["input_path"] == "/unmounted/corpus"
     assert entry["measurement_contract"] == module.NORMAL
-    assert list((output / "evidence").glob("*/worker-*.json"))
+    assert not list((output / "evidence").glob("*/worker-*.json"))
+    assert list((output / "evidence").glob("*/identity.json"))
     identities = []
     for label in ("first", "second"):
         assert module.run_sample("/configured/source", tmp_path / label, 1024, output)["metrics"]["is_success"]
@@ -165,3 +166,21 @@ def test_recorded_paths_resolve_local_context_without_scanning(
     metadata = evidence.measurement_metadata(contract, {"input_path": "s3://bucket/corpus", "model_path": None})
     assert metadata["dataset_identity"] == {"input_path": "s3://bucket/corpus"}
     assert metadata["comparison_config"] == {"model_path": None}
+
+
+def test_export_failure_preserves_measurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args) -> list:
+        message = "structured export unavailable"
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(evidence.TaskPerfUtils, "collect_worker_metadata", broken)
+
+    @evidence.capture_benchmark(evidence.measurement_contract("cc.test", version=1, timing="test", comparison_keys=()))
+    def workload(benchmark_results_path: Path) -> dict:  # noqa: ARG001
+        return {"metrics": {"is_success": True}}
+
+    result = workload(tmp_path)
+    assert result["metrics"]["is_success"]
+    assert result["params"]["measurement_contract"]["id"] == "cc.test"
+    assert "structured export unavailable" in (tmp_path / "evidence-error.json").read_text()
+    assert json.loads((tmp_path / "resources.json").read_text())["workers"] == []

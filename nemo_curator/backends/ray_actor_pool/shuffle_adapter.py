@@ -141,9 +141,7 @@ class ShuffleStageAdapter(BaseStageAdapter):
     def extract_and_write(self) -> list[FileGroupTask]:
         """Extract shuffled data and write to output files."""
         result = self.stage.extract_and_write()
-        from nemo_curator.utils.benchmark_evidence import record_worker
-
-        record_worker(self.stage)
+        self._record_worker_metadata(result)
         return result
 
     def teardown(self) -> None:

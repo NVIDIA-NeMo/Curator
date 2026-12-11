@@ -177,3 +177,25 @@ class TestTaskPerfUtils:
 
         result = TaskPerfUtils.get_aggregated_stage_stat(workflow_result, "writer_", "process_time")
         assert result == 4.0
+
+
+class TestWorkerMetadataExport:
+    def test_workflow_export_deduplicates_samples_and_filters_collections(self) -> None:
+        task = make_dummy_task("stage", 1.0)
+        sample = {
+            "collection_id": "synthetic-current",
+            "worker_id": "synthetic-worker",
+            "stage": "stage",
+            "stage_class": "unit.Stage",
+            "observations": {"hostname": "synthetic-host", "pid": 1},
+        }
+        task._metadata["worker_metadata"] = [sample, dict(sample, collection_id="synthetic-previous")]
+        workflow = WorkflowRunResult("unit", {"pipeline": [task, task]})
+        exported = TaskPerfUtils.collect_worker_metadata(workflow, "synthetic-current")
+        assert exported == [dict(sample, pipeline="pipeline")]
+        assert TaskPerfUtils.aggregate_task_metrics(workflow) == TaskPerfUtils.aggregate_task_metrics([task])
+
+    def test_missing_worker_observations_are_unknown(self) -> None:
+        task = make_dummy_task("stage", 1.0)
+        assert TaskPerfUtils.collect_worker_metadata([task]) == []
+        assert TaskPerfUtils.collect_worker_metadata(None) == []

@@ -234,6 +234,10 @@ def test_real_backend_preserves_measurements(tmp_path: Path, monkeypatch: pytest
             saved = json.loads((tmp_path / "results/entry.json").read_text())
             assert saved["measurement_contract"] == results["params"]["measurement_contract"]
             assert saved["measurement_contract"] == benchmark.MEASUREMENT_CONTRACT
+            resources = json.loads((tmp_path / "results/resources.json").read_text())
+            assert resources["workers"]
+            assert all("collection_id" in worker for worker in resources["workers"])
+            assert not list((tmp_path / "results/evidence").glob("*/worker-*.json"))
             assert metrics["num_input_documents"] == metrics["num_output_documents"] == 6
             assert metrics["input_text_bytes"] == 59
             assert metrics["output_text_bytes"] == 20

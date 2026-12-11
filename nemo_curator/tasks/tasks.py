@@ -32,7 +32,9 @@ class Task(ABC, Generic[T]):
         dataset_name: Name of the dataset this task belongs to.
         data: The task's payload (modality-specific).
         _stage_perf: Per-stage perf stats this task has accumulated.
-        _metadata: Free-form metadata carried alongside the task.
+        _metadata: Free-form metadata carried alongside the task. Optional framework
+            worker observations use the ``worker_metadata`` key; stages that replace
+            metadata can discard those samples without affecting numeric metrics.
         task_id: Deterministic identifier for this task. NOT user-settable —
             the framework assigns it via ``_set_task_id`` at every stage
             boundary. It is an underscore-joined id path through the pipeline
