@@ -11,8 +11,7 @@ import pytest
 def page_task_flags(tmp_path: Path) -> list[str]:
     """Supply the extraction contract used by the Parse CLI tests."""
     from tests.stages.interleaved.pdf.nemotron_parse.utils import TEST_EXTRACTION_CONFIG
-    from tests.utils.nemotron_parse_pdf_helpers import cli_options
 
     contract = tmp_path / "contract.json"
     contract.write_text(json.dumps(TEST_EXTRACTION_CONFIG))
-    return cli_options(pages_per_task=64, page_budget_extraction_config=contract)
+    return ["--pages-per-task", "64", "--page-budget-extraction-config", str(contract)]

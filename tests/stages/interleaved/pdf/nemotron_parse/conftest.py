@@ -1,6 +1,7 @@
 # Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import contextlib
 import copy
 import importlib
@@ -51,6 +52,20 @@ def parse_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[M
     yield importlib.import_module("nemotron_parse.inference")
     if stand_in:
         del sys.modules["nemotron_parse.inference"], sys.modules["nemotron_parse"]
+
+
+@pytest.fixture
+def write_pdf_jsonl(tmp_path: Path) -> Callable[[list[bytes]], tuple[Path, list[int]]]:
+    def write(documents: list[bytes]) -> tuple[Path, list[int]]:
+        path = tmp_path / "data.jsonl"
+        offsets = []
+        with path.open("wb") as stream:
+            for pdf in documents:
+                offsets.append(stream.tell())
+                stream.write(json.dumps({"content": base64.b64encode(pdf).decode("ascii")}).encode() + b"\n")
+        return path, offsets
+
+    return write
 
 
 @pytest.fixture

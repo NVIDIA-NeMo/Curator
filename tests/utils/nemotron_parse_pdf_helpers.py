@@ -43,10 +43,6 @@ def load_tutorial(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
     return module
 
 
-def cli_options(**options: str | Path | int | bool) -> list[str]:
-    return engine_kwargs_to_cli_flags(options)
-
-
 def pdf_args(
     output: Path,
     *options: str | Path,
@@ -54,19 +50,12 @@ def pdf_args(
     pdf_dir: str | Path = ".",
     **named_options: str | Path | int,
 ) -> list[str]:
-    return [
-        *cli_options(manifest=manifest, pdf_dir=pdf_dir, output_dir=output),
-        *map(str, options),
-        *cli_options(**named_options),
-    ]
-
-
-def invoke_cli(module: ModuleType, monkeypatch: pytest.MonkeyPatch, *args: str, **options) -> int | None:
-    monkeypatch.setattr(sys, "argv", [module.__file__, *args, *cli_options(**options)])
-    return module.main()
+    paths = {"manifest": manifest, "pdf_dir": pdf_dir, "output_dir": output}
+    return [*engine_kwargs_to_cli_flags(paths), *map(str, options), *engine_kwargs_to_cli_flags(named_options)]
 
 
 def invoke_pdf(
     module: ModuleType, monkeypatch: pytest.MonkeyPatch, output: Path, *options: str, **settings
 ) -> int | None:
-    return invoke_cli(module, monkeypatch, *pdf_args(output, *options, **settings))
+    monkeypatch.setattr(sys, "argv", [module.__file__, *pdf_args(output, *options, **settings)])
+    return module.main()

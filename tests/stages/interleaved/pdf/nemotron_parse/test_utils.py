@@ -16,14 +16,13 @@
 
 from __future__ import annotations
 
-import base64
 import io
-import json
 import zipfile
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     import pytest
@@ -147,27 +146,15 @@ class TestCCPDFZipHelpers:
 class TestExtractPdfFromJsonl:
     """Tests for extract_pdf_from_jsonl: byte_offset, line_idx, and neither paths."""
 
-    def _make_jsonl_file(self, tmp_path: Path, pdf_bytes_list: list[bytes]) -> Path:
-        lines = []
-        for pdf_bytes in pdf_bytes_list:
-            content = base64.b64encode(pdf_bytes).decode()
-            lines.append(json.dumps({"content": content}) + "\n")
-        jsonl_file = tmp_path / "data.jsonl"
-        jsonl_file.write_bytes("".join(lines).encode())
-        return jsonl_file
-
-    def test_byte_offset_path(self, tmp_path: Path):
+    def test_byte_offset_path(self, write_pdf_jsonl: Callable):
         pdf_bytes = b"%PDF-fake-content"
-        jsonl_file = self._make_jsonl_file(tmp_path, [pdf_bytes])
-        result = extract_pdf_from_jsonl(str(jsonl_file), byte_offset=0)
-        assert result == pdf_bytes
+        path, (offset,) = write_pdf_jsonl([pdf_bytes])
+        assert extract_pdf_from_jsonl(str(path), byte_offset=offset) == pdf_bytes
 
-    def test_line_idx_path(self, tmp_path: Path):
-        pdf_bytes_0 = b"%PDF-line0"
+    def test_line_idx_path(self, write_pdf_jsonl: Callable):
         pdf_bytes_1 = b"%PDF-line1"
-        jsonl_file = self._make_jsonl_file(tmp_path, [pdf_bytes_0, pdf_bytes_1])
-        result = extract_pdf_from_jsonl(str(jsonl_file), line_idx=1)
-        assert result == pdf_bytes_1
+        path, _ = write_pdf_jsonl([b"%PDF-line0", pdf_bytes_1])
+        assert extract_pdf_from_jsonl(str(path), line_idx=1) == pdf_bytes_1
 
     def test_neither_returns_none(self, tmp_path: Path):
         jsonl_file = tmp_path / "empty.jsonl"
@@ -175,8 +162,8 @@ class TestExtractPdfFromJsonl:
         result = extract_pdf_from_jsonl(str(jsonl_file))
         assert result is None
 
-    def test_bad_offset_returns_none(self, tmp_path: Path):
-        jsonl_file = self._make_jsonl_file(tmp_path, [b"%PDF-x"])
+    def test_bad_offset_returns_none(self, write_pdf_jsonl: Callable):
+        jsonl_file, _ = write_pdf_jsonl([b"%PDF-x"])
         # Seeking beyond end of file returns empty line, JSON decode fails
         result = extract_pdf_from_jsonl(str(jsonl_file), byte_offset=99999)
         assert result is None
@@ -185,41 +172,23 @@ class TestExtractPdfFromJsonl:
 class TestExtractPdfsFromJsonlBatch:
     """Tests for extract_pdfs_from_jsonl_batch."""
 
-    def test_batch_extraction(self, tmp_path: Path):
-        lines = []
-        expected: dict[int, bytes] = {}
-        offset = 0
-        for i in range(3):
-            pdf_bytes = f"%PDF-{i}".encode()
-            content = base64.b64encode(pdf_bytes).decode()
-            line = json.dumps({"content": content}) + "\n"
-            expected[offset] = pdf_bytes
-            offset += len(line.encode())
-            lines.append(line)
-
-        jsonl_file = tmp_path / "batch.jsonl"
-        jsonl_file.write_bytes("".join(lines).encode())
-
-        result = extract_pdfs_from_jsonl_batch(str(jsonl_file), list(expected.keys()))
-        for off, pdf in expected.items():
-            assert result[off] == pdf
+    def test_batch_extraction(self, write_pdf_jsonl: Callable):
+        documents = [b"%PDF-0", b"%PDF-1", b"%PDF-2"]
+        path, offsets = write_pdf_jsonl(documents)
+        result = extract_pdfs_from_jsonl_batch(str(path), offsets)
+        assert result == dict(zip(offsets, documents, strict=True))
 
     def test_missing_file_returns_none_for_all(self, tmp_path: Path):
         result = extract_pdfs_from_jsonl_batch(str(tmp_path / "nonexistent.jsonl"), [0, 100])
         assert result[0] is None
         assert result[100] is None
 
-    def test_bad_offset_stored_as_none(self, tmp_path: Path):
+    def test_bad_offset_stored_as_none(self, write_pdf_jsonl: Callable):
         """An invalid offset within an existing file should store None, not raise."""
         pdf_bytes = b"%PDF-valid"
-        content = base64.b64encode(pdf_bytes).decode()
-        line = json.dumps({"content": content}) + "\n"
-        jsonl_file = tmp_path / "data.jsonl"
-        jsonl_file.write_bytes(line.encode())
-
-        offsets = [0, 99999]
-        result = extract_pdfs_from_jsonl_batch(str(jsonl_file), offsets)
-        assert result[0] == pdf_bytes
+        path, (offset,) = write_pdf_jsonl([pdf_bytes])
+        result = extract_pdfs_from_jsonl_batch(str(path), [offset, 99999])
+        assert result[offset] == pdf_bytes
         assert result[99999] is None
 
 

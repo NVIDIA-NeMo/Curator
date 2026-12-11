@@ -14,7 +14,6 @@
 
 """Retain rendering failures only for the opted-in served pipeline."""
 
-import base64
 import io
 import json
 import multiprocessing
@@ -471,43 +470,17 @@ class TestPDFPreprocessStage:
         assert result is not None
         assert len(result.to_pandas()) >= 1
 
-    def test_jsonl_mode_with_byte_offset(self, tmp_path: Path):
-        """PDFs decoded from base64 JSONL (GitHub-style) using byte_offset fast path."""
-        pdf_bytes = blank_pdf([(100, 100)])
-        content = base64.b64encode(pdf_bytes).decode()
-        line = json.dumps({"content": content}) + "\n"
-
-        jsonl_dir = tmp_path / "jsonl"
-        jsonl_dir.mkdir()
-        (jsonl_dir / "data.jsonl").write_bytes(line.encode())
-
+    @pytest.mark.parametrize("index_field", ["byte_offset", "line_idx"])
+    def test_jsonl_mode(self, write_pdf_jsonl: Callable, index_field: str):
+        source, (_, offset) = write_pdf_jsonl([b"not a PDF", blank_pdf([(100, 100)])])
+        index = offset if index_field == "byte_offset" else 1
         task = manifest_task(
-            {"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "byte_offset": 0}
+            {"file_name": "test.pdf", "url": "http://test", "jsonl_file": source.name, index_field: index}
         )
-        stage = preprocess.PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
+        stage = preprocess.PDFPreprocessStage(jsonl_base_dir=str(source.parent))
         result = stage.process(task)
         assert result is not None
-        assert len(result.to_pandas()) >= 1
-
-    def test_jsonl_mode_with_line_idx(self, tmp_path: Path):
-        """PDFs decoded from base64 JSONL using legacy line_idx fallback path."""
-        pdf_bytes = blank_pdf([(100, 100)])
-        content = base64.b64encode(pdf_bytes).decode()
-        # Two lines; target is line 1
-        line0 = json.dumps({"content": base64.b64encode(b"other").decode()}) + "\n"
-        line1 = json.dumps({"content": content}) + "\n"
-
-        jsonl_dir = tmp_path / "jsonl"
-        jsonl_dir.mkdir()
-        (jsonl_dir / "data.jsonl").write_bytes((line0 + line1).encode())
-
-        # No byte_offset → falls back to line_idx scan
-        task = manifest_task(
-            {"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "line_idx": 1}
-        )
-        stage = preprocess.PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
-        result = stage.process(task)
-        assert result is not None
+        assert len(result.to_pandas()) == 1
 
     def test_no_mode_raises_value_error(self):
         """When no source mode is configured, process() should raise ValueError."""
