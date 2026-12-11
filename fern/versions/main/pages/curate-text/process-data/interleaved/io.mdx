@@ -58,7 +58,7 @@ reader = InterleavedParquetReader(
 Key behaviors:
 
 - **`fields=` passthrough**: keep additional columns alongside the reserved interleaved schema. Missing columns null-fill in a single pass.
-- **Push-down column projection**: the reader uses `pq.read_schema()` per file and asks Parquet for only the columns it needs.
+- **Push-down column projection**: the reader asks Parquet for only the columns it needs.
 - **`max_batch_bytes` splitting**: large file groups are split into multiple batches by accumulated size; per-split lineage is preserved on the output `source_files` field.
 - **Schema control**: pass `schema=` for strict alignment to a target Arrow schema, or `schema_overrides=` for partial type overrides on top of `INTERLEAVED_SCHEMA`. Specifying both warns and prefers `schema=`.
 
@@ -112,12 +112,38 @@ The Parquet and WebDataset readers use these parameters:
 | `read_kwargs` | dict | `{}` | Forwarded to the underlying read (`pyarrow.parquet.read_table`, etc.). |
 | `schema` | pa.Schema \| None | `None` | Strict alignment target. Reserved columns get canonical types; passthrough columns surface overflow. |
 | `schema_overrides` | dict[str, pa.DataType] \| None | `None` | Partial type overrides on top of `INTERLEAVED_SCHEMA`. Warns when both `schema=` and `schema_overrides=` are set. |
+| `backend` | `"pyarrow"` \| `"cudf"` | `"pyarrow"` | Parquet reader only. `"cudf"` reads on a GPU. |
 
 ## Writers
 
-### `InterleavedParquetWriter`
+### `InterleavedParquetWriterStage`
 
 Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` and the materialization-error policy (see below).
+
+#### Parquet `FILE` logical type
+
+Each row locates its payload with `source_ref`, a struct with the six fields of the Parquet [`FILE`](https://github.com/apache/parquet-format/blob/master/LogicalTypes.md#file) logical type: `uri`, `offset`, `size`, `content_type`, `checksum`, and `inline`. `FILE` has no field for an archive member or a frame index, so those sit next to it in `source_member` and `source_frame_index`. Curator reads `uri`, `offset` and `size`; the other three fields are carried through unchanged.
+
+Files written by earlier Curator versions, where `source_ref` is a JSON string, are converted to this layout when read. `InterleavedBatch.build_source_ref` now takes `(uri, offset, size)` and returns a struct; `parse_source_ref` is removed.
+
+By default the writer stores `source_ref` as a plain group with those fields, which every Parquet reader can open. Set `file_logical_type=True` to also mark the column as `FILE` in the Parquet footer. The Curator reader opens files with and without the mark:
+
+```python
+from nemo_curator.stages.interleaved.io import InterleavedParquetReader, InterleavedParquetWriterStage
+
+writer = InterleavedParquetWriterStage(path="s3://bucket/out/", file_logical_type=True)
+reader = InterleavedParquetReader(file_paths="s3://bucket/out/")
+```
+
+Both stages run on the CPU with PyArrow by default. PyArrow (up to 26) has no support for `FILE`, so Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading.
+
+Pass `backend="cudf"` to either stage to write or read on a GPU instead. `write_kwargs` then go to `cudf.DataFrame.to_parquet` (to `pyarrow.parquet.write_table` otherwise), and writing the mark needs cuDF 27.02 or later. The `interleaved_cuda13` extra does not install cuDF; the `deduplication_cuda13` extra does. cuDF holds a whole file on the GPU: keep files well below GPU memory, for example with `max_batch_bytes` on the reader that feeds the writer. cuDF returns passthrough columns with its own types (fixed-size lists as lists, binary as strings); to get them back as written, pass a `schema=` that lists every column to keep (`schema_overrides` also works but keeps only the reserved columns and the ones it names).
+
+Some column types need the PyArrow backend: cuDF cannot write `float16` or `list<binary>` columns, and cannot read `float16` columns (the reader raises unless `fields=` leaves them out). cuDF writes a `fixed_size_list` column as a list, and so does PyArrow before 25 when the column has null rows.
+
+<Warning>
+Write the annotation only for consumers that can read it. DuckDB 2.0 opens annotated files, and so does cuDF 27.02 from an open file or bytes (`cudf.read_parquet` on a path fails: it asks PyArrow for the schema). PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.
+</Warning>
 
 ### `InterleavedWebdatasetWriterStage`
 
@@ -127,7 +153,7 @@ Writes `InterleavedBatch` to MINT-1T-style WebDataset tar shards.
 from nemo_curator.stages.interleaved.io.writers.webdataset import InterleavedWebdatasetWriterStage
 
 writer = InterleavedWebdatasetWriterStage(
-    output_dir="./out",
+    path="./out",
     file_extension="tar",
 )
 pipeline.add_stage(writer)
@@ -168,6 +194,19 @@ Writers expose `on_materialize_error=`, controlling what happens when a fetch st
 | `"drop_sample"` | Drop the entire sample if any row in it errored. | Strict cleanliness; one bad row taints the whole sample. |
 
 The policy is applied after fetch, so it covers errors raised by the materialization step itself and by upstream stages.
+
+## Limits on What Materialization Reads
+
+A reference names what the worker reads, with the worker's credentials. For files you did not write yourself, set limits on the writers and on the filter stages that fetch image bytes:
+
+| Option | Effect |
+|--------|--------|
+| `materialize_uri_prefixes=("s3://bucket/shards/",)` | Only a `uri` that starts with one of the prefixes is read. The comparison is on the text of the `uri`, so end each prefix with `/`. A `uri` with `..`, a character that is not printable, or an fsspec chain (`::`) is refused, percent-encoded or not. An HTTP redirect is not followed: it is the row's error. |
+| `materialize_max_bytes=64 << 20` | A row is refused when the bytes to read for it are more than this, or when it names a TIFF frame whose header says its decoded pixels take more than this; such a frame is not decoded. No read goes more than one byte past the limit, on a filesystem that honors byte ranges. |
+
+Both are off by default (`None`). A refused row gets a `materialize_error` (`"uri not allowed"` or `"larger than max_bytes"`) and no bytes, so the error policy above decides what happens to it.
+
+The limits do not cover everything. A symbolic link inside an allowed directory is followed, and an HTTP server that ignores byte ranges sends its whole body before the row is refused. The byte limit is per row and counts bytes read, so it is not a memory limit for a crafted file. Listing an archive is one case: Python's `tarfile` keeps every member it lists and reads name headers into memory, and a small compressed archive can make that take gigabytes. A TIFF is the other: the frame check trusts the header as Pillow reads it, and a file with a very long strip table, or a tile size stored in a form Pillow skips, can still take many times `materialize_max_bytes` to open or decode. Read archives and TIFF files only from places you trust, which is what `materialize_uri_prefixes` is for.
 
 ## Mixed-Backend Path Handling
 
@@ -210,7 +249,7 @@ pipeline.add_stage(
 pipeline.add_stage(InterleavedBlurFilterStage(score_threshold=100.0))
 
 # 3. Write final WDS tars (training-loop friendly)
-pipeline.add_stage(InterleavedWebdatasetWriterStage(output_dir="./final_tars"))
+pipeline.add_stage(InterleavedWebdatasetWriterStage(path="./final_tars"))
 
 executor = XennaExecutor()
 pipeline.run(executor)
@@ -223,7 +262,7 @@ pipeline.run(executor)
 pipeline.add_stage(
     InterleavedWebdatasetReader(file_paths="s3://bucket/mint1t/*.tar")
 )
-pipeline.add_stage(InterleavedParquetWriter(output_dir="./parquet_copy"))
+pipeline.add_stage(InterleavedParquetWriterStage(path="./parquet_copy"))
 ```
 
 ## Best Practices

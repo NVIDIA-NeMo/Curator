@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for BaseInterleavedWriter: on_materialize_error modes, _write_dataframe,
+"""Tests for BaseInterleavedWriter: on_materialize_error modes, _write_table,
 and _align_output schema alignment."""
 
 from dataclasses import dataclass
@@ -89,6 +89,27 @@ def test_on_materialize_error_drop_row_removes_errored_rows(tmp_path: Path) -> N
     assert pq.read_table(result.data[0]).num_rows == 2  # position-0 row dropped
 
 
+def test_writer_passes_its_materialize_limits(tmp_path: Path) -> None:
+    """Rows outside materialize_uri_prefixes or above materialize_max_bytes are errors, here dropped."""
+    for name, size in (("ok.jpg", 3), ("big.jpg", 4)):
+        (tmp_path / "in" / name).parent.mkdir(exist_ok=True)
+        (tmp_path / "in" / name).write_bytes(b"x" * size)
+    (tmp_path / "out.jpg").write_bytes(b"xyz")
+    image = {**_BASE_ROW, "modality": "image", "content_type": "image/jpeg", "text_content": None}
+    rows = [
+        {**image, "position": i, "source_ref": InterleavedBatch.build_source_ref(str(tmp_path / name))}
+        for i, name in enumerate(("in/ok.jpg", "in/big.jpg", "out.jpg"))
+    ]
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path / "written"),
+        on_materialize_error="drop_row",
+        materialize_uri_prefixes=(f"{tmp_path}/in/",),
+        materialize_max_bytes=3,
+    )
+    written = pq.read_table(writer.process(_make_task(rows)).data[0])
+    assert written["binary_content"].to_pylist() == [b"xxx"]
+
+
 def test_on_materialize_error_drop_sample_removes_entire_sample(tmp_path: Path) -> None:
     """on_materialize_error='drop_sample' removes ALL rows for samples with any error."""
     rows = [
@@ -120,12 +141,12 @@ def test_all_null_materialize_error_returns_all_rows(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _write_dataframe: NotImplementedError on abstract base
+# _write_table: NotImplementedError on abstract base
 # ---------------------------------------------------------------------------
 
 
-def test_base_write_dataframe_raises_not_implemented(tmp_path: Path) -> None:
-    """BaseInterleavedWriter._write_dataframe() raises NotImplementedError."""
+def test_base_write_table_raises_not_implemented(tmp_path: Path) -> None:
+    """BaseInterleavedWriter._write_table() raises NotImplementedError."""
 
     @dataclass
     class _StubWriter(BaseInterleavedWriter):
@@ -133,8 +154,8 @@ def test_base_write_dataframe_raises_not_implemented(tmp_path: Path) -> None:
         name: str = "stub_writer"
 
     writer = _StubWriter(path=str(tmp_path / "out"), mode="overwrite")
-    with pytest.raises(NotImplementedError, match="_write_dataframe"):
-        writer._write_dataframe(pd.DataFrame(), "dummy.stub", {})
+    with pytest.raises(NotImplementedError, match="_write_table"):
+        writer._write_table(pa.table({}), "dummy.stub", {})
 
 
 # ---------------------------------------------------------------------------
@@ -159,8 +180,8 @@ def test_align_output_with_schema_drops_extra_columns(tmp_path: Path) -> None:
     )
     df = pd.DataFrame([{"sample_id": "s1", "position": 0, "modality": "text", "content_type": "text/plain"}])
     result = writer._align_output(df)
-    assert "content_type" not in result.columns
-    assert "sample_id" in result.columns
+    assert "content_type" not in result.column_names
+    assert "sample_id" in result.column_names
 
 
 def test_align_output_without_schema_preserves_extra_columns(tmp_path: Path) -> None:
@@ -173,8 +194,8 @@ def test_align_output_without_schema_preserves_extra_columns(tmp_path: Path) -> 
     )
     df = pd.DataFrame([{"sample_id": "s1", "position": 0, "modality": "text", "my_custom_column": "keep_me"}])
     result = writer._align_output(df)
-    assert "my_custom_column" in result.columns
-    assert result["my_custom_column"].iloc[0] == "keep_me"
+    assert "my_custom_column" in result.column_names
+    assert result["my_custom_column"][0].as_py() == "keep_me"
 
 
 # ---------------------------------------------------------------------------
