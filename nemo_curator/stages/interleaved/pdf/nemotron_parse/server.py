@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
+from loguru import logger
+
 from nemo_curator.core.serve import (
     DynamoRouterConfig,
     DynamoServerConfig,
@@ -43,6 +45,21 @@ _DEFAULT_ENGINE_KWARGS: dict[str, Any] = {
     "max_model_len": 16384,
     "max_num_batched_tokens": 16384,
 }
+
+
+def _check_parse_worker_dependencies() -> None:
+    """Check FlashInfer inside the actor's installed environment before serving."""
+    versions: dict[str, str] = {}
+    for package in ("flashinfer-python", "flashinfer-cubin", "vllm"):
+        distribution = importlib.metadata.distribution(package)
+        versions[package] = distribution.version
+        logger.info("Parse worker: {}=={} at {}", package, distribution.version, distribution.locate_file(""))
+    if versions["flashinfer-python"] != versions["flashinfer-cubin"]:
+        msg = f"Parse worker requires matching FlashInfer Python/cubin versions, got {versions}"
+        raise RuntimeError(msg)
+    for name in ("flashinfer", "flashinfer_cubin"):
+        module = importlib.import_module(name)
+        logger.info("Parse worker imported {} from {}", name, module.__file__)
 
 
 def _dynamo_options(
@@ -106,24 +123,34 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
 
     # The driver's OpenAI client can predate the response types vLLM's tool parsers import.
     worker_install: dict[str, Any] = {
-        "packages": ["albumentations==2.0.8", "openai>=3.37,<4", nemotron_parse_path],
+        # Actor installs can upgrade flashinfer-python while retaining the driver's old cubin.
+        "packages": [
+            "albumentations==2.0.8",
+            "openai>=3.37,<4",
+            "flashinfer-python==0.6.14",
+            "flashinfer-cubin==0.6.14",
+            nemotron_parse_path,
+        ],
+        "uv_pip_install_options": ["--extra-index-url", "https://flashinfer.ai/whl"],
     }
     # A Ray actor cloned from a CPU driver needs CUDA wheels for Parse's vLLM worker.
     with contextlib.suppress(importlib.metadata.PackageNotFoundError):
         if importlib.metadata.version("torch").endswith("+cpu"):
-            worker_install["uv_pip_install_options"] = [
-                "--reinstall-package",
-                "torch",
-                "--reinstall-package",
-                "torchvision",
-            ]
+            worker_install["uv_pip_install_options"].extend(
+                [
+                    "--reinstall-package",
+                    "torch",
+                    "--reinstall-package",
+                    "torchvision",
+                ]
+            )
 
     router_kwargs, dynamo_kwargs = _dynamo_options(model_path, model_name, nemotron_parse_path, dynamo_chat_processor)
     model = DynamoVLLMModelConfig(
         model_identifier=model_path,
         model_name=model_name,
         engine_kwargs={**_DEFAULT_ENGINE_KWARGS, **(engine_kwargs or {})},
-        runtime_env={"uv": worker_install},
+        runtime_env={"uv": worker_install, "worker_process_setup_hook": _check_parse_worker_dependencies},
         num_replicas=num_replicas,
         dynamo_kwargs=dynamo_kwargs,
     )
