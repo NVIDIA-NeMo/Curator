@@ -42,6 +42,8 @@ from nemo_curator.stages.text.modifiers.string import (
 )
 from nemo_curator.stages.text.modifiers.unicode import UnicodeReformatter
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.normalize-text",
     version=1,

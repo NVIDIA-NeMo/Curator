@@ -62,6 +62,8 @@ def create_pipeline_from_yaml(cfg: DictConfig, file_paths: list[str] | None = No
     return pipeline
 
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.heuristic-filter",
     version=1,

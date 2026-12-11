@@ -31,6 +31,8 @@ from utils import parse_memory_size, write_benchmark_results
 
 from nemo_curator.stages.deduplication.fuzzy.workflow import FuzzyDeduplicationWorkflow
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.fuzzy-identification",
     version=1,

@@ -84,6 +84,8 @@ def select_filter_mode(cfg: DictConfig, filter_mode: str) -> DictConfig:
     return cfg
 
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACTS = {
     mode: measurement_contract(
         operation,

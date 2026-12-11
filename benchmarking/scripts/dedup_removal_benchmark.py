@@ -38,6 +38,8 @@ class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
         return stages
 
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.fuzzy-removal",
     version=1,
