@@ -1,0 +1,282 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Ray Data execution for page-budget PDF readers and their Parquet inventory."""
+
+from __future__ import annotations
+
+import copy
+from typing import TYPE_CHECKING, Any
+
+import ray
+from loguru import logger
+from ray.data import ActorPoolStrategy, DataContext, TaskPoolStrategy
+
+from nemo_curator.backends.base import BaseStageAdapter
+from nemo_curator.backends.failed_task_markers import failed_task_runtime_env_vars
+from nemo_curator.backends.ray_data import RayDataExecutor
+from nemo_curator.backends.ray_data.adapter import (
+    CURATOR_MANAGED_MAP_BATCHES_KWARGS,
+    RayDataStageAdapter,
+    create_actor_from_stage,
+    create_task_from_stage,
+)
+from nemo_curator.backends.ray_data.diagnostics import DiagnosticsInstallStatus, install_ray_data_diagnostics
+from nemo_curator.backends.ray_data.utils import get_actor_compute_strategy_for_stage, is_actor_stage
+from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
+from nemo_curator.backends.utils import RayStageSpecKeys, execute_setup_on_node, register_loguru_serializer
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PDFPageExecutionStage,
+    output_inventory_scope,
+)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
+from nemo_curator.tasks import EmptyTask
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ray.data import Dataset
+
+    from nemo_curator.stages.base import ProcessingStage
+    from nemo_curator.tasks import Task
+
+
+def _add_document_key(batch: dict[str, Any]) -> dict[str, Any]:
+    keys = [task._metadata.get("pdf_document_id") for task in batch["item"]]
+    if any(not isinstance(value, str) or not value for value in keys):
+        msg = "Every PDF range must have a nonempty pdf_document_id"
+        raise ValueError(msg)
+    return {"item": batch["item"], "pdf_document_id": keys}
+
+
+class _PDFRayStageAdapter(RayDataStageAdapter):
+    """Build Ray operators that need PDF-specific actor options or grouping."""
+
+    def process_dataset(self, dataset: Dataset) -> Dataset:
+        stage = self.stage
+        spec = stage.ray_stage_spec()
+        total_workers = self._total_pool_size()
+        kwargs: dict[str, Any] = {**self._build_resource_kwargs(spec)}
+        worker: Callable
+        if spec.get(RayStageSpecKeys.IS_ACTOR_STAGE, is_actor_stage(stage)):
+            worker = create_actor_from_stage(stage)
+            kwargs["compute"] = (
+                ActorPoolStrategy(size=total_workers)
+                if total_workers is not None
+                else get_actor_compute_strategy_for_stage(stage)
+            )
+        else:
+            worker = create_task_from_stage(stage)
+            workers = stage.num_workers() if total_workers is None else total_workers
+            if workers is not None and workers > 0:
+                kwargs["compute"] = TaskPoolStrategy(size=workers)
+            if (max_calls := spec.get(RayStageSpecKeys.MAX_CALLS_PER_WORKER)) is not None:
+                kwargs["max_calls"] = max_calls
+
+        remote = copy.deepcopy(spec.get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})
+        if stage.runtime_env:
+            remote["runtime_env"] = stage.runtime_env
+        if collisions := sorted(CURATOR_MANAGED_MAP_BATCHES_KWARGS & remote.keys()):
+            msg = f"ray_remote_args for Ray Data stage {stage.name} must not override Curator-managed map_batches arguments {collisions}."
+            raise ValueError(msg)
+        if total_workers is not None:
+            kwargs["scheduling_strategy"] = "SPREAD"
+        kwargs.update(remote)
+
+        result = self._map_batches(dataset, worker, kwargs)
+        if spec.get(RayStageSpecKeys.IS_FANOUT_STAGE, False):
+            result = result.repartition(target_num_rows_per_block=1)
+        return result
+
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        return dataset.map_batches(fn, batch_size=self.batch_size, **kwargs)
+
+
+def _complete_manifest_source(stage: PDFPartitioningStage) -> ProcessingStage:
+    # Pre-started Ray workers may inherit a different Slurm array from the driver.
+    remote = dict(stage.ray_stage_spec().get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})
+    static_env = stage.runtime_env or remote.get("runtime_env") or {}
+
+    def complete_env(env: dict[str, Any]) -> dict[str, Any]:
+        return {**env, "env_vars": {**(env.get("env_vars") or {}), SLURM_ARRAY_ENABLED_ENV_VAR: "0"}}
+
+    if (options_fn := remote.get("ray_remote_args_fn")) is not None:
+
+        def worker_options() -> dict[str, Any]:
+            options = options_fn()
+            env = options.get("runtime_env", static_env) or {}
+            return {**options, "runtime_env": complete_env(env)}
+
+        remote["ray_remote_args_fn"] = worker_options
+    return stage.with_(runtime_env=complete_env(static_env), ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: remote})
+
+
+class _PDFDocumentGroupAdapter(_PDFRayStageAdapter):
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        keyed = dataset.map_batches(_add_document_key, batch_format="numpy")
+        return keyed.groupby("pdf_document_id").map_groups(fn, batch_format="numpy", **kwargs)
+
+
+def _validate_dynamic_remote_args(remote: dict[str, Any], validate: Callable[[dict[str, Any]], None]) -> None:
+    if (remote_args_fn := remote.get("ray_remote_args_fn")) is not None:
+
+        def checked_remote_args() -> dict[str, Any]:
+            options = remote_args_fn()
+            validate(options)
+            return options
+
+        remote["ray_remote_args_fn"] = checked_remote_args
+
+
+def _validate_merge_retries(remote: dict[str, Any]) -> None:
+    if any(remote.get(key, 0) != 0 for key in ("max_restarts", "max_task_retries")):
+        msg = "Streaming PDF merge requires max_restarts=0 and max_task_retries=0"
+        raise ValueError(msg)
+
+
+def _streaming_merge_adapter(stage: ProcessingStage, ignore_head_node: bool) -> RayDataStageAdapter:
+    # An actor that loses buffered ranges cannot resume by replaying only its current call.
+    remote = {**(stage.ray_stage_spec().get(RayStageSpecKeys.RAY_REMOTE_ARGS) or {})}
+    remote.update(max_restarts=0, max_task_retries=0)
+    _validate_dynamic_remote_args(remote, _validate_merge_retries)
+    stage = stage.with_(ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: remote})
+    return RayDataStageAdapter(stage, ignore_head_node=ignore_head_node)
+
+
+def _validate_range_concurrency(remote: dict[str, Any]) -> None:
+    if "max_concurrency" in remote:
+        msg = "ray_remote_args cannot override max_concurrency when serving concurrent PDF ranges"
+        raise ValueError(msg)
+
+
+class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
+    """Let Ray run several range calls on each HTTP actor. The stage shares one request budget across them."""
+
+    def _map_batches(self, dataset: Dataset, fn: Callable, kwargs: dict[str, Any]) -> Dataset:
+        compute = kwargs.get("compute")
+        uses_actor_pool = isinstance(compute, ActorPoolStrategy) and isinstance(fn, type)
+        if not uses_actor_pool:
+            msg = "Concurrent PDF ranges require an actor stage"
+            raise ValueError(msg)
+        _validate_range_concurrency(kwargs)
+        _validate_dynamic_remote_args(kwargs, _validate_range_concurrency)
+        calls = self.stage.concurrent_ranges
+        compute.enable_true_multi_threading = True
+        # Autoscaling pools need Ray's prefetch queue so queued work can trigger scale-up.
+        if compute.min_size == compute.max_size:
+            compute.max_tasks_in_flight_per_actor = calls
+
+        class ConcurrentRangeActor(fn):
+            def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
+                # The timer, task IDs and metrics belong to one call. Copies share the stage's request pool.
+                call = BaseStageAdapter(copy.copy(self.stage))
+                return {"item": call.process_batch(batch["item"])}
+
+        ConcurrentRangeActor.__name__ = fn.__name__
+        ConcurrentRangeActor.__qualname__ = fn.__qualname__
+        return super()._map_batches(dataset, ConcurrentRangeActor, {**kwargs, "max_concurrency": calls})
+
+
+class PDFPageExecutor(RayDataExecutor):
+    """Run page-budget PDF processing and reconcile every output against the selected manifest."""
+
+    def execute(self, stages: list[ProcessingStage], initial_tasks: list[Task] | None = None) -> list[Task]:
+        validators = [stage for stage in stages if isinstance(stage, PDFPageBudgetValidationStage)]
+        if validators and not all(
+            isinstance(stage, PDFPageBudgetValidationStage) for stage in stages[-len(validators) :]
+        ):
+            msg = "PDF driver validation must follow all distributed stages"
+            raise ValueError(msg)
+        merges = [stage for stage in stages if isinstance(stage, PDFDocumentMergeStage)]
+        page_sources = [
+            stage for stage in stages if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None
+        ]
+        if (
+            (page_sources or merges or validators)
+            and (array := resolve_slurm_array_config(is_source_stage=True))
+            and (array.total_shards != 1 or array.shard_index != array.minimum_shard_index)
+        ):
+            msg = (
+                "Page-budget PDF processing requires a complete document manifest for each run. "
+                "Give each array job its own manifest and output directory and set "
+                f"{SLURM_ARRAY_ENABLED_ENV_VAR}=0."
+            )
+            raise ValueError(msg)
+        if merges:
+            scopes = {scope for stage in validators for scope in (stage.finalizes, stage.finalizes_scope)}
+            required = {stage.required_finalizer for stage in merges}
+            required.update(
+                output_inventory_scope(stage.manifest_path, stage.max_pdfs, stage.file_name_field)
+                for stage in page_sources
+            )
+            if required - scopes:
+                msg = "Required final driver validation is missing for the selected PDF manifest"
+                raise ValueError(msg)
+        for stage in merges:
+            if stage.manifest_path is not None:
+                spec = stage.ray_stage_spec()
+                if stage.num_workers() != 1 or spec.get("is_actor_stage") is not True:
+                    msg = "Streaming PDF merge requires one actor"
+                    raise ValueError(msg)
+                _validate_merge_retries(spec.get("ray_remote_args") or {})
+        # These stages refuse every other backend, which cannot keep a document whole or check the manifest.
+        admitted = [stage for stage in stages if isinstance(stage, PDFPageExecutionStage)]
+        for stage in admitted:
+            stage._run_by_page_executor = True
+        try:
+            return self._run_ray(stages, initial_tasks)
+        finally:
+            for stage in admitted:
+                stage._run_by_page_executor = False
+
+    def _run_ray(self, stages: list[ProcessingStage], initial_tasks: list[Task] | None) -> list[Task]:
+        if not stages:
+            return []
+        if install_ray_data_diagnostics() is DiagnosticsInstallStatus.UNSUPPORTED:
+            logger.warning(f"Ray Data scheduler diagnostics are unavailable for Ray {ray.__version__}.")
+        register_loguru_serializer()
+        context = DataContext.get_current()
+        previous_object_support = context.enable_fallback_to_arrow_object_ext_type
+        context.enable_fallback_to_arrow_object_ext_type = True
+        try:
+            env_vars = {"RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "", **failed_task_runtime_env_vars()}
+            ray.init(ignore_reinit_error=True, runtime_env={"env_vars": env_vars})
+            return self._execute_stages(stages, initial_tasks or [EmptyTask()])
+        finally:
+            context.enable_fallback_to_arrow_object_ext_type = previous_object_support
+            ray.shutdown()
+
+    def _execute_distributed(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
+        dataset = self._tasks_to_dataset(tasks)
+        execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
+        for stage in stages:
+            dataset = self._stage_adapter(stage).process_dataset(dataset)
+        return self._dataset_to_tasks(dataset)
+
+    def _execute_stages(self, stages: list[ProcessingStage], tasks: list[Task]) -> list[Task]:
+        last = next(
+            (i for i, stage in enumerate(stages) if isinstance(stage, PDFPageBudgetValidationStage)), len(stages)
+        )
+        distributed = stages[:last]
+        if distributed and tasks:
+            tasks = self._execute_distributed(distributed, tasks)
+        elif not distributed and len(tasks) == 1 and isinstance(tasks[0], EmptyTask):
+            tasks = []
+        # A map or group never receives an empty stream. Missing whole documents must still fail here.
+        for validator in stages[last:]:
+            tasks = BaseStageAdapter(validator).process_batch(tasks)
+        return tasks
+
+    def _stage_adapter(self, stage: ProcessingStage) -> RayDataStageAdapter:
+        if isinstance(stage, PDFPartitioningStage) and stage.pages_per_task is not None:
+            stage = _complete_manifest_source(stage)
+        if isinstance(stage, PDFDocumentMergeStage) and stage.manifest_path is None:
+            return _PDFDocumentGroupAdapter(stage, ignore_head_node=self.ignore_head_node)
+        if isinstance(stage, PDFDocumentMergeStage):
+            return _streaming_merge_adapter(stage, self.ignore_head_node)
+        if isinstance(stage, NemotronParseHTTPClientStage) and stage.concurrent_ranges > 1:
+            return PDFConcurrentRangeAdapter(stage, ignore_head_node=self.ignore_head_node)
+        return RayDataStageAdapter(stage, ignore_head_node=self.ignore_head_node)

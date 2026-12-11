@@ -234,16 +234,7 @@ entries:
   - name: interleaved_filter_xenna_materialize
     timeout_s: 3600
 
-  - name: nemotron_parse_pdf_xenna
-    timeout_s: 2400
-
-  - name: nemotron_parse_pdf_raydata
-    timeout_s: 2400
-
-  - name: nemotron_parse_pdf_inference_server_ray_serve
-    timeout_s: 2400
-
-  - name: nemotron_parse_pdf_inference_server_dynamo
+  - name: nemotron_parse_35_pdf_inference_server_dynamo
     timeout_s: 2400
 
   - name: alm_pipeline_xenna
