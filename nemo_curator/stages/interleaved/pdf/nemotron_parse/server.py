@@ -112,6 +112,9 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
             "openai>=3.37,<4",
             "flashinfer-python==0.6.14",
             "flashinfer-cubin==0.6.14",
+            # vLLM 0.26 permits old QuACK with incompatible CUTLASS 4.6 APIs.
+            # Remove when upstream constraints exclude that pair and native validation passes.
+            "quack-kernels==0.6.3",
             nemotron_parse_path,
         ],
         "uv_pip_install_options": ["--extra-index-url", "https://flashinfer.ai/whl"],

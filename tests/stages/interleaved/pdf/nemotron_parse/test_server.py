@@ -56,6 +56,7 @@ def test_local_parse_model_configures_dynamo_workers(
         "openai>=3.37,<4",
         "flashinfer-python==0.6.14",
         "flashinfer-cubin==0.6.14",
+        "quack-kernels==0.6.3",
         model_path,
     ]
     reinstall = ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
