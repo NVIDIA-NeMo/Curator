@@ -15,7 +15,6 @@
 """Validate opt-in served reader configuration."""
 
 import json
-import os
 import time
 from collections import Counter
 from functools import partial
@@ -40,7 +39,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_validator,
     reader_with_manifest,
     serve_colours,
-    served_extraction_config,
+    served_page_reader,
     served_reader,
 )
 from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG, write_manifest
@@ -255,7 +254,6 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
             ]
             images[0].save(tmp_path / name, save_all=True, append_images=images[1:])
     manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
-    config = served_extraction_config(parse_package)
     published, requests = {}, {}
     streaming = {"range_per_task": True, "inference_concurrent_ranges": 4}
     for arm, options in {
@@ -270,19 +268,14 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
         },
     }.items():
         start = len(http_endpoint.requests)
-        reader = page_reader(
+        reader = served_page_reader(
+            parse_package,
             manifest_path=str(manifest),
             pdf_dir=str(tmp_path),
             pages_per_task=4,
-            page_budget_extraction_config=config,
             inference_server_endpoint=http_endpoint.endpoint,
-            inference_server_model_name="served",
-            inference_server_client_num_workers=1,
             **options,
         )
-        # Ray workers import the parser package from the driver's path.
-        overrides = {"runtime_env": {"env_vars": {"PYTHONPATH": os.environ.get("PYTHONPATH", "")}}}
-        reader.with_({reader._inference.name: overrides})
         if arm == "streaming_persistent_reuse":
             pipeline = build_pdf_pipeline(reader, str(tmp_path / arm))
         else:
@@ -293,7 +286,9 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
                     page_output_writer(tmp_path / arm),
                     page_validator(
                         manifest,
-                        expected_output_version=output_version({"pdf_extraction_config": config}),
+                        expected_output_version=output_version(
+                            {"pdf_extraction_config": reader.page_budget_extraction_config}
+                        ),
                         stream_page_tasks=reader.stream_documents,
                     ),
                 ],

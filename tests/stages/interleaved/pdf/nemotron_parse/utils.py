@@ -6,6 +6,7 @@
 import base64
 import io
 import json
+import os
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -46,12 +47,22 @@ def fullpage_request(model: str, prompt: str, settings: dict) -> dict:
     return {"model": model, "stage": "fullpage", "prompt": prompt, "generation": asdict(generation)}
 
 
-def served_extraction_config(package: ModuleType) -> dict:
-    return {
+def served_page_reader(package: ModuleType, **options) -> NemotronParsePDFReader:
+    config = {
         **TEST_EXTRACTION_CONFIG,
         "parser": parser_package_identity(),
         "request": fullpage_request("served", package.PROMPT, asdict(package.GenerationSettings())),
     }
+    reader = page_reader(
+        page_budget_extraction_config=config,
+        inference_server_model_name="served",
+        inference_server_client_num_workers=1,
+        **options,
+    )
+    # A prestarted Ray worker needs the parser path provided by the driver fixture.
+    if pythonpath := os.environ.get("PYTHONPATH"):
+        reader.with_({reader._inference.name: {"runtime_env": {"env_vars": {"PYTHONPATH": pythonpath}}}})
+    return reader
 
 
 def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:

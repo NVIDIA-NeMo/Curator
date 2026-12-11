@@ -42,7 +42,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     pdf,
     projected_ranges,
     serve_colours,
-    served_extraction_config,
+    served_page_reader,
 )
 from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
@@ -483,15 +483,13 @@ def served_documents(tmp_path: Path, http_endpoint: SimpleNamespace, parse_packa
     manifest = write_manifest(tmp_path, [pdf(name, len(colours)) for name, colours in PAGE_COLOURS.items()])
 
     def pipeline(output: str, **mode: object) -> Pipeline:
-        reader = NemotronParsePDFReader(
+        reader = served_page_reader(
+            parse_package,
             manifest_path=str(manifest),
             pdf_dir=str(source),
             pages_per_task=2,
-            page_budget_extraction_config=served_extraction_config(parse_package),
             inference_batch_size=2,
             inference_server_endpoint=http_endpoint.endpoint,
-            inference_server_model_name="served",
-            inference_server_client_num_workers=1,
             inference_server_reuse_encoded_images=True,
             **mode,
         )
