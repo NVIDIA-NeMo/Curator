@@ -14,8 +14,7 @@
 
 """Qwen3-ASR vLLM implementation of the shared ASR adapter.
 
-This uses the same ``Qwen3ASRModel.LLM`` construction and vLLM engine settings
-as the nkoluguri reference. ``ASRStage`` owns mono conversion and resampling;
+This builds ``Qwen3ASRModel.LLM`` on vLLM. ``ASRStage`` owns mono conversion and resampling;
 the adapter hands one prepared batch to one ``transcribe`` call and maps
 results back to ``ASRResult`` positions.
 """
@@ -66,8 +65,11 @@ class QwenASRAdapter:
 
     ``vllm_kwargs`` exposes additional engine settings, following the existing
     Qwen-Omni adapter convention. Adapter-owned settings cannot be overridden
-    through this mapping. Its default is empty, so normal construction exactly
-    matches the nkoluguri reference engine arguments.
+    through this mapping. Its default is empty, so normal construction uses only
+    the adapter's own engine arguments.
+
+    A clip too short to transcribe, a clip without a sample rate and an empty
+    transcript all come back as plain empty text, never as skipped results.
     """
 
     model_id: str = _DEFAULT_QWEN3_ASR_MODEL
@@ -189,7 +191,7 @@ class QwenASRAdapter:
             audio_inputs.append((waveform, source_rate))
             languages.append(item.get("language"))
 
-        results = [ASRResult(text="", skipped=True) for _ in items]
+        results = [ASRResult(text="") for _ in items]
         if not audio_inputs:
             logger.warning(
                 "QwenASRAdapter: all {} items were shorter than {} samples or lacked a sample rate",
@@ -218,7 +220,6 @@ class QwenASRAdapter:
             detected_language = getattr(output, "language", "") or ""
             results[index] = ASRResult(
                 text=text,
-                skipped=not text.strip(),
                 extras={"detected_language": str(detected_language)} if detected_language else {},
             )
         return results

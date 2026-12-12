@@ -52,7 +52,7 @@ params_of_note:
 param_dependencies:
   waveform_key: "NeMoSpeechAudioReader needs keep_waveform=true and matching waveform/rate keys for resident LID, especially for tarred input and nonzero-offset cuts."
   model_id: "Selector component IDs and model result tags must agree with the producing instances. A fourth arbitrary result slot is rejected by the default three-component selector."
-  adapter_kwargs: "Indic Transcribe needs a compatible supplied engine bundle, not just a .nemo checkpoint. Keep its stage/adapter duration limits consistent; the shipped reference bundle is not a publicly downloadable model selected by this card."
+  adapter_kwargs: "Indic Transcribe needs a compatible supplied engine bundle, not just a .nemo checkpoint. Keep its stage/adapter duration limits consistent; the bundle is not a publicly downloadable model selected by this card."
 semantic_facts:
   lid:
     meaning: "Mapping such as {SpeechBrainLangID: {language: hi, confidence: 0.8, tag: primary}}; empty language with confidence 0.0 is a completed no-language result."
@@ -95,6 +95,6 @@ notes:
   - "SpeechBrain's default checkpoint was trained on mono 16 kHz VoxLingua107 speech collected from YouTube. Its language coverage does not apply to a replacement source: https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa"
   - "Whisper LID needs a multilingual checkpoint with language tokens; English-only .en models cannot provide the required distribution. Upstream reference: https://github.com/openai/whisper/blob/main/whisper/decoding.py"
   - "Whisper fp16 defaults to true for CUDA mel features, while CPU uses float32; its TensorRT backend requires a compatible supplied encoder engine and CUDA. This is device/precision support, not a measured accuracy or memory equivalence."
-  - "Implementation: nemo_curator/stages/audio/inference/lid/stage.py and nemo_curator/models/audio/lid/. The three-component example is tutorials/audio/granary_v2/metadata/pipeline.yaml; its model reservations are recipe settings, not universal memory measurements."
+  - "Implementation: nemo_curator/stages/audio/inference/lid/stage.py and nemo_curator/models/audio/lid/. The three-component example is tutorials/audio/granary_v3_indic/metadata/pipeline.yaml; its model reservations are recipe settings, not universal memory measurements."
 verified: {params: mechanical, tags: mechanical, model_version: mechanical, adapter_capabilities: mechanical, resource: best_guess, domain: best_guess, use_cases: best_guess, comparison: best_guess, semantic_facts: mechanical, presets: mechanical}
 provenance: {model_card_url: "https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa", card_version: 2, last_validated: "2026-10-26"}

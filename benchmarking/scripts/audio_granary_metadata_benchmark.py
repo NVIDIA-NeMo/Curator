@@ -12,25 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark the Granary metadata tutorial on a staged audio manifest."""
+"""Benchmark a Granary metadata stage YAML on a staged recordings manifest."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import random
 import time
 from pathlib import Path
 from typing import Any
 
 import soundfile as sf
+from hydra import compose, initialize_config_dir
 from loguru import logger
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from utils import write_benchmark_results
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
 
-_PIPELINE_CONFIG = Path(__file__).resolve().parents[2] / "tutorials/audio/granary_v2/metadata/pipeline.yaml"
 _LID_REJECTIONS = {
     "skipped due to disagreement between langID models.",
     "skipped due to missing langID predictions.",
@@ -57,6 +58,28 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
         msg = f"Manifest contains no rows: {path}"
         raise ValueError(msg)
     return rows
+
+
+def _capped_manifest(path: Path, max_input_hours: float | None, results_path: Path) -> Path:
+    """The manifest itself, or rows drawn in a fixed shuffled order (so every source shows up) up to the hours given."""
+    if max_input_hours is None:
+        return path
+    # Sorted first, so a run whose input lists the same rows in another order draws the same sample.
+    rows = sorted(_read_rows(path), key=lambda row: str(row.get("audio_item_id", "")))
+    order = list(range(len(rows)))
+    random.Random(0).shuffle(order)  # noqa: S311 - a reproducible sample, not a secret
+    chosen, seconds = [], 0.0
+    for index in order:
+        if seconds >= max_input_hours * 3600:
+            break
+        chosen.append(index)
+        seconds += rows[index]["duration"]
+    capped = results_path / "input" / path.name
+    capped.parent.mkdir(parents=True, exist_ok=True)
+    capped.write_text(
+        "".join(json.dumps(rows[i], ensure_ascii=False) + "\n" for i in sorted(chosen)), encoding="utf-8"
+    )
+    return capped
 
 
 def _finite_number(value: object) -> bool:
@@ -248,44 +271,66 @@ def _check_fresh_outputs(results_path: Path) -> None:
             raise FileExistsError(msg)
 
 
-def run_audio_granary_metadata_benchmark(
+def _resolved_config(cfg: DictConfig) -> dict[str, Any]:
+    """Resolve every key but ``shared``, whose unused stage templates can refer to keys this YAML does not set."""
+    return {
+        key: OmegaConf.to_container(cfg[key], resolve=True) if OmegaConf.is_config(cfg[key]) else cfg[key]
+        for key in cfg
+        if key != "shared"
+    }
+
+
+def _compose(config_path: Path, executor: str | None, **paths: Path) -> DictConfig:
+    """Compose a stage YAML with its paths set, on ``executor`` when one is given."""
+    with initialize_config_dir(config_dir=str(config_path.parent), version_base=None):
+        cfg = compose(config_path.stem)
+    # Set on the config, not passed as overrides: Hydra reads "=", "," and brackets in an override value as syntax.
+    for key, path in paths.items():
+        cfg[key] = str(path)
+    if executor is not None:
+        cfg.backend = executor
+    return cfg
+
+
+def run_audio_granary_metadata_benchmark(  # noqa: PLR0913
     benchmark_results_path: str,
     input_manifest: str,
     model_dir: str,
+    yaml_config: Path,
     executor: str | None = None,
-    execution_mode: str | None = None,
+    max_input_hours: float | None = None,
 ) -> dict[str, Any]:
-    """Run the tutorial unchanged and validate fan-out coverage and output artifacts."""
+    """Run a metadata stage YAML and validate fan-out coverage and output artifacts."""
     results_path = Path(benchmark_results_path).resolve()
     _check_fresh_outputs(results_path)
-    input_durations = _read_input_durations(Path(input_manifest))
+    input_path = _capped_manifest(Path(input_manifest).resolve(), max_input_hours, results_path)
+    input_durations = _read_input_durations(input_path)
     if not Path(model_dir).is_dir():
         msg = f"Model directory does not exist: {model_dir}"
         raise FileNotFoundError(msg)
-    cfg = OmegaConf.load(_PIPELINE_CONFIG)
-    cfg.manifest_path = str(Path(input_manifest).resolve())
-    cfg.output_dir = str(results_path / "results")
-    cfg.model_dir = str(Path(model_dir).resolve())
-    if executor is not None:
-        cfg.backend = executor
-    if execution_mode is not None:
-        cfg.execution_mode = execution_mode
+    config_path = yaml_config.resolve()
+    cfg = _compose(
+        config_path,
+        executor,
+        manifest_path=input_path,
+        output_dir=results_path / "results",
+        model_dir=Path(model_dir).resolve(),
+    )
     pipeline = create_pipeline_from_yaml(cfg)
     executor_obj = create_executor_from_yaml(cfg)
     with create_ray_client_from_yaml(cfg):
         start = time.perf_counter()
-        pipeline.run(executor=executor_obj)
+        tasks = pipeline.run(executor=executor_obj) or []
         run_time_s = time.perf_counter() - start
     metrics = _collect_output_metrics(Path(cfg.output_dir) / "metadata.jsonl", input_durations)
     return {
         "params": {
             "executor": cfg.backend,
-            "execution_mode": cfg.execution_mode if cfg.backend == "xenna" else None,
             "input_manifest": cfg.manifest_path,
             "model_dir": cfg.model_dir,
             "benchmark_results_path": str(results_path),
-            "pipeline_config_path": str(_PIPELINE_CONFIG),
-            "pipeline_config": OmegaConf.to_container(cfg, resolve=True),
+            "pipeline_config_path": str(config_path),
+            "pipeline_config": _resolved_config(cfg),
         },
         "metrics": {
             "is_success": True,
@@ -296,18 +341,19 @@ def run_audio_granary_metadata_benchmark(
                 metrics["total_audio_duration_hours"] * 3600 / run_time_s if run_time_s else 0.0
             ),
         },
-        "tasks": [],
+        "tasks": tasks,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark-results-path", required=True)
-    parser.add_argument("--input-manifest", required=True)
-    parser.add_argument("--model-dir", required=True)
+    parser.add_argument("--input-manifest", required=True, help="JSONL of recordings: audio_filepath, duration")
+    parser.add_argument("--model-dir", required=True, help="Prepared models directory")
+    parser.add_argument("--yaml-config", type=Path, required=True, help="Metadata stage YAML")
     parser.add_argument("--executor", choices=["xenna", "ray_data"], default=None)
-    parser.add_argument("--execution-mode", choices=["streaming", "batch"], default=None)
     parser.add_argument("--save-tasks", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--max-input-hours", type=float, help="Run on a fixed-seed sample of this many input hours")
     args = parser.parse_args()
     save_tasks = vars(args).pop("save_tasks")
     try:

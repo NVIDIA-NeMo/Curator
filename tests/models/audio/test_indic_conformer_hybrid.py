@@ -126,10 +126,10 @@ def test_repo_id_resolves_from_local_snapshot_before_network(tmp_path: Path) -> 
     checkpoint.touch()
 
     with patch("huggingface_hub.snapshot_download", return_value=str(tmp_path)) as snapshot:
-        result = IndicConformerHybridASR._resolve_nemo_path("ai4bharat/model")
+        result = IndicConformerHybridASR._resolve_nemo_path("ai4bharat/model", "abc123")
 
     assert result == str(checkpoint)
-    snapshot.assert_called_once_with("ai4bharat/model", local_files_only=True)
+    snapshot.assert_called_once_with("ai4bharat/model", revision="abc123", local_files_only=True)
 
 
 def test_repo_id_cache_miss_directs_node_prefetch_without_downloading() -> None:
@@ -144,7 +144,7 @@ def test_repo_id_cache_miss_directs_node_prefetch_without_downloading() -> None:
 
 
 def test_download_weights_on_node_prefetches_huggingface_checkpoint() -> None:
-    adapter = IndicConformerHybridASR("ai4bharat/model")
+    adapter = IndicConformerHybridASR("ai4bharat/model", revision="abc123")
     api = MagicMock()
     api.list_repo_files.return_value = ["README.md", "weights/model.nemo"]
 
@@ -154,8 +154,8 @@ def test_download_weights_on_node_prefetches_huggingface_checkpoint() -> None:
     ):
         adapter.download_weights_on_node()
 
-    api.list_repo_files.assert_called_once_with("ai4bharat/model")
-    download.assert_called_once_with("ai4bharat/model", "weights/model.nemo")
+    api.list_repo_files.assert_called_once_with("ai4bharat/model", revision="abc123")
+    download.assert_called_once_with("ai4bharat/model", "weights/model.nemo", revision="abc123")
 
 
 def test_download_weights_on_node_resolves_existing_cache_when_offline() -> None:
@@ -167,7 +167,7 @@ def test_download_weights_on_node_resolves_existing_cache_when_offline() -> None
     ):
         adapter.download_weights_on_node()
 
-    resolve.assert_called_once_with("ai4bharat/model")
+    resolve.assert_called_once_with("ai4bharat/model", None)
 
 
 def test_download_weights_on_node_validates_tensorrt_bundle_without_huggingface(tmp_path: Path) -> None:

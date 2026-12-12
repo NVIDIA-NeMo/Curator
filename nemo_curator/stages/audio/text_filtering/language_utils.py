@@ -71,6 +71,7 @@ LANG_CODE_TO_NAME: dict[str, str] = {
     "ar": "Arabic",
     "he": "Hebrew",
     "id": "Indonesian",
+    "ms": "Malay",
     "vi": "Vietnamese",
     "th": "Thai",
     "tr": "Turkish",
@@ -80,6 +81,11 @@ LANG_CODE_TO_NAME: dict[str, str] = {
 }
 
 _LANG_NAME_TO_CODE = {name: code for code, name in LANG_CODE_TO_NAME.items()}
+# Other English names the LLM gives: Meitei or Meetei for Manipuri, and Malaysian, Bahasa Malaysia or Bahasa Melayu
+# for Malay.
+_LANG_NAME_TO_CODE.update(
+    {"Meitei": "mni", "Meetei": "mni", "Malaysian": "ms", "Bahasa Malaysia": "ms", "Bahasa Melayu": "ms"}
+)
 _LANG_PREFIXES = ("the text is in ", "the language is ", "it is ", "this is ", "written in ")
 _VERIFICATION_NAME = "LLMLanguageVerification"
 
@@ -139,6 +145,11 @@ def _format_lang_label(code: str) -> str:
     return f"{LANG_CODE_TO_NAME.get(code, code)}-{code}"
 
 
+def _same_language(code: str | None) -> str | None:
+    """Tagalog/Filipino and Malay/Indonesian each count as one language: a text check cannot separate them."""
+    return {"tl": "fil", "id": "ms"}.get(code, code)
+
+
 def verify_language(
     data: dict,
     prediction_key: str,
@@ -158,8 +169,10 @@ def verify_language(
     elif not isinstance(raw_prediction, str) or not raw_prediction.strip():
         note = "skipped (empty prediction)"
     else:
-        expected_code = normalize_language_to_code(str(raw_expected))
+        expected_code = _same_language(normalize_language_to_code(str(raw_expected)))
         primary_code, detected_codes = parse_language_prediction(raw_prediction)
+        primary_code = _same_language(primary_code)
+        detected_codes = list(dict.fromkeys(_same_language(code) for code in detected_codes))
         if expected_code is None:
             note = f"skipped (unknown source_lang={raw_expected!r})"
         else:

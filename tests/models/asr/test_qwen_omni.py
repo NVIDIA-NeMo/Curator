@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from nemo_curator.models.asr.base import OUTPUT_TRUNCATED_SKIP_REASON
 from nemo_curator.models.asr.qwen_omni import QwenOmniASRAdapter
 
 if TYPE_CHECKING:
@@ -156,9 +157,10 @@ def test_qwen_adapter_infer_batch_returns_length_stopped_output() -> None:
             [SimpleNamespace(outputs=[SimpleNamespace(text="partial", token_ids=[0, 1], finish_reason="length")])]
         ],
     ):
-        texts = adapter._infer_batch(inputs=[{"prompt": "a"}], indices=[0], n=1)
+        texts, truncated = adapter._infer_batch(inputs=[{"prompt": "a"}], indices=[0], n=1)
 
     assert texts == ["partial"]
+    assert truncated == {0}
 
 
 def test_qwen_adapter_infer_batch_accepts_explicit_stop_at_token_cap() -> None:
@@ -169,9 +171,10 @@ def test_qwen_adapter_infer_batch_accepts_explicit_stop_at_token_cap() -> None:
             [SimpleNamespace(outputs=[SimpleNamespace(text="complete", token_ids=[0, 1], finish_reason="stop")])]
         ],
     ):
-        texts = adapter._infer_batch(inputs=[{"prompt": "a"}], indices=[0], n=1)
+        texts, truncated = adapter._infer_batch(inputs=[{"prompt": "a"}], indices=[0], n=1)
 
     assert texts == ["complete"]
+    assert truncated == set()
 
 
 def test_qwen_adapter_infer_batch_scatters_outputs_by_index() -> None:
@@ -183,13 +186,14 @@ def test_qwen_adapter_infer_batch_scatters_outputs_by_index() -> None:
         adapter,
         generated_batches=[[_vllm_output("t0"), _vllm_output("t1")]],
     ):
-        texts = adapter._infer_batch(
+        texts, truncated = adapter._infer_batch(
             inputs=[{"prompt": "a"}, {"prompt": "b"}],
             indices=[1, 3],
             n=4,
         )
 
     assert texts == ["", "t0", "", "t1"]
+    assert truncated == set()
 
 
 def test_qwen_adapter_infer_batch_raises_on_vllm_count_mismatch() -> None:
@@ -267,6 +271,21 @@ def test_qwen_adapter_transcribe_batch_packages_results() -> None:
     assert [r.skipped for r in results] == [False, False, True]
     assert llm.generate.call_count == 1
     assert len(llm.generate.call_args_list[0].args[0]) == 2
+
+
+def test_qwen_adapter_discards_and_flags_a_transcript_stopped_at_the_cap() -> None:
+    adapter = QwenOmniASRAdapter(model_id="mock/qwen-omni", max_output_tokens=2)
+    items = [{"waveform": np.ones(_SR, dtype=np.float32), "sample_rate": _SR, "language": "English"}] * 2
+    outputs = [
+        SimpleNamespace(outputs=[SimpleNamespace(text="cut off", token_ids=[0, 1], finish_reason="length")]),
+        SimpleNamespace(outputs=[SimpleNamespace(text="complete", token_ids=[0], finish_reason="stop")]),
+    ]
+    with _mock_external_qwen_runtime(adapter, generated_batches=[outputs]):
+        results = adapter.transcribe_batch(items)
+
+    assert [r.text for r in results] == ["", "complete"]
+    assert [r.skipped for r in results] == [True, False]
+    assert [r.skip_reason for r in results] == [OUTPUT_TRUNCATED_SKIP_REASON, None]
 
 
 def test_qwen_adapter_rejects_non_16khz_audio_before_inference() -> None:
@@ -414,7 +433,7 @@ def test_qwen_adapter_load_model_cleans_up_partial_engine_when_processor_fails()
     assert adapter._processor is None
 
 
-def test_qwen_adapter_marks_empty_outputs_skipped() -> None:
+def test_qwen_adapter_keeps_empty_outputs_unskipped() -> None:
     adapter = QwenOmniASRAdapter(model_id="mock/qwen-omni")
     waveform_a = np.ones(_SR, dtype=np.float32)
     waveform_b = np.ones(_SR, dtype=np.float32)
@@ -424,11 +443,11 @@ def test_qwen_adapter_marks_empty_outputs_skipped() -> None:
             [_vllm_output(""), _vllm_output("text-b")],
         ],
     ) as (llm, _):
-        pred_texts, skipped_indices = adapter._run_inference(
+        pred_texts, skipped_indices, truncated_indices = adapter._run_inference(
             [waveform_a, waveform_b],
             ["English", "English"],
         )
 
     assert pred_texts == ["", "text-b"]
-    assert skipped_indices == {0}
+    assert skipped_indices == truncated_indices == set()
     assert llm.generate.call_count == 1
