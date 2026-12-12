@@ -107,12 +107,19 @@ class Task(ABC, Generic[T]):
             self.task_id = str(current_task_id_suffix)
 
     def get_source_id(self) -> str:
-        """This task's source-partition identity: the trailing segment of
-        ``task_id`` (the id-path leaf). At a source stage that segment is the
-        partition's own id (content id or index); the resumability layer stamps
-        it onto ``_source_id`` and inherits it downstream. Kept here next to
-        :py:meth:`_set_task_id` so the ``"_"`` id-path encoding lives in one place."""
-        return self.task_id.rsplit("_", 1)[-1]
+        """This task's source-partition identity, read off the ``task_id`` of a
+        source-stage output. The resumability layer stamps it onto ``_source_id``
+        and inherits it downstream. Kept here next to :py:meth:`_set_task_id` so
+        the ``"_"`` id-path encoding lives in one place.
+
+        With a content id it is the trailing segment, which is that id. Otherwise
+        it is the whole positional path below the root (``"0_5"`` → ``"5"``,
+        ``"0_3_0"`` → ``"3_0"``): the trailing index restarts at 0 for every
+        parent, so on its own it is not unique when the source stage receives
+        more than one task."""
+        if self.get_deterministic_id():
+            return self.task_id.rsplit("_", 1)[-1]
+        return self.task_id.split("_", 1)[-1]
 
     def get_deterministic_id(self) -> str | None:
         """Return a content-based identifier for this task as a source,
