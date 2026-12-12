@@ -38,9 +38,6 @@ inputs:
   HF_TOKEN:
     description: "Hugging Face Token"
     required: true
-  PAT:
-    description: "GitHub Personal Access Token"
-    required: true
   test-data-path:
     description: "Test data path"
     required: true

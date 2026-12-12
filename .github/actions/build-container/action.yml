@@ -21,9 +21,6 @@ inputs:
   dockerfile-path:
     description: "Path to dockerfile to build"
     required: true
-  PAT:
-    description: "GitHub Personal Access Token"
-    required: true
   repo-name:
     description: "The name of the repo to build container"
     required: true
@@ -110,5 +107,3 @@ runs:
         tags: |
           ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}
           ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ github.sha }}
-        secrets: |  # pragma: allowlist secret
-          GH_TOKEN=${{ inputs.PAT }}
