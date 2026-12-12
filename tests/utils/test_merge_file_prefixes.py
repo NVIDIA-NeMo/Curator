@@ -19,6 +19,7 @@ import struct
 from typing import Any
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -235,3 +236,85 @@ class TestMergeFilePrefixes:
         output_prefix = os.path.join(tmpdir, "merged")
         with pytest.raises(AssertionError, match=r"\.idx"):
             merge_file_prefixes(input_dir, output_prefix)
+
+    def test_merged_idx_matches_reference_bytes(self, tmpdir: str):
+        input_dir = os.path.join(tmpdir, "input")
+        os.makedirs(input_dir)
+        writer = MegatronTokenizerWriter(path=input_dir, model_identifier="test/model")
+        writer.setup()
+        batches = [("a", ["one two", "three"]), ("b", ["four five six", "seven eight"]), ("c", ["nine"])]
+        for name, texts in batches:
+            writer.process(_make_batch(name, texts))
+
+        prefixes = sorted({os.path.splitext(name)[0] for name in os.listdir(input_dir) if name.endswith(".idx")})
+        all_lengths = []
+        all_documents = [0]
+        sequence_offset = 0
+        for prefix in prefixes:
+            with open(os.path.join(input_dir, prefix + ".idx"), "rb") as stream:
+                content = stream.read()
+            seq_count = struct.unpack_from("<Q", content, 18)[0]
+            doc_count = struct.unpack_from("<Q", content, 26)[0]
+            lengths_offset = 34
+            lengths = np.frombuffer(content, dtype=np.int32, count=seq_count, offset=lengths_offset).copy()
+            docs_offset = lengths_offset + seq_count * 12
+            documents = np.frombuffer(content, dtype=np.int64, count=doc_count, offset=docs_offset).copy()
+            all_lengths.extend(lengths)
+            all_documents.extend((documents[1:] + sequence_offset).tolist())
+            sequence_offset += seq_count
+
+        expected = bytearray(_INDEX_HEADER)
+        expected.extend(struct.pack("<Q", 1))
+        expected.extend(struct.pack("<B", 8))
+        expected.extend(struct.pack("<Q", len(all_lengths)))
+        expected.extend(struct.pack("<Q", len(all_documents)))
+        lengths_array = np.asarray(all_lengths, dtype=np.int32)
+        expected.extend(lengths_array.tobytes())
+        expected.extend(((np.cumsum(lengths_array, dtype=np.int64) - lengths_array) * 2).tobytes())
+        expected.extend(np.asarray(all_documents, dtype=np.int64).tobytes())
+
+        output_prefix = os.path.join(tmpdir, "merged")
+        merge_file_prefixes(input_dir, output_prefix)
+        with open(output_prefix + ".idx", "rb") as stream:
+            assert stream.read() == bytes(expected)
+        expected_bin = bytearray()
+        for prefix in prefixes:
+            with open(os.path.join(input_dir, prefix + ".bin"), "rb") as stream:
+                expected_bin.extend(stream.read())
+        with open(output_prefix + ".bin", "rb") as stream:
+            assert stream.read() == bytes(expected_bin)
+
+    def test_many_prefixes_offsets_are_contiguous(self, tmpdir: str):
+        input_dir = os.path.join(tmpdir, "input")
+        os.makedirs(input_dir)
+        writer = MegatronTokenizerWriter(path=input_dir, model_identifier="test/model")
+        writer.setup()
+        total_sequences = 0
+        for index in range(50):
+            batch = _make_batch(f"batch_{index:02}", ["one two", "three four five"])
+            total_sequences += batch.num_items
+            writer.process(batch)
+
+        output_prefix = os.path.join(tmpdir, "merged")
+        merge_file_prefixes(input_dir, output_prefix)
+        with open(output_prefix + ".idx", "rb") as stream:
+            content = stream.read()
+        doc_count = struct.unpack_from("<Q", content, 26)[0]
+        docs_offset = 34 + total_sequences * 12
+        documents = np.frombuffer(content, dtype=np.int64, count=doc_count, offset=docs_offset)
+        assert np.all(np.diff(documents) > 0)
+        assert documents[-1] == total_sequences
+        assert len(content) == _expected_idx_size(total_sequences)
+
+    def test_mixed_dtypes_raise(self, setup_mocks: dict[str, Mock], tmpdir: str):
+        input_dir = os.path.join(tmpdir, "input")
+        os.makedirs(input_dir)
+        tokenizer = setup_mocks["auto_tokenizer"].from_pretrained.return_value
+        writer = MegatronTokenizerWriter(path=input_dir, model_identifier="test/model")
+        writer.setup()
+        writer.process(_make_batch("small", ["one two"]))
+        tokenizer.vocab_size = 2**17
+        writer.process(_make_batch("large", ["three four"]))
+
+        with pytest.raises(AssertionError):
+            merge_file_prefixes(input_dir, os.path.join(tmpdir, "merged"))
