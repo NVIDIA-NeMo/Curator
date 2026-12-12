@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
 
 from copy import deepcopy
 
@@ -479,7 +478,7 @@ def test_keeps_primary_by_default() -> None:
 
 
 def test_reference_decision_parity_precedence_and_fallthrough() -> None:
-    """Golden decisions from reference selector commit 8469455fbd18de74928f21e1cc241358fc8d9e08."""
+    """Golden decisions the selector must keep."""
     cases = [
         (
             "short audio precedes force and recovery",

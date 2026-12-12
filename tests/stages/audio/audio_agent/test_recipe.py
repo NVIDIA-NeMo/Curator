@@ -64,6 +64,19 @@ def test_missing_asr_budget_is_reported_without_mutating_the_recipe() -> None:
     assert recipe.to_dict() == before
 
 
+def test_an_adapter_that_cannot_be_imported_is_reported_before_the_run() -> None:
+    from nemo_curator.stages.audio.audio_agent.index import get_index
+    from nemo_curator.stages.audio.audio_agent.recipe import build_stages
+
+    params = dict(get_index().card("ASRStage")["presets"]["english_parakeet"])
+    params["adapter_target"] = "nemo_curator.models.audio.asr.no_such_module.NoSuchAdapter"
+    stages, issues = build_stages(Recipe.from_dict({"stages": [{"ref": "ASRStage", "params": params}]}))
+
+    assert stages is None
+    assert [issue["code"] for issue in issues] == ["adapter_import_error"]
+    assert "no_such_module" in issues[0]["message"]
+
+
 class TestTheConfirmGateAnchor:
     def test_a_round_trip_through_to_dict_keeps_the_hash(self) -> None:
         """The host is handed a hash by ``validate`` and passes the recipe back to ``run`` as a

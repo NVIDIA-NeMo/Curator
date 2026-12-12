@@ -47,8 +47,8 @@ and output paths resolve from the current working directory. Run the command
 from the repository root as shown.
 
 The first run downloads `Qwen/Qwen3-ASR-0.6B`. The pipeline allocates one GPU
-to each ASR actor. `QwenASRAdapter` constructs `Qwen3ASRModel.LLM`, matching the
-nkoluguri reference's vLLM backend and engine settings. The
+to each ASR actor. `QwenASRAdapter` constructs `Qwen3ASRModel.LLM` on the vLLM
+backend. The
 `audio_cuda13` extra installs qwen-asr without its conflicting vLLM pin, while
 the shared `vllm` extra provides the same Curator-pinned engine stack used by
 Qwen-Omni.
@@ -155,5 +155,5 @@ The default language allowlist matches the
 
 This is a functional manifest-to-transcript example. It does not perform word
 alignment, diarization, WER calculation, hallucination recovery, or benchmark
-reporting. The audio tagging pipeline continues to use
-`NeMoASRAlignerStage` where word timestamps are required.
+reporting. The audio tagging pipeline uses `ASRStage` with
+`NeMoASRAdapter(timestamps=True)` where word timestamps are required.

@@ -33,9 +33,9 @@ from loguru import logger
 
 from nemo_curator.models.audio.lid.base import AudioLIDAdapter, AudioLIDResult
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, ConditionalWrite, Gates, IOSpec, StageContract
-from nemo_curator.stages.audio._agent._residency import validate_audio_key_configuration
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
-from nemo_curator.stages.audio.inference.base import AdapterInferenceStage
+from nemo_curator.stages.audio._agent._residency import InputResidency, validate_audio_key_configuration
+from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, read_in_threads
+from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
@@ -75,9 +75,10 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
         model_id: Stable key used for this model in the shared result mapping.
         tag: Ensemble role recorded with every result.
         sample_rate: Canonical adapter sample rate.
-        waveform_key: In-memory waveform key, or ``None`` to load a file.
+        waveform_key: In-memory waveform key. Unset by default; setting it alone
+            selects waveform input. Waveform/auto input without it reads ``"waveform"``.
         sample_rate_key: Source sample-rate key for in-memory waveforms.
-        audio_filepath_key: File key used when ``waveform_key`` is ``None``.
+        audio_filepath_key: File key read for file/auto input.
         results_key: Shared mapping populated by every ensemble component.
         skip_me_key: Shared terminal skip-reason key (default ``"_skipme"``).
         min_duration_sec: Clips shorter than this receive an empty result.
@@ -95,6 +96,10 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
             for heavyweight ensemble models that should not scale to every
             available fractional-GPU slot.
         adapter_kwargs: Provider-native adapter constructor arguments.
+        input_residency: file, waveform, or auto (waveform when present, else file).
+            Unset, it is waveform when ``waveform_key`` is set, else file.
+        audio_read_threads: Threads that read a batch's audio files before inference;
+            the default 1 reads each file in turn.
     """
 
     adapter_target: str
@@ -115,11 +120,13 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
     retry_skip_reasons: tuple[str, ...] = ()
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     batch_size: int = 16
     num_workers_override: int | None = None
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=4.0))
     skip_me_key: str = field(default="_skipme", kw_only=True)
+    input_residency: InputResidency | None = field(default=None, kw_only=True)
+    audio_read_threads: int = field(default=1, kw_only=True)
 
     BATCH_ONLY = True
     KEY_ROLE_OVERRIDES: ClassVar = {"results_key": "prediction"}
@@ -131,6 +138,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
             "adapter_target",
             "model_id",
             "tag",
+            *(("waveform_key",) if self.input_residency != "file" else ()),
             "sample_rate_key",
             "audio_filepath_key",
             "results_key",
@@ -139,15 +147,12 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
             if not isinstance(value, str) or not value.strip():
                 msg = f"AudioLIDInferenceStage.{field_name} must be a non-empty string"
                 raise ValueError(msg)
-        if self.waveform_key is not None and (not isinstance(self.waveform_key, str) or not self.waveform_key.strip()):
-            msg = "AudioLIDInferenceStage.waveform_key must be None or a non-empty string"
-            raise ValueError(msg)
         validate_audio_key_configuration(
             self.name,
             input_keys={
                 "audio_filepath_key": self.audio_filepath_key,
                 "sample_rate_key": self.sample_rate_key,
-                **({"waveform_key": self.waveform_key} if self.waveform_key is not None else {}),
+                **({"waveform_key": self.waveform_key} if self.input_residency != "file" else {}),
             },
             output_keys={"results_key": self.results_key, "skip_me_key": self.skip_me_key},
         )
@@ -225,9 +230,11 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
                 )
             )
         return StageContract(
-            reads=IOSpec(
-                data_keys=self.inputs()[1],
-                accepts=["waveform" if self.waveform_key is not None else "file"],
+            reads_one_of=_inference_audio_read_specs(
+                self.input_residency,
+                audio_filepath_key=self.audio_filepath_key,
+                waveform_key=self.waveform_key,
+                sample_rate_key=self.sample_rate_key,
             ),
             optional_reads=IOSpec(data_keys=[self.results_key, self.skip_me_key, self.audio_filepath_key]),
             conditional_writes=conditional_writes,
@@ -236,8 +243,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
                 requires_gpu=self.resources.requires_gpu,
                 requires_internet_first_run=True,
                 lifecycle_side_effects=True,
-                # Arbitrary adapters have no reviewed batch-independence guarantee.
-                per_row_independent=False,
+                per_row_independent=True,
             ),
         )
 
@@ -300,17 +306,21 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
     ) -> tuple[list[int], list[dict[str, Any]]]:
         valid_indices: list[int] = []
         items: list[dict[str, Any]] = []
+        file_indices = [i for i, task in enumerate(tasks) if i not in skip_indices and not self._uses_resident(task)]
+        file_paths = [str(tasks[i].data.get(self.audio_filepath_key, "") or "") for i in file_indices]
+        reads = read_in_threads(self._load_audio, file_paths, self.audio_read_threads)
+        loads = dict(zip(file_indices, reads, strict=True))
 
         for index, task in enumerate(tasks):
             if index in skip_indices:
                 continue
             audio_path = str(task.data.get(self.audio_filepath_key, "") or "")
             try:
-                if self.waveform_key is not None:
+                if self._uses_resident(task):
                     waveform = task.data[self.waveform_key]
-                    source_sample_rate = task.data[self.sample_rate_key]
+                    source_sample_rate = self._resident_sample_rate(task)
                 else:
-                    waveform, source_sample_rate = self._load_audio(audio_path)
+                    waveform, source_sample_rate = loads[index]()
                 prepared = self._prepare_waveform(waveform, source_sample_rate)
             except (KeyError, TypeError, ValueError, soundfile.SoundFileError) as exc:
                 logger.warning(

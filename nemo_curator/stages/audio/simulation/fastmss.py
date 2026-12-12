@@ -96,7 +96,7 @@ def _worker_failure(returncode: int, log_path: Path) -> str:
 
 
 @dataclass
-class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGroupTask]):
+class MultiSpeakerSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGroupTask]):
     """Run one FastMSS simulation per input YAML and emit its manifest path.
 
     Input ``FileGroupTask.data`` contains local YAML paths, not speech records.
@@ -155,7 +155,7 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
     expected_meetings: int | None = field(default=None, kw_only=True)
     expected_duration: float | None = field(default=None, kw_only=True)
     planned_config: dict | None = field(default=None, kw_only=True, repr=False)
-    name: str = "fastmss_simulation"
+    name: str = "multi_speaker_simulation"
     is_resumable: bool = False
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(writes_to_disk=True, output_path_params=["output_dir"], per_row_independent=False),
@@ -317,7 +317,7 @@ class FastMSSSimulationStage(AgentReady, ProcessingStage[FileGroupTask, FileGrou
 
 
 @dataclass
-class FastMSSManifestReaderStage(ManifestReaderStage):
+class MultiSpeakerSimulationManifestReaderStage(ManifestReaderStage):
     """Read generated whole-meeting references, validating every promised field.
 
     Text retains all overlapping turns in start/ID order; it is not a sequence
@@ -329,7 +329,7 @@ class FastMSSManifestReaderStage(ManifestReaderStage):
     duration_key: str = "duration"
     text_key: str = "text"
     rttm_filepath_key: str = "rttm_filepath"
-    name: str = "fastmss_manifest_reader"
+    name: str = "multi_speaker_simulation_manifest_reader"
     KEY_ROLE_OVERRIDES: ClassVar[Mapping[str, Role]] = {
         "include_files_key": "audio_filepath",
         "text_key": "reference_text",
@@ -452,7 +452,7 @@ class FastMSS(AgentReady, CompositeStage[EmptyTask, AudioTask]):
         if self.max_meetings > 0 and (not isinstance(self.config_paths, str) or not Path(self.config_paths).is_file()):
             msg = "A bounded generation requires exactly one local .yaml file"
             raise ValueError(msg)
-        FastMSSSimulationStage(
+        MultiSpeakerSimulationStage(
             output_dir=self.output_dir,
             max_meetings=self.max_meetings,
             jobs_per_config=self.jobs_per_config,
@@ -476,7 +476,7 @@ class FastMSS(AgentReady, CompositeStage[EmptyTask, AudioTask]):
                 files_per_partition=1,
                 file_extensions=[".yaml"],
             ),
-            FastMSSSimulationStage(
+            MultiSpeakerSimulationStage(
                 fastmss_root=self.fastmss_root,
                 output_dir=self.output_dir,
                 script_path=self.script_path,
@@ -487,7 +487,7 @@ class FastMSS(AgentReady, CompositeStage[EmptyTask, AudioTask]):
                 isolate_work_dirs=self.isolate_work_dirs,
                 max_meetings=self.max_meetings,
             ),
-            FastMSSManifestReaderStage(
+            MultiSpeakerSimulationManifestReaderStage(
                 audio_filepath_key=self.audio_filepath_key,
                 duration_key=self.duration_key,
                 text_key=self.text_key,

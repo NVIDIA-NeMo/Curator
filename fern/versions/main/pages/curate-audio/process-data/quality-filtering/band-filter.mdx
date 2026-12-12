@@ -50,12 +50,12 @@ band = BandFilterStage(band_value="narrow_band")
 pipeline.add_stage(band)
 ```
 
-The stage uses a scikit-learn classifier trained on spectral features. The default model is downloaded on first use; cache the location with `cache_dir`:
+The stage uses a scikit-learn classifier trained on spectral features. The default model is downloaded on first use; set the cache location with `adapter_kwargs`:
 
 ```python
 band = BandFilterStage(
     band_value="full_band",
-    cache_dir="./.cache/band_filter",
+    adapter_kwargs={"cache_dir": "./.cache/band_filter"},
 )
 ```
 
@@ -74,9 +74,9 @@ In-pipeline mode is automatic when an upstream stage has populated `waveform`; o
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `model_path` | str \| None | `None` | Local path to the band-classifier `.joblib` model. When `None`, the stage downloads the default model (`nvidia/nemocurator-speech-bandwidth-filter`) into `cache_dir`. |
-| `cache_dir` | str \| None | `None` | Directory for caching the downloaded model. |
 | `band_value` | `"full_band"` \| `"narrow_band"` | `"full_band"` | Band class to keep; segments classified differently are filtered out. |
+| `adapter_target` | str | `"nemo_curator.models.audio.band.predict.BandAdapter"` | Import path of the band-classifier adapter. |
+| `adapter_kwargs` | dict | `{}` | Adapter options. `BandAdapter` takes `model_path`, a local band-classifier `.joblib` model (when unset, the default model `nvidia/nemocurator-speech-bandwidth-filter` is downloaded into `cache_dir`), and `cache_dir`, the directory for caching the downloaded model. |
 
 The default resource allocation is `Resources(cpus=4.0)` — the classifier is CPU-only.
 
@@ -135,7 +135,7 @@ pipeline.add_stage(VADSegmentationStage(min_duration_sec=2.0))
 pipeline.add_stage(
     BandFilterStage(
         band_value="full_band",
-        cache_dir="./.cache/band_filter",
+        adapter_kwargs={"cache_dir": "./.cache/band_filter"},
     )
 )
 
@@ -150,7 +150,7 @@ pipeline.run(executor)
 ## Best Practices
 
 - **Verify your assumption first**: don't band-filter without first confirming your dataset actually contains a mix. If everything is full-band, you'll just add latency for no benefit.
-- **Cache the model**: set `cache_dir` to avoid re-downloading the classifier on every run, especially in containerized or ephemeral environments.
+- **Cache the model**: set `adapter_kwargs={"cache_dir": ...}` to avoid re-downloading the classifier on every run, especially in containerized or ephemeral environments.
 - **Place band filter early**: it's cheap (CPU-only). Run it before expensive GPU stages (UTMOS, SIGMOS, speaker separation) so you don't pay for scoring audio you'd reject anyway.
 - **Don't mix `band_value` with `MonoConversionStage` resampling**: if upstream resampling has changed the spectrum, the classifier may misclassify. Place the band filter immediately after VAD on the original-rate audio when possible.
 

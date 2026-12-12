@@ -124,7 +124,7 @@ def _utmos_recipe(  # noqa: PLR0913 - test matrix controls each exactness constr
     stages.extend(
         [
             {
-                "ref": "UTMOSFilterStage",
+                "ref": "MOSFilterStage",
                 "params": {
                     "action": action,
                     "mode": mode,
@@ -179,7 +179,7 @@ def _utmos_segment_recipe(  # noqa: PLR0913 - exact segment selector matrix
     stages.extend(
         [
             {
-                "ref": "UTMOSFilterStage",
+                "ref": "MOSFilterStage",
                 "params": {
                     "action": action,
                     "mode": mode,
@@ -237,7 +237,7 @@ def _sigmos_recipe(  # noqa: PLR0913 - test matrix controls each exactness const
             "stages": [
                 {"ref": "ManifestReader", "params": {"manifest_path": str(tmp_path / "input.jsonl")}},
                 {
-                    "ref": "SIGMOSFilterStage",
+                    "ref": "MOSDimensionsFilterStage",
                     "params": {
                         "action": action,
                         "mode": mode,
@@ -838,7 +838,7 @@ def test_undeclared_native_filter_is_not_rewritten(tmp_path: Path) -> None:
             "stages": [
                 {"ref": "ManifestReader", "params": {"manifest_path": str(tmp_path / "in.jsonl")}},
                 {
-                    "ref": "UTMOSFilterStage",
+                    "ref": "MOSFilterStage",
                     "params": {"action": "filter", "mode": "task", "mos_threshold": 3.0},
                 },
                 {"ref": "ManifestWriterStage", "params": {"output_path": str(tmp_path / "out.jsonl")}},
@@ -869,7 +869,7 @@ def test_utmos_task_annotation_exact_selector_produces_checkpoint_candidate(
     assert candidate["decision_contract"]["missing_score_policy"] == "selector_drop"
     assert [stage["ref"] for stage in candidate["recipe"]["stages"]] == [
         "ManifestReader",
-        "UTMOSFilterStage",
+        "MOSFilterStage",
         "ManifestCheckpointStage",
         "PreserveByValueStage",
         "ManifestWriterStage",
@@ -936,7 +936,7 @@ def test_utmos_segment_annotation_exact_selector_produces_checkpoint_candidate(
     ]
     assert [stage["ref"] for stage in candidate["recipe"]["stages"]] == [
         "ManifestReader",
-        "UTMOSFilterStage",
+        "MOSFilterStage",
         "ManifestCheckpointStage",
         "PreserveByValueConditionsStage",
         "ManifestWriterStage",
@@ -1018,7 +1018,7 @@ def test_sigmos_task_annotation_requires_complete_and_selector(
     ]
     assert [stage["ref"] for stage in candidate["recipe"]["stages"]] == [
         "ManifestReader",
-        "SIGMOSFilterStage",
+        "MOSDimensionsFilterStage",
         "ManifestCheckpointStage",
         "PreserveByValueConditionsStage",
         "ManifestWriterStage",
@@ -1094,7 +1094,7 @@ def test_sigmos_segment_annotation_requires_exact_compound_selector(
     assert candidate["score_keys"] == ["row_noise", "row_ovrl", "row_reverb"]
     assert [stage["ref"] for stage in candidate["recipe"]["stages"]] == [
         "ManifestReader",
-        "SIGMOSFilterStage",
+        "MOSDimensionsFilterStage",
         "ManifestCheckpointStage",
         "PreserveByValueConditionsStage",
         "ManifestWriterStage",
@@ -1189,7 +1189,7 @@ def test_sigmos_segment_planner_accepts_independent_annotation(tmp_path: Path) -
     result = aa.plan_checkpoint(recipe)
 
     assert result["candidates"]
-    assert all(candidate["producer_stage"] == "SIGMOSFilterStage" for candidate in result["candidates"])
+    assert all(candidate["producer_stage"] == "MOSDimensionsFilterStage" for candidate in result["candidates"])
 
 
 @pytest.mark.parametrize(
@@ -1197,7 +1197,7 @@ def test_sigmos_segment_planner_accepts_independent_annotation(tmp_path: Path) -
     [
         StageRef(ref="GetAudioDurationStage", params={"duration_key": "other_duration"}),
         StageRef(ref="ChannelCountStage", params={"action": "annotate", "num_channels_key": "channels"}),
-        StageRef(ref="UTMOSFilterStage", params={"action": "annotate", "mode": "task", "score_key": "quality"}),
+        StageRef(ref="MOSFilterStage", params={"action": "annotate", "mode": "task", "score_key": "quality"}),
     ],
 )
 def test_checkpoint_crosses_independent_annotations(tmp_path: Path, annotation: StageRef) -> None:
@@ -1244,7 +1244,7 @@ def test_threshold_feedback_crosses_other_filter_only_after_checkpoint(tmp_path:
     "intervening",
     [
         StageRef(ref="GetAudioDurationStage", params={"duration_key": "duration"}),
-        StageRef(ref="UTMOSFilterStage", params={"action": "annotate", "mode": "auto", "score_key": "duration"}),
+        StageRef(ref="MOSFilterStage", params={"action": "annotate", "mode": "auto", "score_key": "duration"}),
         StageRef(ref="SplitLongAudioStage", params={}),
         StageRef(ref="TimestampMapperStage", params={}),
         StageRef(ref="ManifestWriterStage", params={"output_path": "/unused/manifest.jsonl"}),
@@ -1271,7 +1271,7 @@ def test_sigmos_scalar_feedback_fails_closed_without_mutating_any_threshold(
 
     result = aa.plan_checkpoint(
         recipe,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_value=4.1,
     )
 
@@ -1290,7 +1290,7 @@ def test_sigmos_compound_feedback_replaces_only_complete_selector_conditions(
     result = aa.plan_checkpoint(
         recipe,
         output_path=str(tmp_path / "sigmos-checkpoint.jsonl"),
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_conditions={
             "row_ovrl": 3.9,
             "sigmos_sig": {"target_value": 3.7, "operator": "ge"},
@@ -1339,7 +1339,7 @@ def test_sigmos_compound_feedback_rejects_incomplete_or_ambiguous_conditions(
 ) -> None:
     result = aa.plan_checkpoint(
         _sigmos_recipe(tmp_path),
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_conditions=decision_conditions,
     )
 
@@ -1362,7 +1362,7 @@ def test_compound_feedback_requires_scores_in_completed_checkpoint(
 
     result = aa.plan_checkpoint(
         initial,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_conditions={"row_ovrl": 3.8, "sigmos_sig": 3.6},
     )
 
@@ -1402,7 +1402,7 @@ def test_compound_feedback_keeps_checkpoint_prefix_reusable(tmp_path: Path) -> N
     tuned = Recipe.from_dict(
         aa.plan_checkpoint(
             initial,
-            decision_stage="SIGMOSFilterStage",
+            decision_stage="MOSDimensionsFilterStage",
             decision_conditions={"row_ovrl": 3.9, "sigmos_sig": 3.7},
         )["candidates"][0]["recipe"]
     ).freeze()

@@ -73,17 +73,26 @@ stages:
     num_workers: ${prep_workers}
 
   # 3. Primary ASR: TensorRT encoder + TensorRT-LLM decoder.
-  - _target_: nemo_curator.stages.audio.inference.indic_transcribe.InferenceIndicTranscribeStage
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: IndicTranscribe_primary
-    engine_dir: ${indic_transcribe_engine_dir}
-    num_beams: 4
-    max_new_tokens: 347
-    pnc: false
-    kv_cache_free_gpu_memory_fraction: 0.1
-    cross_kv_cache_fraction: 0.1
+    adapter_target: nemo_curator.models.audio.asr.indic_transcribe.IndicTranscribeTRTLLMASR
+    model_id: ${indic_transcribe_engine_dir}
+    adapter_kwargs:
+      num_beams: 4
+      max_new_tokens: 347
+      pnc: false
+      kv_cache_free_gpu_memory_fraction: 0.1
+      cross_kv_cache_fraction: 0.1
+    input_residency: waveform
+    audio_filepath_key: ""
     source_lang_key: source_lang
     pred_text_key: primary_model_prediction
+    language_key: asr_language
+    unsupported_language_skip_reason: "lang_not_supported:{stage_name}"
+    preserve_existing_skip: true
+    fail_on_audio_error: true
     keep_waveform: true
+    max_audio_sec_per_actor: 2400.0
     batch_size: ${asr_batch_size}
     num_workers_override: ${primary_workers}
     resources:
@@ -93,7 +102,7 @@ stages:
   - _target_: nemo_curator.stages.base.ProcessingStage.with_
     _convert_: all
     _args_:
-    - _target_: nemo_curator.stages.audio.text_filtering.WhisperHallucinationStage
+    - _target_: nemo_curator.stages.audio.text_filtering.ASRHallucinationStage
       name: WhisperHallucination_primary
       common_hall_file: ${hall_phrases}
       text_key: primary_model_prediction
@@ -101,16 +110,24 @@ stages:
     batch_size: ${asr_batch_size}
 
   # 5. Recovery candidate: TensorRT encoder + NeMo/PyTorch RNN-T decoder.
-  - _target_: nemo_curator.stages.audio.inference.parakeet.InferenceParakeetStage
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: ParakeetRiva_recovery
-    model_id: ${parakeet_tensorrt_engine_dir}/model.nemo
-    supported_langs: [hi]
-    backend: tensorrt
-    tensorrt_engine_dir: ${parakeet_tensorrt_engine_dir}
-    chunking_mode: engine
+    adapter_target: nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter
+    model_id: ${parakeet_tensorrt_engine_dir}
+    adapter_kwargs:
+      chunking_mode: engine
+      empty_audio_marks_skip: false
+    supported_language_codes: [hi]
+    missing_language_is_unsupported: true
+    unsupported_language_marks_skip: false
+    input_residency: waveform
+    audio_filepath_key: ""
     source_lang_key: source_lang
     pred_text_key: fallback_model_prediction
+    language_key: asr_language
+    fail_on_audio_error: true
     keep_waveform: false
+    max_audio_sec_per_actor: 2400.0
     batch_size: ${asr_batch_size}
     num_workers_override: ${fallback_workers}
     resources:
@@ -120,7 +137,7 @@ stages:
   - _target_: nemo_curator.stages.base.ProcessingStage.with_
     _convert_: all
     _args_:
-    - _target_: nemo_curator.stages.audio.text_filtering.WhisperHallucinationStage
+    - _target_: nemo_curator.stages.audio.text_filtering.ASRHallucinationStage
       name: WhisperHallucination_asr
       common_hall_file: ${hall_phrases}
       text_key: fallback_model_prediction

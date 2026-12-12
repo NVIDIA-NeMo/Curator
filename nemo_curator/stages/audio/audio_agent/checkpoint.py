@@ -259,7 +259,7 @@ def _last_costly(stages: list[Any]) -> int | None:
 def _resume_point(stage: Any) -> str:  # noqa: ANN401 - StageRef, kept structural
     """Why this stage's own output already serves as a checkpoint, or ``""`` when it does not.
 
-    Writing a file is not the same as being resumable from. ``InferenceSortformerStage`` fills
+    Writing a file is not the same as being resumable from. ``InferenceDiarizationStage`` fills
     an ``rttm_out_dir`` and no source stage can re-read an RTTM directory as a pipeline input
     (``continuation._SOURCE_FOR_KIND``), so treating that as cover would answer "you already
     have a checkpoint" to a user whose diarization is recomputed every time.

@@ -57,7 +57,8 @@ import numpy as np
 from loguru import logger
 
 from nemo_curator.models.audio.sed.base import SEDAdapter
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
+from nemo_curator.stages.audio._agent._residency import InputResidency  # noqa: TC001 - agent catalog resolves it
+from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, read_in_threads
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.utils.hash_utils import get_deterministic_hash
@@ -71,9 +72,9 @@ if TYPE_CHECKING:
 class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
     """Run sound-event detection through a YAML-selectable adapter.
 
-    Set ``waveform_key`` to consume in-memory audio plus ``sample_rate_key``.
-    Leave it as ``None`` to load ``audio_filepath_key`` inside the worker. Both
-    paths are normalized to contiguous mono float32 audio at ``sample_rate``
+    ``input_residency`` selects in-memory audio (``waveform_key`` plus
+    ``sample_rate_key``), ``audio_filepath_key`` loaded inside the worker (the
+    default), or ``auto`` (in-memory when present). Both paths are normalized to contiguous mono float32 audio at ``sample_rate``
     before the adapter is called.
 
     The stage writes a frame-by-class matrix, its frames-per-second value, and
@@ -87,12 +88,17 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
             When ``None``, the adapter applies those same rules to its standard
             provider-cache file.
         sample_rate: Sample rate supplied to the adapter after resampling.
-        waveform_key: In-memory waveform field, or ``None`` to load files.
+        waveform_key: In-memory waveform field. Unset by default; setting it alone
+            selects waveform input. Waveform/auto input without it reads ``"waveform"``.
         sample_rate_key: Source sample-rate field for in-memory waveforms.
         audio_filepath_key: File field used for loading and NPZ naming when
             available. Waveform-only tasks use their Curator task ID instead.
         adapter_kwargs: Model-specific constructor options. For PANNs these
             include ``model_type``, frontend settings, class count, and padding.
+        input_residency: file, waveform, or auto (waveform when present, else file).
+            Unset, it is waveform when ``waveform_key`` is set, else file.
+        audio_read_threads: Threads that read a batch's audio files before inference;
+            the default 1 reads each file in turn.
     """
 
     adapter_target: str
@@ -116,9 +122,11 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
     skip_if_output_exists: bool = False
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     batch_size: int = 32
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=4.0))
+    input_residency: InputResidency | None = field(default=None, kw_only=True)
+    audio_read_threads: int = field(default=1, kw_only=True)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -209,17 +217,21 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
         valid_indices: list[int] = []
         items: list[dict[str, Any]] = []
         audio_paths: list[str] = []
+        file_indices = [i for i, task in enumerate(tasks) if i not in skip_indices and not self._uses_resident(task)]
+        file_paths = [str(tasks[i].data.get(self.audio_filepath_key, "") or "") for i in file_indices]
+        reads = read_in_threads(self._load_audio, file_paths, self.audio_read_threads)
+        loads = dict(zip(file_indices, reads, strict=True))
 
         for index, task in enumerate(tasks):
             if index in skip_indices:
                 continue
             audio_path = str(task.data.get(self.audio_filepath_key, "") or "")
             try:
-                if self.waveform_key:
+                if self._uses_resident(task):
                     waveform = task.data[self.waveform_key]
-                    source_sample_rate = task.data[self.sample_rate_key]
+                    source_sample_rate = self._resident_sample_rate(task)
                 else:
-                    waveform, source_sample_rate = self._load_audio(audio_path)
+                    waveform, source_sample_rate = loads[index]()
                 waveform = self._prepare_waveform(waveform, source_sample_rate)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("SED: failed to prepare task {} from {}: {}", task.task_id, audio_path, exc)

@@ -572,7 +572,7 @@ class TestResampleReviewFixes:
             ["audio_filepath", "audio_item_id", "resampled_audio_filepath", "duration"],
         )
 
-    def test_legacy_positional_signature_still_binds(self) -> None:
+    def test_positional_signature_binds(self) -> None:
         stage = ResampleAudioStage(
             "dir",
             "flac",
@@ -583,7 +583,7 @@ class TestResampleReviewFixes:
             "resampled_key",
             "dur_key",
             "item_key",
-            "LegacyName",
+            "CustomName",
         )
         assert stage.resampled_audio_dir == "dir"
         assert stage.input_format == "flac"
@@ -594,7 +594,7 @@ class TestResampleReviewFixes:
         assert stage.resampled_audio_filepath_key == "resampled_key"
         assert stage.duration_key == "dur_key"
         assert stage.audio_item_id_key == "item_key"
-        assert stage.name == "LegacyName"
+        assert stage.name == "CustomName"
 
 
 class TestExistingOutputIsVerifiedBeforeReuse:

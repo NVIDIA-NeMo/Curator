@@ -331,11 +331,11 @@ class TestProducersAnswersWhoMakesAKey:
         assert "GetAudioDurationStage" in [p["stage"] for p in out["producers"]]
 
     def test_it_finds_a_writer_by_role_when_the_key_is_named_differently(self) -> None:
-        out = aa.producers("segments")
+        out = aa.producers("sample_rate")
         by_stage = {p["stage"]: p for p in out["producers"]}
 
-        assert by_stage["WhisperXVADStage"]["matched"] == "role"
-        assert by_stage["WhisperXVADStage"]["writes_key"] == "vad_segments"
+        assert by_stage["PrepareIndicASRInputStage"]["matched"] == "role"
+        assert by_stage["PrepareIndicASRInputStage"]["writes_key"] == "sampling_rate"
 
     def test_a_stage_needing_params_is_a_candidate_not_a_producer(self) -> None:
         """A declared role does not say whether the key is read or written, so it cannot be
@@ -474,23 +474,6 @@ class TestConstructingAStageTouchesNothing:
             "the known-exception list is stale -- these no longer do I/O and should be removed "
             f"from _KNOWN_IO_IN_INIT: {sorted(set(self._KNOWN_IO_IN_INIT) - still_offending)}"
         )
-
-
-@pytest.mark.parametrize(
-    ("module", "name"),
-    [
-        ("nemo_curator.stages.audio.inference.indic_transcribe", "InferenceIndicTranscribeStage"),
-        ("nemo_curator.stages.audio.inference.indic_conformer_hybrid", "InferenceIndicConformerHybridStage"),
-        ("nemo_curator.stages.audio.inference.parakeet", "InferenceParakeetStage"),
-    ],
-)
-def test_upstream_asr_wrappers_remain_importable_but_not_agent_selectable(module: str, name: str) -> None:
-    import importlib
-
-    assert hasattr(importlib.import_module(module), name)
-    assert name not in {entry["stage"] for entry in _verb_inspection.discover()["stages"]}
-    with pytest.raises(KeyError, match="not a registered agent-ready audio stage"):
-        resolve_stage_class(name)
 
 
 def test_fleurs_resolution_exposes_runtime_required_params() -> None:

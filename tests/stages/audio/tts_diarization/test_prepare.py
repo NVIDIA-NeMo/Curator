@@ -13,7 +13,7 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml
-from nemo_curator.stages.audio.alignment import MFAAlignmentStage
+from nemo_curator.stages.audio.alignment import ForcedAlignmentStage
 from nemo_curator.stages.audio.preprocessing.diarization import (
     DiarizationJobManifestStage,
     DiarizationRecipesStage,
@@ -24,7 +24,7 @@ from nemo_curator.stages.audio.preprocessing.diarization import (
     read_rows,
     write_rows,
 )
-from nemo_curator.stages.audio.simulation import FastMSSManifestReaderStage, FastMSSSimulationStage
+from nemo_curator.stages.audio.simulation import MultiSpeakerSimulationManifestReaderStage, MultiSpeakerSimulationStage
 from nemo_curator.tasks import AudioTask, EmptyTask, FileGroupTask
 
 
@@ -141,7 +141,7 @@ def aligned_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.chdir(tmp_path)
     # The fixture supplies TextGrids directly and exercises MFA's annotation writers.
-    alignment = MFAAlignmentStage(output_dir="run/aligned", copy_models_to_local=False)
+    alignment = ForcedAlignmentStage(output_dir="run/aligned", copy_models_to_local=False)
     rows = []
     for i in range(4):
         waveform = tmp_path / f"speaker{i}.wav"
@@ -210,7 +210,7 @@ def test_real_wav_paths_use_mfa_launch_directory(
     wav = launch_dir / "real.wav"
     sf.write(wav, np.zeros(16000), 16000)
     output_dir = tmp_path / "real-aligned"
-    alignment = MFAAlignmentStage(output_dir=str(output_dir), copy_models_to_local=False)
+    alignment = ForcedAlignmentStage(output_dir=str(output_dir), copy_models_to_local=False)
     monkeypatch.chdir(launch_dir)
     task = AudioTask(data={"audio_filepath": wav.name, "speaker": "real", "text": "hello world"})
     stem = alignment._preflight_task(task, {})
@@ -296,10 +296,12 @@ def test_generated_recipes_execute_with_exported_word_alignments(aligned_manifes
         augment=False,
         min_utterances=1,
     )
-    stage = FastMSSSimulationStage(output_dir=str(tmp_path / "mixtures"), isolate_work_dirs=True, timeout_seconds=90)
+    stage = MultiSpeakerSimulationStage(
+        output_dir=str(tmp_path / "mixtures"), isolate_work_dirs=True, timeout_seconds=90
+    )
     for count, ratio, recipe in zip(range(1, 5), (1, 3, 6, 10), recipes, strict=True):
         outputs = stage.process(FileGroupTask(data=[str(recipe)], dataset_name="paper-smoke"))
-        rows = FastMSSManifestReaderStage().process(outputs[0])
+        rows = MultiSpeakerSimulationManifestReaderStage().process(outputs[0])
         assert len(rows) == ratio
         effective = json.loads((Path(outputs[0].data[0]).parent / "effective_config.json").read_text())
         assert effective["min_max_spk"] == [count, count]
@@ -349,7 +351,7 @@ def test_default_augmentation_generates_noisy_reverberant_meetings(  # noqa: PLR
     recipe = recipes[speakers - 1]
     config = OmegaConf.load(recipe)
     assert config.noise_probability_global == config.reverb_prob == 0.5
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         output_dir=str(tmp_path / "mixtures"),
         isolate_work_dirs=True,
         max_meetings=1,
@@ -364,7 +366,7 @@ def test_default_augmentation_generates_noisy_reverberant_meetings(  # noqa: PLR
         ],
     )
     outputs = stage.process(FileGroupTask(data=[str(recipe)], dataset_name="augmented-paper-smoke"))
-    rows = FastMSSManifestReaderStage().process(outputs[0])
+    rows = MultiSpeakerSimulationManifestReaderStage().process(outputs[0])
     assert len(rows) == 1
     run_dir = Path(outputs[0].data[0]).parent
     effective = json.loads((run_dir / "effective_config.json").read_text())

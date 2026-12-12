@@ -1,5 +1,5 @@
 ---
-description: "Filter audio segments by predicted Mean Opinion Score using UTMOSFilterStage and the utmos22_strong model"
+description: "Filter audio segments by predicted Mean Opinion Score using MOSFilterStage and the utmos22_strong model"
 categories: ["audio-processing"]
 tags: ["audio-filtering", "utmos", "mos", "mean-opinion-score", "quality"]
 personas: ["data-scientist-focused", "mle-focused"]
@@ -40,9 +40,9 @@ In a typical pipeline both are stacked: UTMOS first as a coarse cut, SIGMOS seco
 ### Step 1: Configure the Stage
 
 ```python
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 
-utmos = UTMOSFilterStage(mos_threshold=3.5)
+utmos = MOSFilterStage(mos_threshold=3.5)
 
 pipeline.add_stage(utmos)
 ```
@@ -55,7 +55,7 @@ For unfamiliar datasets, run UTMOS in **score-only** mode first by setting `mos_
 
 ```python
 # Score every segment without filtering
-pipeline.add_stage(UTMOSFilterStage(mos_threshold=None))
+pipeline.add_stage(MOSFilterStage(mos_threshold=None))
 ```
 
 Export the resulting manifest with `AudioToDocumentStage` + `JsonlWriter`, then plot the `utmos_mos` distribution (in pandas, numpy, or your preferred tool) before choosing a real threshold. This avoids over-filtering datasets that are systematically lower-quality than UTMOS's training distribution.
@@ -63,7 +63,7 @@ Export the resulting manifest with `AudioToDocumentStage` + `JsonlWriter`, then 
 ### Step 3: Apply the Tuned Threshold
 
 ```python
-pipeline.add_stage(UTMOSFilterStage(mos_threshold=3.5))
+pipeline.add_stage(MOSFilterStage(mos_threshold=3.5))
 ```
 
 Segments with predicted MOS below `mos_threshold` are dropped; segments at or above the threshold pass through unchanged.
@@ -73,7 +73,8 @@ Segments with predicted MOS below `mos_threshold` are dropped; segments at or ab
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `mos_threshold` | float \| None | `3.5` | Minimum MOS to keep. Set to `None` to score without filtering (useful for distribution analysis). |
-| `sample_rate` | int | `16000` | Target sample rate for UTMOS inference. The model is trained at 16 kHz; do not change unless you have a custom checkpoint. |
+| `adapter_target` | str | `"nemo_curator.models.audio.utmos.UTMOSAdapter"` | Import path of the MOS adapter. `UTMOSAdapter` runs on the GPU when CUDA is available, else on the CPU. |
+| `adapter_kwargs` | dict | `{}` | Adapter options. `UTMOSAdapter` takes `sample_rate`, the target sample rate for inference (default `16000`). The model is trained at 16 kHz; do not change it unless you have a custom checkpoint. |
 
 The default resource allocation is `Resources(cpus=1.0, gpus=0.5)`. UTMOS is small; fractional-GPU allocation lets it share a device with other inference stages.
 
@@ -90,7 +91,7 @@ The default resource allocation is `Resources(cpus=1.0, gpus=0.5)`. UTMOS is sma
 TTS training quality is sensitive to background noise, breath sounds, and clipping. Use a strict threshold:
 
 ```python
-UTMOSFilterStage(mos_threshold=4.0)
+MOSFilterStage(mos_threshold=4.0)
 ```
 
 ### General ASR
@@ -98,7 +99,7 @@ UTMOSFilterStage(mos_threshold=4.0)
 ASR is more robust to mild quality degradation than TTS. Default works well:
 
 ```python
-UTMOSFilterStage(mos_threshold=3.5)
+MOSFilterStage(mos_threshold=3.5)
 ```
 
 ### Web-Scraped Audio (Permissive)
@@ -106,8 +107,8 @@ UTMOSFilterStage(mos_threshold=3.5)
 Web crawls often have systematically lower audio quality. Lowering the threshold preserves more data; pair with stricter SIGMOS thresholds for targeted dimensions:
 
 ```python
-UTMOSFilterStage(mos_threshold=3.0)
-# Then SIGMOSFilterStage(noise_threshold=4.0, ovrl_threshold=3.0) downstream
+MOSFilterStage(mos_threshold=3.0)
+# Then MOSDimensionsFilterStage(noise_threshold=4.0, ovrl_threshold=3.0) downstream
 ```
 
 ## Complete UTMOS Pipeline Example
@@ -117,7 +118,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.stages.audio.preprocessing.mono_conversion import MonoConversionStage
 from nemo_curator.stages.audio.segmentation.vad_segmentation import VADSegmentationStage
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 from nemo_curator.stages.audio.io.convert import AudioToDocumentStage
 from nemo_curator.stages.text.io.writer import JsonlWriter
 
@@ -130,7 +131,7 @@ pipeline.add_stage(MonoConversionStage(output_sample_rate=48000))
 pipeline.add_stage(VADSegmentationStage(min_duration_sec=2.0))
 
 # 3. Filter by UTMOS (drop MOS < 3.5)
-pipeline.add_stage(UTMOSFilterStage(mos_threshold=3.5))
+pipeline.add_stage(MOSFilterStage(mos_threshold=3.5))
 
 # 4. Export filtered manifest
 pipeline.add_stage(AudioToDocumentStage())
@@ -145,7 +146,7 @@ pipeline.run(executor)
 - **Inspect before filtering**: always run with `mos_threshold=None` first on a representative sample. Pick the threshold from the actual distribution, not from the table above.
 - **Stack UTMOS before SIGMOS**: UTMOS is cheaper than SIGMOS (single score vs seven dimensions). Run UTMOS first as a coarse cut, then SIGMOS for fine-grained dimension filtering.
 - **Match threshold to downstream model**: TTS (4.0+), ASR (3.5), permissive curation (3.0). The expected use of the data dictates the threshold.
-- **Don't change `sample_rate`**: the UTMOS model is trained at 16 kHz. Override only with a custom checkpoint trained at a different rate.
+- **Don't change `adapter_kwargs["sample_rate"]`**: the UTMOS model is trained at 16 kHz. Override only with a custom checkpoint trained at a different rate.
 
 ## Related Topics
 

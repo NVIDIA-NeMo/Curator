@@ -15,7 +15,7 @@
 """Filter an ASR manifest to keep only single-speaker audio using Streaming Sortformer.
 
 Four-stage pipeline via XennaExecutor with stage-boundary checkpointing:
-  ManifestReader → InferenceSortformerStage → SingleSpeakerFilterStage → ManifestWriterStage
+  ManifestReader → InferenceDiarizationStage → SingleSpeakerFilterStage → ManifestWriterStage
 
 Input:
   NeMo-style JSONL manifest — one JSON object per line, at minimum:
@@ -53,7 +53,7 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio import ManifestReader, ManifestWriterStage
-from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask, FileGroupTask
@@ -390,7 +390,7 @@ def main() -> None:
     try:
         stages: list[ProcessingStage] = [
             ManifestReader(manifest_path=str(args.manifest)),
-            InferenceSortformerStage(
+            InferenceDiarizationStage(
                 model_id=args.model,
                 adapter_kwargs={
                     "chunk_len": args.chunk_len,

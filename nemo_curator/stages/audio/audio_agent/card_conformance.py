@@ -42,7 +42,7 @@ drift (the exact ``resample`` / ``audio_to_document`` failure class):
   unconditional boolean contract gate (``writes_disk``/``needs_ffmpeg``) is checked against
   a default-constructed instance's gate. An opt-in capability belongs in a param (knob),
   not a tag. (``needs_gpu`` and ``needs_internet_first_run`` are intentionally NOT checked:
-  their gates are conditional -- ``resources.gpus > 0`` and ``model_path/auto_download`` --
+  their gates are conditional -- ``resources.gpus > 0`` and a non-local ``model_id`` --
   so they aren't a clean tag<->gate equality.)
 
 Measured facts (actual VRAM) are a GPU-CI hook, not checked here; best-guess facts
@@ -904,6 +904,24 @@ def _composite_legibility(stage_id: str) -> list[str]:
     ]
 
 
+def _default_adapter_target(stage_id: str) -> str | None:
+    """The stage's default ``adapter_target``, or ``None`` when it has none."""
+    import dataclasses
+
+    from nemo_curator.stages.audio.audio_agent._resolve import resolve_stage_class
+
+    try:
+        cls = resolve_stage_class(stage_id)
+    except Exception:  # noqa: BLE001 - an unresolvable stage is reported by the params check
+        return None
+    if not dataclasses.is_dataclass(cls):
+        return None
+    for f in dataclasses.fields(cls):
+        if f.name == "adapter_target" and isinstance(f.default, str):
+            return f.default
+    return None
+
+
 def check_card(  # noqa: C901, PLR0912, PLR0915 - one branch per card section
     stage_id: str,
     card: Any,  # noqa: ANN401 - untrusted card boundary
@@ -1013,9 +1031,10 @@ def check_card(  # noqa: C901, PLR0912, PLR0915 - one branch per card section
     v.extend(_semantic_fact_violations(stage_id, card.get("semantic_facts")))
 
     # versions block (optional, model-backed stages): {model_id: "when-to-use"} for
-    # checkpoints verified interchangeable via model_name/model_path (same output structure,
-    # no module code change). Keep it honest + drift-proof: a version an agent can *select*
-    # (a preset that sets model_name/model_path) must be documented here.
+    # checkpoints verified interchangeable via model_id (same output structure, no module
+    # code change). Keep it honest + drift-proof: a version an agent can *select* (a preset
+    # that sets model_id for an adapter the versions cover) must be documented here. A
+    # preset for another adapter is a param bundle, not a checkpoint swap.
     versions = card.get("versions")
     if versions is not None:
         if not isinstance(versions, dict) or not all(
@@ -1026,14 +1045,26 @@ def check_card(  # noqa: C901, PLR0912, PLR0915 - one branch per card section
             if not card.get("model_id"):
                 v.append(f"{stage_id}: versions is set but model_id is null (versions document model checkpoints)")
             if isinstance(presets, dict):
-                for pname, pvals in presets.items():
-                    if not isinstance(pvals, dict):
+                default_adapter = _default_adapter_target(stage_id)
+                selecting = {
+                    pname: pvals for pname, pvals in presets.items() if isinstance(pvals, dict) and "model_id" in pvals
+                }
+                # The adapters the versions cover: the stage default, plus every adapter a
+                # documented preset selects.
+                covered = {default_adapter} if default_adapter else set()
+                covered |= {
+                    pvals.get("adapter_target", default_adapter)
+                    for pvals in selecting.values()
+                    if pvals["model_id"] in versions
+                }
+                for pname, pvals in selecting.items():
+                    if pvals.get("adapter_target", default_adapter) not in covered:
                         continue
-                    for mk in ("model_name", "model_path"):
-                        if mk in pvals and pvals[mk] not in versions:
-                            v.append(
-                                f"{stage_id}: preset {pname!r} selects {mk}={pvals[mk]!r} which is not documented in versions"
-                            )
+                    if pvals["model_id"] not in versions:
+                        v.append(
+                            f"{stage_id}: preset {pname!r} selects model_id={pvals['model_id']!r} "
+                            f"which is not documented in versions"
+                        )
 
     # verified tiers, when present, must use the known vocabulary.
     verified = card.get("verified")

@@ -25,7 +25,7 @@ import math
 import os
 from dataclasses import KW_ONLY, dataclass, field
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import numpy as np
 from loguru import logger
@@ -45,10 +45,18 @@ from nemo_curator.stages.audio._agent._agent_ready import (
 from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
     validate_audio_key_configuration,
-    validate_input_residency,
 )
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
-from nemo_curator.stages.audio.inference.base import AdapterInferenceStage
+from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, get_audio_duration, read_in_threads
+from nemo_curator.stages.audio.inference.base import (
+    AdapterInferenceStage,
+    _channel_first_waveform,
+    _fanout_audio_segment,
+    _fanout_original_file,
+    _fanout_path_keys,
+    _resident_audio_duration,
+    _stable_audio_identity,
+    _stable_source_path,
+)
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
@@ -78,9 +86,9 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
 
     With ``nested=False`` (the default), speech intervals fan out into child
     tasks. With ``nested=True``, their dictionaries are stored under
-    ``segments_key`` in the parent task. Fan-out mode preserves the historical
-    behavior of dropping empty or failed recordings; set
-    ``emit_audit_placeholders=True`` when a manifest workflow needs explicit
+    ``segments_key`` in the parent task. Fan-out mode drops empty or failed
+    recordings; set ``emit_audit_placeholders=True`` when a manifest workflow
+    needs explicit
     ``vad_empty`` or ``read_error`` parent rows. Nested mode remains one-to-one
     and always retains its parent. Keep ``batch_size=1`` for deterministic
     fan-out IDs. Resume-oriented fan-out pipelines should also enable audit
@@ -97,8 +105,22 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     full source duration. ``vad_empty_key`` and ``read_error_key`` are true-only
     audit flags for no usable speech and failed preparation/inference.
 
+    ``item_format="span"`` writes each speech item as the adapter reported it:
+    ``{"start", "end", "segments"}`` in seconds, where ``segments`` lists the
+    ``(start, end)`` VAD chunks merged into the item. A nested parent then
+    keeps all its fields and gains only ``segments_key``, and a recording with
+    no speech gets an empty list. Each fan-out child copies the parent's fields
+    except its audio paths, waveform, sample rate, ``segments_key`` and
+    ``omit_parent_keys``, and adds a waveform slice cut at sample boundaries,
+    the sample rate, ``start``/``end`` seconds, rounded ``start_ms_key`` and
+    ``end_ms_key``, ``duration_key``, ``segment_num_key`` and
+    ``original_file_key`` (an existing value, else the source path, else the
+    recording identity).
+
     Args:
         input_residency: Select resident audio, file audio, or resident-first automatic resolution.
+        audio_read_threads: Threads that read a batch's audio before VAD (nested mode with
+            ``batch_size > 1``); the default 1 reads each file in turn.
         keep_segment_waveform_in_task: Keep each speech item's waveform; disable for metadata-only output.
         output_waveform_key: Waveform field written to each speech item.
         output_sample_rate_key: Source-rate field written to each speech item.
@@ -112,16 +134,28 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         diar_speaker_key: Speaker-label field inside an input diarization interval.
         num_speakers_key: Optional propagated or overlap-derived speaker count.
         num_samples_key: Stale parent sample-count field removed from speech items.
-        legacy_duration_keys: Older parent duration aliases removed before each
-            speech item receives its configured interval duration.
+        legacy_duration_keys: Parent duration fields removed before each speech
+            item receives its configured interval duration.
         skip_me_key: Optional shared skip-reason field for retained empty or
             failed parents. Writes ``vad_empty`` or ``read_error`` without
             replacing an existing reason, so downstream inference can bypass
-            placeholders. ``None`` preserves the existing output contract.
+            placeholders. ``None`` writes no skip reason.
+        item_format: ``"slice"`` (default) writes the speech-item fields above;
+            ``"span"`` writes the adapter's spans as described above.
+        min_audio_duration_s: Recordings shorter than this many seconds skip VAD:
+            a nested parent gets an empty ``segments_key`` list and fan-out emits
+            nothing. The length comes from the resident waveform when it is used,
+            else from ``duration_key``, else from the file header. ``None``
+            (default) runs VAD on every recording.
+        fail_on_vad_error: Raise when the adapter reports a failure for a
+            recording or returns an unusable result, instead of keeping a
+            ``read_error`` row. The adapter's own exception is raised
+            unchanged when it kept one.
+        omit_parent_keys: Parent fields that are not copied into speech items.
     """
 
-    # Preserve the current-main positional constructor before adding adapter
-    # selection fields. New code should use keyword arguments.
+    # Positional order of the leading fields is part of the constructor;
+    # the adapter selection fields come after them. Prefer keyword arguments.
     min_interval_ms: int = 500
     min_duration_sec: float = 2.0
     max_duration_sec: float = 60.0
@@ -137,7 +171,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=0.0))
 
     adapter_target: str = _DEFAULT_ADAPTER_TARGET
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
     audio_filepath_key: str = "audio_filepath"
     duration_key: str = "duration"
     segments_key: str = "segments"
@@ -149,6 +183,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
 
     _: KW_ONLY
     input_residency: InputResidency = "auto"
+    audio_read_threads: int = 1
     keep_segment_waveform_in_task: bool = True
     output_waveform_key: str = "waveform"
     output_sample_rate_key: str = "sample_rate"
@@ -164,11 +199,15 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     num_samples_key: str = "num_samples"
     legacy_duration_keys: tuple[str, ...] = ("duration", "duration_sec")
     skip_me_key: str | None = None
+    item_format: Literal["slice", "span"] = "slice"
+    min_audio_duration_s: float | None = None
+    fail_on_vad_error: bool = False
+    omit_parent_keys: tuple[str, ...] = ()
 
     BATCH_ONLY: ClassVar[bool] = True
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         cardinality_options=["1:N fan-out", "1:1 nested-list"],
-        gates=Gates(lifecycle_side_effects=True, per_row_independent=False),
+        gates=Gates(lifecycle_side_effects=True, per_row_independent=True),
     )
     KEY_ROLE_OVERRIDES: ClassVar[Mapping[str, Role]] = {
         "output_waveform_key": "waveform",
@@ -181,8 +220,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        validate_input_residency(self.input_residency, stage_name=self.name)
         self._validate_options()
+        self._validate_item_options()
         self.adapter_kwargs = dict(self.adapter_kwargs)
         stage_owned = {
             "threshold",
@@ -378,6 +417,23 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         self.speech_pad_ms = int(self.speech_pad_ms)
         self.batch_size = int(self.batch_size)
 
+    def _validate_item_options(self) -> None:
+        if self.item_format not in ("slice", "span"):
+            msg = f"item_format must be 'slice' or 'span', got {self.item_format!r}"
+            raise ValueError(msg)
+        if self.min_audio_duration_s is not None:
+            minimum = float(self.min_audio_duration_s)
+            if not math.isfinite(minimum) or minimum < 0:
+                msg = f"min_audio_duration_s must be None or a finite non-negative number, got {minimum!r}"
+                raise ValueError(msg)
+            self.min_audio_duration_s = minimum
+        self.omit_parent_keys = tuple(self.omit_parent_keys)
+        if len(self.omit_parent_keys) != len(set(self.omit_parent_keys)) or any(
+            not isinstance(key, str) or not key.strip() for key in self.omit_parent_keys
+        ):
+            msg = f"[{self.name}] omit_parent_keys must contain distinct non-empty strings"
+            raise ValueError(msg)
+
     def with_(self, *args: object, **kwargs: object) -> VADSegmentationStage:
         """Apply executor overrides while preserving fan-out validation."""
         stage = cast("VADSegmentationStage", super().with_(*args, **kwargs))
@@ -402,7 +458,26 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         """Accept either waveform/rate fields or an audio file path."""
         return [], []
 
+    def _span_child_keys(self) -> list[str]:
+        """Fields written on each fan-out child in span format, in write order."""
+        return [
+            *([self.output_waveform_key] if self.keep_segment_waveform_in_task else []),
+            self.output_sample_rate_key,
+            "start",
+            "end",
+            self.start_ms_key,
+            self.end_ms_key,
+            self.duration_key,
+            self.segment_num_key,
+            self.original_file_key,
+        ]
+
     def outputs(self) -> tuple[list[str], list[str]]:
+        skip_me = [self.skip_me_key] if self.skip_me_key is not None else []
+        if self.item_format == "span":
+            if self.nested:
+                return [], [self.segments_key, self.read_error_key, *skip_me]
+            return [], [*self._span_child_keys(), self.read_error_key, *skip_me]
         if self.nested:
             return [], [
                 self.segments_key,
@@ -448,7 +523,10 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 )
             )
 
-        if self.nested:
+        if self.item_format == "span":
+            writes, span_conditional_writes, removes_keys = self._span_contract_writes()
+            conditional_writes.extend(span_conditional_writes)
+        elif self.nested:
             writes = IOSpec(
                 data_keys=[self.segments_key],
                 segment_data_keys=segment_keys,
@@ -509,25 +587,27 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                     self.segments_key,
                     self.vad_empty_key,
                     *self.legacy_duration_keys,
+                    *self.omit_parent_keys,
                 )
                 if key not in emitted_keys
             ]
 
-        conditional_writes.extend(
-            [
-                ConditionalWrite(
-                    writes=speaker_scope,
-                    condition=f"'{self.diar_segments_key}' contains structured intervals with overlapping labels",
-                ),
-                ConditionalWrite(
-                    writes=speaker_scope,
-                    condition=(
-                        f"no structured overlap count replaces an existing '{self.num_speakers_key}' parent value"
+        if self.item_format == "slice":
+            conditional_writes.extend(
+                [
+                    ConditionalWrite(
+                        writes=speaker_scope,
+                        condition=f"'{self.diar_segments_key}' contains structured intervals with overlapping labels",
                     ),
-                    value_origin="upstream_same_key",
-                ),
-            ]
-        )
+                    ConditionalWrite(
+                        writes=speaker_scope,
+                        condition=(
+                            f"no structured overlap count replaces an existing '{self.num_speakers_key}' parent value"
+                        ),
+                        value_origin="upstream_same_key",
+                    ),
+                ]
+            )
 
         audio_reads = [resident] if self.input_residency == "waveform" else [file_input]
         conditional_reads = []
@@ -581,16 +661,51 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             ),
             removes_keys=list(dict.fromkeys(removes_keys)),
             invalidates_keys=list(dict.fromkeys([self.audio_filepath_key, "audio_filepath"]))
-            if not self.nested
+            if not self.nested and self.item_format == "slice"
             else [],
             preserves_upstream_keys=not (self.emit_audit_placeholders and not self.nested),
             preserves_upstream_segment_keys=not self.nested,
             gates=Gates(
                 requires_gpu=self.resources.requires_gpu,
                 lifecycle_side_effects=True,
-                per_row_independent=self.adapter_target == _DEFAULT_ADAPTER_TARGET,
+                per_row_independent=True,
             ),
         )
+
+    def _span_contract_writes(self) -> tuple[IOSpec, list[ConditionalWrite], list[str]]:
+        """Writes, conditional writes and removed keys of the span item format."""
+        failure = ConditionalWrite(
+            writes=IOSpec(data_keys=[self.read_error_key]),
+            condition="upstream input, audio preparation, or one adapter result fails",
+        )
+        if self.nested:
+            return IOSpec(data_keys=[self.segments_key], segment_data_keys=["start", "end", "segments"]), [failure], []
+        child_keys = self._span_child_keys()
+        child_writes = IOSpec(
+            data_keys=child_keys,
+            produces=["tensor"] if self.keep_segment_waveform_in_task else [],
+        )
+        if self.emit_audit_placeholders:
+            return (
+                IOSpec(),
+                [
+                    ConditionalWrite(writes=child_writes, condition="the adapter yields at least one speech interval"),
+                    failure,
+                ],
+                [],
+            )
+        removed = [
+            key
+            for key in (
+                *_fanout_path_keys(self.audio_filepath_key),
+                self.segments_key,
+                self.waveform_key,
+                self.sample_rate_key,
+                *self.omit_parent_keys,
+            )
+            if key not in child_keys
+        ]
+        return child_writes, [], list(dict.fromkeys(removed))
 
     def ray_stage_spec(self) -> dict[str, Any]:
         return {**super().ray_stage_spec(), RayStageSpecKeys.IS_FANOUT_STAGE: not self.nested}
@@ -619,14 +734,18 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         if resolved_rate <= 0:
             msg = f"sample rate must be positive, got {resolved_rate}"
             raise ValueError(msg)
-        if loaded_from_file:
+        import torch
+
+        if loaded_from_file and self.item_format == "slice":
             task.data[self.sample_rate_key] = resolved_rate
+        if self.item_format == "span" and not loaded_from_file:
+            # Span format scales resident int16/int32 PCM to [-1, 1), as a file read does.
+            waveform = torch.from_numpy(_channel_first_waveform(waveform))
 
         tensor = ensure_waveform_2d(waveform)
         if tensor.ndim != 2:  # noqa: PLR2004
             msg = f"waveform must be 1-D or 2-D channel-first audio, got {tuple(tensor.shape)}"
             raise ValueError(msg)
-        import torch
 
         tensor = tensor.detach().to(device="cpu", dtype=torch.float32).contiguous()
         if tensor.shape[-1] == 0:
@@ -654,7 +773,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         return task
 
     def _audio_cleanup_keys(self, *, include_sample_rate: bool = False) -> list[str]:
-        """Remove legacy audio aliases only when they have no other configured input role."""
+        """Return the configured waveform keys plus their default names when no other input role uses them."""
         inputs = self._parent_read_keys()
         fields = {"waveform_key": "waveform"}
         if include_sample_rate:
@@ -726,6 +845,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             self.num_samples_key,
             self.segments_key,
             self.vad_empty_key,
+            *self.omit_parent_keys,
         }
         segment_data = {key: value for key, value in item.items() if key not in inherited_drop_keys}
         segment_data.update(
@@ -766,8 +886,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         for key in dict.fromkeys([self.original_file_key, self.audio_filepath_key]):
             if key in item:
                 return item[key]
-        legacy_path = item.get("audio_filepath")
-        return legacy_path if isinstance(legacy_path, (str, os.PathLike)) else "unknown"
+        default_path = item.get("audio_filepath")
+        return default_path if isinstance(default_path, (str, os.PathLike)) else "unknown"
 
     def _emit_segments(
         self,
@@ -776,6 +896,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         sample_rate: int,
         result: VADResult,
     ) -> AudioTask | list[AudioTask]:
+        if self.item_format == "span":
+            return self._emit_spans(task, waveform, sample_rate, result.segments)
         duration = waveform.shape[-1] / sample_rate
         segments = self._normalized_segments(result, duration=duration)
         if not segments:
@@ -817,6 +939,99 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             )
         return output_tasks
 
+    def _emit_spans(
+        self,
+        task: AudioTask,
+        waveform: torch.Tensor,
+        sample_rate: int,
+        segments: list[VADSegment],
+    ) -> AudioTask | list[AudioTask]:
+        """Write the adapter's segments unchanged as ``{start, end, segments}`` items or fan-out children."""
+        spans = [{"start": s.start, "end": s.end, "segments": list(s.spans)} for s in segments]
+        if self.nested:
+            task.data[self.segments_key] = spans
+            return task
+        resident = self.input_residency != "file" and task.data.get(self.waveform_key) is not None
+        source_path = None if resident else _stable_source_path(task.data, self.audio_filepath_key)
+        audio = waveform.numpy()
+        original_file = _fanout_original_file(
+            task.data,
+            original_file_key=self.original_file_key,
+            source_path=source_path,
+            stable_identity=_stable_audio_identity(task.data, audio, sample_rate, source_path=source_path),
+        )
+        return [
+            AudioTask(
+                dataset_name=task.dataset_name,
+                filepath_key=task.filepath_key or self.audio_filepath_key,
+                data=self._span_child_data(task.data, span, index, audio, sample_rate, original_file),
+                _metadata=dict(task._metadata or {}),
+                _stage_perf=list(task._stage_perf),
+            )
+            for index, span in enumerate(spans)
+        ]
+
+    def _span_child_data(  # noqa: PLR0913
+        self,
+        item: dict[str, Any],
+        span: dict[str, Any],
+        segment_num: int,
+        audio: np.ndarray,
+        sample_rate: int,
+        original_file: Any,  # noqa: ANN401
+    ) -> dict[str, Any]:
+        excluded = {
+            self.segments_key,
+            self.waveform_key,
+            self.sample_rate_key,
+            self.output_waveform_key,
+            self.output_sample_rate_key,
+            *_fanout_path_keys(self.audio_filepath_key),
+            *self.omit_parent_keys,
+        }
+        child = {key: value for key, value in item.items() if key not in excluded}
+        segment, start, end = _fanout_audio_segment(
+            audio, sample_rate, start=float(span["start"]), end=float(span["end"])
+        )
+        if self.keep_segment_waveform_in_task:
+            child[self.output_waveform_key] = segment
+        child[self.output_sample_rate_key] = int(sample_rate)
+        child["start"] = start
+        child["end"] = end
+        child[self.start_ms_key] = round(start * 1000)
+        child[self.end_ms_key] = round(end * 1000)
+        child[self.duration_key] = max(0.0, end - start)
+        child[self.segment_num_key] = segment_num
+        child[self.original_file_key] = original_file
+        return child
+
+    def _is_short_recording(self, task: AudioTask) -> bool:
+        """Whether ``min_audio_duration_s`` skips this recording before its audio is read."""
+        if self.min_audio_duration_s is None:
+            return False
+        data = task.data
+        waveform = None if self.input_residency == "file" else data.get(self.waveform_key)
+        sample_rate = data.get(self.sample_rate_key)
+        if waveform is not None and sample_rate is not None:
+            duration = _resident_audio_duration(_channel_first_waveform(waveform), int(sample_rate))
+        else:
+            audio_path = data.get(self.audio_filepath_key)
+            if not audio_path:
+                return False
+            duration = data[self.duration_key] if self.duration_key in data else get_audio_duration(str(audio_path))
+        if duration >= self.min_audio_duration_s:
+            return False
+        logger.warning(
+            "Skipping VAD for task {}: {} s is shorter than {} s", task.task_id, duration, self.min_audio_duration_s
+        )
+        return True
+
+    def _short_recording_result(self, task: AudioTask) -> list[AudioTask]:
+        if not self.nested:
+            return []
+        task.data[self.segments_key] = []
+        return [task]
+
     def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
         msg = f"{type(self).__name__} only supports process_batch"
         raise NotImplementedError(msg)
@@ -830,12 +1045,17 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     ) -> list[AudioTask]:
         """Convert one adapter result without allowing it to affect peer tasks."""
         if result.error is not None:
+            if self.fail_on_vad_error:
+                if result.exception is not None:
+                    raise result.exception
+                msg = f"VAD failed for task {task.task_id}: {result.error}"
+                raise RuntimeError(msg)
             logger.warning("VAD adapter failed task {}: {}", task.task_id, result.error)
             return self._audit_placeholder(task)
         try:
             emitted = self._emit_segments(task, waveform, sample_rate, result)
         except Exception as exc:
-            if self._is_memory_exhaustion(exc):
+            if self._is_memory_exhaustion(exc) or self.fail_on_vad_error:
                 raise
             logger.warning("VAD: invalid result for task {}: {}", task.task_id, exc)
             return self._audit_placeholder(task)
@@ -848,12 +1068,20 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         """Prepare valid recordings while retaining placeholders at their indices."""
         ready: list[tuple[int, AudioTask, torch.Tensor, int]] = []
         results_by_index: list[list[AudioTask] | None] = [None] * len(tasks)
+        readable = [i for i, task in enumerate(tasks) if not task.data.get(self.read_error_key)]
+        short = {i for i in readable if self._is_short_recording(tasks[i])}
+        readable = [i for i in readable if i not in short]
+        reads = read_in_threads(self._resolve_audio, [tasks[i] for i in readable], self.audio_read_threads)
+        resolved = dict(zip(readable, reads, strict=True))
         for index, task in enumerate(tasks):
             if task.data.get(self.read_error_key):
                 results_by_index[index] = self._audit_placeholder(task)
                 continue
+            if index in short:
+                results_by_index[index] = self._short_recording_result(task)
+                continue
             try:
-                waveform, sample_rate = self._resolve_audio(task)
+                waveform, sample_rate = resolved[index]()
             except Exception as exc:
                 if self._is_memory_exhaustion(exc):
                     raise

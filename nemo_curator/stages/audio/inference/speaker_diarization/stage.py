@@ -32,10 +32,15 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 from urllib.parse import quote
 
 import numpy as np
+from fsspec.core import url_to_fs
 from loguru import logger
 
 from nemo_curator.backends.utils import RayStageSpecKeys
-from nemo_curator.models.audio.speaker_diarization.base import DiarizationAdapter, DiarizationInputError
+from nemo_curator.models.audio.speaker_diarization.base import (
+    DiarizationAdapter,
+    DiarizationInputError,
+    add_non_speaker_segments,
+)
 from nemo_curator.stages.audio._agent._agent_ready import (
     AgentReady,
     ConditionalWrite,
@@ -48,7 +53,6 @@ from nemo_curator.stages.audio._agent._agent_ready import (
 from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
     validate_audio_key_configuration,
-    validate_input_residency,
 )
 from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
 from nemo_curator.stages.audio.inference.base import (
@@ -60,9 +64,11 @@ from nemo_curator.stages.audio.inference.base import (
     _inference_audio_conditional_reads,
     _inference_audio_read_specs,
     _stable_audio_identity,
+    _stable_source_path,
     _validate_fanout_key_contract,
     _validate_inference_audio_input,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
@@ -73,6 +79,8 @@ if TYPE_CHECKING:
 
 
 _DEFAULT_ADAPTER_TARGET = "nemo_curator.models.audio.speaker_diarization.sortformer.NeMoSortformerAdapter"
+_PYANNOTE_ADAPTER_TARGET = "nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter"
+_NO_SPEAKER = "no-speaker"
 
 
 def _safe_rttm_basename(session_name: str) -> str:
@@ -125,8 +133,12 @@ def _write_rttm(
     rttm_out_dir: str,
     *,
     shard_key: str | None = None,
+    file_id: str | None = None,
 ) -> str:
-    """Write one deterministic RTTM file and return its absolute path."""
+    """Write one deterministic RTTM file and return its absolute path.
+
+    Rows carry ``file_id`` in the RTTM file-ID column, or ``session_name`` when it is None.
+    """
     out_dir = Path(_resolve_rttm_dir(rttm_out_dir, shard_key))
     path = _resolve_under_rttm_root(
         rttm_out_dir,
@@ -134,6 +146,40 @@ def _write_rttm(
         label="RTTM output path",
     )
     out_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as stream:
+        stream.writelines(_rttm_lines(segments, session_name if file_id is None else file_id))
+    return str(path)
+
+
+def _rttm_next_to_audio_path(audio_filepath: str) -> str:
+    # The audio extension stays in the name, so a.wav and a.flac in one folder get separate files.
+    return os.path.expanduser(audio_filepath) + ".rttm"
+
+
+def _write_rttm_next_to_audio(
+    segments: list[DiarizationSegment],
+    session_name: str,
+    audio_filepath: str,
+    *,
+    file_id: str | None = None,
+) -> None:
+    """Write ``<audio file name>.rttm`` beside a local or cloud audio file; rows name ``file_id`` or ``session_name``."""
+    fs, path = url_to_fs(_rttm_next_to_audio_path(audio_filepath))
+    with fs.open(path, "w", encoding="utf-8") as stream:
+        stream.writelines(_rttm_lines(segments, session_name if file_id is None else file_id))
+
+
+def _rttm_next_to_audio_exists(audio_filepath: str) -> bool:
+    """Whether ``<audio file name>.rttm`` exists beside the audio; a failed lookup counts as missing."""
+    try:
+        fs, path = url_to_fs(_rttm_next_to_audio_path(audio_filepath))
+        return bool(fs.isfile(path))
+    except Exception as exc:  # noqa: BLE001 - a failed lookup reruns the row instead of failing the run
+        logger.warning("Could not check the RTTM beside {}: {}", audio_filepath, exc)
+        return False
+
+
+def _rttm_lines(segments: list[DiarizationSegment], file_id: str) -> list[str]:
     lines: list[str] = []
     for segment in segments:
         duration = float(segment["end"]) - float(segment["start"])
@@ -141,23 +187,20 @@ def _write_rttm(
             logger.warning("Skipping degenerate diarization segment: {}", segment)
             continue
         lines.append(
-            f"SPEAKER {session_name} 1 {float(segment['start']):.3f} {duration:.3f} "
+            f"SPEAKER {file_id} 1 {float(segment['start']):.3f} {duration:.3f} "
             f"<NA> <NA> {segment['speaker']} <NA> <NA>\n"
         )
-    with path.open("w", encoding="utf-8") as stream:
-        stream.writelines(lines)
-    return str(path)
+    return lines
 
 
 @dataclass
-class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdapter]):
+class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAdapter]):
     """Diarize whole recordings through a YAML-selectable model adapter.
 
-    By default, a configured ``waveform_key`` selects resident input; an explicit
-    ``input_residency`` overrides that selection. Model input becomes contiguous mono
-    float32 audio at ``target_sample_rate``. Leave it as ``None`` to pass
-    ``audio_filepath_key`` to an adapter for provider-native decoding or
-    bounded file streaming after a lightweight header probe.
+    ``input_residency`` selects resident (``waveform_key``) or file input. Resident
+    model input becomes contiguous mono float32 audio at ``target_sample_rate``; file
+    input (the default) passes ``audio_filepath_key`` to the adapter for
+    provider-native decoding or bounded file streaming after a lightweight header probe.
 
     ``diar_segments_key`` contains ordered, retained intervals whose configured
     ``start_key``/``end_key`` values are seconds and whose ``speaker_key`` labels
@@ -166,29 +209,44 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     recording, not for one interval. A zero accompanied by this stage's
     ``notes_key`` entry means preparation or decoding failed, not that silence was proven.
     ``rttm_filepath_key`` is a relative path below ``rttm_out_dir`` containing
-    the same normalized intervals.
+    the same normalized intervals, or the adapter's whole turns when it reports
+    them (PyAnnote cuts long turns for the manifest but not for the RTTM). RTTM
+    rows name the recording with the adapter's ``rttm_file_id`` when it gives
+    one (PyAnnote: ``waveform``), else with the session name.
 
     Args:
         adapter_target: Import path of a class implementing
             :class:`DiarizationAdapter`.
-        model_id: Stable provider model ID passed to the adapter.
+        model_id: Stable provider model ID passed to the adapter. None keeps the
+            adapter's own default model.
         target_sample_rate: Sample rate presented to the adapter.
-        waveform_key: Resident audio field; defaults to None for file input.
-        input_residency: Optional file, waveform, or auto policy; omitted uses waveform_key.
+        waveform_key: Resident audio field. Unset by default; setting it alone selects
+            waveform input. Waveform/auto input and fan-out without it use ``"waveform"``.
+        input_residency: file, waveform, or auto (waveform when present, else file).
+            Unset, it is waveform when ``waveform_key`` is set, else file.
         fanout: Emit a cloned source-audio task for each speaker turn.
         rttm_naming: task_id (default), legacy session names, or source_hash for reuse.
         pred_text_key: Parent transcript removed from fan-out children.
         audio_item_id_key: Fallback identity for resident fan-out provenance.
         sample_rate_key: Source sample-rate field for waveform input.
         audio_filepath_key: Audio file field for file input and RTTM naming.
+        allow_audio_filepath_fallback: Read ``audio_filepath`` when
+            ``audio_filepath_key`` is missing or empty, for manifests whose audio
+            was not resampled to a separate file.
         diar_segments_key: Manifest field for JSON-safe diarization intervals.
         num_speakers_key: Manifest field for the distinct speaker count, or None to disable.
         store_segments: Store intervals in the task in addition to any RTTM.
         rttm_out_dir: Optional RTTM root; task_id naming uses the existing shard
             and a task-ID digest, while source_hash uses selected source identity.
+        rttm_next_to_audio: Write ``<audio file name>.rttm`` (``a.wav.rttm``) beside each
+            task's audio file (local or cloud). No manifest key is written; tasks without an
+            audio file, and tasks read from in-memory audio, get no RTTM.
+            Cannot be combined with ``rttm_out_dir``, and does not replace it for
+            ``store_segments=False``.
         skip_if_output_exists: Reuse complete output by key presence. An empty
             interval list is a complete result. When RTTM output is enabled,
-            the referenced file must exist safely below ``rttm_out_dir``.
+            the referenced file must exist safely below ``rttm_out_dir``, or
+            beside the audio file with ``rttm_next_to_audio``.
         fail_on_audio_error: Raise on task-local decode/preparation errors. If
             false, write an empty result and an explanatory note.
         adapter_kwargs: Provider-specific constructor settings.
@@ -198,31 +256,36 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         start_key: Start-time field inside each stored diarization interval.
         end_key: End-time field inside each stored diarization interval.
         speaker_key: Recording-local speaker-label field inside each interval.
+        overlap_segments_key: Field for intervals the adapter marked as overlapped
+            speech (for example PyAnnote). Overlapped turns always count toward
+            ``num_speakers_key``, go into the RTTM and, with fan-out, become
+            children; this field also stores them on the manifest, and None skips that.
+        overlap_key: Boolean fan-out child field set when ``overlap_segments_key`` is enabled.
+        global_speaker_ids: Prefix speaker labels on the manifest and fan-out children
+            with the recording identity (``audio_item_id_key``, ``speaker_id``, source
+            path stem plus a digest of the full path, session name, or a content hash)
+            so labels are unique across recordings. PyAnnote's RTTM keeps its own whole
+            turns and labels.
+        non_speaker_segment_max_length: When set, fill time not covered by
+            ``diar_segments_key`` with ``speaker="no-speaker"`` intervals of at
+            most this many seconds. The fill runs to ``duration_key`` for file
+            input (the file's length when the row has none) and, for in-memory
+            audio, to the waveform's length at ``target_sample_rate``. Fan-out
+            never emits these intervals.
+        scale_pcm_waveform: Scale integer PCM in ``waveform_key`` to [-1, 1]
+            (int16 by 32768, int32 by 2**31) and reject bfloat16, as fan-out
+            always does. Off, in-memory audio is cast to float32 unscaled.
     """
 
-    # Keep every current-main constructor field in its original positional
-    # order. They are compatibility aliases for the canonical stage/adapter
-    # fields below; new code should use keyword arguments.
-    model_name: str = "nvidia/diar_streaming_sortformer_4spk-v2.1"
-    model_path: str | None = None
-    cache_dir: str | None = None
-    diar_model: Any | None = field(default=None, repr=False)
-    filepath_key: str = "audio_filepath"
+    model_id: str | None = None
+    _: KW_ONLY
     diar_segments_key: str = "diar_segments"
     rttm_out_dir: str | None = None
-    chunk_len: int | None = 340
-    chunk_left_context: int | None = 1
-    chunk_right_context: int | None = 40
-    fifo_len: int | None = 40
-    spkcache_update_period: int | None = 300
-    spkcache_len: int | None = 188
-    inference_batch_size: int | None = 1
     name: str = "Sortformer_inference"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpu_memory_gb=8.0))
 
     adapter_target: str = _DEFAULT_ADAPTER_TARGET
-    model_id: str = "nvidia/diar_streaming_sortformer_4spk-v2.1"
     target_sample_rate: int = 16000
     waveform_key: str | None = None
     sample_rate_key: str = "sample_rate"
@@ -236,19 +299,18 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     fail_on_audio_error: bool = False
     prefetch_fail_on_error: bool = True
 
-    adapter_kwargs: dict[str, Any] = field(default_factory=dict)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)  # may hold credentials such as hf_token
 
-    _: KW_ONLY
     session_name_key: str = "session_name"
     read_error_key: str = "read_error"
     start_key: str = "start"
     end_key: str = "end"
     speaker_key: str = "speaker"
 
-    # None preserves main's waveform_key-based input selection.
     input_residency: InputResidency | None = None
     fanout: bool = False
     rttm_naming: Literal["task_id", "legacy", "source_hash"] = "task_id"
+    rttm_next_to_audio: bool = False
     start_ms_key: str = "start_ms"
     end_ms_key: str = "end_ms"
     duration_key: str = "duration"
@@ -256,6 +318,12 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     original_file_key: str = "original_file"
     audio_item_id_key: str = "audio_item_id"
     pred_text_key: str = "pred_text"
+    overlap_segments_key: str | None = None
+    overlap_key: str = "is_overlap"
+    global_speaker_ids: bool = False
+    non_speaker_segment_max_length: float | None = None
+    allow_audio_filepath_fallback: bool = False
+    scale_pcm_waveform: bool = False
 
     BATCH_ONLY: ClassVar[bool] = True
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
@@ -271,11 +339,12 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         "session_name_key": "item_id",
         "rttm_filepath_key": "output_path",
     }
-    INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"notes_key", "read_error_key"})
+    INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"notes_key", "read_error_key", "overlap_key"})
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901, PLR0912
         super().__post_init__()
-        self._apply_legacy_aliases()
+        if self.fanout and self.waveform_key is None:
+            self.waveform_key = "waveform"
         self._configure_agent_options()
         if not isinstance(self.target_sample_rate, Integral) or isinstance(self.target_sample_rate, bool):
             msg = f"target_sample_rate must be a positive integer, got {self.target_sample_rate!r}"
@@ -285,6 +354,13 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             raise ValueError(msg)
         if not isinstance(self.batch_size, Integral) or isinstance(self.batch_size, bool) or self.batch_size <= 0:
             msg = f"batch_size must be a positive integer, got {self.batch_size!r}"
+            raise ValueError(msg)
+        max_gap = self.non_speaker_segment_max_length
+        if max_gap is not None and not 0 < max_gap < float("inf"):  # zero, negative or NaN would never end a gap
+            msg = f"non_speaker_segment_max_length must be positive and finite, got {max_gap!r}"
+            raise ValueError(msg)
+        if self.rttm_next_to_audio and self.rttm_out_dir is not None:
+            msg = "rttm_next_to_audio and rttm_out_dir are alternative RTTM locations; set only one"
             raise ValueError(msg)
         if not self.store_segments and self.rttm_out_dir is None and not self.fanout:
             msg = "store_segments=False requires rttm_out_dir so diarization is not discarded"
@@ -306,6 +382,10 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             output_keys["num_speakers_key"] = self.num_speakers_key
         if self.store_segments or self.fanout:
             output_keys["diar_segments_key"] = self.diar_segments_key
+        if self.overlap_segments_key is not None:
+            output_keys["overlap_segments_key"] = self.overlap_segments_key
+            if self.fanout:
+                output_keys["overlap_key"] = self.overlap_key
         if self.fanout:
             input_keys["audio_item_id_key"] = self.audio_item_id_key
             output_keys.update(
@@ -334,11 +414,6 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         )
 
     def _configure_agent_options(self) -> None:
-        if self.input_residency is None:
-            self.input_residency = "waveform" if self.waveform_key else "file"
-        validate_input_residency(self.input_residency, stage_name=self.name)
-        if (self.input_residency != "file" or self.fanout) and self.waveform_key is None:
-            self.waveform_key = "waveform"
         if self.rttm_naming not in {"task_id", "legacy", "source_hash"}:
             msg = "rttm_naming must be 'task_id', 'legacy', or 'source_hash'"
             raise ValueError(msg)
@@ -347,86 +422,20 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                 stage_name=self.name,
                 audio_filepath_key=self.audio_filepath_key,
                 output_keys=self._fanout_output_keys(),
-                removed_container_keys=(self.diar_segments_key, self.pred_text_key),
+                removed_container_keys=(
+                    self.diar_segments_key,
+                    *([self.overlap_segments_key] if self.overlap_segments_key is not None else []),
+                    self.pred_text_key,
+                ),
             )
             self.is_resumable = False
-
-    def _apply_legacy_aliases(self) -> None:
-        """Translate the pre-adapter constructor surface without hiding conflicts."""
-        default_model_id = "nvidia/diar_streaming_sortformer_4spk-v2.1"
-        if self.model_name != default_model_id:
-            if self.model_id not in {default_model_id, self.model_name}:
-                msg = f"model_name={self.model_name!r} conflicts with model_id={self.model_id!r}"
-                raise ValueError(msg)
-            self.model_id = self.model_name
-        if self.filepath_key != "audio_filepath":
-            if self.audio_filepath_key not in {"audio_filepath", self.filepath_key}:
-                msg = (
-                    f"filepath_key={self.filepath_key!r} conflicts with audio_filepath_key={self.audio_filepath_key!r}"
-                )
-                raise ValueError(msg)
-            self.audio_filepath_key = self.filepath_key
-
-        adapter_kwargs = dict(self.adapter_kwargs)
-        aliases = {
-            "model_path": self.model_path,
-            "cache_dir": self.cache_dir,
-            "preloaded_model": self.diar_model,
-            "chunk_len": self.chunk_len,
-            "chunk_left_context": self.chunk_left_context,
-            "chunk_right_context": self.chunk_right_context,
-            "fifo_len": self.fifo_len,
-            "spkcache_update_period": self.spkcache_update_period,
-            "spkcache_len": self.spkcache_len,
-            "inference_batch_size": self.inference_batch_size,
-        }
-        historic_defaults = {
-            "model_path": None,
-            "cache_dir": None,
-            "preloaded_model": None,
-            "chunk_len": 340,
-            "chunk_left_context": 1,
-            "chunk_right_context": 40,
-            "fifo_len": 40,
-            "spkcache_update_period": 300,
-            "spkcache_len": 188,
-            "inference_batch_size": 1,
-        }
-        for name, value in aliases.items():
-            if name in adapter_kwargs:
-                if (
-                    value != historic_defaults[name]
-                    and adapter_kwargs[name] is not value
-                    and adapter_kwargs[name] != value
-                ):
-                    msg = f"legacy {name}={value!r} conflicts with adapter_kwargs[{name!r}]={adapter_kwargs[name]!r}"
-                    raise ValueError(msg)
-                continue
-            if value != historic_defaults[name]:
-                adapter_kwargs[name] = value
-        self.adapter_kwargs = adapter_kwargs
-
-        # Preserve introspection of the historic attributes, including their
-        # old defaults, while keeping the canonical values authoritative.
-        self.model_name = self.model_id
-        self.filepath_key = self.audio_filepath_key
-        self.model_path = cast("str | None", adapter_kwargs.get("model_path"))
-        self.cache_dir = cast("str | None", adapter_kwargs.get("cache_dir"))
-        self.diar_model = adapter_kwargs.get("preloaded_model")
-        self.chunk_len = cast("int | None", adapter_kwargs.get("chunk_len", 340))
-        self.chunk_left_context = cast("int | None", adapter_kwargs.get("chunk_left_context", 1))
-        self.chunk_right_context = cast("int | None", adapter_kwargs.get("chunk_right_context", 40))
-        self.fifo_len = cast("int | None", adapter_kwargs.get("fifo_len", 40))
-        self.spkcache_update_period = cast("int | None", adapter_kwargs.get("spkcache_update_period", 300))
-        self.spkcache_len = cast("int | None", adapter_kwargs.get("spkcache_len", 188))
-        self.inference_batch_size = cast("int | None", adapter_kwargs.get("inference_batch_size", 1))
 
     def _create_adapter(self) -> DiarizationAdapter:
         adapter_cls = self._adapter_class()
         return cast(
             "DiarizationAdapter",
             adapter_cls(
-                model_id=self.model_id,
+                **({"model_id": self.model_id} if self.model_id is not None else {}),
                 sample_rate=self.target_sample_rate,
                 **self.adapter_kwargs,
             ),
@@ -435,37 +444,48 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
     def outputs(self) -> tuple[list[str], list[str]]:
         if self.fanout:
             return ["data"], self._fanout_output_keys()
-        keys = [key for key in (self.num_speakers_key, self.notes_key) if key is not None]
+        keys = [key for key in (self.num_speakers_key, self.notes_key, self.overlap_segments_key) if key is not None]
         if self.store_segments:
             keys.append(self.diar_segments_key)
         if self.rttm_out_dir is not None:
             keys.append(self.rttm_filepath_key)
         return [], keys
 
-    def describe(self) -> StageContract:
+    def describe(self) -> StageContract:  # noqa: C901
         """Describe configured task I/O without loading the selected adapter."""
         audio_inputs = _inference_audio_read_specs(
             self.input_residency,
             audio_filepath_key=self.audio_filepath_key,
             waveform_key=self.waveform_key,
             sample_rate_key=self.sample_rate_key,
+            fallback_audio_filepath_keys=self._audio_filepath_keys()[1:],
         )
         result_keys = [self.num_speakers_key] if self.num_speakers_key is not None else []
         if self.store_segments and not self.fanout:
             result_keys.append(self.diar_segments_key)
+        result_keys.extend([self.overlap_segments_key] if self.overlap_segments_key and not self.fanout else [])
 
         optional_reads = [self.notes_key]
+        if self.global_speaker_ids:
+            optional_reads.extend(
+                [self.audio_item_id_key, "speaker_id", self.original_file_key, self.session_name_key]
+            )
         if self.fanout:
             optional_reads.extend([self.session_name_key, self.audio_item_id_key, self.original_file_key])
-        if self.rttm_out_dir is not None:
+        if self.rttm_out_dir is not None or self.rttm_next_to_audio:
             optional_reads.append(self.session_name_key)
-            if self.waveform_key:
-                optional_reads.append(self.audio_filepath_key)
+        if self.rttm_out_dir is not None and self.input_residency != "file":
+            optional_reads.append(self.audio_filepath_key)
+        if self.non_speaker_segment_max_length is not None and self.input_residency != "waveform":
+            # Gap filling takes the recording length from the manifest for file input.
+            optional_reads.append(self.duration_key)
         if self.skip_if_output_exists:
             if self.num_speakers_key is not None:
                 optional_reads.append(self.num_speakers_key)
             if self.store_segments:
                 optional_reads.append(self.diar_segments_key)
+            if self.overlap_segments_key is not None:
+                optional_reads.append(self.overlap_segments_key)
             if self.rttm_out_dir is not None:
                 optional_reads.append(self.rttm_filepath_key)
 
@@ -481,7 +501,12 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             ),
             writes=IOSpec(data_keys=self._fanout_output_keys(), produces=["tensor"]) if self.fanout else IOSpec(),
             removes_keys=(
-                [*_fanout_path_keys(self.audio_filepath_key), self.diar_segments_key, self.pred_text_key]
+                [
+                    *_fanout_path_keys(self.audio_filepath_key),
+                    self.diar_segments_key,
+                    *([self.overlap_segments_key] if self.overlap_segments_key is not None else []),
+                    self.pred_text_key,
+                ]
                 if self.fanout
                 else []
             ),
@@ -534,16 +559,25 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             if self.fanout
             else (self.diar_segments_key if self.store_segments else None),
             gates=Gates(
-                writes_to_disk=self.rttm_out_dir is not None,
-                output_path_params=["rttm_out_dir"],
+                writes_to_disk=self.rttm_out_dir is not None or self.rttm_next_to_audio,
+                # RTTM beside the audio has no parameter that a smoke run could redirect.
+                output_path_params=[] if self.rttm_next_to_audio else ["rttm_out_dir"],
                 requires_gpu=self.resources.requires_gpu,
-                requires_internet_first_run=self.model_path is None and self.diar_model is None,
+                # A model_id naming an existing local file or directory needs no download.
+                requires_internet_first_run=not (self.model_id and os.path.exists(os.path.expanduser(self.model_id))),
+                # Gated pyannote pipelines need a token unless one is configured or the pipeline is local.
+                runtime_secrets=(
+                    ["HF_TOKEN"]
+                    if self.adapter_target == _PYANNOTE_ADAPTER_TARGET
+                    and not self.adapter_kwargs.get("hf_token")
+                    and not (self.model_id and os.path.exists(os.path.expanduser(self.model_id)))
+                    else []
+                ),
                 lifecycle_side_effects=True,
                 requires_stable_task_id=self.rttm_out_dir is not None and self.rttm_naming == "task_id",
-                per_row_independent=(
-                    self.adapter_target == _DEFAULT_ADAPTER_TARGET
-                    and (self.rttm_out_dir is None or self.rttm_naming == "source_hash")
-                ),
+                # Rows that name the same audio file share the RTTM written beside it.
+                per_row_independent=not self.rttm_next_to_audio
+                and (self.rttm_out_dir is None or self.rttm_naming == "source_hash"),
             ),
         )
 
@@ -552,15 +586,20 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             task,
             stage_name=self.name,
             residency=self.input_residency,
-            audio_filepath_keys=(self.audio_filepath_key,),
+            audio_filepath_keys=self._audio_filepath_keys(),
             waveform_key=self.waveform_key,
             sample_rate_key=self.sample_rate_key,
         )
 
-    def _uses_resident(self, task: AudioTask) -> bool:
-        return self.input_residency == "waveform" or (
-            self.input_residency == "auto" and task.data.get(self.waveform_key) is not None
-        )
+    def _audio_filepath_keys(self) -> tuple[str, ...]:
+        """File-input keys in lookup order."""
+        if self.allow_audio_filepath_fallback:
+            return tuple(dict.fromkeys((self.audio_filepath_key, "audio_filepath")))
+        return (self.audio_filepath_key,)
+
+    def _audio_filepath(self, task: AudioTask) -> str | None:
+        """The first non-empty file-input path of ``task``."""
+        return _stable_source_path(task.data, *self._audio_filepath_keys())
 
     def ray_stage_spec(self) -> dict[str, Any]:
         if self.fanout:
@@ -584,22 +623,20 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             keys.append(self.num_speakers_key)
         if self.rttm_out_dir is not None:
             keys.append(self.rttm_filepath_key)
+        if self.overlap_segments_key is not None:
+            keys.append(self.overlap_key)
         return keys
 
     def _source_audio(self, task: AudioTask) -> tuple[np.ndarray, int]:
         if self._uses_resident(task):
             return _channel_first_waveform(task.data[self.waveform_key]), int(task.data[self.sample_rate_key])
-        audio, rate = self._load_audio(str(task.data[self.audio_filepath_key]))
+        audio, rate = self._load_audio(str(self._audio_filepath(task)))
         return _channel_first_waveform(audio), rate
 
     def _export_session_name(self, task: AudioTask) -> str:
         if self.rttm_naming == "task_id":
             return self._session_name(task)
-        path = (
-            None
-            if self.rttm_naming == "source_hash" and self._uses_resident(task)
-            else task.data.get(self.audio_filepath_key)
-        )
+        path = None if self.rttm_naming == "source_hash" and self._uses_resident(task) else self._audio_filepath(task)
         if path or task.data.get(self.session_name_key):
             return str(task.data.get(self.session_name_key) or Path(str(path)).stem)
         waveform, rate = self._source_audio(task)
@@ -616,19 +653,26 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             raw_waveform = task.data[self.waveform_key]
             source += "|" + str(getattr(raw_waveform, "dtype", type(raw_waveform).__name__))
         else:
-            source = "file:" + os.path.realpath(str(task.data[self.audio_filepath_key]))
+            source = "file:" + os.path.realpath(str(self._audio_filepath(task)))
         identity = json.dumps([self._export_session_name(task), source], ensure_ascii=False)
         return "source_" + hashlib.sha256(identity.encode()).hexdigest()
 
-    def _fanout_tasks(self, task: AudioTask) -> list[AudioTask]:
+    def _fanout_tasks(self, task: AudioTask, overlaps: list[dict[str, Any]]) -> list[AudioTask]:
         notes = task.data.get(self.notes_key)
         if task.data.get(self.read_error_key) or (isinstance(notes, dict) and self.name in notes):
             return []
-        segments = task.data.get(self.diar_segments_key, [])
+        segments = [
+            {**segment, self.overlap_key: False}
+            for segment in task.data.get(self.diar_segments_key, [])
+            if segment[self.speaker_key] != _NO_SPEAKER
+        ]
+        if overlaps or self.overlap_segments_key is not None:
+            segments.extend({**segment, self.overlap_key: True} for segment in overlaps)
+            segments.sort(key=lambda segment: (segment[self.start_key], segment[self.end_key]))
         if not segments:
             return []
         waveform, rate = self._source_audio(task)
-        path = str(task.data[self.audio_filepath_key]) if not self._uses_resident(task) else None
+        path = self._audio_filepath(task) if not self._uses_resident(task) else None
         original_file = _fanout_original_file(
             task.data,
             original_file_key=self.original_file_key,
@@ -645,6 +689,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         removed = {
             *_fanout_path_keys(self.audio_filepath_key),
             self.diar_segments_key,
+            self.overlap_segments_key,
             self.pred_text_key,
             self.waveform_key,
             self.sample_rate_key,
@@ -671,6 +716,8 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                     self.original_file_key: original_file,
                 }
             )
+            if self.overlap_segments_key is not None:
+                data[self.overlap_key] = segment[self.overlap_key]
             children.append(
                 AudioTask(
                     dataset_name=task.dataset_name,
@@ -704,34 +751,6 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             raise ValueError(msg)
         return waveform_array
 
-    def diarize(self, audio_paths: list[str]) -> list[list[dict[str, Any]]]:
-        """Diarize file paths through the initialized adapter or legacy model.
-
-        This preserves the public method exposed by the original monolithic
-        stage. Normal pipeline users should let the executor call ``setup``;
-        callers that invoke this method directly must either do the same or
-        provide the legacy ``diar_model`` constructor argument.
-        """
-        paths = [str(path) for path in audio_paths]
-        if self._adapter is not None:
-            results = self._adapter.diarize_batch([{"audio_filepath": path} for path in paths])
-            if len(results) != len(paths):
-                msg = f"Diarization adapter returned {len(results)} results for {len(paths)} paths (must match 1:1)"
-                raise RuntimeError(msg)
-            return [[dict(segment) for segment in result.segments] for result in results]
-
-        if self.diar_model is not None:
-            from nemo_curator.models.audio.speaker_diarization.sortformer import parse_sortformer_segments
-
-            predicted_segments = self.diar_model.diarize(
-                audio=paths,
-                batch_size=self.inference_batch_size,
-            )
-            return [parse_sortformer_segments(segments) for segments in predicted_segments]
-
-        msg = "Diarization adapter is not initialized; call setup() before diarize()"
-        raise RuntimeError(msg)
-
     def process(self, task: AudioTask) -> AudioTask:
         msg = f"{type(self).__name__} only supports process_batch"
         raise NotImplementedError(msg)
@@ -740,11 +759,11 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
         if not self.validate_input(task):
             msg = f"Task {task.task_id} missing required inputs for {type(self).__name__}: {self.inputs()}"
             raise ValueError(msg)
-        source = self.waveform_key or str(task.data.get(self.audio_filepath_key, ""))
+        source = self.waveform_key if self._uses_resident(task) else str(self._audio_filepath(task) or "")
         try:
             if self._uses_resident(task):
                 waveform = task.data[self.waveform_key]
-                if self.fanout:
+                if self.fanout or self.scale_pcm_waveform:
                     waveform = _channel_first_waveform(waveform)
                 sample_rate = task.data[self.sample_rate_key]
                 prepared = self._prepare_waveform(waveform, sample_rate)
@@ -752,12 +771,13 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                     "waveform": prepared,
                     "sample_rate": self.target_sample_rate,
                     "audio_seconds": prepared.size / self.target_sample_rate,
+                    "source_seconds": ensure_waveform_2d(waveform).shape[-1] / int(sample_rate),
                     "task_id": task.task_id,
                 }
             else:
                 import soundfile
 
-                audio_filepath = str(task.data[self.audio_filepath_key])
+                audio_filepath = str(self._audio_filepath(task))
                 info = soundfile.info(audio_filepath)
                 return {
                     "audio_filepath": audio_filepath,
@@ -772,16 +792,16 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
                 # adapter owns file decoding and may support a path or codec
                 # that soundfile cannot inspect, so preserve provider-native
                 # decoding and sort an unprobed item last.
-                logger.debug("Sortformer: could not probe task {} from {}: {}", task.task_id, source, exc)
+                logger.debug("{}: could not probe task {} from {}: {}", self.name, task.task_id, source, exc)
                 return {
-                    "audio_filepath": str(task.data[self.audio_filepath_key]),
+                    "audio_filepath": str(self._audio_filepath(task)),
                     "audio_seconds": float("inf"),
                     "task_id": task.task_id,
                 }
             if self.fail_on_audio_error:
                 msg = f"Failed to prepare diarization audio for task {task.task_id} from {source}"
                 raise RuntimeError(msg) from exc
-            logger.warning("Sortformer: failed to prepare task {} from {}: {}", task.task_id, source, exc)
+            logger.warning("{}: failed to prepare task {} from {}: {}", self.name, task.task_id, source, exc)
             self._write_empty_error(task, "audio_load_error")
             return None
 
@@ -799,7 +819,7 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             if all("waveform" in item for item in items) or self.fail_on_audio_error:
                 raise
             if len(items) == 1:
-                logger.warning("Sortformer: adapter failed task {}: {}", items[0]["task_id"], exc)
+                logger.warning("{}: adapter failed task {}: {}", self.name, items[0]["task_id"], exc)
                 return [None]
             midpoint = len(items) // 2
             return self._diarize_items(items[:midpoint]) + self._diarize_items(items[midpoint:])
@@ -827,16 +847,21 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
 
         pending.sort(key=lambda value: (value[2]["audio_seconds"], value[0]))
         items = [value[2] for value in pending]
+        overlaps: dict[int, list[dict[str, Any]]] = {}
         if items:
             results = self._diarize_items(items)
-            for (_, task, _), result in zip(pending, results, strict=True):
+            for (index, task, item), result in zip(pending, results, strict=True):
                 if result is None:
                     self._write_empty_error(task, "audio_load_error")
                 else:
-                    self._write_result(task, result)
+                    overlaps[index] = self._write_result(task, result, item["audio_seconds"])
 
         if self.fanout:
-            return [child for task in tasks for child in self._fanout_tasks(task)]
+            return [
+                child
+                for index, task in enumerate(tasks)
+                for child in self._fanout_tasks(task, overlaps.get(index, []))
+            ]
         return tasks
 
     def _already_has_output(self, task: AudioTask) -> bool:
@@ -845,12 +870,16 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             self.skip_if_output_exists
             and (self.num_speakers_key is None or self.num_speakers_key in task.data)
             and (not self.store_segments or self.diar_segments_key in task.data)
+            and (self.overlap_segments_key is None or self.overlap_segments_key in task.data)
             and not self.fanout
             and not (isinstance(notes, dict) and self.name in notes)
         )
         if not complete_manifest_output:
             return False
         if self.rttm_out_dir is None:
+            audio_filepath = self._audio_filepath(task)
+            if self.rttm_next_to_audio and not self._uses_resident(task) and audio_filepath:
+                return _rttm_next_to_audio_exists(str(audio_filepath))
             return True
         rttm_filepath = task.data.get(self.rttm_filepath_key)
         if not isinstance(rttm_filepath, str) or not rttm_filepath:
@@ -868,48 +897,103 @@ class InferenceSortformerStage(AgentReady, AdapterInferenceStage[DiarizationAdap
             task.data[self.num_speakers_key] = 0
         if self.store_segments or self.fanout:
             task.data[self.diar_segments_key] = []
-        notes = task.data.get(self.notes_key)
-        if not isinstance(notes, dict):
-            notes = {}
-            task.data[self.notes_key] = notes
-        notes[self.name] = reason
+        if self.overlap_segments_key is not None:
+            task.data[self.overlap_segments_key] = []
+        set_note(task.data, self.name, reason, self.notes_key)
 
-    def _write_result(self, task: AudioTask, result: DiarizationResult) -> None:
-        segments: list[DiarizationSegment] = []
-        for segment in result.segments:
+    def _recording_identity(self, task: AudioTask) -> str:
+        """Identity used to make speaker labels unique across recordings."""
+        explicit_keys = (self.audio_item_id_key, "speaker_id")
+        path = (None if self._uses_resident(task) else self._audio_filepath(task)) or _stable_source_path(
+            task.data, self.original_file_key
+        )
+        explicit = any(task.data.get(key) is not None and str(task.data.get(key)) for key in explicit_keys)
+        if path or explicit:
+            waveform, rate = None, 0
+        else:
+            waveform, rate = self._source_audio(task)
+        identity = _stable_audio_identity(
+            task.data,
+            waveform,
+            rate,
+            source_path=path,
+            explicit_keys=explicit_keys,
+            fallback_keys=(self.session_name_key,),
+        )
+        if path and not explicit:
+            # Files with one name in different folders must not share speaker labels.
+            identity += f"_{hashlib.sha256(path.encode()).hexdigest()[:8]}"
+        return identity
+
+    def _retained(self, segments: list[DiarizationSegment], prefix: str) -> list[DiarizationSegment]:
+        retained = []
+        for segment in segments:
             if float(segment["end"]) <= float(segment["start"]):
                 logger.warning("Skipping degenerate diarization segment: {}", segment)
                 continue
-            segments.append(dict(segment))
+            retained.append({**segment, "speaker": f"{prefix}{segment['speaker']}"})
+        return retained
+
+    def _keyed(self, segments: list[DiarizationSegment]) -> list[dict[str, Any]]:
+        return [
+            {self.start_key: segment["start"], self.end_key: segment["end"], self.speaker_key: segment["speaker"]}
+            for segment in segments
+        ]
+
+    def _write_result(  # noqa: C901
+        self, task: AudioTask, result: DiarizationResult, audio_seconds: float
+    ) -> list[dict[str, Any]]:
+        """Write the result to the task and return the keyed overlapped turns for fan-out."""
+        prefix = f"{self._recording_identity(task)}_" if self.global_speaker_ids else ""
+        segments = self._retained(result.segments, prefix)
+        overlaps = self._retained(result.overlap_segments, prefix)
         if self.num_speakers_key is not None:
-            task.data[self.num_speakers_key] = len({str(segment["speaker"]) for segment in segments})
-        if self.store_segments or self.fanout:
-            task.data[self.diar_segments_key] = [
-                {
-                    self.start_key: segment["start"],
-                    self.end_key: segment["end"],
-                    self.speaker_key: segment["speaker"],
-                }
-                for segment in segments
-            ]
+            task.data[self.num_speakers_key] = len({str(segment["speaker"]) for segment in (*segments, *overlaps)})
+        if result.turns is not None:
+            # The adapter's whole turns with its own labels, as the provider's RTTM lists them.
+            rttm_segments = self._retained(result.turns, "")
+        elif overlaps:
+            rttm_segments = sorted([*segments, *overlaps], key=lambda segment: float(segment["start"]))
+        else:
+            rttm_segments = segments
+        audio_filepath = self._audio_filepath(task)
         if self.rttm_out_dir is not None:
             path = _write_rttm(
-                segments,
+                rttm_segments,
                 self._export_session_name(task),
                 self.rttm_out_dir,
                 shard_key=self._export_shard_key(task),
+                file_id=result.rttm_file_id,
             )
             rttm_root = Path(self.rttm_out_dir).expanduser().resolve()
             task.data[self.rttm_filepath_key] = Path(path).relative_to(rttm_root).as_posix()
+        elif self.rttm_next_to_audio and not self._uses_resident(task) and audio_filepath:
+            _write_rttm_next_to_audio(
+                rttm_segments, self._export_session_name(task), audio_filepath, file_id=result.rttm_file_id
+            )
+        if self.non_speaker_segment_max_length is not None:
+            # Resident audio may be cropped, so only file input takes the manifest duration.
+            duration = (
+                audio_seconds if self._uses_resident(task) else float(task.data.get(self.duration_key, audio_seconds))
+            )
+            if not np.isfinite(duration):
+                duration = max((float(segment["end"]) for segment in segments), default=0.0)
+            add_non_speaker_segments(segments, duration, self.non_speaker_segment_max_length)
+        if self.store_segments or self.fanout:
+            task.data[self.diar_segments_key] = self._keyed(segments)
+        keyed_overlaps = self._keyed(overlaps)
+        if self.overlap_segments_key is not None:
+            task.data[self.overlap_segments_key] = keyed_overlaps
         notes = task.data.get(self.notes_key)
         if isinstance(notes, dict):
             notes.pop(self.name, None)
+        return keyed_overlaps
 
     def _session_name(self, task: AudioTask) -> str:
         session_name = task.data.get(self.session_name_key)
         if session_name:
             return str(session_name)
-        filepath = task.data.get(self.audio_filepath_key)
+        filepath = self._audio_filepath(task)
         if filepath:
             return os.path.splitext(os.path.basename(str(filepath)))[0]
         return task.task_id

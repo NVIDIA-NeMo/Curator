@@ -70,14 +70,14 @@ installation; from a checkout, use the repo virtualenv interpreter from the repo
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent discover        # stages (name, category, one-liner)
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent catalog-tree    # L0 category tree (route over this)
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent cards --category quality        # L1 one-liners
-.venv/bin/python -m nemo_curator.stages.audio.audio_agent cards --names UTMOSFilterStage  # L2 full cards
-.venv/bin/python -m nemo_curator.stages.audio.audio_agent describe UTMOSFilterStage --params '{...}'
+.venv/bin/python -m nemo_curator.stages.audio.audio_agent cards --names MOSFilterStage  # L2 full cards
+.venv/bin/python -m nemo_curator.stages.audio.audio_agent describe MOSFilterStage --params '{...}'
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent producers duration             # who writes a key
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent context --goal '{...}' --data DATA
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent runs --data DATA --goal '...'  # BEFORE inventing a recipe
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent doctor --json
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent diagnose --error '...' --recipe R.yaml
-.venv/bin/python -m nemo_curator.stages.audio.audio_agent resolve --stage UTMOSFilterStage --label studio
+.venv/bin/python -m nemo_curator.stages.audio.audio_agent resolve --stage MOSFilterStage --label studio
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent validate --recipe R.yaml --data DATA
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent reuse-scan --recipe R.yaml --data DATA
 .venv/bin/python -m nemo_curator.stages.audio.audio_agent smoke --recipe R.yaml --sample 10 --data DATA --bootstrap-ray

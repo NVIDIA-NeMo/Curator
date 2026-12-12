@@ -48,10 +48,10 @@ def _patch_audio_io(monkeypatch: pytest.MonkeyPatch, saved_paths: list[str]) -> 
     monkeypatch.setattr("nemo_curator.stages.audio.tagging.split.torchaudio.save", fake_save)
 
 
-def test_additive_fields_preserve_legacy_positional_arguments() -> None:
+def test_leading_fields_keep_their_positional_order() -> None:
     splitter = SplitLongAudioStage(120.0, 2.0, "custom-split")
     joiner = JoinSplitAudioMetadataStage("transcript", "custom-join")
-    composite = SplitASRAlignJoinStage(120.0, 2.0, "legacy/model")
+    composite = SplitASRAlignJoinStage(120.0, 2.0, "custom/model")
 
     assert splitter.name == "custom-split"
     assert splitter.duration_key == "duration"
@@ -59,7 +59,7 @@ def test_additive_fields_preserve_legacy_positional_arguments() -> None:
     assert joiner.text_key == "transcript"
     assert joiner.name == "custom-join"
     assert joiner.split_filepaths_key == "split_filepaths"
-    assert composite.model_name == "legacy/model"
+    assert composite.model_id == "custom/model"
     assert composite.output_dir is None
 
 
@@ -418,7 +418,7 @@ class TestSplitLongAudioStageProcessDatasetEntry:
 
 
 def test_split_asr_align_join_forwards_output_dir(tmp_path: Path) -> None:
-    """Composite construction forwards both redirected and legacy defaults."""
+    """Composite construction forwards both a redirected and the default output directory."""
     output_dir = str(tmp_path / "smoke-chunks")
     redirected_splitter = SplitASRAlignJoinStage(output_dir=output_dir).decompose()[0]
     default_splitter = SplitASRAlignJoinStage().decompose()[0]
@@ -427,6 +427,28 @@ def test_split_asr_align_join_forwards_output_dir(tmp_path: Path) -> None:
     assert redirected_splitter.output_dir == output_dir
     assert isinstance(default_splitter, SplitLongAudioStage)
     assert default_splitter.output_dir is None
+
+
+def test_split_asr_align_join_passes_adapter_kwargs_as_given() -> None:
+    kwargs = {"enable_local_attention": True, "decoder_type": "ctc", "timestamps": True}
+    asr = SplitASRAlignJoinStage(adapter_kwargs=kwargs).decompose()[1]
+
+    assert asr.adapter_kwargs == kwargs
+
+
+@pytest.mark.parametrize("suggested_max_len", [3600.0, 1200.0, 7200.0])
+def test_split_asr_align_join_transcribes_each_split_whole(suggested_max_len: float) -> None:
+    splitter, asr, _ = SplitASRAlignJoinStage(suggested_max_len=suggested_max_len).decompose()
+
+    assert splitter.suggested_max_len == suggested_max_len
+    assert asr.max_inference_duration_s is None  # no cut inside a split, however long
+    assert asr.max_audio_sec_per_actor == 3600.0
+
+
+def test_split_asr_align_join_keeps_explicit_asr_bounds() -> None:
+    asr = SplitASRAlignJoinStage(max_audio_sec_per_actor=900.0, max_inference_duration_s=300.0).decompose()[1]
+
+    assert (asr.max_audio_sec_per_actor, asr.max_inference_duration_s) == (900.0, 300.0)
 
 
 class TestJoinSplitAudioMetadataStage:
@@ -465,7 +487,7 @@ class TestJoinSplitAudioMetadataStage:
         assert contract.optional_reads.segment_data_keys == ["transcript", "word_alignment"]
 
     def test_no_split_none_only_removes_the_sentinel(self, audio_task: Callable[..., AudioTask]) -> None:
-        """split_filepaths=None with populated split_metadata: only strip the sentinel (legacy)."""
+        """split_filepaths=None with populated split_metadata: only strip the sentinel."""
         stage = JoinSplitAudioMetadataStage()
         original_alignment = [{"word": "hello", "start": 0.0, "end": 0.5}]
         original_metadata = [{"text": "must not replace the top-level value"}]
@@ -495,7 +517,7 @@ class TestJoinSplitAudioMetadataStage:
         assert result.data["split_metadata"] is original_metadata
 
     def test_empty_split_only_removes_the_sentinel(self, audio_task: Callable[..., AudioTask]) -> None:
-        """Empty split_metadata: only strip the sentinel; write no outputs (legacy)."""
+        """Empty split_metadata: only strip the sentinel; write no outputs."""
         stage = JoinSplitAudioMetadataStage()
         task = audio_task(
             audio_item_id="empty",
@@ -637,8 +659,8 @@ class TestJoinSplitAudioMetadataStage:
 def test_composite_preserves_renamed_transcript_and_alignment() -> None:
     stage = SplitASRAlignJoinStage(text_key="transcript", alignment_key="word_alignment")
     splitter, aligner, joiner = stage.decompose()
-    assert aligner.text_key == joiner.text_key == "transcript"
-    assert aligner.alignment_key == joiner.alignment_key == "word_alignment"
+    assert aligner.pred_text_key == joiner.text_key == "transcript"
+    assert aligner.words_key == joiner.alignment_key == "word_alignment"
     assert not build_contract(stage).gates.per_row_independent
     assert not build_contract(splitter).gates.per_row_independent
     task = AudioTask(

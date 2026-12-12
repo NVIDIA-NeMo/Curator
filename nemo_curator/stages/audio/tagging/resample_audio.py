@@ -114,24 +114,24 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         )
     )
 
-    # Processing parameters (legacy positional order preserved)
+    # Processing parameters (positional)
     resampled_audio_dir: str
     input_format: str = "wav"
     target_sample_rate: int = 16000
     target_format: str = "wav"
     target_nchannels: int = 1
 
-    # Key names (legacy positional slots)
+    # Key names (positional)
     audio_filepath_key: str = "audio_filepath"
     resampled_audio_filepath_key: str = "resampled_audio_filepath"
     duration_key: str = "duration"
     audio_item_id_key: str = "audio_item_id"
 
-    # Stage metadata (legacy positional slot)
+    # Stage metadata (positional)
     name: str = "ResampleAudio"
 
-    # Agent-added knobs are keyword-only (KW_ONLY sentinel) so the legacy positional
-    # slots above keep their historical order and meaning.
+    # Codec, resident-audio and sink knobs are keyword-only (KW_ONLY sentinel) so they never
+    # shift the positional fields above.
     _: KW_ONLY
     target_codec: Literal["pcm_s16le", "pcm_f32le"] = "pcm_s16le"
     waveform_key: str = "waveform"
@@ -154,8 +154,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             },
             output_keys={},
         )
-        # New resident/provenance roles cannot overwrite legacy metadata or paths.
-        legacy_keys = {
+        # Resident/provenance keys cannot overwrite the metadata or path keys.
+        metadata_keys = {
             self.audio_filepath_key,
             self.resampled_audio_filepath_key,
             self.duration_key,
@@ -164,11 +164,11 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if (self.keep_waveform_in_task or self.input_residency != "file") and {
             self.waveform_key,
             self.sample_rate_key,
-        } & legacy_keys:
+        } & metadata_keys:
             msg = "waveform_key and sample_rate_key must be distinct from metadata and path keys"
             raise ValueError(msg)
         if self.update_audio_filepath and self.original_audio_filepath_key in {
-            *legacy_keys,
+            *metadata_keys,
             self.waveform_key,
             self.sample_rate_key,
         }:
@@ -221,9 +221,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return bool(task.data.get(self.audio_filepath_key))
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        # Keep the pre-PR public tuple (audio_filepath, audio_item_id, resampled_audio_filepath,
-        # duration) for the default/file-compatible route, since the runtime preserves those
-        # keys, and extend it for the newer resident/rename sink modes.
+        # The file route outputs (audio_filepath, audio_item_id, resampled_audio_filepath,
+        # duration), which the runtime preserves; the resident/rename sink modes extend it.
         outputs = [self.audio_filepath_key, self.audio_item_id_key]
         if self.write_to_disk:
             outputs.append(self.resampled_audio_filepath_key)
@@ -264,7 +263,7 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             ),
             writes=IOSpec(data_keys=writes, produces=produces),
             # Only a resident-source config (waveform/auto) supersedes and drops the resident
-            # pair. The legacy file route never touches it, so its contract stays empty.
+            # pair. The file route never touches it, so its contract stays empty.
             removes_keys=(
                 [self.waveform_key, self.sample_rate_key]
                 if self.write_to_disk and not self.keep_waveform_in_task and self.input_residency != "file"
@@ -314,15 +313,15 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return _bounded_output_stem(f"{stem}_{self._audio_digest(local_audio_path)}", self.target_format)
 
     def _claim_inherited_stem(self, output_stem: str, local_audio_path: str) -> str:
-        """Claim the legacy stem durably, suffixing it when another source owns it."""
+        """Claim the inherited stem durably, suffixing it when another source owns it."""
         os.makedirs(self.resampled_audio_dir, exist_ok=True)
         output_stem = _bounded_output_stem(output_stem, self.target_format)
         owner_name = hashlib.sha256(output_stem.encode("utf-8")).hexdigest()
         owner_path = os.path.join(self.resampled_audio_dir, f".resample-owner-{owner_name}")
-        legacy_path = os.path.join(self.resampled_audio_dir, f"{output_stem}.{self.target_format}")
+        inherited_path = os.path.join(self.resampled_audio_dir, f"{output_stem}.{self.target_format}")
         source_token = hashlib.sha256(os.path.abspath(local_audio_path).encode("utf-8")).hexdigest()
 
-        if os.path.exists(legacy_path) and not os.path.exists(owner_path):
+        if os.path.exists(inherited_path) and not os.path.exists(owner_path):
             owner = None
         else:
             try:
@@ -550,7 +549,7 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             data_entry[self.sample_rate_key] = sample_rate
         elif self.write_to_disk and self.input_residency != "file":
             # Auto fallback may leave an incomplete resident pair. Disk-only non-file routes
-            # remove it too; the legacy file route preserves its upstream fields.
+            # remove it too; the file route preserves its upstream fields.
             drop_resident_audio(
                 data_entry,
                 waveform_key=self.waveform_key,

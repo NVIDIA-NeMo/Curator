@@ -84,7 +84,7 @@ def test_default_runtime_reuses_the_shared_indic_transcribe_runtime() -> None:
     runtime_class = _resolve_runtime_class(_DEFAULT_RUNTIME_CLASS_PATH)
 
     assert runtime_class.__name__ == "IndicTranscribeTRTLLM"
-    assert runtime_class.__module__ == "nemo_curator.stages.audio.inference.indic_transcribe_trtllm_runtime"
+    assert runtime_class.__module__ == "nemo_curator.models.audio.asr.indic_transcribe_trtllm_runtime"
 
 
 class _Runtime:
@@ -226,6 +226,27 @@ def test_zero_minimum_duration_preserves_empty_rows(lengths: tuple[int, ...]) ->
         assert [waveform.numel() for waveform in identify.call_args.args[0]] == [16_000]
     else:
         identify.assert_not_called()
+
+
+def test_short_clip_reads_the_model_minimum_in_any_batch() -> None:
+    adapter = _loaded_adapter()
+    adapter.min_duration_sec = 0
+    runtime = adapter._model
+    runtime.preprocessor = SimpleNamespace(
+        get_feats=MagicMock(side_effect=lambda audio, lengths: (torch.stack(audio), torch.tensor(lengths)))
+    )
+    runtime.encoder = SimpleNamespace(infer=MagicMock(side_effect=lambda mel, lengths, _stream: (mel, lengths)))
+    runtime.decoder.generate = MagicMock(side_effect=lambda ids, *_args, **_kwargs: [[[4, 89, 3]]] * len(ids))
+    short = {"waveform": np.ones(100, dtype=np.float32)}
+    with patch("torch.cuda.current_stream", return_value=object()):
+        adapter.identify_batch([short])
+        adapter.identify_batch([short, {"waveform": np.ones(16_000, dtype=np.float32)}])
+
+    (alone_audio, alone_lengths), (batch_audio, batch_lengths) = (
+        call.args for call in runtime.preprocessor.get_feats.call_args_list
+    )
+    assert alone_lengths[0] == batch_lengths[0] == 400
+    torch.testing.assert_close(alone_audio[0], batch_audio[0][:400])
 
 
 def test_identify_batch_respects_engine_capacity_and_runtime_contract() -> None:

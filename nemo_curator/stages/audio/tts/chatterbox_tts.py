@@ -25,19 +25,20 @@ import os
 import shutil
 import tempfile
 import uuid
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import hydra.utils
 import numpy as np
 import soundfile as sf
 import torch
 import torchaudio as ta
 from filelock import FileLock
-from huggingface_hub import snapshot_download
 from loguru import logger
 from omegaconf import ListConfig
 
+from nemo_curator.models.audio.chatterbox_tts import _CHATTERBOX_MODEL_REVISION, _CHATTERBOX_REPO_ID
 from nemo_curator.stages.audio._agent._agent_ready import (
     AgentReady,
     ConditionalWrite,
@@ -46,6 +47,7 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     Role,
     StageContract,
 )
+from nemo_curator.stages.audio.inference.base import InferenceAdapter, load_adapter
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
@@ -110,40 +112,7 @@ _CHATTERBOX_RUNTIME_ENV: dict[str, Any] = {
     },
 }
 
-_CHATTERBOX_REPO_ID = "ResembleAI/chatterbox"
-# Pin the model repository independently of the Python package.  Loading a
-# moving ``main`` revision would make cache entries irreproducible even with an
-# exact chatterbox-tts version.
-_CHATTERBOX_MODEL_REVISION = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"  # pragma: allowlist secret
-_ENGLISH_MODEL_FILES = (
-    "ve.safetensors",
-    "t3_cfg.safetensors",
-    "s3gen.safetensors",
-    "tokenizer.json",
-    "conds.pt",
-)
-_MULTILINGUAL_MODEL_FILES = (
-    "ve.pt",
-    "t3_mtl23ls_v2.safetensors",
-    "s3gen.pt",
-    "grapheme_mtl_merged_expanded_v1.json",
-    "conds.pt",
-    "Cangjie5_TC.json",
-)
-
-# The multilingual model requires eager attention. Loading it mutates
-# process-global state (this env var and chatterbox's LLAMA_CONFIGS), which
-# teardown() restores so other transformer stages in the same worker are
-# unaffected. ``_UNSET`` marks state that was absent before we touched it.
-_ATTN_ENV = "TRANSFORMERS_ATTN_IMPLEMENTATION"
-_UNSET = object()
-
-# Chatterbox's S3Gen decoder always synthesises at this rate; both
-# ChatterboxTTS and ChatterboxMultilingualTTS set ``self.sr`` to it after
-# loading (see their ``__init__``). Used only as a defensive fallback if a
-# model object doesn't expose ``.sr`` -- the real source of truth at runtime
-# is always ``self.model.sr``, never the user-configured ``self.sample_rate``.
-_CHATTERBOX_NATIVE_SR = 24000
+_DEFAULT_ADAPTER_TARGET = "nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter"
 
 # Bump whenever a code change alters what audio a given cache manifest
 # produces in a way the manifest fields don't otherwise capture (e.g. a
@@ -155,10 +124,12 @@ _REFERENCE_PREPROCESSING_SCHEMA_VERSION = 2
 
 
 @dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
-class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
+class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Generate audio for conversation turns or voice-prompted utterances using ChatterboxTTS.
 
-    Supports both English-only (``ChatterboxTTS``) and multilingual
+    The model lives in the adapter that ``adapter_target`` names; the default
+    ``nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter`` supports
+    both English-only (``ChatterboxTTS``) and multilingual
     (``ChatterboxMultilingualTTS``) models. When ``language`` is ``None``,
     the English model is used; otherwise the multilingual model is loaded
     for the specified language code.
@@ -196,8 +167,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         utterance_id_key: Manifest identifier used to seed per-utterance exaggeration.
         min_reference_duration: Minimum duration in seconds for a manifest prompt.
         language: ISO 639-1 language code, or ``None`` for English-only model.
-        device: Torch device string.
-        cache_dir: HuggingFace cache directory for Chatterbox model weights.
+            The stage passes it to the adapter as ``language``.
         max_reference_duration: Maximum seconds of reference speech to use.
         sample_rate: Output WAV sample rate. Chatterbox always synthesises at
             24000 Hz internally; if this differs, output is resampled to it.
@@ -210,6 +180,10 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         top_p: Top-p sampling parameter.
         normalize_audio: Whether to normalise output volume.
         normalize_level: Target loudness in dB.
+        adapter_target: Import path of the TTS adapter class.
+        adapter_kwargs: Adapter constructor options. ``ChatterboxTTSAdapter`` takes ``device``
+            (torch device string, default ``"cuda"``) and ``cache_dir`` (HuggingFace cache
+            directory for the model weights).
         utterance_key: Input turn transcript, or a copy of the manifest transcript on output.
         text_key: Manifest transcript, or fallback when a conversation turn has no utterance.
         speaker_key: Input speaker label; with the conversation id it picks the voice.
@@ -230,8 +204,6 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     output_audio_dir: str
     reference_voices_dataset: str | None = None
     language: str | None = None
-    device: str = "cuda"
-    cache_dir: str | None = None
     max_reference_duration: float = 60.0
     sample_rate: int = 24000
     cfg_weight: float = 0.5
@@ -242,6 +214,8 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     top_p: float = 1.0
     normalize_audio: bool = True
     normalize_level: float = -20.0
+    adapter_target: str = field(default=_DEFAULT_ADAPTER_TARGET, kw_only=True)
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, kw_only=True, repr=False)
     utterance_key: str = "utterance"
     text_key: str = "text"
     speaker_key: str = "speaker"
@@ -260,7 +234,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     utterance_id_key: str = "utterance_id"
 
     # Class attributes, not fields, so a subclass can override them.
-    name = "ChatterboxTTSStage"
+    name = "TextToSpeechStage"
     resources = Resources(gpus=1)
     # Turns are synthesised serially in process_batch (Chatterbox generate()
     # is single-text and per-voice-conditioned), so one task per batch.
@@ -269,7 +243,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     # transformers==5.2.0 / torch==2.6.0 pins never collide with Curator's main
     # environment or uv.lock. To reuse a pre-provisioned environment (e.g. one
     # where chatterbox is already installed) disable this with
-    # ``ChatterboxTTSStage(...).with_(runtime_env={})``.
+    # ``TextToSpeechStage(...).with_(runtime_env={})``.
     runtime_env: ClassVar[dict[str, Any] | None] = _CHATTERBOX_RUNTIME_ENV
     KEY_ROLE_OVERRIDES: ClassVar[dict[str, Role]] = {
         "utterance_key": "text",
@@ -308,8 +282,8 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         else:
             self.exaggeration = float(exaggeration)
 
-        self.model = None
-        self._model_snapshot_dir: str | None = None
+        self.adapter_kwargs = dict(self.adapter_kwargs or {})
+        self._adapter: InferenceAdapter | None = None
         self.reference_wavs_list: list[str] | None = None
         self._reference_layout: str = "wavs"
         self._speaker_audio_map: dict[str, list[str]] = {}
@@ -321,11 +295,6 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         self.conversation_exaggeration: dict[str, float] = {}
 
         self.temp_dir: str | None = None
-
-        # Saved process-global state for restoration in teardown().
-        self._global_state_modified = False
-        self._prev_attn_env: str | None = None
-        self._llama_cfg_restore: list[tuple[dict, Any]] = []
 
     def _configure_references(self) -> None:
         if (self.reference_audio_key is None) == (self.reference_voices_dataset is None):
@@ -395,61 +364,36 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     ) -> None:
         """Pre-download Chatterbox weights on the node so workers load from cache."""
         try:
-            self._pre_download_model_weights()
+            self._create_adapter().download_weights_on_node()
         except Exception:  # noqa: BLE001
             logger.warning("Chatterbox model pre-download in setup_on_node failed; will retry in setup().")
 
-    def _pre_download_model_weights(self) -> None:
-        """Download Chatterbox checkpoint files from HuggingFace."""
-        model_files = _MULTILINGUAL_MODEL_FILES if self.language else _ENGLISH_MODEL_FILES
-        self._model_snapshot_dir = snapshot_download(
-            repo_id=_CHATTERBOX_REPO_ID,
-            repo_type="model",
-            revision=_CHATTERBOX_MODEL_REVISION,
-            allow_patterns=list(model_files),
-            cache_dir=self.cache_dir,
-            token=os.getenv("HF_TOKEN"),
-        )
-        logger.info(f"Pre-downloaded Chatterbox weights from {_CHATTERBOX_REPO_ID}@{_CHATTERBOX_MODEL_REVISION}")
+    def _create_adapter(self) -> InferenceAdapter:
+        """Build the unloaded adapter from ``adapter_target``, this stage's ``language`` and ``adapter_kwargs``."""
+        return hydra.utils.get_class(self.adapter_target)(language=self.language, **self.adapter_kwargs)
 
     def setup(self, worker_metadata: object = None) -> None:  # noqa: ARG002
-        """Load the TTS model and discover reference audio files."""
+        """Construct and load the worker-local TTS adapter once, and discover reference audio files."""
         os.makedirs(self.output_audio_dir, exist_ok=True)
         self._init_temp_dir()
-        self._load_model()
+        if self._adapter is None:
+            adapter = self._create_adapter()
+            load_adapter(adapter, num_gpus=1)
+            self._adapter = adapter
         if self.reference_audio_key is None:
             self._load_reference_audio_files()
 
     def teardown(self) -> None:
-        """Release model, restore global state, and clean up temp files."""
-        self.model = None
+        """Unload the TTS adapter (restoring global state) and clean up temp files."""
+        if self._adapter is not None:
+            self._adapter.unload_model()
+            self._adapter = None
         self.speaker_to_reference.clear()
         self._speaker_to_original_wav.clear()
         self.speaker_to_ref_id.clear()
         self.speaker_to_ref_content_hash.clear()
         self.conversation_exaggeration.clear()
-        self._restore_global_state()
         self._cleanup_temp_dir()
-
-    def _restore_global_state(self) -> None:
-        """Undo the process-global mutations made by the multilingual model load."""
-        if not self._global_state_modified:
-            return
-
-        if self._prev_attn_env is None:
-            os.environ.pop(_ATTN_ENV, None)
-        else:
-            os.environ[_ATTN_ENV] = self._prev_attn_env
-
-        for cfg, prev in self._llama_cfg_restore:
-            if prev is _UNSET:
-                cfg.pop("attn_implementation", None)
-            else:
-                cfg["attn_implementation"] = prev
-
-        self._llama_cfg_restore = []
-        self._prev_attn_env = None
-        self._global_state_modified = False
 
     def _init_temp_dir(self) -> None:
         if self.temp_dir is None or not os.path.exists(self.temp_dir):
@@ -460,39 +404,6 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             with contextlib.suppress(OSError):
                 shutil.rmtree(self.temp_dir)
             self.temp_dir = None
-
-    def _load_model(self) -> None:
-        """Load ChatterboxTTS or ChatterboxMultilingualTTS."""
-        # setup_on_node() normally populated this exact snapshot.  Download it
-        # here only as a retry if node setup failed; from_local() below never
-        # consults the default HF cache or performs a second download.
-        if self._model_snapshot_dir is None:
-            self._pre_download_model_weights()
-
-        if self.language:
-            from chatterbox.models.t3 import llama_configs as _llama_cfgs
-            from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-
-            self._prev_attn_env = os.environ.get(_ATTN_ENV, None)
-            self._llama_cfg_restore = [
-                (cfg, cfg.get("attn_implementation", _UNSET)) for cfg in _llama_cfgs.LLAMA_CONFIGS.values()
-            ]
-            self._global_state_modified = True
-
-            os.environ[_ATTN_ENV] = "eager"
-            for cfg in _llama_cfgs.LLAMA_CONFIGS.values():
-                cfg["attn_implementation"] = "eager"
-
-            self.model = ChatterboxMultilingualTTS.from_local(
-                self._model_snapshot_dir,
-                device=self.device,
-            )
-            logger.info(f"Loaded ChatterboxMultilingualTTS (language={self.language})")
-        else:
-            from chatterbox.tts import ChatterboxTTS
-
-            self.model = ChatterboxTTS.from_local(self._model_snapshot_dir, device=self.device)
-            logger.info("Loaded ChatterboxTTS (English)")
 
     def _load_reference_audio_files(self) -> None:
         """Discover reference audio files in wavs/ or MLS layout.
@@ -815,14 +726,17 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     def _generate_turn_audio(self, text: str, reference_wav: str, conversation_id: str) -> np.ndarray | None:
         """Run ChatterboxTTS inference for a single turn.
 
-        The model always synthesises at its own native rate (``self.model.sr``,
-        typically 24 kHz), independent of ``self.sample_rate``. If the two
+        The model always synthesises at its own native rate (reported by the
+        adapter, typically 24 kHz), independent of ``self.sample_rate``. If the two
         differ, the raw samples are resampled to ``self.sample_rate`` here --
         otherwise the caller would write unchanged samples into a WAV header
         claiming a different rate, changing playback speed/pitch and
         corrupting any duration computed from the configured rate.
         """
         try:
+            if self._adapter is None:
+                msg = f"{self.name}: adapter not initialized - setup() was not called"
+                raise RuntimeError(msg)  # noqa: TRY301 -- handled below like any generation failure
             exag = self._get_exaggeration(conversation_id)
             generate_kwargs: dict[str, Any] = {
                 "audio_prompt_path": reference_wav,
@@ -836,11 +750,9 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             if self.language:
                 generate_kwargs["language_id"] = self.language
 
-            with torch.inference_mode():
-                wav = self.model.generate(text, **generate_kwargs)
-
-                native_sr = getattr(self.model, "sr", _CHATTERBOX_NATIVE_SR)
-                if native_sr != self.sample_rate:
+            wav, native_sr = self._adapter.synthesize(text, **generate_kwargs)
+            if native_sr != self.sample_rate:
+                with torch.inference_mode():
                     wav = ta.functional.resample(wav, orig_freq=native_sr, new_freq=self.sample_rate)
 
             if self.normalize_audio:
@@ -885,7 +797,7 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         real config change (e.g. ``language``) silently return stale cached
         audio from a previous, different configuration.
         """
-        return {
+        manifest = {
             "schema_version": _CACHE_SCHEMA_VERSION,
             "model_repo_id": _CHATTERBOX_REPO_ID,
             "model_revision": _CHATTERBOX_MODEL_REVISION,
@@ -907,6 +819,11 @@ class ChatterboxTTSStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             "normalize_level": self.normalize_level,
             "sample_rate": self.sample_rate,
         }
+        if self.adapter_target != _DEFAULT_ADAPTER_TARGET:
+            # Another adapter makes other audio; the default adapter keeps its cache keys.
+            # A digest keeps adapter settings (a token, a Path) out of the sidecar file.
+            manifest["adapter"] = self._hash_manifest({"target": self.adapter_target, "kwargs": self.adapter_kwargs})
+        return manifest
 
     @staticmethod
     def _hash_manifest(manifest: dict[str, Any]) -> str:

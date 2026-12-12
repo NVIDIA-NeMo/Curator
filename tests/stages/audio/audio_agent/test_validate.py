@@ -183,7 +183,7 @@ class TestDataFlowChecks:
 class TestCheckIsolation:
     def test_malformed_num_speakers_does_not_crash(self) -> None:
         # H3: a non-numeric card-constrained param must yield a JSON verdict, not a traceback.
-        r = _validate([_READER, {"ref": "InferenceSortformerStage", "params": {"num_speakers": "two"}}, _WRITER])
+        r = _validate([_READER, {"ref": "InferenceDiarizationStage", "params": {"num_speakers": "two"}}, _WRITER])
         assert isinstance(r, dict)
         assert "status" in r
 
@@ -206,7 +206,7 @@ class TestEnvironmentGates:
                 {
                     "ref": "ASRStage",
                     "params": {
-                        "adapter_target": "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+                        "adapter_target": "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
                         "model_id": "nvidia/test-model",
                         "max_audio_sec_per_actor": 2400.0,
                         "audio_filepath_key": "audio_filepath",
@@ -367,7 +367,7 @@ class TestDiarizationContinuity:
             [
                 _READER,
                 {"ref": "VADSegmentationStage", "params": {}},
-                {"ref": "InferenceSortformerStage", "params": {}},
+                {"ref": "InferenceDiarizationStage", "params": {}},
                 _WRITER,
             ]
         )
@@ -375,7 +375,7 @@ class TestDiarizationContinuity:
 
     def test_diarizer_on_continuous_audio_ok(self) -> None:
         # Diarizing before any VAD is fine (continuous waveform).
-        r = _validate([_READER, {"ref": "InferenceSortformerStage", "params": {}}, _WRITER])
+        r = _validate([_READER, {"ref": "InferenceDiarizationStage", "params": {}}, _WRITER])
         assert "diarization_needs_continuous_audio" not in _codes(r)
 
 
@@ -421,13 +421,13 @@ class TestSampleRateFollowsThePipeline:
 
         @dataclass
         class StrictRateConsumerStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
-            filepath_key: str = "audio_filepath"
+            audio_filepath_key: str = "audio_filepath"
             waveform_key: str = "waveform"
             sample_rate_key: str = "sample_rate"
             input_residency: Literal["file", "waveform", "auto"] = "file"
 
             def describe(self) -> StageContract:
-                file_input = IOSpec(data_keys=[self.filepath_key], accepts=["file"])
+                file_input = IOSpec(data_keys=[self.audio_filepath_key], accepts=["file"])
                 resident = IOSpec(data_keys=[self.waveform_key, self.sample_rate_key], accepts=["waveform"])
                 if self.input_residency == "auto":
                     return StageContract(reads_one_of=[file_input, resident])
@@ -454,7 +454,7 @@ class TestSampleRateFollowsThePipeline:
                     {
                         "ref": "ASRStage",
                         "params": {
-                            "adapter_target": "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+                            "adapter_target": "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
                             "model_id": "nvidia/parakeet-tdt-0.6b-v2",
                             "max_audio_sec_per_actor": 2400.0,
                         },
@@ -498,7 +498,7 @@ class TestSampleRateFollowsThePipeline:
     def test_consumer_bound_to_resampled_filepath_uses_converted_rate(self, tmp_path: Path) -> None:
         manifest = self._corpus(tmp_path, 48000)
         reader = {"ref": "ManifestReader", "params": {"manifest_path": manifest}}
-        consumer = {**self._SIXTEEN_K_ONLY, "params": {"filepath_key": "resampled_audio_filepath"}}
+        consumer = {**self._SIXTEEN_K_ONLY, "params": {"audio_filepath_key": "resampled_audio_filepath"}}
         assert self._rate_warnings([reader, self._resample(tmp_path, 16000), consumer], manifest) == []
 
     def test_retained_waveform_does_not_change_file_consumer_rate(self, tmp_path: Path) -> None:
@@ -525,7 +525,7 @@ class TestSampleRateFollowsThePipeline:
     def test_internally_resampling_diarizer_accepts_the_source_rate(self, tmp_path: Path) -> None:
         manifest = self._corpus(tmp_path, 48000)
         reader = {"ref": "ManifestReader", "params": {"manifest_path": manifest}}
-        consumer = {"ref": "InferenceSortformerStage", "params": {}}
+        consumer = {"ref": "InferenceDiarizationStage", "params": {}}
 
         assert self._rate_warnings([reader, consumer], manifest) == []
 
@@ -570,7 +570,7 @@ def test_merge_turn_fields_are_checked_before_scheduling(tmp_path: Path, path_fi
     recipe = {
         "stages": [
             {"ref": "ManifestReader", "params": {"manifest_path": str(manifest)}},
-            {"ref": "MergeConversationSDPStage", "params": {"output_conversations_dir": str(tmp_path / "merged")}},
+            {"ref": "MergeConversationStage", "params": {"output_conversations_dir": str(tmp_path / "merged")}},
         ]
     }
     verdict = validate(recipe, data=str(manifest))

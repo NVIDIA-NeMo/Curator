@@ -57,7 +57,7 @@ verified: {params: mechanical, resource: best_guess, model_version: measured, us
 | `semantic_facts` | opt. | Advisory mapping from an externally consumed output/concept to prose facts such as `{meaning, unit, provenance, scope, propagation, counterexamples}`. It helps the host reason across filters, fan-out and aggregation; it is deliberately not a deterministic ontology or runtime gate. |
 | `io` | opt. | Parameter bindings for existing local-source and persisted-output protocols. Requires `verified.io: mechanical`; see below. No stage implementation or contract change is required. |
 | `planning` | opt. | Tested, configured facts that cannot be inferred from parameter names or cardinality. Requires `verified.planning: mechanical`; see below. Does not change execution/reuse identity. |
-| `versions` | opt. | model-backed stages only: `{model_id: "when-to-use"}` for checkpoints verified interchangeable via `model_name`/`model_path` (same output structure, no module code change). Any version-selecting `preset` (one that sets `model_name`/`model_path`) **must list its model id here** (gate-checked). Mark `verified.versions` `measured` when empirically tested. |
+| `versions` | opt. | model-backed stages only: `{model_id: "when-to-use"}` for checkpoints verified interchangeable via `model_id` (same output structure, no module code change). Any version-selecting `preset` (one that sets `model_id`) **must list its model id here** (gate-checked). Mark `verified.versions` `measured` when empirically tested. |
 | `conflicts_with` | opt. | stage_ids that are alternatives / shouldn't co-occur. |
 | `param_dependencies` | opt. | notes on params that depend on each other or on upstream data. |
 | `comparison` | opt. | disambiguation fields for overlapping modules: `{language_support, accuracy_hint, latency_hint, config_complexity, known_limitations}`. |
@@ -346,13 +346,17 @@ Current calibration may **raise** a card/default estimate when the measured valu
 higher; it does not lower that baseline. A bounded smoke measurement does not prove that
 the full configured workload fits.
 
+The planner matches a calibration entry to a stage by the stage's class name or its `name`.
+An entry under any other name is ignored, so measure again after a stage's class or `name`
+changes.
+
 ## Gate (what is enforced)
 
 `python -m nemo_curator.stages.audio.audio_agent.card_conformance` fails if any card:
 - has a `stage_id` that doesn't resolve, or a missing required field;
 - lists a `params_of_note` / `presets` key that isn't a real constructor param;
 - uses an unknown `resource` key / non-numeric numeric / bad `bound`;
-- declares a `versions` block that isn't a `{model_id: string}` map, sets it without a `model_id`, or has a model-selecting `preset` (sets `model_name`/`model_path`) whose model id isn't documented in `versions`;
+- declares a `versions` block that isn't a `{model_id: string}` map, sets it without a `model_id`, or has a model-selecting `preset` (sets `model_id`) whose model id isn't documented in `versions`;
 - declares a `metrics` block with a bad `scale.direction`, a `threshold_param` that isn't a real param, or a `valid_range` that isn't `[lo, hi]`;
 - declares a `decision` for an unregistered producer, uses unknown/missing
   fields or unsupported values, drifts from producer/selector constructor

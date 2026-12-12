@@ -12,10 +12,10 @@ The same eleven stages run in this order with either executor:
 flowchart TD
     read["1. ManifestReader<br/>Read each clip's path, metadata, and reference text"]
     prepare["2. PrepareIndicASRInputStage<br/>Load mono 16 kHz audio; validate Hindi, duration, and reference"]
-    canary["3. InferenceIndicTranscribeStage<br/>Generate the primary transcript with TensorRT + TensorRT-LLM"]
-    primary_check["4. WhisperHallucinationStage — primary<br/>Flag suspicious repetition, phrases, word length, or character rate"]
-    parakeet["5. InferenceParakeetStage<br/>Generate a recovery candidate with TensorRT + NeMo/PyTorch RNN-T"]
-    recovery_check["6. WhisperHallucinationStage — recovery<br/>Check Parakeet's text; a passing candidate can clear Indic Transcribe's flag"]
+    canary["3. ASRStage (Indic Transcribe)<br/>Generate the primary transcript with TensorRT + TensorRT-LLM"]
+    primary_check["4. ASRHallucinationStage — primary<br/>Flag suspicious repetition, phrases, word length, or character rate"]
+    parakeet["5. ASRStage (Parakeet)<br/>Generate a recovery candidate with TensorRT + NeMo/PyTorch RNN-T"]
+    recovery_check["6. ASRHallucinationStage — recovery<br/>Check Parakeet's text; a passing candidate can clear Indic Transcribe's flag"]
     select["7. SelectBestPredictionStage<br/>Prefer Indic Transcribe, use recovered Parakeet, or check agreement if flagged"]
     clean["8. RegexSubstitutionStage<br/>Clean punctuation, character sets, and whitespace into cleaned_text"]
     abbreviate["9. AbbreviationConcatStage<br/>Join eligible spaced abbreviations into abbreviated_text"]
@@ -27,7 +27,7 @@ flowchart TD
 ```
 
 **Both ASR models run on every valid clip.** Parakeet is not conditional on
-the first hallucination check failing. The two `WhisperHallucinationStage`
+the first hallucination check failing. The two `ASRHallucinationStage`
 steps are rule-based text checks, not Whisper model inference. A flag does
 not remove a row: unresolved flags remain in `_skipme` in the output, and
 flagged rows bypass text cleanup.
@@ -290,7 +290,7 @@ docker run --rm --gpus all --ipc=host \
   --mount "type=bind,src=$PARAKEET_CHECKPOINT,dst=/checkpoints/parakeet.nemo,readonly" \
   --mount "type=bind,src=$PWD/indic-asr-work/engines,dst=/engine-output" \
   curator-granary-metadata \
-  python nemo_curator/stages/audio/inference/scripts/build_indic_parakeet_rnnt_tensorrt_engine.py \
+  python -m nemo_curator.models.audio.asr.build_indic_parakeet_rnnt_tensorrt_engine \
   --model /checkpoints/parakeet.nemo \
   --output-dir /engine-output/parakeet \
   --min-batch 1 --opt-batch 8 --max-batch 16 \
@@ -340,7 +340,7 @@ and 347-new-token limit.
 
 ## Observed throughput
 
-The 2026-10-20 EOS runs used Curator `8d275057` and the immutable Granary image
+The 2026-10-20 runs used Curator `8d275057` and the immutable Granary image
 described above. One run per executor received one node with
 8 × NVIDIA H100 80GB HBM3 GPUs, batch size 64 and eight workers
 per model, using the same 216,164 Hindi clips (531.75763 audio hours) and engine bundles.
@@ -368,7 +368,6 @@ three skip decisions differ; close aggregate WER does not establish exact parity
 The middle 80% of each run had a median sampled active GPU count of eight
 for Xenna and one for Ray Data. Per-GPU throughput divides whole-node pipeline
 throughput by all eight allocated GPUs; it does not establish scaling efficiency.
-NeMo-CI jobs: Xenna `497628144`; Ray Data `497628145`.
 
 ## What each stage does
 
@@ -377,7 +376,7 @@ NeMo-CI jobs: Xenna `497628144`; Ray Data `497628145`.
 
 This is the first FLEURS clip downloaded above:
 `fleurs_hi_in_validation_1602_10003386135529782184` (12.24 seconds).
-The input and output come from the two-clip EOS tutorial run.
+The input and output come from the two-clip tutorial run.
 Both Xenna and Ray Data produced byte-identical output files, including this row.
 
 The input and final output below are original recorded bytes. Intermediate
@@ -409,10 +408,10 @@ Fields not mentioned stay unchanged; entries in `additional_notes` accumulate.
 | --- | --- |
 | 1. `ManifestReaderStage.process()` | Reads the manifest into an `AudioTask`, keeping the original fields and relative audio path. |
 | 2. `PrepareIndicASRInputStage.process()` | Resolves the audio path and loads mono 16 kHz audio into `waveform` (float32, `[1, 195840]`). Moves `text` to `reference_text=R` and `granary_v1_prediction=R`; initializes `_skipme=""` and model notes. |
-| 3. `InferenceIndicTranscribeStage` → `ASRStage.process_batch()` / `assemble()` | Runs the TensorRT encoder and TensorRT-LLM decoder with four beams, at most 347 new tokens, and `pnc=false`. Adds `primary_model_prediction=P` and `asr_language="hi"`; keeps the waveform. |
-| 4. `WhisperHallucinationStage.process()` — primary | Checks for suspicious repetition, long words, known phrases, and excessive character rate. Adds `WhisperHallucination_primary="passed"` to the notes; leaves `P` unchanged. |
-| 5. `InferenceParakeetStage` → `ASRStage.process_batch()` / `assemble()` | Runs the TensorRT encoder and NeMo/PyTorch RNN-T decoder. Adds `fallback_model_prediction=F` and removes the waveform. Parakeet runs even though the primary check passed. |
-| 6. `WhisperHallucinationStage.process()` — recovery | Checks `F` and adds `WhisperHallucination_asr="passed"`. A valid fallback can clear a primary hallucination flag; this row needs no recovery. |
+| 3. `ASRStage` (Indic Transcribe adapter) → `process_batch()` / `assemble()` | Runs the TensorRT encoder and TensorRT-LLM decoder with four beams, at most 347 new tokens, and `pnc=false`. Adds `primary_model_prediction=P` and `asr_language="hi"`; keeps the waveform. |
+| 4. `ASRHallucinationStage.process()` — primary | Checks for suspicious repetition, long words, known phrases, and excessive character rate. Adds `WhisperHallucination_primary="passed"` to the notes; leaves `P` unchanged. |
+| 5. `ASRStage` (Parakeet TensorRT adapter) → `process_batch()` / `assemble()` | Runs the TensorRT encoder and NeMo/PyTorch RNN-T decoder. Adds `fallback_model_prediction=F` and removes the waveform. Parakeet runs even though the primary check passed. |
+| 6. `ASRHallucinationStage.process()` — recovery | Checks `F` and adds `WhisperHallucination_asr="passed"`. A valid fallback can clear a primary hallucination flag; this row needs no recovery. |
 | 7. `SelectBestPredictionStage.process()` | Selects `P`: sets `best_prediction=P`, `best_prediction_source="primary"`, and the note `SelectBestPrediction="used primary"`. No cross-model agreement score or reference substitution is needed. |
 | 8. `RegexSubstitutionStage.process()` | Applies the Granary text-cleanup rules. This row needs no changes, so `cleaned_text=P`. |
 | 9. `AbbreviationConcatStage.process()` | Joins eligible spaced abbreviations. None occurs here, so `abbreviated_text=P`. |

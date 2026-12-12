@@ -211,7 +211,7 @@ def test_optional_semantic_facts_are_copied_without_interpretation(monkeypatch) 
 
 
 def test_metrics_comparison_notes_and_caveats_are_attached_verbatim() -> None:
-    recipe, stages = _build([{"ref": "UTMOSFilterStage", "params": {"action": "annotate"}}])
+    recipe, stages = _build([{"ref": "MOSFilterStage", "params": {"action": "annotate"}}])
 
     packet = build_semantic_review(stages, initial_keys=["audio_filepath"], recipe=recipe)
     material = packet["stages"][0]["semantic_material"]
@@ -431,7 +431,7 @@ def test_canonical_hash_wins_over_stale_authored_hash() -> None:
 def test_prepare_invalidates_child_lineage_but_keeps_parent_lineage() -> None:
     recipe, stages = _build(
         [
-            {"ref": "UTMOSFilterStage", "params": {"action": "annotate", "mode": "auto", "score_key": "score"}},
+            {"ref": "MOSFilterStage", "params": {"action": "annotate", "mode": "auto", "score_key": "score"}},
             {"ref": "PrepareModuleSegmentsStage", "params": {}},
             {"ref": "PreserveByValueConditionsStage", "params": {"conditions": {"score": 0.5}}},
             {
@@ -444,14 +444,14 @@ def test_prepare_invalidates_child_lineage_but_keeps_parent_lineage() -> None:
     assert packet["stages"][1]["preserves_upstream_segment_keys"] is False
     parent = _edge(packet, consumer_index=2, key="score")["latest_upstream_producer"]
     child = _edge(packet, consumer_index=3, key="score")["latest_upstream_producer"]
-    assert parent["stage"] == "UTMOSFilterStage"
+    assert parent["stage"] == "MOSFilterStage"
     assert child["kind"] == "unresolved"
 
 
 def test_rescoring_does_not_trace_the_old_score_as_a_conditional_fallback() -> None:
     recipe, stages = _build(
         [
-            {"ref": "UTMOSFilterStage", "params": {"action": "annotate", "mode": "task", "score_key": "score"}},
+            {"ref": "MOSFilterStage", "params": {"action": "annotate", "mode": "task", "score_key": "score"}},
             {
                 "ref": "PreserveByValueStage",
                 "params": {"input_value_key": "score", "target_value": 3, "operator": "ge"},
@@ -461,7 +461,7 @@ def test_rescoring_does_not_trace_the_old_score_as_a_conditional_fallback() -> N
     packet = build_semantic_review(stages, recipe=recipe, initial_keys={"audio_filepath", "score", "speaker_id"})
     producer = _edge(packet, consumer_index=1, key="score")["latest_upstream_producer"]
 
-    assert producer["stage"] == "UTMOSFilterStage"
+    assert producer["stage"] == "MOSFilterStage"
     assert producer["write"]["certainty"] == "conditional"
     assert "when_condition_not_met" not in producer
     assert packet["stages"][0]["invalidates_prior_writes"] == {"task": ["score"], "segment": []}

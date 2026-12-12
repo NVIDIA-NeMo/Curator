@@ -16,16 +16,13 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import MutableMapping
-from numbers import Integral, Real
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
 
-if TYPE_CHECKING:
-    from nemo_curator.stages.audio._agent._residency import InputResidency
+from nemo_curator.stages.audio._agent._residency import InputResidency, resident_sample_rate
 
 _SUPPORTED_TORCH_PCM_DTYPES = {
     torch.int16: 32768.0,
@@ -41,11 +38,10 @@ def validate_metric_keys(
     keys: dict[str, Any],
     strict_fields: tuple[str, ...],
 ) -> None:
-    """Validate keys introduced with agent-ready metrics configuration.
+    """Validate the metrics keys listed in ``strict_fields``: non-empty strings, all distinct.
 
-    Legacy key fields deliberately remain permissive: empty literals and
-    in-place/cross-scope aliases were accepted before these stages became
-    agent-ready. Same-scope incompatibilities are rejected by
+    The other key fields stay permissive: they accept empty literals and
+    in-place/cross-scope aliases. Same-scope incompatibilities are rejected by
     :func:`metrics_mapping` on the runtime branch that actually writes them.
     """
     for field_name in strict_fields:
@@ -61,35 +57,6 @@ def validate_metric_keys(
         raise ValueError(msg)
 
 
-def resident_sample_rate(value: Any, *, sample_rate_key: str, stage_name: str) -> int:  # noqa: ANN401
-    """Return a positive integral resident sample rate without lossy coercion."""
-    if torch.is_tensor(value) and value.ndim == 0:
-        value = value.item()
-
-    rate: int | None = None
-    if isinstance(value, (bool, np.bool_)):
-        rate = None
-    elif isinstance(value, str):
-        try:
-            rate = int(value)
-        except ValueError:
-            rate = None
-    elif isinstance(value, Integral):
-        rate = int(value)
-    elif isinstance(value, Real):
-        numeric = float(value)
-        if math.isfinite(numeric) and numeric.is_integer():
-            rate = int(numeric)
-
-    if rate is None or rate <= 0:
-        msg = (
-            f"[{stage_name}] Resident sample rate '{sample_rate_key}' must be a positive, "
-            f"losslessly integral, non-boolean value; got {value!r}"
-        )
-        raise ValueError(msg)
-    return rate
-
-
 def resident_pair_is_complete(
     item: dict[str, Any],
     *,
@@ -100,8 +67,8 @@ def resident_pair_is_complete(
 ) -> bool:
     """Return whether both resident values exist, rejecting a partial usable pair.
 
-    File mode deliberately ignores resident values to preserve its historical
-    file-only behavior. Waveform and auto modes reject a waveform without its
+    File mode deliberately ignores resident values and always reads the file.
+    Waveform and auto modes reject a waveform without its
     sample rate (or vice versa) instead of falling back to a potentially
     different file while stale resident state remains on the row.
     """

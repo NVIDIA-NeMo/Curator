@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
 
 from pathlib import Path
 
@@ -21,7 +20,7 @@ from omegaconf import OmegaConf
 
 from nemo_curator.config.run import create_pipeline_from_yaml
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.audio.text_filtering.whisper_hallucination import WhisperHallucinationStage
+from nemo_curator.stages.audio.text_filtering.whisper_hallucination import ASRHallucinationStage
 from nemo_curator.tasks import AudioTask
 
 _TEXT_KEY = "pred_text"
@@ -31,10 +30,10 @@ _EXAMPLE_DIR = _REPO_ROOT / "tutorials" / "audio" / "whisper_hallucination"
 _JA_LONG = "なんかおばあちゃんのレシピみたいなあのどんな思い出とか食べ物とかでどんな思い出とかあったりしますか"
 
 
-def _make_stage(tmp_path: Path, phrases: list[str], **kwargs) -> WhisperHallucinationStage:
+def _make_stage(tmp_path: Path, phrases: list[str], **kwargs) -> ASRHallucinationStage:
     phrase_file = tmp_path / "phrases.txt"
     phrase_file.write_text("\n".join(phrases), encoding="utf-8")
-    stage = WhisperHallucinationStage(common_hall_file=str(phrase_file), **kwargs)
+    stage = ASRHallucinationStage(common_hall_file=str(phrase_file), **kwargs)
     stage.setup()
     return stage
 
@@ -293,7 +292,7 @@ def test_example_yaml_exposes_supported_filter_controls(tmp_path: Path) -> None:
 
     assert isinstance(pipeline, Pipeline)
     stage = pipeline.stages[1]
-    assert isinstance(stage, WhisperHallucinationStage)
+    assert isinstance(stage, ASRHallucinationStage)
     assert stage.common_hall_file == "tutorials/audio/whisper_hallucination/phrases.txt"
     assert stage.unique_words_threshold == 0.4
     assert stage.long_word_threshold == 25

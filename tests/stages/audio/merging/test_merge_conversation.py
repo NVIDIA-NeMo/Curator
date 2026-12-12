@@ -33,7 +33,7 @@ from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.backends.xenna.adapter import XennaStageAdapter
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.common.manifest_reader import ManifestReaderStage
-from nemo_curator.stages.audio.merging import MergeConversationSDPStage
+from nemo_curator.stages.audio.merging import MergeConversationStage
 from nemo_curator.tasks import AudioTask, FileGroupTask
 
 SR = 8000
@@ -70,8 +70,8 @@ def _parent(turns: object, conversation_id: str = "conversation") -> AudioTask:
     return AudioTask(data={"conversation_id": conversation_id, "turns": turns}, dataset_name="test")
 
 
-def _stage(tmp_path: Path, **kwargs: float | bool) -> MergeConversationSDPStage:
-    return MergeConversationSDPStage(str(tmp_path / "output"), **kwargs)
+def _stage(tmp_path: Path, **kwargs: float | bool) -> MergeConversationStage:
+    return MergeConversationStage(str(tmp_path / "output"), **kwargs)
 
 
 def _merge(tmp_path: Path, turns: object, **kwargs: float | bool) -> dict[str, Any]:
@@ -363,7 +363,7 @@ def test_prepared_run_fails_when_another_worker_publishes_first(
 
 def test_rejects_duplicate_output_keys(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="must be distinct"):
-        MergeConversationSDPStage(str(tmp_path / "output"), duration_key="audio_filepath")
+        MergeConversationStage(str(tmp_path / "output"), duration_key="audio_filepath")
 
 
 @pytest.mark.parametrize("failure", ["audio", "seglst"])

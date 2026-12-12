@@ -12,17 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""CPU-only contract tests for the Indic Transcribe compatibility stage."""
+"""CPU-only tests for Indic Transcribe run through ``ASRStage`` configuration."""
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from nemo_curator.models.asr.base import ASRResult
-from nemo_curator.models.asr.indic_transcribe import IndicTranscribeTRTLLMASR
-from nemo_curator.stages.audio.inference.indic_transcribe import InferenceIndicTranscribeStage
+from nemo_curator.models.audio.asr.base import ASRResult
+from nemo_curator.models.audio.asr.indic_transcribe import IndicTranscribeTRTLLMASR
+from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.tasks import AudioTask
 
 _SAMPLE_RATE = 16_000
@@ -35,6 +37,25 @@ _REQUIRED_ENGINE_FILES = (
     "preprocessor/config.json",
     "preprocessor/mel_basis.pt",
 )
+
+
+def _stage(**overrides: Any) -> ASRStage:  # noqa: ANN401
+    """Indic Transcribe in-memory ASR, configured as the Indic tutorial configures it."""
+    config: dict[str, Any] = {
+        "adapter_target": "nemo_curator.models.audio.asr.indic_transcribe.IndicTranscribeTRTLLMASR",
+        "model_id": "/models/indic-transcribe",
+        "input_residency": "waveform",
+        "audio_filepath_key": "",
+        "pred_text_key": "asr_prediction",
+        "language_key": "asr_language",
+        "unsupported_language_skip_reason": "lang_not_supported:{stage_name}",
+        "preserve_existing_skip": True,
+        "fail_on_audio_error": True,
+        "batch_size": 64,
+        "max_audio_sec_per_actor": 2400.0,
+    }
+    config.update(overrides)
+    return ASRStage(**config)
 
 
 def _task(language: str, *, samples: int = 800, existing_skip: str | None = None) -> AudioTask:
@@ -55,36 +76,34 @@ def _write_engine_files(engine_dir: Path) -> None:
         path.write_text("fixture")
 
 
-def test_stage_exposes_integration_pipeline_contract() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="/models/indic-transcribe", num_workers_override=4)
+def test_indic_transcribe_config_exposes_in_memory_contract() -> None:
+    stage = _stage(num_workers_override=4)
 
     assert stage.inputs() == ([], ["waveform", "sampling_rate"])
     assert stage.outputs() == (
         [],
         ["asr_prediction", "_skipme", "additional_notes", "asr_language"],
     )
-    assert stage.model_id == "/models/indic-transcribe"
-    assert stage.name == "IndicTranscribe_inference"
-    assert stage.max_audio_sec_per_actor == 2400.0
     assert stage.num_workers() == 4
 
 
-def test_stage_builds_adapter_with_engine_options() -> None:
-    stage = InferenceIndicTranscribeStage(
-        engine_dir="/models/indic-transcribe",
-        num_beams=2,
-        max_new_tokens=99,
-        pnc=True,
-        max_duration_sec=30.0,
-        min_duration_sec=1.0,
-        kv_cache_free_gpu_memory_fraction=0.15,
-        cross_kv_cache_fraction=0.25,
+def test_adapter_takes_the_engine_directory_from_model_id_and_options_from_adapter_kwargs() -> None:
+    stage = _stage(
+        adapter_kwargs={
+            "num_beams": 2,
+            "max_new_tokens": 99,
+            "pnc": True,
+            "max_duration_sec": 30.0,
+            "min_duration_sec": 1.0,
+            "kv_cache_free_gpu_memory_fraction": 0.15,
+            "cross_kv_cache_fraction": 0.25,
+        }
     )
 
     adapter = stage._create_adapter()
 
     assert isinstance(adapter, IndicTranscribeTRTLLMASR)
-    assert adapter.engine_dir == "/models/indic-transcribe"
+    assert adapter.model_id == "/models/indic-transcribe"
     assert adapter.num_beams == 2
     assert adapter.max_new_tokens == 99
     assert adapter.pnc is True
@@ -94,8 +113,8 @@ def test_stage_builds_adapter_with_engine_options() -> None:
     assert adapter.cross_kv_cache_fraction == 0.25
 
 
-def test_stage_writes_canary_unsupported_language_contract() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="/models/indic-transcribe")
+def test_unsupported_language_writes_notes_and_skip_reason() -> None:
+    stage = _stage()
     adapter = MagicMock()
     adapter.transcribe_batch.return_value = [
         ASRResult(text="namaste", extras={"language_code": "hi", "audio_duration_sec": 0.05}),
@@ -122,8 +141,30 @@ def test_stage_writes_canary_unsupported_language_contract() -> None:
     }
 
 
-def test_stage_preserves_existing_skip_for_unsupported_language() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="/models/indic-transcribe", keep_waveform=True)
+def test_row_without_language_is_marked_unsupported() -> None:
+    stage = _stage()
+    adapter = IndicTranscribeTRTLLMASR("/models/indic-transcribe")
+    # A runtime that knows only Hindi; it has no process_batch, so reaching the engine would fail.
+    adapter._model = SimpleNamespace(tokenizer=SimpleNamespace(langs=["hi"]))
+    stage._adapter = adapter
+
+    task = _task("")
+    task.data["asr_language"] = "hi"
+
+    result = stage.process_batch([task])[0]
+
+    assert result.data["asr_prediction"] == ""
+    assert result.data["asr_language"] == ""
+    assert result.data["_skipme"] == f"lang_not_supported:{stage.name}"
+    assert result.data["additional_notes"] == {
+        stage.name: "skipped (unsupported language: )",
+        "asr_prediction": "lang_not_supported:",
+    }
+    assert list(result.data)[-3:] == ["asr_prediction", "_skipme", "additional_notes"]
+
+
+def test_unsupported_language_preserves_existing_skip() -> None:
+    stage = _stage(keep_waveform=True)
     adapter = MagicMock()
     adapter.transcribe_batch.return_value = [
         ASRResult(
@@ -142,13 +183,13 @@ def test_stage_preserves_existing_skip_for_unsupported_language() -> None:
     assert "waveform" in result.data
 
 
-def test_stage_adds_long_audio_truncation_note() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="/models/indic-transcribe", max_duration_sec=40.0)
+def test_truncated_result_adds_encoder_window_note() -> None:
+    stage = _stage()
     adapter = MagicMock()
     adapter.transcribe_batch.return_value = [
         ASRResult(
             text="partial",
-            extras={"language_code": "hi", "truncated": True, "audio_duration_sec": 45.0},
+            extras={"language_code": "hi", "truncated": True, "audio_duration_sec": 45.0, "max_duration_sec": 40.0},
         )
     ]
     stage._adapter = adapter
@@ -158,13 +199,13 @@ def test_stage_adds_long_audio_truncation_note() -> None:
     assert "45.00s exceeds 40s encoder window" in result.data["additional_notes"][stage.name]
 
 
-def test_stage_does_not_mark_exact_encoder_window_as_truncated() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="/models/indic-transcribe", max_duration_sec=40.0)
+def test_exact_encoder_window_is_not_marked_truncated() -> None:
+    stage = _stage()
     adapter = MagicMock()
     adapter.transcribe_batch.return_value = [
         ASRResult(
             text="complete",
-            extras={"language_code": "hi", "truncated": False, "audio_duration_sec": 40.0},
+            extras={"language_code": "hi", "truncated": False, "audio_duration_sec": 40.0, "max_duration_sec": 40.0},
         )
     ]
     stage._adapter = adapter
@@ -176,7 +217,7 @@ def test_stage_does_not_mark_exact_encoder_window_as_truncated() -> None:
 
 def test_setup_on_node_only_validates_engine_artifacts(tmp_path: Path) -> None:
     _write_engine_files(tmp_path)
-    stage = InferenceIndicTranscribeStage(engine_dir=str(tmp_path))
+    stage = _stage(model_id=str(tmp_path))
 
     stage.setup_on_node()
 
@@ -184,7 +225,7 @@ def test_setup_on_node_only_validates_engine_artifacts(tmp_path: Path) -> None:
 
 
 def test_missing_engine_directory_is_rejected_during_prefetch() -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir="")
+    stage = _stage(model_id="")
 
     with pytest.raises(RuntimeError, match="download_weights_on_node failed") as exc_info:
         stage.setup_on_node()

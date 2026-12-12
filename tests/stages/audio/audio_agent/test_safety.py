@@ -472,18 +472,54 @@ class TestDualPurposePathParams:
         assert _safety.names_local_path(path) is True
 
     def test_default_recipe_with_a_hub_id_is_not_refused(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
-        """Locking model_path by name alone would refuse the agent's own default recipe."""
+        """Locking model_id by name alone would refuse the agent's own default recipe."""
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "SpeakerSeparationStage", "params": {"model_path": "nvidia/diar_sortformer_4spk-v1"}}]}
+            {
+                "stages": [
+                    {
+                        "ref": "SpeakerSeparationStage",
+                        "params": {"adapter_kwargs": {"model_id": "nvidia/diar_sortformer_4spk-v1"}},
+                    }
+                ]
+            }
         )
         assert _safety.path_violations(_safety.recipe_path_params(recipe)) == []
 
     def test_a_local_model_path_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "SpeakerSeparationStage", "params": {"model_path": "/etc/evil.nemo"}}]}
+            {
+                "stages": [
+                    {"ref": "SpeakerSeparationStage", "params": {"adapter_kwargs": {"model_id": "/etc/evil.nemo"}}}
+                ]
+            }
         )
+        assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == 1
+
+    @pytest.mark.parametrize(
+        ("model_id", "violations"),
+        [("/etc/evil.nemo", 1), ("nvidia/diar_streaming_sortformer_4spk-v2", 0)],
+    )
+    def test_a_stage_model_id_is_locked_only_when_it_is_a_local_path(
+        self,
+        monkeypatch,  # noqa: ANN001
+        tmp_path,  # noqa: ANN001
+        model_id: str,
+        violations: int,
+    ) -> None:
+        """A stage's own ``model_id`` names a checkpoint file or a hub id, like the adapter's."""
+        monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
+        recipe = Recipe.from_dict({"stages": [{"ref": "InferenceDiarizationStage", "params": {"model_id": model_id}}]})
+        assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == violations
+
+    def test_an_adapter_model_file_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
+        """Filter model files moved into ``adapter_kwargs``; the lock follows them there."""
+        monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
+        recipe = Recipe.from_dict(
+            {"stages": [{"ref": "BandFilterStage", "params": {"adapter_kwargs": {"model_path": "/etc/band.joblib"}}}]}
+        )
+        assert _safety.recipe_path_params(recipe) == ["/etc/band.joblib"]
         assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == 1
 
     def test_a_nested_path_is_never_mistaken_for_a_hub_id(self) -> None:
@@ -517,7 +553,14 @@ class TestSharedDependencyLocationsAreNotLocked:
     def test_a_shared_model_cache_outside_the_workspace_is_allowed(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
-            {"stages": [{"ref": "InferenceSortformerStage", "params": {"cache_dir": "~/.cache/huggingface"}}]}
+            {
+                "stages": [
+                    {
+                        "ref": "InferenceDiarizationStage",
+                        "params": {"adapter_kwargs": {"cache_dir": "~/.cache/huggingface"}},
+                    }
+                ]
+            }
         )
         assert _safety.path_violations(_safety.recipe_path_params(recipe)) == []
 

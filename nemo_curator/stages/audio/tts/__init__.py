@@ -14,6 +14,6 @@
 
 """Chatterbox TTS audio generation stage for audio data curation."""
 
-from nemo_curator.stages.audio.tts.chatterbox_tts import ChatterboxTTSStage
+from nemo_curator.stages.audio.tts.chatterbox_tts import TextToSpeechStage
 
-__all__ = ["ChatterboxTTSStage"]
+__all__ = ["TextToSpeechStage"]

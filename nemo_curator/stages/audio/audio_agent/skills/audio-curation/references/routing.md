@@ -151,7 +151,7 @@ Do not hand-pick thresholds. Map the user's **outcome** to a concrete param with
 `resolve`, which reads the card's `metrics` anchors/presets:
 
 ```bash
-python -m nemo_curator.stages.audio.audio_agent resolve --stage UTMOSFilterStage --label studio
+python -m nemo_curator.stages.audio.audio_agent resolve --stage MOSFilterStage --label studio
 # -> params {mos_threshold: 4.0}   (+ an auditable strategy trail)
 ```
 

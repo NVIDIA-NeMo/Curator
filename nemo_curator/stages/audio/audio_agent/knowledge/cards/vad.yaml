@@ -11,6 +11,8 @@ adapter_capabilities:
     supported_devices: [cpu, cuda]
   nemo_curator.models.audio.vad.silero_tensorrt.TensorRTSileroVADAdapter:
     supported_devices: [cuda]
+  nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter:
+    supported_devices: [cpu, cuda]
 resource:
   cpus: 1.0
   gpu_mem_gb: 0.05  # measured on RTX 4090 (~0.03 GB reserved; Silero VAD is tiny)
@@ -22,7 +24,7 @@ use_cases:
   avoid_for: ["when you want whole-file scores (skip VAD entirely)", "getting a speech-probability score (this stage writes segments, NOT a score)"]
 composition:
   typical_upstream: [MonoConversionStage, ResampleAudioStage]
-  typical_downstream: [BandFilterStage, UTMOSFilterStage, SIGMOSFilterStage, SegmentConcatenationStage]
+  typical_downstream: [BandFilterStage, MOSFilterStage, MOSDimensionsFilterStage, SegmentConcatenationStage]
 params_of_note:
   threshold: "speech-probability threshold 0-1 (higher = stricter; default 0.5)"
   min_duration_sec: "drop speech shorter than this (default 2.0)"
@@ -39,6 +41,10 @@ params_of_note:
   keep_segment_waveform_in_task: "keep each segment's waveform in-task (default True); REQUIRED for SegmentConcatenationStage"
   output_waveform_key: "key where segment waveforms are written (default waveform); separate from waveform_key so legacy custom input aliases keep canonical outputs"
   output_sample_rate_key: "key where segment sample rates are written (default sample_rate); separate from sample_rate_key so legacy custom input aliases keep canonical outputs"
+  item_format: "slice (default) = speech items with start_ms/end_ms, duration, segment_num, original_file and the parent's fields; span = the adapter's {start, end, segments} items in seconds (segments = merged VAD chunks), parent otherwise unchanged when nested; span fan-out children carry start/end seconds, rounded start_ms/end_ms, duration, segment_num, original_file, waveform and sample_rate"
+  min_audio_duration_s: "recordings shorter than this skip VAD (nested: empty segments list; fan-out: no task); length from the resident waveform, else duration, else the file header; default None = no check"
+  fail_on_vad_error: "raise when VAD fails for a recording instead of keeping a read_error row (default False), re-raising the model's own exception; fail_on_audio_error does the same for unreadable audio"
+  omit_parent_keys: "parent fields not copied into speech items (default none), e.g. [pred_text]"
 semantic_facts:
   duration:
     meaning: "Length of one detected speech item: a fan-out child or an item in nested segments. Retained parents and empty/error audit placeholders keep parent-level duration semantics."
@@ -80,15 +86,16 @@ comparison:
   language_support: "language-agnostic (speech-probability based; Silero supports 6000+ languages). (external)"
   latency_hint: "very light; CPU-friendly (<1 ms per chunk)"
   config_complexity: "low-medium (threshold + duration bounds)"
-  choose_when: "cheap, language-agnostic silence removal / utterance chunking. Use WhisperXVADStage for a model-based VAD inside a WhisperX-style pipeline."
+  choose_when: "cheap, language-agnostic silence removal / utterance chunking. Select adapter_target=nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter for WhisperX's pyannote-based VAD, and also set resources.gpus=1: with the default resources.gpus=0 WhisperX runs on CPU. WhisperX settings that store {start, end, segments} items in seconds under vad_segments: threshold=0.5 (onset; adapter_kwargs.vad_offset defaults to 0.363), min_duration_sec=0.0 (the default 2.0 drops shorter chunks), max_duration_sec=40.0 (chunk-merge length), nested=True, segments_key=vad_segments, audio_filepath_key=resampled_audio_filepath, input_residency=file, item_format=span, min_audio_duration_s=0.5, fail_on_audio_error=true and fail_on_vad_error=true; for one task per item set nested=False and omit_parent_keys=[pred_text]."
   known_limitations: "VAD only (no speaker labels); changes granularity to per-segment; writes segments, not a score"
-conflicts_with: [WhisperXVADStage]   # alternative VAD
+conflicts_with: []
 notes:
   - "Execution uses process_batch; process is unsupported. Fan-out requires batch_size=1; nested mode can batch recordings. Empty or failed nested results have segments=[] and remove the parent waveform, so they do not provide a downstream audio carrier."
-  - "Runtime selection: the default Torch adapter supports CPU or one GPU; ONNX requires CPU. TensorRTSileroVADAdapter requires resources.gpus=1 and an engine_path in adapter_kwargs. Custom adapters are not declared per-row independent for delta reuse."
+  - "Runtime selection: the default Torch adapter supports CPU or one GPU; ONNX requires CPU. TensorRTSileroVADAdapter requires resources.gpus=1 and an engine_path in adapter_kwargs. Every adapter detects each item on its own, so the stage is per-row independent for delta reuse."
   - "Sample rate: the default Silero adapter accepts ANY input rate. Silero runs natively at 8/16/32/48/64/96 kHz; any other rate is internally resampled to 16 kHz for VAD and the segment timestamps are mapped back to the original rate. No upstream ResampleAudioStage is required."
   - "Segment schema: each segment dict has start_ms, end_ms, segment_num, duration, original_file, and retains the parent audio_filepath only as legacy provenance (times in MILLISECONDS, not start/end seconds). Fan-out invalidates that retained path as an audio carrier so file-only consumers cannot reopen the full parent recording. This is INCOMPATIBLE with SplitLongAudioStage, which reads start/end in seconds -- use diarization segments for splitting."
   - "For SegmentConcatenationStage, run with nested=True AND keep_segment_waveform_in_task=True (it needs per-segment waveforms)."
   - "(external) Silero VAD: enterprise-grade, ~2 MB, bundled with the pip package (no download), 8/16 kHz native (fixed 256/512-sample windows in v5). Source: https://github.com/snakers4/silero-vad"
+  - "WhisperXVADAdapter: WhisperX model loading may resolve model artifacts on first use, so pre-cache the WhisperX/pyannote VAD assets before running offline. The whisperx dependency is installed on Linux x86_64/aarch64 only. Its {start, end} items in seconds are not a direct input for SegmentExtractionStage; add an explicit schema-mapping step first."
 verified: {adapter_capabilities: mechanical, params: mechanical, semantic_facts: mechanical, tags: mechanical, model_version: best_guess, resource: measured, constraints: best_guess, domain: best_guess, use_cases: best_guess, comparison: best_guess}
 provenance: {model_card_url: "https://github.com/snakers4/silero-vad", card_version: 8, last_validated: "2026-10-19"}

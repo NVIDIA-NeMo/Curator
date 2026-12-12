@@ -35,7 +35,7 @@ _WRITER = {"ref": "ManifestWriterStage", "params": {"output_path": "/tmp/out.jso
 _ASR = {
     "ref": "ASRStage",
     "params": {
-        "adapter_target": "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+        "adapter_target": "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
         "model_id": "nvidia/parakeet-tdt-0.6b-v2",
         "max_audio_sec_per_actor": 2400.0,
         "audio_filepath_key": "audio_filepath",
@@ -113,10 +113,10 @@ class TestWhereItGoes:
         rttm_dir = tmp_path / "rttm"
         rttm_dir.mkdir()
         (rttm_dir / "clip.rttm").write_text("SPEAKER clip 1 0.0 1.0 <NA> <NA> spk0 <NA> <NA>\n")
-        diarize = {"ref": "InferenceSortformerStage", "params": {"rttm_out_dir": str(rttm_dir)}}
+        diarize = {"ref": "InferenceDiarizationStage", "params": {"rttm_out_dir": str(rttm_dir)}}
         spot, why = checkpoint.advise(_recipe(_READER, diarize, _DUR, _WRITER))
         assert spot is not None, why
-        assert spot.after_stage == "InferenceSortformerStage"
+        assert spot.after_stage == "InferenceDiarizationStage"
 
     def test_the_pipelines_own_final_writer_does_not_count_as_one(self) -> None:
         """Resuming from the final sink only serves a request that was already finished. The
