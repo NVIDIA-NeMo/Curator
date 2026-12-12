@@ -306,6 +306,49 @@ class TestMergeFilePrefixes:
         assert documents[-1] == total_sequences
         assert len(content) == _expected_idx_size(total_sequences)
 
+    def test_single_prefix_crosses_index_write_chunk(self, tmpdir: str):
+        input_dir = os.path.join(tmpdir, "input")
+        os.makedirs(input_dir)
+        prefix = os.path.join(input_dir, "large")
+        chunk_size = 1_000_000
+        sequence_count = chunk_size + 1
+        lengths = np.ones(sequence_count, dtype=np.int32)
+        source_pointers = np.arange(sequence_count, dtype=np.int64) * 2
+        documents = np.array([0, sequence_count], dtype=np.int64)
+
+        with open(prefix + ".idx", "wb") as stream:
+            stream.write(_INDEX_HEADER)
+            stream.write(struct.pack("<Q", 1))
+            stream.write(struct.pack("<B", 8))
+            stream.write(struct.pack("<Q", sequence_count))
+            stream.write(struct.pack("<Q", len(documents)))
+            stream.write(lengths.tobytes())
+            stream.write(source_pointers.tobytes())
+            stream.write(documents.tobytes())
+        with open(prefix + ".bin", "wb") as stream:
+            stream.write(b"\0\0" * sequence_count)
+
+        expected = bytearray(_INDEX_HEADER)
+        expected.extend(struct.pack("<Q", 1))
+        expected.extend(struct.pack("<B", 8))
+        expected.extend(struct.pack("<Q", sequence_count))
+        expected.extend(struct.pack("<Q", len(documents)))
+        expected.extend(lengths.tobytes())
+        expected.extend((np.arange(sequence_count, dtype=np.int64) * 2).tobytes())
+        expected.extend(documents.tobytes())
+
+        output_prefix = os.path.join(tmpdir, "merged")
+        merge_file_prefixes(input_dir, output_prefix)
+        with open(output_prefix + ".idx", "rb") as stream:
+            merged_idx = stream.read()
+        assert merged_idx == bytes(expected)
+
+        pointers_offset = 34 + sequence_count * np.dtype(np.int32).itemsize
+        merged_pointers = np.frombuffer(merged_idx, dtype=np.int64, count=sequence_count, offset=pointers_offset)
+        assert merged_pointers[chunk_size - 1] == (chunk_size - 1) * 2
+        assert merged_pointers[chunk_size] == chunk_size * 2
+        assert np.all(np.diff(merged_pointers) == 2)
+
     def test_mixed_dtypes_raise(self, setup_mocks: dict[str, Mock], tmpdir: str):
         input_dir = os.path.join(tmpdir, "input")
         os.makedirs(input_dir)
