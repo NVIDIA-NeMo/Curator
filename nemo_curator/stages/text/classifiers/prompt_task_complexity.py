@@ -226,6 +226,7 @@ class PromptTaskComplexityModelStage(ModelStage):
         autocast: Whether to use autocast. When True, we trade off minor accuracy for faster inference.
             Defaults to True.
         keep_tokens: Whether to keep the input tokens in the output dataframe. Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -237,6 +238,7 @@ class PromptTaskComplexityModelStage(ModelStage):
         max_seq_length: int | None = None,
         autocast: bool = True,
         keep_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=PROMPT_TASK_COMPLEXITY_MODEL_IDENTIFIER,
@@ -247,6 +249,7 @@ class PromptTaskComplexityModelStage(ModelStage):
             max_seq_length=max_seq_length,
             unpack_inference_batch=False,
             autocast=autocast,
+            prefetch_batches=prefetch_batches,
         )
 
         self.keep_tokens = keep_tokens
@@ -271,6 +274,11 @@ class PromptTaskComplexityModelStage(ModelStage):
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
+
+        if not collected_output:
+            for column in OUTPUT_FIELDS:
+                df_cpu[column] = pd.Series([], dtype=object, index=df_cpu.index)
+            return df_cpu
 
         for column in OUTPUT_FIELDS:
             df_cpu[column] = collected_output[column]
@@ -303,6 +311,7 @@ class PromptTaskComplexityClassifier(CompositeStage[DocumentBatch, DocumentBatch
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -315,6 +324,7 @@ class PromptTaskComplexityClassifier(CompositeStage[DocumentBatch, DocumentBatch
     autocast: bool = True
     keep_tokens: bool = False
     use_existing_tokens: bool = False
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -356,6 +366,7 @@ class PromptTaskComplexityClassifier(CompositeStage[DocumentBatch, DocumentBatch
             max_seq_length=model_max_seq_length,
             autocast=self.autocast,
             keep_tokens=self.keep_tokens,
+            prefetch_batches=self.prefetch_batches,
         )
         self.stages.append(model_stage)
 
