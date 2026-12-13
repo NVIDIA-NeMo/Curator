@@ -15,6 +15,9 @@
 # limitations under the License.
 
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from nemo_curator.tasks import AudioTask
 
@@ -49,3 +52,23 @@ def test_audio_task_validation_missing_file(tmp_path: Path) -> None:
 def test_audio_task_validation_no_filepath_key() -> None:
     entry = AudioTask(data={"text": "hello"})
     assert entry.validate() is True
+
+
+def test_audio_task_validates_on_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(AudioTask, "validate", lambda self: calls.append(self) or True)
+    task = AudioTask(data={"audio_filepath": "/missing.wav"}, filepath_key="audio_filepath")
+    assert calls == [task]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_audio_task_validation_rejects_non_path_value(value: object) -> None:
+    assert AudioTask(data={"audio_filepath": value}, filepath_key="audio_filepath").validate() is False
+
+
+def test_audio_task_leaves_remote_urls_unchecked_and_unlogged(monkeypatch: pytest.MonkeyPatch) -> None:
+    logger = MagicMock()
+    monkeypatch.setattr("nemo_curator.tasks.audio_task.logger", logger)
+    signed = "https://bucket.example/a.wav?X-Amz-Signature=secret"
+    assert AudioTask(data={"audio_filepath": signed}, filepath_key="audio_filepath").validate() is True
+    logger.warning.assert_not_called()

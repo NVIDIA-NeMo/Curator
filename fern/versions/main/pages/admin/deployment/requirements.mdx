@@ -31,12 +31,12 @@ This page details the comprehensive system, hardware, and software requirements 
   - Memory requirements scale with dataset size and number of workers
 
 ### GPU Requirements (Optional but Recommended)
-- **GPU**: NVIDIA GPU with Volta™ architecture or higher
-  - Compute capability 7.0+ required
+- **GPU**: NVIDIA GPU with Turing™ architecture or higher
+  - Compute capability 7.5+ required
   - **Memory**: Minimum 16GB VRAM for GPU-accelerated operations
   - For video processing: 21GB+ VRAM (reducible with optimization)
   - For large-scale deduplication: 32GB+ VRAM recommended
-- **CUDA**: CUDA 12.0 or above with compatible drivers
+- **CUDA**: CUDA 13.0 or above with compatible drivers
 
 ## Software Dependencies
 
@@ -45,15 +45,19 @@ This page details the comprehensive system, hardware, and software requirements 
 - RAPIDS libraries (cuDF) for GPU-accelerated deduplication operations
 
 ### Container Support (Recommended)
+
 - **Docker** or **Podman** for containerized deployment
-- Access to NVIDIA NGC registry for official containers
+- A registry, shared image file, or other container distribution method accessible to every compute node when running containerized jobs
+- For GPU workloads, a compatible NVIDIA driver on each node; the container supplies the CUDA user-space stack selected by its Dockerfile
 
 ## Network Requirements
+
 - Reliable network connectivity between nodes
 - High-bandwidth network for large dataset transfers
 - InfiniBand recommended for multi-node GPU clusters
 
 ## Storage Requirements
+
 - **Capacity**: Storage capacity should be 3-5x the size of input datasets
   - Input data storage
   - Intermediate processing files

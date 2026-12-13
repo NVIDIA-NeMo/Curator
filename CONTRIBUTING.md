@@ -89,7 +89,7 @@ To manually run all checks: `pre-commit run --all-files`
 - OS: Ubuntu 22.04/20.04
 - NVIDIA GPU (optional)
   - Volta™ or higher (compute capability 7.0+)
-  - CUDA 12.x
+  - CUDA 13.x
 - uv
 
 ```
@@ -118,7 +118,7 @@ uv sync --extra text
 # Sync multiple dependency groups
 uv sync --extra text --extra video
 
-# Sync all (includes audio_cuda12, deduplication_cuda12, image_cuda12, text_cuda12, video_cuda12)
+# Sync all (includes audio_cuda13, deduplication_cuda13, image_cuda13, text_cuda13, video_cuda13)
 uv sync --extra all
 ```
 
@@ -212,3 +212,19 @@ By making a contribution to this project, I certify that:
 
 (d) I understand and agree that this project and the contribution are public and that a record of the contribution (including all personal information I submit with it, including my sign-off) is maintained indefinitely and may be redistributed consistent with this project or the open source license(s) involved.
 ```
+
+## Pull-request reviews
+
+Comment `/review` on a pull request for the formal review service. Use
+`/review mode=strict` for deeper analysis, or add `model=claude` to select a
+Claude reviewer instead of the default Codex reviewer. `/review help` lists
+all options. The retired `/claude review` and `/claude strict-review` commands
+only reply with migration instructions; they do not run or automatically
+request a review.
+
+Curator's review profile in CI-Events selects its local copy of the
+[Ponytail review skill](https://github.com/NVIDIA-NeMo/CI-Events-Workflows/blob/main/skills/ponytail-review/SKILL.md).
+The review service loads an immutable plugin snapshot published from CI-Events'
+protected `main` branch. CI-Events owns profile registration and publication;
+the formal review service owns review output and submission. Before activating
+the profile, verify a Ready `ponytail-skills` snapshot containing `ponytail-review`.
