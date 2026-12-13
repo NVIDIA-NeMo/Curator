@@ -87,3 +87,20 @@ def test_dense_short_crops_share_physical_context_inference() -> None:
     assert len(output) == 42  # 20 short windows and one whole source, on two channels.
     full = [t.data["verification_window"] for t in output if t.data["waveform"].size == 100]
     assert all(len(e["crops"]) == 20 for e in full)
+
+
+@pytest.mark.parametrize("requests", [[[10, 22], [20, 28]], [[-1, 10]], [[1, 101]], [[1.5, 10]]])
+def test_replay_rejects_invalid_native_frame_coordinates(requests: list) -> None:
+    task = _fixture()
+    task.data["requests"] = requests
+    stage = NonspeechWindowsStage(policy_id="a" * 64, requested_intervals_key="requests")
+    with pytest.raises(ValueError, match="nonoverlapping native frame coordinates"):
+        stage.process(task)
+
+
+def test_changed_native_waveform_geometry_prevents_verification() -> None:
+    task = _fixture()
+    task.data["waveform"] = task.data["waveform"][:, :-1]
+    stage = NonspeechWindowsStage(policy_id="a" * 64)
+    with pytest.raises(ValueError, match="different waveform"):
+        stage.process(task)

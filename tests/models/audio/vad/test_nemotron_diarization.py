@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -62,3 +63,41 @@ def test_detect_batch_replays_pinned_mixed_length_outputs():
     expected = [[(0.2, 1.5)], [(0.2, 2.39), (2.71, 4.0)]]
     for result, intervals in zip(results, expected, strict=True):
         np.testing.assert_allclose([(segment.start, segment.end) for segment in result.segments], intervals)
+
+
+def test_diarization_lifecycle_uses_pinned_processor_and_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    revision = "b" * 40
+    adapter = NemotronDiarizationVAD(model_id="example/diarization", revision=revision)
+    download = Mock()
+    monkeypatch.setattr("huggingface_hub.snapshot_download", download)
+    adapter.download_weights_on_node()
+    assert download.call_args.args == ("example/diarization",)
+    assert download.call_args.kwargs["revision"] == revision
+    NemotronDiarizationVAD(model_id=str(tmp_path)).download_weights_on_node()
+    assert download.call_count == 1
+
+    processor, factory = Mock(), Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(AutoProcessor=processor, AutoModelForAudioFrameClassification=factory),
+    )
+    with pytest.raises(ValueError, match="at most one GPU"):
+        adapter.load_model(num_gpus=2)
+    processor.from_pretrained.assert_not_called()
+    adapter.load_model(num_gpus=0)
+    processor.from_pretrained.assert_called_once_with("example/diarization", revision=revision)
+    factory.from_pretrained.assert_called_once_with("example/diarization", revision=revision, dtype=torch.float32)
+    model = factory.from_pretrained.return_value
+    model.to.assert_called_once_with("cpu")
+    model.to.return_value.eval.assert_called_once_with()
+    assert adapter.detect_batch([]) == []
+    adapter.unload_model()
+    with pytest.raises(RuntimeError, match="not loaded"):
+        adapter.detect_batch([])
+
+
+def test_padded_logits_with_unmappable_mask_fail_closed():
+    mask = np.array([True, True, True, False])
+    with pytest.raises(ValueError, match="Cannot map padded"):
+        NemotronDiarizationVAD()._segments(np.ones(2), mask, 1.5)

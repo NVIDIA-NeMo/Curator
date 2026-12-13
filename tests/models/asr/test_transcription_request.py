@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import MagicMock, Mock
 
@@ -75,3 +78,48 @@ def test_unfinished_generation_is_skipped(family: Literal["fourier", "cohere"]):
     assert incomplete.skip_reason == "unfinished_generation"
     assert not quiet.skipped
     assert quiet.text == ""
+
+
+@pytest.mark.parametrize(("family", "gpus"), [("fourier", 1), ("cohere", 0)])
+def test_pinned_model_lifecycle(
+    family: Literal["fourier", "cohere"], gpus: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    revision = "a" * 40
+    adapter = TranscriptionRequestASR("example/model", family, revision=revision)
+    download = Mock()
+    monkeypatch.setattr("huggingface_hub.snapshot_download", download)
+    adapter.download_weights_on_node()
+    assert download.call_args.args == ("example/model",)
+    assert download.call_args.kwargs["revision"] == revision
+    TranscriptionRequestASR(str(tmp_path), family).download_weights_on_node()
+    assert download.call_count == 1
+
+    processor, multimodal, seq2seq = Mock(), Mock(), Mock()
+    provider = SimpleNamespace(
+        AutoProcessor=processor, AutoModelForMultimodalLM=multimodal, AutoModelForSpeechSeq2Seq=seq2seq
+    )
+    monkeypatch.setitem(sys.modules, "transformers", provider)
+    adapter.load_model(num_gpus=gpus)
+    processor.from_pretrained.assert_called_once_with("example/model", revision=revision)
+    factory, unused = (multimodal, seq2seq) if family == "fourier" else (seq2seq, multimodal)
+    factory.from_pretrained.assert_called_once_with(
+        "example/model", revision=revision, dtype=torch.bfloat16 if gpus else torch.float32
+    )
+    model = factory.from_pretrained.return_value
+    model.to.assert_called_once_with("cuda" if gpus else "cpu")
+    model.to.return_value.eval.assert_called_once_with()
+    unused.from_pretrained.assert_not_called()
+    assert adapter.transcribe_batch([]) == []
+    adapter.unload_model()
+    with pytest.raises(RuntimeError, match="not been loaded"):
+        adapter.transcribe_batch([])
+
+
+@pytest.mark.parametrize(("rate", "wave"), [(8000, [0.0]), (16000, []), (16000, [np.nan]), (16000, [[0.0]])])
+def test_invalid_transcription_audio_never_reaches_processor(rate: int, wave: list):
+    adapter = TranscriptionRequestASR("example/model", "cohere")
+    adapter._model = Mock()
+    adapter._processor = Mock()
+    with pytest.raises(ValueError, match="finite nonempty mono 16 kHz"):
+        adapter.transcribe_batch([{"sample_rate": rate, "waveform": wave}])
+    adapter._processor.apply_transcription_request.assert_not_called()
