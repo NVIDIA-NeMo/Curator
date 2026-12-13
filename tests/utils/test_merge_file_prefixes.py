@@ -349,6 +349,69 @@ class TestMergeFilePrefixes:
         assert merged_pointers[chunk_size] == chunk_size * 2
         assert np.all(np.diff(merged_pointers) == 2)
 
+    @pytest.mark.parametrize(("dtype_code", "token_size"), [(4, 4), (8, 2)])
+    def test_chunk_boundary_with_following_prefix(self, dtype_code: int, token_size: int, tmpdir: str):
+        input_dir = os.path.join(tmpdir, "input")
+        os.makedirs(input_dir)
+        chunk_size = 1_000_000
+        first_sequence_count = chunk_size + 1
+        prefixes = [os.path.join(input_dir, name) for name in ("a_large", "b_next")]
+        lengths_per_prefix = [
+            np.resize(np.array([1, 2, 3], dtype=np.int32), first_sequence_count),
+            np.array([2, 1, 3], dtype=np.int32),
+        ]
+        documents_per_prefix = [
+            np.array([0, chunk_size - 1, first_sequence_count], dtype=np.int64),
+            np.array([0, 1, 3], dtype=np.int64),
+        ]
+
+        for prefix, lengths, documents in zip(prefixes, lengths_per_prefix, documents_per_prefix, strict=True):
+            with open(prefix + ".idx", "wb") as stream:
+                stream.write(_INDEX_HEADER)
+                stream.write(struct.pack("<Q", 1))
+                stream.write(struct.pack("<B", dtype_code))
+                stream.write(struct.pack("<Q", len(lengths)))
+                stream.write(struct.pack("<Q", len(documents)))
+                stream.write(lengths.tobytes())
+                source_pointers = (np.cumsum(lengths, dtype=np.int64) - lengths) * token_size
+                stream.write(source_pointers.tobytes())
+                stream.write(documents.tobytes())
+            with open(prefix + ".bin", "wb") as stream:
+                stream.write(b"\0" * (int(lengths.sum()) * token_size))
+
+        sequence_offsets = [0, first_sequence_count]
+        merged_lengths = np.concatenate(lengths_per_prefix)
+        merged_documents = np.concatenate([documents_per_prefix[0], documents_per_prefix[1][1:] + sequence_offsets[1]])
+        merged_pointers = (np.cumsum(merged_lengths, dtype=np.int64) - merged_lengths) * token_size
+
+        expected = bytearray(_INDEX_HEADER)
+        expected.extend(struct.pack("<Q", 1))
+        expected.extend(struct.pack("<B", dtype_code))
+        expected.extend(struct.pack("<Q", len(merged_lengths)))
+        expected.extend(struct.pack("<Q", len(merged_documents)))
+        expected.extend(merged_lengths.tobytes())
+        expected.extend(merged_pointers.tobytes())
+        expected.extend(merged_documents.tobytes())
+
+        output_prefix = os.path.join(tmpdir, "merged")
+        merge_file_prefixes(input_dir, output_prefix)
+        with open(output_prefix + ".idx", "rb") as stream:
+            actual = stream.read()
+        assert actual == bytes(expected)
+
+        pointers_offset = 34 + len(merged_lengths) * np.dtype(np.int32).itemsize
+        actual_pointers = np.frombuffer(actual, dtype=np.int64, count=len(merged_lengths), offset=pointers_offset)
+        assert actual_pointers[chunk_size - 1] == merged_pointers[chunk_size - 1]
+        assert actual_pointers[chunk_size] == merged_pointers[chunk_size]
+        assert actual_pointers[first_sequence_count] == merged_pointers[first_sequence_count]
+        assert actual_pointers[first_sequence_count + 1] == merged_pointers[first_sequence_count + 1]
+
+        documents_offset = pointers_offset + len(merged_pointers) * np.dtype(np.int64).itemsize
+        actual_documents = np.frombuffer(actual, dtype=np.int64, count=len(merged_documents), offset=documents_offset)
+        assert actual_documents[1] == chunk_size - 1
+        assert actual_documents[2] == first_sequence_count
+        assert actual_documents[3] == first_sequence_count + 1
+
     def test_mixed_dtypes_raise(self, setup_mocks: dict[str, Mock], tmpdir: str):
         input_dir = os.path.join(tmpdir, "input")
         os.makedirs(input_dir)
