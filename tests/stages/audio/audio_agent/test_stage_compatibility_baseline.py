@@ -84,19 +84,23 @@ LEGACY_STAGE_NAMES = (
 
 ADDITIVE_STAGE_NAMES = (
     "ChannelCountStage",
+    "ChannelSpeechActivityStage",
     "DocumentBatchJsonlWriterStage",
     "ManifestCheckpointStage",
+    "NonspeechWindowsStage",
     "PreserveByValueConditionsStage",
     "SampleRateFilterStage",
+    "WebDatasetAudioReferenceStage",
 )
 
 # Update this digest only after comparing the complete stage payloads and reviewing
 # every changed constructor default, parameter, and contract. A new digest records
 # an intentional compatibility change; it must never conceal an unexplained one.
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
-# and the additive resampling/timestamp parameters shipped with those stages.
+# the additive resampling/timestamp parameters, and optional required_fields
+# on the manifest reader and its inner stage (default None).
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "17e162c9356ff503ffdeddb55936ddd29aafd33e9a37656e9adc04330a26799d"  # pragma: allowlist secret
+    "7c5cd2719b0691e99f3578edc02e69abd5b06b4e81a206cfde8d5ad8523c34bc"  # pragma: allowlist secret
 )
 
 

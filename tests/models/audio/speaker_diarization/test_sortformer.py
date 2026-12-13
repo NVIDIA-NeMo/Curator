@@ -658,3 +658,15 @@ def test_bounded_stft_matches_full_nemo_preprocessor(block_seconds: float) -> No
 def test_adapter_rejects_invalid_configuration(kwargs: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         NeMoSortformerAdapter(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("segment", [42, "bad", "0 nan speaker_0"])
+def test_strict_segments_reject_malformed_provider_output(segment: object) -> None:
+    with pytest.raises(ValueError, match="Sortformer"):
+        parse_sortformer_segments([segment], reject_malformed=True)
+
+
+@pytest.mark.parametrize("malformed", ["", {}])
+def test_strict_sortformer_rejects_malformed_empty_utterance(malformed: str | dict) -> None:
+    with pytest.raises(TypeError, match="collection"):
+        parse_sortformer_segments(malformed, reject_malformed=True)

@@ -3,7 +3,7 @@
 Hands-on tutorials for curating audio data with NeMo Curator.
 
 The [Granary v2 tutorials](granary_v2/README.md) cover metadata extraction,
-Indic ASR, Qwen Omni ASR, and transcript processing.
+Indic ASR, Qwen Omni ASR, and transcript processing. The [verified nonspeech tutorial](verified_nonspeech/README.md) builds reference-only, empty-transcript training cuts from WebDataset recordings.
 
 **New to audio curation?** Start with the [Audio Getting Started Guide](https://docs.nvidia.com/nemo/curator/latest/get-started/audio.html) for setup and basic concepts.
 

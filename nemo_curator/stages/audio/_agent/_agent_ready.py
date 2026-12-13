@@ -42,6 +42,10 @@ WriteValueOrigin = Literal[
 # a key plays, not its literal string. Roles resolve from the invariant field name (``_roles``),
 # surviving a rename. ``"unknown"`` is the safe default and never blocks composition.
 Role = Literal[
+    "audio_member",
+    "channel_frame_intervals",
+    "native_crop_intervals",
+    "verification_window",
     "audio_filepath",
     "waveform",
     "sample_rate",

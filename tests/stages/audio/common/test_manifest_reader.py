@@ -15,6 +15,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio.alm import ALMDataBuilderStage, ALMDataOverlapStage
@@ -261,3 +263,13 @@ class TestManifestWriterRoundTrip:
             loaded = audio_entry.data
             assert loaded["audio_filepath"] == orig["audio_filepath"]
             assert len(loaded["segments"]) == len(orig["segments"])
+
+
+def test_manifest_schema_is_enforced_before_emission(tmp_path: Path) -> None:
+    manifest = tmp_path / "source.jsonl"
+    manifest.write_text('{"audio_member":{"member":"sound.wav"}}\n')
+    stage = ManifestReaderStage(required_fields=("audio_member",))
+    assert stage.describe().writes.data_keys == ["audio_member"]
+    assert stage.process(_make_file_group_task([str(manifest)]))[0].data["audio_member"]["member"] == "sound.wav"
+    with pytest.raises(ValueError, match="requested_intervals"):
+        ManifestReaderStage(required_fields=("requested_intervals",)).process(_make_file_group_task([str(manifest)]))

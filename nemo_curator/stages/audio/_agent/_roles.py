@@ -40,6 +40,12 @@ if TYPE_CHECKING:
 
 # field name (e.g. "score_key") -> semantic role
 KEY_ROLES: dict[str, Role] = {
+    "audio_member_key": "audio_member",
+    "channel_intervals_key": "channel_frame_intervals",
+    "vad_channel_intervals_key": "channel_frame_intervals",
+    "diar_channel_intervals_key": "channel_frame_intervals",
+    "requested_intervals_key": "native_crop_intervals",
+    "verification_window_key": "verification_window",
     # audio file path (all variants resolve to the same role)
     "audio_filepath_key": "audio_filepath",
     "filepath_key": "audio_filepath",

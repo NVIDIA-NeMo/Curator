@@ -19,6 +19,7 @@ from __future__ import annotations
 import gc
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from numbers import Integral, Real
 from pathlib import Path
@@ -109,21 +110,35 @@ def _segment_values(segment: object) -> tuple[object, object, object] | None:
     return None
 
 
-def parse_sortformer_segments(raw_segments: Iterable[object]) -> list[DiarizationSegment]:
+def parse_sortformer_segments(
+    raw_segments: Iterable[object], *, reject_malformed: bool = False
+) -> list[DiarizationSegment]:
     """Convert NeMo segment variants to finite, manifest-ready dictionaries."""
+    if reject_malformed and isinstance(raw_segments, (str, bytes, Mapping)):
+        msg = "Expected a collection of Sortformer segments for one utterance"
+        raise TypeError(msg)
     segments: list[DiarizationSegment] = []
     for raw_segment in raw_segments:
         values = _segment_values(raw_segment)
         if values is None:
+            if reject_malformed:
+                msg = f"Unrecognised Sortformer segment: {raw_segment!r}"
+                raise ValueError(msg)
             logger.warning("Unrecognised Sortformer segment format: {!r}", raw_segment)
             continue
         try:
             start = float(values[0])
             end = float(values[1])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            if reject_malformed:
+                msg = f"Invalid Sortformer timestamps: {raw_segment!r}"
+                raise ValueError(msg) from exc
             logger.warning("Invalid Sortformer segment timestamps: {!r}", raw_segment)
             continue
         if not math.isfinite(start) or not math.isfinite(end):
+            if reject_malformed:
+                msg = f"Non-finite Sortformer timestamps: {raw_segment!r}"
+                raise ValueError(msg)
             logger.warning("Non-finite Sortformer segment timestamps: {!r}", raw_segment)
             continue
         segments.append(
@@ -277,6 +292,7 @@ class NeMoSortformerAdapter:
     stft_block_seconds: float = float(_DEFAULT_STFT_BLOCK_SECONDS)
     max_positional_encoding_length: int | None = 30_000
     strict: bool = False
+    reject_malformed_segments: bool = False
 
     _model: Any = field(default=None, init=False, repr=False)
     _device: Any = field(default=None, init=False, repr=False)
@@ -623,8 +639,8 @@ class NeMoSortformerAdapter:
             waveforms.append(np.ascontiguousarray(waveform))
         return waveform_indices, waveforms, filepath_indices, filepaths, results
 
-    @staticmethod
     def _scatter_outputs(
+        self,
         indices: list[int],
         inputs: list[np.ndarray] | list[str],
         raw_outputs: object,
@@ -638,7 +654,9 @@ class NeMoSortformerAdapter:
             raise RuntimeError(msg)
         for index, raw_segments in zip(indices, raw_outputs, strict=True):
             results[index] = DiarizationResult(
-                segments=parse_sortformer_segments(cast("Iterable[object]", raw_segments))
+                segments=parse_sortformer_segments(
+                    cast("Iterable[object]", raw_segments), reject_malformed=self.reject_malformed_segments
+                )
             )
 
     def diarize_batch(self, items: list[dict[str, Any]]) -> list[DiarizationResult]:

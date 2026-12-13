@@ -1,0 +1,150 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import json
+import random
+import struct
+from pathlib import Path
+
+import pytest
+
+from nemo_curator.stages.audio.segmentation.nonspeech import crop_windows
+from tutorials.audio.verified_nonspeech.export import export
+
+
+def evidence(a: int, b: int, *, source: str = "a", shard: str = "source.tar") -> list[dict]:
+    ref = {
+        "shard": shard,
+        "member": "audio #1.wav",
+        "start_byte": 512,
+        "end_byte": 2048,
+        "num_frames": 100,
+        "sample_rate": 10,
+        "channels": 2,
+    }
+    return [
+        {
+            "audio_member": ref,
+            "verification_window": {
+                "source": source * 64,
+                "policy": "d" * 64,
+                "crops": [[a, b, v]],
+                "left": left,
+                "right": right,
+                "channel": ch,
+            },
+            "asr_first": "",
+            "asr_second": "",
+            "crop_vad": [[]],
+            "crop_diar": [[]],
+        }
+        for v, left, right in crop_windows(a, b, 10, 30, 25, recording_frames=100)
+        for ch in (0, 1)
+    ]
+
+
+def write(path: Path, rows: list[dict]) -> Path:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return path
+
+
+def test_global_balance_and_source_coordinates_roundtrip(tmp_path: Path) -> None:
+    records = evidence(1, 11) + evidence(20, 60) + evidence(4, 14, source="b")
+    manifest = write(tmp_path / "evidence.jsonl", records)
+    result = export([manifest], tmp_path / "one", minimum=0.5, maximum=8, bins=2)
+    assert result["cuts"] == 2
+    assert result["count_per_bin"] == 1
+    cuts = [json.loads(r) for r in (tmp_path / "one/cuts.jsonl").read_text().splitlines()]
+    for cut in cuts:
+        assert cut["start"] == cut["custom"]["native_start_frame"] / 10
+        assert cut["supervisions"][0]["start"] == 0
+        assert cut["supervisions"][0]["text"] == ""
+        assert "audio%20%231.wav" in cut["recording"]["sources"][0]["source"]
+    offsets = struct.unpack("<3Q", (tmp_path / "one/cuts.jsonl.idx").read_bytes())
+    assert offsets[-1] == (tmp_path / "one/cuts.jsonl").stat().st_size
+    random.Random(12).shuffle(records)  # noqa: S311
+    again = export([write(manifest, records), manifest], tmp_path / "two", minimum=0.5, maximum=8, bins=2)
+    assert again.pop("physical_window_rows_read") == 2 * result.pop("physical_window_rows_read")
+    assert result == again
+
+
+@pytest.mark.parametrize("fault", ["speech", "skip", "missing", "acoustic", "missing_acoustic", "bad_acoustic"])
+def test_any_failed_or_missing_window_prevents_publication(tmp_path: Path, fault: str) -> None:
+    rows = evidence(0, 10)
+    if fault == "speech":
+        rows[-1]["asr_second"] = "話"
+    elif fault == "skip":
+        rows[-1]["first_skip"] = "audio_load_error"
+    elif fault == "missing":
+        rows.pop()
+    elif fault == "acoustic":
+        rows[-1]["crop_diar"] = [[[0, 2]]]
+    elif fault == "missing_acoustic":
+        del rows[-1]["crop_vad"]
+    else:
+        rows[-1]["crop_vad"] = [None]
+    with pytest.raises(ValueError, match="Insufficient balanced coverage"):
+        export([write(tmp_path / "in", rows)], tmp_path / "release", minimum=0.5, maximum=8, bins=1)
+    assert not (tmp_path / "release").exists()
+
+
+def test_contradictory_overlapping_alias_vetoes_and_insufficient_hours(tmp_path: Path) -> None:
+    rows = evidence(0, 20) + evidence(15, 50, shard="alias.tar")
+    rows[-1]["asr_first"] = "2"
+    with pytest.raises(ValueError, match="Insufficient balanced coverage"):
+        export([write(tmp_path / "in", rows)], tmp_path / "release", minimum=0.5, maximum=8, bins=1)
+    with pytest.raises(ValueError, match="Insufficient balanced coverage"):
+        export(
+            [write(tmp_path / "in", evidence(0, 20))],
+            tmp_path / "release",
+            minimum=0.5,
+            maximum=8,
+            bins=1,
+            target_hours=100,
+        )
+
+
+def test_policy_mismatch_prevents_join(tmp_path: Path) -> None:
+    rows = evidence(0, 20)
+    rows[-1]["verification_window"]["policy"] = "e" * 64
+    with pytest.raises(ValueError, match="different verification policies"):
+        export([write(tmp_path / "in", rows)], tmp_path / "release", bins=1)
+
+
+def test_verified_policy_requires_independent_pinned_models() -> None:
+    from omegaconf import OmegaConf
+
+    from tutorials.audio.verified_nonspeech.run import _check_checkpoints
+
+    stages = [
+        {"model_id": name, "pred_text_key": output, "skip_me_key": skip, "adapter_kwargs": {"revision": "a" * 40}}
+        for name, output, skip in (("test/one", "asr_first", "first_skip"), ("test/two", "asr_second", "second_skip"))
+    ]
+    config = OmegaConf.create({"stages": stages})
+    _check_checkpoints(config)
+    config.stages[1].model_id = "test/one"
+    with pytest.raises(ValueError, match="two distinct"):
+        _check_checkpoints(config)
+    config.stages[1].model_id = "test/two"
+    config.stages[1].adapter_kwargs.revision = "main"
+    with pytest.raises(ValueError, match="immutable"):
+        _check_checkpoints(config)
+    config.stages[1].adapter_kwargs.revision = "a" * 40
+    config.stages[1].unsupported_language_marks_skip = False
+    with pytest.raises(ValueError, match="skip field"):
+        _check_checkpoints(config)
+    config.stages[1].unsupported_language_marks_skip = True
+    config.stages[1].skip_me_key = "first_skip"
+    with pytest.raises(ValueError, match="skip field"):
+        _check_checkpoints(config)

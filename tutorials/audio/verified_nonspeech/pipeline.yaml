@@ -1,0 +1,115 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+defaults:
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+
+documentation: |
+  Find continuous native nonspeech intervals in indexed WebDataset recordings.
+  Independently check every channel and write window-level evidence for export.
+
+manifest_path: ???
+output_path: ???
+requested_intervals_key: null
+min_seconds: 0.5
+max_seconds: 3600
+seed: 0
+backend: xenna
+execution_mode: streaming
+ray_client:
+  _target_: nemo_curator.core.client.RayClient
+  include_dashboard: false
+
+stages:
+  - _target_: nemo_curator.stages.audio.common.ManifestReader
+    manifest_path: ${manifest_path}
+    files_per_partition: 1
+    required_fields: [audio_member]
+  - _target_: nemo_curator.stages.audio.io.WebDatasetAudioReferenceStage
+  - _target_: nemo_curator.stages.audio.segmentation.channel_activity.ChannelSpeechActivityStage
+    name: per_channel_silero
+    detector: vad
+    adapter_target: nemo_curator.models.audio.vad.silero.SileroVADAdapter
+    adapter_kwargs:
+      threshold: 0.5
+      min_duration_sec: 0.1
+      min_interval_ms: 100
+      speech_pad_ms: 0
+    channel_intervals_key: vad_by_channel
+    resources:
+      cpus: 1
+      gpus: 0
+  - _target_: nemo_curator.stages.audio.segmentation.channel_activity.ChannelSpeechActivityStage
+    name: per_channel_diarization
+    detector: vad
+    adapter_target: nemo_curator.models.audio.vad.nemotron_diarization.NemotronDiarizationVAD
+    adapter_kwargs:
+      model_id: nvidia/Nemotron-3-Diarization
+      revision: 52a432672732425e4c19765b9fec9b5810e6f4ba  # pragma: allowlist secret (public Hugging Face commit)
+    channel_intervals_key: diar_by_channel
+  - _target_: nemo_curator.stages.audio.segmentation.nonspeech_windows.NonspeechWindowsStage
+    min_seconds: ${min_seconds}
+    max_seconds: ${max_seconds}
+    requested_intervals_key: ${requested_intervals_key}
+    policy_id: ???
+    seed: ${seed}
+  - _target_: nemo_curator.stages.audio.segmentation.channel_activity.ChannelSpeechActivityStage
+    name: crop_silero
+    detector: vad
+    adapter_target: nemo_curator.models.audio.vad.silero.SileroVADAdapter
+    adapter_kwargs:
+      threshold: 0.5
+      min_duration_sec: 0.1
+      min_interval_ms: 100
+      speech_pad_ms: 0
+    channel_intervals_key: crop_vad
+    resources:
+      cpus: 1
+      gpus: 0
+  - _target_: nemo_curator.stages.audio.segmentation.channel_activity.ChannelSpeechActivityStage
+    name: crop_diarization
+    detector: vad
+    adapter_target: nemo_curator.models.audio.vad.nemotron_diarization.NemotronDiarizationVAD
+    adapter_kwargs:
+      model_id: nvidia/Nemotron-3-Diarization
+      revision: 52a432672732425e4c19765b9fec9b5810e6f4ba  # pragma: allowlist secret (public Hugging Face commit)
+    channel_intervals_key: crop_diar
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    name: fourier_asr
+    adapter_target: nemo_curator.models.asr.transcription_request.TranscriptionRequestASR
+    model_id: oruk/oruk-fourier-2b
+    adapter_kwargs:
+      family: fourier
+      revision: f6380e78e53e25c29f011548dcb86fee7548e10a  # pragma: allowlist secret (public Hugging Face commit)
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: true
+    fail_on_audio_error: true
+    pred_text_key: asr_first
+    skip_me_key: first_skip
+    max_audio_sec_per_actor: 480
+    max_inference_duration_s: 60
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    name: cohere_asr
+    adapter_target: nemo_curator.models.asr.transcription_request.TranscriptionRequestASR
+    model_id: CohereLabs/cohere-transcribe-2.0
+    adapter_kwargs:
+      family: cohere
+      revision: 48365bd792a8542f8a833ee468c261106a9dc80d  # pragma: allowlist secret (public Hugging Face commit)
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: false
+    fail_on_audio_error: true
+    pred_text_key: asr_second
+    skip_me_key: second_skip
+    max_audio_sec_per_actor: 480
+    max_inference_duration_s: 60
+  - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
+    output_path: ${output_path}
