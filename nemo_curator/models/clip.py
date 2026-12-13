@@ -21,6 +21,7 @@ import torch
 from loguru import logger
 from torchvision import transforms  # type: ignore[import-untyped]
 from transformers import CLIPModel, CLIPProcessor
+from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from nemo_curator.utils.hf_download_utils import download_model_from_hf
 
@@ -29,6 +30,11 @@ from .base import ModelInterface
 
 _CLIP_MODEL_ID: Final = "openai/clip-vit-large-patch14"
 _CLIP_MODEL_REVISION: Final = "32bd642"
+
+
+def _features(output: torch.Tensor | BaseModelOutputWithPooling) -> torch.Tensor:
+    """transformers 5 returns CLIP's projected features as ``pooler_output`` of a model output; 4.x returned the tensor."""
+    return output if isinstance(output, torch.Tensor) else output.pooler_output
 
 
 class CLIPImageEmbeddings(ModelInterface):
@@ -101,7 +107,7 @@ class CLIPImageEmbeddings(ModelInterface):
             inputs = self.processor(images=images, return_tensors="pt")["pixel_values"]
             inputs = inputs.to(self.device)
 
-        embed = self.clip.get_image_features(pixel_values=inputs)
+        embed = _features(self.clip.get_image_features(pixel_values=inputs))
 
         # Normalize embeddings
         return embed / torch.linalg.vector_norm(embed, dim=-1, keepdim=True)  # type: ignore[no-any-return]
@@ -121,7 +127,7 @@ class CLIPImageEmbeddings(ModelInterface):
             raise ValueError(msg)
         inputs = self.processor(text=texts, return_tensors="pt", padding=True, truncation=True)
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        embed = self.clip.get_text_features(**inputs)
+        embed = _features(self.clip.get_text_features(**inputs))
         return embed / torch.linalg.vector_norm(embed, dim=-1, keepdim=True)  # type: ignore[no-any-return]
 
     @classmethod
