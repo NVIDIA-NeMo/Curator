@@ -12,19 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
 import random
 import struct
+import tarfile
 from pathlib import Path
 
+import numpy as np
 import pytest
+import soundfile as sf
 
 from nemo_curator.stages.audio.segmentation.nonspeech import crop_windows
 from tutorials.audio.verified_nonspeech.export import export
+from tutorials.audio.verified_nonspeech.index_shards import index_shards
 
 
-def evidence(a: int, b: int, *, source: str = "a", shard: str = "source.tar") -> list[dict]:
-    ref = {
+def evidence(
+    a: int, b: int, *, source: str = "a", shard: str = "source.tar", member: dict | None = None
+) -> list[dict]:
+    ref = member or {
         "shard": shard,
         "member": "audio #1.wav",
         "start_byte": 512,
@@ -49,8 +56,8 @@ def evidence(a: int, b: int, *, source: str = "a", shard: str = "source.tar") ->
             "crop_vad": [[]],
             "crop_diar": [[]],
         }
-        for v, left, right in crop_windows(a, b, 10, 30, 25, recording_frames=100)
-        for ch in (0, 1)
+        for v, left, right in crop_windows(a, b, ref["sample_rate"], 30, 25, recording_frames=ref["num_frames"])
+        for ch in range(ref["channels"])
     ]
 
 
@@ -148,3 +155,31 @@ def test_verified_policy_requires_independent_pinned_models() -> None:
     config.stages[1].skip_me_key = "first_skip"
     with pytest.raises(ValueError, match="skip field"):
         _check_checkpoints(config)
+
+
+def test_lhotse_decodes_indexed_pax_member_at_native_offset(tmp_path: Path) -> None:
+    pytest.importorskip("lhotse.shar.lazy_pointer", reason="requires the recipe's shar_ptr-capable Lhotse reader")
+    from lhotse import CutSet
+
+    sample_rate = 16000
+    left = (np.arange(2 * sample_rate, dtype=np.int32) % 8192 - 4096).astype(np.int16)
+    audio = io.BytesIO()
+    sf.write(audio, np.column_stack([left, -left]), sample_rate, format="WAV", subtype="PCM_16")
+    member = tarfile.TarInfo("folder/" * 20 + "stereo #1.wav")
+    member.size = audio.tell()
+    audio.seek(0)
+    shard = tmp_path / "stereo.tar"
+    with tarfile.open(shard, "w", format=tarfile.PAX_FORMAT) as tar:
+        tar.addfile(tarfile.TarInfo("prefix.json"))
+        tar.addfile(member, audio)
+    index = tmp_path / "sources.jsonl"
+    assert index_shards([str(shard)], index) == 1
+    ref = json.loads(index.read_text())["audio_member"]
+    with tarfile.open(shard) as tar:
+        assert tar.getmember(member.name).offset_data - ref["start_byte"] > tarfile.BLOCKSIZE
+
+    start, end = 4123, 21147
+    release = tmp_path / "release"
+    export([write(tmp_path / "windows.jsonl", evidence(start, end, member=ref))], release, bins=1)
+    (cut,) = CutSet.from_file(release / "cuts.jsonl")
+    np.testing.assert_array_equal(cut.load_audio(), left[None, start:end].astype(np.float32) / 32768)
