@@ -99,7 +99,7 @@ results = pipeline.run()
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `model_dir` | str | None | Path to directory containing model weights |
-| `score_threshold` | float | 0.5 | Aesthetic score threshold for filtering (filters out images below this threshold) |
+| `score_threshold` | float \| None | 0.5 | Aesthetic score threshold for filtering (filters out images below this threshold). `None` scores every image and removes none |
 | `model_inference_batch_size` | int | 32 | Batch size for model inference |
 | `num_gpus_per_worker` | float | 0.25 | GPU allocation per worker (0.25 = 1/4 GPU) |
 | `verbose` | bool | False | Enable verbose logging for debugging |
