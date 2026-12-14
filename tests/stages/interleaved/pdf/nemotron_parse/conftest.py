@@ -38,13 +38,13 @@ def parse_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[M
     stand_in = importlib.util.find_spec("nemotron_parse") is None
     if stand_in:
         root = tmp_path / "parser"
-        (root / "nemotron_parse").mkdir(parents=True)
-        (root / "nemotron_parse" / "__init__.py").touch()
-        shutil.copy(Path(__file__).with_name("parser_stand_in.py"), root / "nemotron_parse" / "inference.py")
-        (root / "nemotron_parse-0.dist-info").mkdir()
-        (root / "nemotron_parse-0.dist-info" / "METADATA").write_text(
-            "Metadata-Version: 2.1\nName: nemotron-parse\nVersion: 0\n"
-        )
+        package = root / "nemotron_parse"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        shutil.copy(Path(__file__).with_name("parser_stand_in.py"), package / "inference.py")
+        info = root / "nemotron_parse-0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: nemotron-parse\nVersion: 0\n")
         monkeypatch.syspath_prepend(root)
         # Ray workers resolve the package from an environment they are given, not from this process.
         monkeypatch.setenv("PYTHONPATH", str(root), prepend=os.pathsep)
@@ -73,16 +73,7 @@ def http_endpoint():
     """Exercise real SDK sockets, response decoding, retries and keep-alive."""
     from tests.stages.interleaved.pdf.nemotron_parse.utils import TABLE, chat_request_spec
 
-    state = SimpleNamespace(
-        requests=[],
-        raw=[],
-        statuses=[],
-        outputs={},
-        respond=None,
-        entered=threading.Event(),
-        release=threading.Event(),
-    )
-    state.release.set()
+    state = SimpleNamespace(requests=[], raw=[], statuses=[], outputs={}, respond=None)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -116,8 +107,6 @@ def http_endpoint():
             body = json.loads(data)
             state.requests.append(body)
             state.raw.append(data)
-            state.entered.set()
-            state.release.wait(timeout=5)
             status = state.statuses.pop(0) if state.statuses else 200
             image_url = body["messages"][0]["content"][1]["image_url"]["url"]
             output, finish_reason = state.outputs.get(image_url, (TABLE, "stop"))
@@ -149,7 +138,6 @@ def http_endpoint():
     try:
         yield state
     finally:
-        state.release.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)

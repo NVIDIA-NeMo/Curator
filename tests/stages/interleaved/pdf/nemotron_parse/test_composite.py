@@ -36,13 +36,14 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_output_writer,
     page_reader,
     page_validator,
+    pdf,
     reader_with_manifest,
     serve_colours,
     served_page_reader,
     served_reader,
     write_colour_pdf,
 )
-from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG, write_manifest
+from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
 _positional_reader = partial(NemotronParsePDFReader, "input.jsonl", None, "pdfs", None, DEFAULT_MODEL_PATH, "vllm")
 PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
@@ -173,13 +174,10 @@ def test_page_budget_does_not_rebind_positional_reader_arguments():
     assert reader.pages_per_task is None
 
 
-def test_overlap_keeps_page_tasking_and_inference_worker_settings() -> None:
-    config = {
-        **TEST_EXTRACTION_CONFIG,
-        "render": {**TEST_EXTRACTION_CONFIG["render"], "raster_max_size": [1024, 1024]},
-    }
+def test_overlap_keeps_page_tasking_and_inference_worker_settings(extraction_contract: dict) -> None:
+    extraction_contract["render"]["raster_max_size"] = [1024, 1024]
     reader = page_reader(
-        page_budget_extraction_config=config,
+        page_budget_extraction_config=extraction_contract,
         raster_max_size=(1024, 1024),
         persistent_rendering=True,
         overlap_rendering=True,
@@ -251,7 +249,7 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
         if name != "absent.pdf":
             colours = (tuple(32 * value for value in cells[name, page]) for page in range(count))
             write_colour_pdf(tmp_path / name, colours, size=(200, 260))
-    manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
+    manifest = write_manifest(tmp_path, [pdf(name, count) for name, count in pages.items()])
     published, requests = {}, {}
     streaming = {"range_per_task": True, "inference_concurrent_ranges": 4}
     for arm, options in {

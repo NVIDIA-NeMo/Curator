@@ -41,6 +41,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     page_validator,
     parsed_pages,
     partition,
+    pdf,
     warn_writer,
 )
 
@@ -52,9 +53,9 @@ def text_document(*contents: str) -> str:
     return json.dumps({"blocks": blocks})
 
 
-def page_batch(sample_id: str, pages: list[dict], *, url: str = "source", **metadata) -> InterleavedBatch:
-    rows = [{"sample_id": sample_id, "url": url, "pdf_name": f"{sample_id}.pdf", **page} for page in pages]
-    return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata=metadata)
+def page_batch(sample_id: str, pages: list[dict], *, parse_mode: str = "single") -> InterleavedBatch:
+    rows = [{"sample_id": sample_id, "url": "source", "pdf_name": f"{sample_id}.pdf", **page} for page in pages]
+    return InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist(rows), _metadata={"parse_mode": parse_mode})
 
 
 def parsed_page(page: int | None, image: bytes | None, document: str | None, error: str | None = None) -> dict:
@@ -69,7 +70,7 @@ def test_landscape_picture_crops_original_content_not_center_padding():
     parser = package.DocumentParser(backend=lambda *_a, **_k: {"raw_out": raw, "finish_reason": "stop"})
     document = parser.parse(image)
     assert document["blocks"][0]["bbox_pixels"] == [220, 170, 1980, 1530]
-    batch = page_batch("wide", [parsed_page(4, image_to_bytes(image), json.dumps(document))], parse_mode="single")
+    batch = page_batch("wide", [parsed_page(4, image_to_bytes(image), json.dumps(document))])
     metadata, row = NemotronParsePostprocessStage().process(batch).to_pyarrow().to_pylist()
     assert (metadata["position"], json.loads(metadata["text_content"])["num_pages"]) == (-1, 1)
     with Image.open(io.BytesIO(row["binary_content"])) as crop:
@@ -117,7 +118,7 @@ def test_served_selected_pages_keep_pdf_reading_order_and_failures(
 
 def test_error_row_roundtrip_uses_writer_warn_policy(tmp_path: Path):
     page = {**parsed_page(5, None, None, TOKEN_LIMIT_ERROR), "position": 5, "modality": "page_image"}
-    batch = page_batch("failed", [page], parse_mode="single")
+    batch = page_batch("failed", [page])
     projected = NemotronParsePostprocessStage().process(batch)
     assert BaseInterleavedFilterStage._basic_row_validity_mask(projected.to_pandas()).all()
     strict = InterleavedParquetWriterStage(path=str(tmp_path / "strict"), materialize_on_write=False)
@@ -143,7 +144,7 @@ def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
     writer = warn_writer(tmp_path)
     files = []
     for sample_id, page in pages.items():
-        batch = page_batch(sample_id, [page], parse_mode="single")
+        batch = page_batch(sample_id, [page])
         files.extend(writer.process(NemotronParsePostprocessStage().process(batch)).data)
     read = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="test", data=files))
     rows = pa.concat_tables([batch.to_pyarrow() for batch in (read if isinstance(read, list) else [read])]).to_pylist()
@@ -154,8 +155,8 @@ def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
 
 @pytest.mark.usefixtures("shared_ray_client")
 def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
-    entries = [{"file_name": f"short-{index}.pdf", "num_pages": 2} for index in range(8)]
-    manifest, tasks = partition(tmp_path, [*entries, {"file_name": "long.pdf", "num_pages": 40}], size=16)
+    entries = [pdf(f"short-{index}.pdf", 2) for index in range(8)]
+    manifest, tasks = partition(tmp_path, [*entries, pdf("long.pdf", 40)], size=16)
     source_stats = StagePerfStats("source", process_time=0.25)
     initial = []
     image = image_to_bytes(Image.new("RGB", (20, 20)))

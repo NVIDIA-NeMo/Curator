@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
@@ -21,7 +22,6 @@ from nemo_curator.backends.ray_data.executor import RayDataExecutor
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import (
     PDFConcurrentRangeAdapter,
     PDFPageExecutor,
@@ -46,6 +46,8 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
 )
 from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
+_EXECUTION_PLAN = re.compile(r"Execution plan of Dataset.*?:\s*(.+)")
+
 
 class PassThroughStage(ProcessingStage[Task, Task]):
     name = "pass_through"
@@ -54,14 +56,14 @@ class PassThroughStage(ProcessingStage[Task, Task]):
         return task
 
 
-def _page_reader(manifest: Path) -> NemotronParsePDFReader:
-    return page_reader(manifest_path=str(manifest), pages_per_task=4, overlap_rendering=True, stream_page_tasks=True)
+def _page_source(manifest: Path) -> PDFPartitioningStage:
+    reader = page_reader(manifest_path=str(manifest), pages_per_task=4, overlap_rendering=True, stream_page_tasks=True)
+    return reader.decompose_and_apply_with()[0]
 
 
 def test_driver_validation_must_follow_distributed_stages(single_pdf_manifest: Path):
-    manifest = single_pdf_manifest
     with pytest.raises(ValueError, match="must follow"):
-        PDFPageExecutor().execute([page_validator(manifest), PDFDocumentMergeStage()])
+        PDFPageExecutor().execute([page_validator(single_pdf_manifest), PDFDocumentMergeStage()])
 
 
 def test_page_merge_cannot_execute_without_final_validation():
@@ -109,22 +111,19 @@ def test_real_ray_page_stages_refuse_a_backend_that_skips_node_setup(tmp_path: P
 
 
 def test_page_stages_reject_checkpointing_before_processing(tmp_path: Path, single_pdf_stages: list[ProcessingStage]):
-    merger, writer, validator = single_pdf_stages
     # A resumed run would replay ranges into a merger that no longer holds their siblings.
     with pytest.raises(ValueError, match="not marked resumable"):
-        Pipeline(name="test", stages=[merger, writer, validator]).run(
-            PDFPageExecutor(), checkpoint_path=tmp_path / "checkpoint"
-        )
+        Pipeline(name="test", stages=single_pdf_stages).run(PDFPageExecutor(), checkpoint_path=tmp_path / "checkpoint")
     assert not list((tmp_path / "out").glob("*.parquet"))
 
 
 def test_page_executor_admits_its_stages_only_for_its_own_run(
     single_pdf_stages: list[ProcessingStage], monkeypatch: pytest.MonkeyPatch
 ):
-    merger, writer, validator = single_pdf_stages
+    merger, _, validator = single_pdf_stages
     admitted = Mock(side_effect=lambda *_: [merger.setup_on_node(), validator.require_page_executor()])
     monkeypatch.setattr(PDFPageExecutor, "_run_ray", admitted)
-    PDFPageExecutor().execute([merger, writer, validator])
+    PDFPageExecutor().execute(single_pdf_stages)
     admitted.assert_called_once()
     for stage in (merger, validator):
         with pytest.raises(TypeError, match="requires PDFPageExecutor"):
@@ -164,8 +163,7 @@ def test_slurm_array_requires_a_complete_pdf_manifest(
 
 @pytest.mark.parametrize("option", ["max_restarts", "max_task_retries", "num_workers"])
 def test_streaming_merge_rejects_replay_or_multiple_workers(single_pdf_manifest: Path, option: str):
-    manifest = single_pdf_manifest
-    merger = PDFDocumentMergeStage(manifest_path=str(manifest))
+    merger = PDFDocumentMergeStage(manifest_path=str(single_pdf_manifest))
     if option == "num_workers":
         merger = merger.with_(num_workers=2)
     else:
@@ -174,7 +172,7 @@ def test_streaming_merge_rejects_replay_or_multiple_workers(single_pdf_manifest:
         merger = merger.with_(ray_stage_spec=spec)
     message = "one actor" if option == "num_workers" else "max_restarts=0 and max_task_retries=0"
     with pytest.raises(ValueError, match=message):
-        PDFPageExecutor().execute([merger, page_validator(manifest)])
+        PDFPageExecutor().execute([merger, page_validator(single_pdf_manifest)])
 
 
 def test_streaming_merge_forwards_placement_but_prevents_retries(tmp_path: Path):
@@ -196,7 +194,7 @@ def test_streaming_merge_forwards_placement_but_prevents_retries(tmp_path: Path)
 @pytest.mark.parametrize("placement", ["default", "task", "actor"])
 def test_real_ray_page_partitioner_delivers_complete_manifest(tmp_path: Path, placement: str):
     manifest = write_manifest(tmp_path, [pdf(f"{index}.pdf", 5) for index in range(6)])
-    source = _page_reader(manifest).decompose_and_apply_with()[0]
+    source = _page_source(manifest)
     source.is_source_stage = True
     inherited_sharding = {
         "env_vars": {
@@ -220,7 +218,7 @@ def test_real_ray_page_partitioner_delivers_complete_manifest(tmp_path: Path, pl
         tasks = PDFPageExecutor().execute([source, PassThroughStage()])
 
     kind = "Actor" if placement == "actor" else "Task"
-    plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
+    plan = _EXECUTION_PLAN.findall(logs.getvalue())[-1]
     assert plan.split(" -> ")[:3] == [
         "InputDataBuffer[Input]",
         f"{kind}PoolMapOperator[MapBatches(PDFPartitioningStage{kind})]",
@@ -234,7 +232,7 @@ def test_real_ray_page_partitioner_delivers_complete_manifest(tmp_path: Path, pl
 def test_real_ray_fanout_without_tasks_yields_no_results(tmp_path: Path):
     manifest = tmp_path / "empty.jsonl"
     manifest.write_text("")
-    source = _page_reader(manifest).decompose_and_apply_with()[0]
+    source = _page_source(manifest)
     assert PDFPageExecutor().execute([source, PassThroughStage()]) == []
 
 
@@ -265,7 +263,7 @@ def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, la
     stages = [merger, writer, validator]
     with capture_logs() as logs:
         results = PDFPageExecutor().execute(stages, initial_tasks=chunks)
-    plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
+    plan = _EXECUTION_PLAN.findall(logs.getvalue())[-1]
     assert "PDFDocumentMergeStageActor" in plan
     assert "PDFPageParquetWriterTask" in plan
     assert len(results) == len({path for task in results for path in task.data}) == expected_documents
@@ -351,7 +349,7 @@ def test_streaming_merge_requires_final_validation_of_the_same_manifest_selectio
 
 def test_grouped_merge_requires_validation_of_the_source_selection(tmp_path: Path):
     manifest = write_manifest(tmp_path, [pdf("first.pdf"), pdf("second.pdf")])
-    source = _page_reader(manifest).decompose_and_apply_with()[0]
+    source = _page_source(manifest)
     with pytest.raises(ValueError, match="Required final driver validation"):
         PDFPageExecutor().execute([source, PDFDocumentMergeStage(), page_validator(manifest, max_pdfs=1)])
 
@@ -379,8 +377,7 @@ def test_real_ray_empty_upstream_still_fails_final_inventory(tmp_path: Path, mon
         PDFPageExecutor().execute([stage, page_validator(manifest)], initial_tasks=chunks)
 
 
-def _range_client(**options) -> NemotronParseHTTPClientStage:
-    return NemotronParseHTTPClientStage(endpoint="http://localhost:8000/v1", model_name="served", **options)
+_range_client = partial(NemotronParseHTTPClientStage, endpoint="http://localhost:8000/v1", model_name="served")
 
 
 def test_concurrent_ranges_run_as_overlapping_calls_on_a_fixed_actor_pool() -> None:
@@ -525,7 +522,7 @@ def test_real_ray_concurrent_ranges_publish_a_later_pdf_first_and_match_the_grou
     serve_colours(http_endpoint, hold_first_page, step=128)
     with capture_logs() as logs:
         ranges = served_documents("ranges", range_per_task=True, inference_concurrent_ranges=2).run(PDFPageExecutor())
-    plan = re.findall(r"Execution plan of Dataset.*?:\s*(.+)", logs.getvalue())[-1]
+    plan = _EXECUTION_PLAN.findall(logs.getvalue())[-1]
     # Rendering and HTTP inference are separate Ray operators. Only the HTTP actor's calls overlap.
     assert re.search(r"MapBatches\(PDFPreprocessStage\w+\)\] -> ActorPoolMapOperator\[MapBatches\(Nemotron", plan)
 

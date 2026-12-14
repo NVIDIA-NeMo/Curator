@@ -456,8 +456,7 @@ def test_reused_producer_pngs_preserve_actual_sdk_parser_and_parquet(
     "case", ["eligible", "missing", "unknown", "stale", "rgba", "metadata", "mutated", "in_place", "crop"]
 )
 def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_endpoint: SimpleNamespace, case: str):
-    batch = task()
-    rows = batch.to_pyarrow().to_pylist()
+    rows = task().to_pyarrow().to_pylist()
     if case == "rgba":
         image = Image.new("RGBA", (220, 170), (255, 0, 0, 127))
         rows[0]["binary_content"] = image_to_bytes(image)
@@ -556,9 +555,6 @@ def test_multi_range_batch_preserves_page_outputs_and_request_counts(http_endpoi
     assert metrics["ranges_per_batch"] == 2
 
 
-RED = (255, 0, 0)
-
-
 @contextmanager
 def range_client(endpoint: str, limit: int = 2) -> Iterator[inference.NemotronParseHTTPClientStage]:
     """Serve ranges through one shared request pool, as an HTTP actor does for its concurrent Ray calls."""
@@ -568,12 +564,12 @@ def range_client(endpoint: str, limit: int = 2) -> Iterator[inference.NemotronPa
         yield client
 
 
-def held_replies(endpoint: SimpleNamespace, colour: tuple = RED) -> tuple[threading.Event, threading.Event]:
-    """Hold every reply for one page colour until the test releases it."""
+def hold_red_pages(endpoint: SimpleNamespace) -> tuple[threading.Event, threading.Event]:
+    """Block red pages while requests for other colours can finish."""
     held, release = threading.Event(), threading.Event()
 
     def hold(seen: tuple) -> None:
-        if seen == colour:
+        if seen == (255, 0, 0):
             held.set()
             assert release.wait(30)
 
@@ -595,7 +591,7 @@ def test_later_range_finishes_on_released_credits_while_an_earlier_response_is_h
         expected = [unshared.process(batch).to_pyarrow() for batch in (first, later)]
     requests = sorted(http_endpoint.raw)
 
-    held, release = held_replies(http_endpoint)
+    held, release = hold_red_pages(http_endpoint)
     with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
         slow = calls.submit(run_range, client, first)
         assert held.wait(10)
@@ -664,7 +660,7 @@ def test_cancelled_range_drains_its_requests_and_returns_its_credits_to_the_next
     http_endpoint: SimpleNamespace,
 ):
     cancelled, other = task(("red",) * 3, marked=True), task(("green", "blue"), marked=True)
-    held, release = held_replies(http_endpoint)
+    held, release = hold_red_pages(http_endpoint)
     with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
         pool = client._range_requests
         rows, reuse = client._prepare_task(cancelled)
@@ -698,13 +694,13 @@ def test_cancelled_range_drains_its_requests_and_returns_its_credits_to_the_next
 
 def test_range_contract_failure_is_raised_as_itself_and_spares_the_other_range(http_endpoint: SimpleNamespace):
     broken, other = task(("red", "blue", "white"), marked=True), task(("green",), marked=True)
-    refused = set(broken.to_pyarrow()["binary_content"].to_pylist()[:1])
+    red = broken.to_pyarrow()["binary_content"][0].as_py()
     serve_colours(http_endpoint)
     with range_client(http_endpoint.endpoint) as client:
         parse = client._parse_image
 
         def refuse_red(image: bytes, *args: bool) -> dict:
-            if image in refused:
+            if image == red:
                 msg = "runtime request differs"
                 raise ExtractionConfigMismatchError(msg)
             return parse(image, *args)
@@ -924,14 +920,9 @@ def contracted_client(
     monkeypatch.setitem(sys.modules, "nemotron_parse.inference", parser_stand_in)
     monkeypatch.setattr(inference.NemotronParseHTTPClientStage, "_require_served_model", lambda _self: None)
     monkeypatch.setattr(inference, "parser_package_identity", lambda: TEST_EXTRACTION_CONFIG["parser"])
-    config = extraction_contract
-    config["request"] = fullpage_request("served-alias", parser_stand_in.PROMPT, asdict(settings))
-    return inference.NemotronParseHTTPClientStage(
-        endpoint="http://unused/v1",
-        model_name="served-alias",
-        model_path="/different/immutable/snapshot",
-        parse_mode="single",
-        extraction_config=config,
+    extraction_contract["request"] = fullpage_request("served-alias", parser_stand_in.PROMPT, asdict(settings))
+    return served_client(
+        model_name="served-alias", model_path="/different/immutable/snapshot", extraction_config=extraction_contract
     )
 
 
