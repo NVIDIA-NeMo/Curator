@@ -292,7 +292,9 @@ The pipeline loads two GPU models simultaneously at peak:
 | PyAnnote segmentation | ~1–2 GB | Stage 2 |
 | NeMo FastConformer (1.1B, CTC) | ~3–4 GB | Stage 4 |
 
-**Total peak VRAM**: ~6–9 GB (models are loaded sequentially by default, not concurrently).
+**Total peak VRAM**: ~6–9 GB in batch mode (models are loaded sequentially, not concurrently).
+
+Both configs default to `execution_mode: streaming`, where Xenna reserves one whole GPU for every GPU stage at the same time. The TTS pipeline has three GPU stages (PyAnnote diarization, NeMo ASR alignment, TorchSQUIM metrics) and needs 3 GPUs in streaming mode; the ASR pipeline adds a second-pass ASR stage and needs 4. On fewer GPUs, append `execution_mode=batch` to the command. The table below assumes a single GPU in batch mode.
 
 | GPU | Fits? | Notes |
 |-----|-------|-------|
