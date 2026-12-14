@@ -305,7 +305,7 @@ For NVIDIA Streaming Sortformer diarization, refer to the [Sortformer tutorial](
 
 ### WhisperXVADStage
 
-Runs WhisperX voice activity detection and writes speech segments to `vad_segments`. Entries shorter than `min_length` are dropped. With `fanout=True`, it emits one child task per segment, and the children omit the parent transcript.
+Runs WhisperX voice activity detection and writes speech segments to `vad_segments`. Entries shorter than `min_length` are kept with `vad_segments=[]`. With `fanout=True`, it emits one child task per segment and the children omit the parent transcript; entries shorter than `min_length` produce no child tasks.
 
 ```python
 from nemo_curator.stages.audio.inference.vad.whisperx_vad import WhisperXVADStage

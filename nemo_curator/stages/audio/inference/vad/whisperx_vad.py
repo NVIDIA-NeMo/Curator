@@ -139,7 +139,7 @@ class WhisperXVADStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     Stage that performs Voice Activity Detection (VAD) using WhisperX's VAD model.
 
     Adds VAD segments to each entry under segments_key (e.g. "vad_segments").
-    Entries shorter than min_length are skipped (not emitted).
+    Entries shorter than min_length are kept with an empty segments_key list; with fanout=True they emit no child tasks.
     Fan-out children omit the parent transcript under pred_text_key.
     """
 
