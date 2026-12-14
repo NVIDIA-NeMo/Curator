@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from benchmark_evidence import capture_benchmark, measurement_contract
+from benchmark_metadata import capture_benchmark, measurement_contract
 from dedup_removal_benchmark import run_removal_benchmark
 from exact_dedup_identification_benchmark import run_exact_duplicate_identification_benchmark
 from utils import write_benchmark_results

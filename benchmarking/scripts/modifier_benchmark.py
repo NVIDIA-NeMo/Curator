@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from benchmark_evidence import capture_benchmark, measurement_contract
+from benchmark_metadata import capture_benchmark, measurement_contract
 from loguru import logger
 from text_metrics import MeasureText, collect_text_metrics
 from utils import load_dataset_files, setup_executor, write_benchmark_results

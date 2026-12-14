@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from benchmark_evidence import capture_benchmark, measurement_contract
+from benchmark_metadata import capture_benchmark, measurement_contract
 from loguru import logger
 from text_metrics import count_registry_documents
 from utils import parse_memory_size, write_benchmark_results

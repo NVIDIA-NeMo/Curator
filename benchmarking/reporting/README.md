@@ -76,7 +76,7 @@ there is no separate example generator or copied NeMo-CI collector to synchroniz
 The selected scripts declare `MEASUREMENT_CONTRACT` beside their benchmark
 function. FastText declares its language/quality variants and existing combined
 mode. Common metric/timer vocabulary comes from `measurement_contract` in
-`benchmark_evidence.py`. There is no registry, plugin system or inference of
+`benchmark_metadata.py`. There is no registry, plugin system or inference of
 operation meaning from a benchmark function name.
 
 Declarations contain:
@@ -260,7 +260,7 @@ In an existing Curator environment/image:
 ```sh
 python -m pytest --confcutdir=tests/benchmarking \
   tests/benchmarking/reporting/test_estimated_workflow.py \
-  tests/benchmarking/scripts/test_benchmark_evidence.py -q
+  tests/benchmarking/scripts/test_benchmark_metadata.py -q
 ```
 
 Tests cover saved declarations, tiny real reader/operator/writer round-trip,

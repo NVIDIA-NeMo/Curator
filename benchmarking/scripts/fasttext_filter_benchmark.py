@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import hydra
-from benchmark_evidence import capture_benchmark, measurement_contract
+from benchmark_metadata import capture_benchmark, measurement_contract
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf

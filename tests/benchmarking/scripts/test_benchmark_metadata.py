@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarking/scripts"))
-import benchmark_evidence as evidence
+import benchmark_metadata as evidence
 
 
 @pytest.fixture(scope="session")
@@ -57,7 +57,7 @@ def test_declared_comparison_values_do_not_read_inputs(tmp_path: Path) -> None:
 def test_copied_runtime_without_git_captures_real_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Reproduce CI's copied script tree, outside a checkout. Git must never be called.
     copied = tmp_path / "runtime.py"
-    copied.write_text("""from benchmark_evidence import capture_benchmark
+    copied.write_text("""from benchmark_metadata import capture_benchmark
 from modifier_benchmark import MEASUREMENT_CONTRACT as NORMAL
 from dedup_removal_benchmark import MEASUREMENT_CONTRACT as REMOVAL
 from exact_removal_sample_benchmark import MEASUREMENT_CONTRACT as SAMPLE
