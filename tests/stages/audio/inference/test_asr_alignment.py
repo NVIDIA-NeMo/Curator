@@ -25,6 +25,7 @@ import soundfile as sf
 import torch
 
 from nemo_curator.models.audio.asr.base import ASRResult
+from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.stages.audio.tagging.merge_alignment_diarization import MergeAlignmentDiarizationStage
@@ -307,6 +308,25 @@ def test_nested_slice_auto_accepts_waveform_or_file() -> None:
         ["resampled_audio_filepath"],
         ["audio_filepath"],
     ]
+
+
+@pytest.mark.parametrize("nested_audio", ["file", "slice"])
+def test_nested_modes_pass_the_agent_conformance_check(nested_audio: str, tmp_path: Path) -> None:
+    wav = _wav(tmp_path / "a.wav", 2.0)
+    row: dict[str, Any] = (
+        {"segments": [{"resampled_audio_filepath": wav}]}
+        if nested_audio == "file"
+        else {"resampled_audio_filepath": wav, "segments": [{"start": 0.0, "end": 2.0}]}
+    )
+
+    assert_agent_ready(
+        _stage(words_key="words", nested_key="segments", nested_audio=nested_audio),
+        lambda: AudioTask(data={**row, "segments": [dict(entry) for entry in row["segments"]]}),
+        expected_cardinality="1:1 nested-list",
+        available_keys=set(row),
+        available_segment_keys=set(row["segments"][0]),
+        segments_key="segments",
+    )
 
 
 def test_split_asr_align_join_decomposes_to_adapter_asr() -> None:

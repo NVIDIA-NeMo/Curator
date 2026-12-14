@@ -137,6 +137,25 @@ def test_a_stage_with_a_runtime_env_leaves_its_adapter_packages_to_the_worker(mo
     assert stages[0].runtime_env == {"pip": ["whisperx"]}
 
 
+def test_a_runtime_env_that_installs_nothing_keeps_the_adapter_package_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from nemo_curator.stages.audio.audio_agent.recipe import build_stages
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: None if name == "whisperx" else find_spec(name, *a)
+    )
+    params = {
+        "adapter_target": "nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter",
+        "runtime_env": {"env_vars": {"HF_HUB_OFFLINE": "1"}},
+    }
+    stages, issues = build_stages(Recipe.from_dict({"stages": [{"ref": "VADSegmentationStage", "params": params}]}))
+
+    assert stages is None
+    assert [issue["code"] for issue in issues] == ["adapter_import_error"]
+
+
 def test_an_adapter_kwargs_key_the_adapter_does_not_take_is_reported_before_the_run() -> None:
     from nemo_curator.stages.audio.audio_agent.recipe import build_stages
 

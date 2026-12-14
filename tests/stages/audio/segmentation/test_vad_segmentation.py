@@ -1219,6 +1219,12 @@ def test_span_items_take_the_segments_of_any_adapter() -> None:
     assert task.data == {**before, "segments": [{"start": 0.25, "end": 0.75, "segments": []}]}
 
 
+def test_span_fanout_is_non_resumable_until_zero_child_accounting_is_supported() -> None:
+    assert VADSegmentationStage(item_format="span").is_resumable is False
+    assert VADSegmentationStage(item_format="span", nested=True).is_resumable is True
+    assert VADSegmentationStage().is_resumable is True
+
+
 @pytest.mark.parametrize(
     ("options", "match"),
     [

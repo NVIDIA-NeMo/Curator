@@ -122,7 +122,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     the sample rate, ``start``/``end`` seconds, rounded ``start_ms_key`` and
     ``end_ms_key``, ``duration_key``, ``segment_num_key`` and
     ``original_file_key`` (an existing value, else the source path, else the
-    recording identity).
+    recording identity). Span fan-out emits no row for a recording without
+    speech, so that configuration is not resumable.
 
     Args:
         input_residency: Select resident audio, file audio, or resident-first automatic resolution.
@@ -231,6 +232,9 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         super().__post_init__()
         self._validate_options()
         self._validate_item_options()
+        if not self.nested and self.item_format == "span":
+            # A recording with no speech emits no child, so a checkpoint cannot record it as done.
+            self.is_resumable = False
         self.adapter_kwargs = dict(self.adapter_kwargs)
         stage_owned = {
             "threshold",

@@ -367,12 +367,14 @@ def test_extract_transcription_texts_matches_nemo_output_shapes(outputs: object,
 
 
 @pytest.mark.gpu
-def test_nemo_fastconformer_real_one_gpu_smoke() -> None:
-    """Load the default model and transcribe one existing five-second WAV."""
+@pytest.mark.parametrize("word_timestamps", [False, True])
+def test_nemo_fastconformer_real_one_gpu_smoke(word_timestamps: bool) -> None:
+    """Load the default model and transcribe one existing five-second WAV, with and without word timestamps."""
     if torch.cuda.device_count() < 1:
         pytest.fail("NeMo FastConformer smoke test requires one visible GPU")
 
-    adapter = NeMoASRAdapter(model_id=_MODEL_ID)
+    options = {"decoder_type": "ctc", "timestamps": True} if word_timestamps else {}
+    adapter = NeMoASRAdapter(model_id=_MODEL_ID, **options)
     adapter.load_model(num_gpus=1)
     try:
         results = adapter.transcribe_batch(
@@ -392,3 +394,8 @@ def test_nemo_fastconformer_real_one_gpu_smoke() -> None:
     assert len(results) == 1
     assert results[0].text.strip()
     assert results[0].skipped is False
+    if word_timestamps:
+        words = results[0].extras["words"]
+        assert len(words) > 10
+        assert results[0].text == " ".join(word["word"] for word in words)
+        assert all(0 <= word["start"] <= word["end"] <= 5.0 for word in words)

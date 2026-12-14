@@ -42,6 +42,10 @@ if TYPE_CHECKING:
 # Framework configuration is applied via .with_() rather than the constructor.
 # These settings remain part of reuse identity because they can affect outputs.
 EXECUTION_KNOB_PARAMS = frozenset({"resources", "batch_size", "runtime_env", "num_workers"})
+# Ray ``runtime_env`` fields that can give a worker packages this process does not have.
+_PACKAGE_RUNTIME_ENV_KEYS = frozenset(
+    {"pip", "uv", "conda", "container", "image_uri", "py_executable", "py_modules", "working_dir"}
+)
 # Hashed policy carried by a stage but excluded from reuse identity because it
 # changes approval requirements, not the bytes the stage produces.
 #
@@ -459,8 +463,8 @@ def _adapter_problem(
 
     An adapter module imports its provider package only when the model loads, so the class names
     such a package in ``REQUIRED_PACKAGES`` for it to be checked here instead of on a worker.
-    A stage with a ``runtime_env`` runs in a worker environment this process cannot see, so its
-    packages are left for the worker to report.
+    A stage whose ``runtime_env`` installs packages or changes the interpreter runs in a worker
+    environment this process cannot see, so its packages are left for the worker to report.
     """
     import importlib.util
 
@@ -469,7 +473,8 @@ def _adapter_problem(
     install = "check adapter_target against the stage's card, or install the audio extra it needs"
     try:
         adapter_cls = hydra.utils.get_class(adapter_target)
-        required = () if runtime_env else getattr(adapter_cls, "REQUIRED_PACKAGES", ())
+        on_worker = isinstance(runtime_env, Mapping) and not _PACKAGE_RUNTIME_ENV_KEYS.isdisjoint(runtime_env)
+        required = () if on_worker else getattr(adapter_cls, "REQUIRED_PACKAGES", ())
         missing = [name for name in required if not importlib.util.find_spec(name)]
         parameters = inspect.signature(adapter_cls).parameters.values()
     except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run

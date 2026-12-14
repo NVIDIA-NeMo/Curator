@@ -220,8 +220,9 @@ def test_process(wav_filepath: Path) -> None:
     stage.setup()
     task = AudioTask(data={"resampled_audio_filepath": str(wav_filepath), "audio_item_id": "id_1", "duration": 60.0})
     result = stage.process_batch([task])[0]
+    assert result.data["resampled_audio_filepath"] == str(wav_filepath)
     segments = result.data["segments"]
-    assert segments
+    assert len(segments) == 33
     for segment in segments:
         assert segment["start"] < segment["end"]
         assert 0 <= segment["start"] <= 60.0
