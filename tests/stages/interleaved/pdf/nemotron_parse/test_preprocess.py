@@ -14,7 +14,6 @@
 
 """Retain rendering failures only for the opted-in served pipeline."""
 
-import base64
 import io
 import json
 import multiprocessing
@@ -44,7 +43,13 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._image_transport import 
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import ExtractionConfigMismatchError
 from nemo_curator.tasks import FileGroupTask
-from tests.stages.interleaved.pdf.nemotron_parse.utils import blank_pdf, manifest_task, page_reader, partition
+from tests.stages.interleaved.pdf.nemotron_parse.utils import (
+    blank_pdf,
+    manifest_task,
+    page_reader,
+    partition,
+    write_pdf_jsonl,
+)
 
 
 @pytest.fixture(scope="module")
@@ -475,12 +480,8 @@ class TestPDFPreprocessStage:
     @pytest.mark.parametrize("index_field", ["byte_offset", "line_idx"])
     def test_jsonl_mode(self, tmp_path: Path, index_field: str):
         source = tmp_path / "data.jsonl"
-        lines = [
-            (json.dumps({"content": base64.b64encode(pdf).decode("ascii")}) + "\n").encode()
-            for pdf in (b"not a PDF", blank_pdf([(100, 100)]))
-        ]
-        source.write_bytes(b"".join(lines))
-        index = len(lines[0]) if index_field == "byte_offset" else 1
+        offsets = write_pdf_jsonl(source, [b"not a PDF", blank_pdf([(100, 100)])])
+        index = offsets[1] if index_field == "byte_offset" else 1
         task = manifest_task(
             {"file_name": "test.pdf", "url": "http://test", "jsonl_file": source.name, index_field: index}
         )

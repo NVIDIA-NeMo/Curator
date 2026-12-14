@@ -74,6 +74,17 @@ def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:
     }
 
 
+def write_pdf_jsonl(path: Path, pdfs: Iterable[bytes]) -> list[int]:
+    """Write one base64 PDF per record and return its starting byte offset."""
+    offsets = []
+    with path.open("wb") as stream:
+        for pdf in pdfs:
+            offsets.append(stream.tell())
+            record = {"content": base64.b64encode(pdf).decode("ascii")}
+            stream.write((json.dumps(record) + "\n").encode())
+    return offsets
+
+
 def write_colour_pdf(path: Path, colours: Iterable[str | tuple[int, ...]], size: tuple[int, int] = (37, 29)) -> None:
     first, *rest = (Image.new("RGB", size, colour) for colour in colours)
     first.save(path, format="PDF", save_all=True, append_images=rest)
