@@ -217,7 +217,33 @@ def test_single_range_documents_pass_straight_through(tmp_path: Path):
     for arrival in ranges:
         (document,) = stage.process_batch([arrival])
         assert json.loads(document.data["text_content"][0].as_py())["num_pages"] == 2
+        assert document.data.equals(arrival.data)
+        positions = arrival.data["position"].chunk(0).buffers()[1]
+        assert document.data["position"].chunk(0).buffers()[1].address == positions.address
         assert not stage._held
+
+
+@pytest.mark.parametrize("mutation", ["last", "binary", "whitespace"])
+def test_single_range_normalizes_header(tmp_path: Path, mutation: str):
+    _, (chunk,) = projected_ranges(tmp_path, [pdf("a.pdf", 2)])
+    expected = chunk.data
+    rows = expected.to_pylist()
+    if mutation == "last":
+        rows.append(rows.pop(0))
+    elif mutation == "binary":
+        rows[0]["binary_content"] = b"unexpected"
+    else:
+        rows[0]["text_content"] += " "
+    chunk.data = pa.Table.from_pylist(rows, schema=expected.schema)
+    (document,) = PDFDocumentMergeStage().process_batch([chunk])
+    assert document.data.equals(expected)
+
+
+def test_single_range_still_verifies_selection(tmp_path: Path):
+    _, (chunk,) = projected_ranges(tmp_path, [pdf("a.pdf", 2)])
+    chunk._metadata["pdf_chunk"]["selection_sha256"] = identity_digest([1, 0])
+    with pytest.raises(ValueError, match="substituted PDF page selection"):
+        PDFDocumentMergeStage().process_batch([chunk])
 
 
 @pytest.mark.parametrize("length", [0, 1, 3])

@@ -177,7 +177,7 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
         first = ordered[0]._metadata["pdf_chunk"]
         content, outcomes = [], []
         position = 0
-        metadata_row, document_info = None, None
+        metadata_row = document_info = merged = None
         for task in ordered:
             chunk = task._metadata["pdf_chunk"]
             if any(chunk[key] != first[key] for key in _CHUNK_IDENTITY_FIELDS) or chunk["offset"] != len(outcomes):
@@ -197,6 +197,17 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
             ) != _row_header(metadata_row):
                 msg = "Inconsistent document identities or source/parser versions across PDF chunks"
                 raise ValueError(msg)
+            outcomes.extend(info["page_outcomes"])
+            # A complete range already has document-relative positions. Reuse only a canonical header.
+            if (
+                len(ordered) == 1
+                and rows[0] is chunk_metadata
+                and not table["modality"].null_count
+                and not table["binary_content"][0].is_valid
+                and chunk_metadata["text_content"] == json.dumps({**info, "num_pages": len(outcomes)})
+            ):
+                merged = table
+                continue
             element_table = table.filter(pc.not_equal(table["modality"], "metadata"))
             element_table = element_table.set_column(
                 element_table.schema.get_field_index("position"),
@@ -205,7 +216,6 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
             )
             content.append(element_table)
             position += len(elements)
-            outcomes.extend(info["page_outcomes"])
         indexes = [outcome["page_number"] for outcome in outcomes]
         if (
             len(indexes) != first["total_pages"]
@@ -214,10 +224,11 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
         ):
             msg = "Incomplete or substituted PDF page selection; refusing to emit a partial document"
             raise ValueError(msg)
-        document_info.update(num_pages=len(indexes), page_outcomes=outcomes)
-        metadata_row["text_content"] = json.dumps(document_info)
-        metadata_table = pa.Table.from_pylist([metadata_row], schema=PAGE_OUTPUT_SCHEMA)
-        merged = pa.concat_tables([metadata_table, *content])
+        if merged is None:
+            document_info.update(num_pages=len(indexes), page_outcomes=outcomes)
+            metadata_row["text_content"] = json.dumps(document_info)
+            metadata_table = pa.Table.from_pylist([metadata_row], schema=PAGE_OUTPUT_SCHEMA)
+            merged = pa.concat_tables([metadata_table, *content])
         output_id = identity_digest([first["document_id"], first["selection_sha256"], document_info["pdf_provenance"]])
         self._log_metrics({"merged_chunks": float(len(ordered)), "merged_pages": float(len(indexes))})
         return InterleavedBatch(
