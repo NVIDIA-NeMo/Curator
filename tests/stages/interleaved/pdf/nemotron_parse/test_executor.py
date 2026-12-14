@@ -13,7 +13,6 @@ from unittest.mock import Mock
 import pyarrow.parquet as pq
 import pytest
 import ray
-from PIL import Image
 from ray import cloudpickle
 from ray.data import ActorPoolStrategy, Dataset
 
@@ -43,6 +42,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     projected_ranges,
     serve_colours,
     served_page_reader,
+    write_colour_pdf,
 )
 from tests.utils.nemotron_parse_pdf_helpers import write_manifest
 
@@ -478,8 +478,7 @@ def served_documents(tmp_path: Path, http_endpoint: SimpleNamespace, parse_packa
     source = tmp_path / "pdfs"
     source.mkdir()
     for name, colours in PAGE_COLOURS.items():
-        first, *rest = (Image.new("RGB", (37, 29), colour) for colour in colours)
-        first.save(source / name, format="PDF", save_all=True, append_images=rest)
+        write_colour_pdf(source / name, colours)
     manifest = write_manifest(tmp_path, [pdf(name, len(colours)) for name, colours in PAGE_COLOURS.items()])
 
     def pipeline(output: str, **mode: object) -> Pipeline:

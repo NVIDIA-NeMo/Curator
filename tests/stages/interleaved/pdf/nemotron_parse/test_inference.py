@@ -62,6 +62,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     serve_colours,
     stage_lifecycle,
     warn_writer,
+    write_colour_pdf,
 )
 from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG
 
@@ -881,8 +882,7 @@ def test_minimum_pattern_requires_the_nested_request_field(discovery: Mock):
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_data_preserves_png_reuse_and_page_identity(http_endpoint: SimpleNamespace, tmp_path: Path):
     pytest.importorskip("nemotron_parse.inference")
-    images = [Image.new("RGB", (37, 29), color) for color in ("red", "blue")]
-    images[0].save(tmp_path / "two.pdf", format="PDF", save_all=True, append_images=images[1:])
+    write_colour_pdf(tmp_path / "two.pdf", ("red", "blue"))
 
     def ingest(enabled: bool) -> pa.Table:
         results = RayDataExecutor().execute(

@@ -23,7 +23,6 @@ from types import ModuleType, SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
-from PIL import Image
 
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
@@ -41,6 +40,7 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     serve_colours,
     served_page_reader,
     served_reader,
+    write_colour_pdf,
 )
 from tests.utils.nemotron_parse_pdf_helpers import TEST_EXTRACTION_CONFIG, write_manifest
 
@@ -249,10 +249,8 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
     serve_colours(http_endpoint, before_reply, refused=cells["refused.pdf", 2], step=32)
     for name, count in pages.items():
         if name != "absent.pdf":
-            images = [
-                Image.new("RGB", (200, 260), tuple(32 * value for value in cells[name, page])) for page in range(count)
-            ]
-            images[0].save(tmp_path / name, save_all=True, append_images=images[1:])
+            colours = (tuple(32 * value for value in cells[name, page]) for page in range(count))
+            write_colour_pdf(tmp_path / name, colours, size=(200, 260))
     manifest = write_manifest(tmp_path, [{"file_name": name, "num_pages": count} for name, count in pages.items()])
     published, requests = {}, {}
     streaming = {"range_per_task": True, "inference_concurrent_ranges": 4}

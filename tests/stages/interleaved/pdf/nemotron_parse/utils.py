@@ -7,7 +7,7 @@ import base64
 import io
 import json
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from functools import partial
@@ -74,9 +74,9 @@ def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:
     }
 
 
-def request_colour(image_url: str) -> tuple[int, int, int]:
-    with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as image:
-        return image.convert("RGB").getpixel((0, 0))
+def write_colour_pdf(path: Path, colours: Iterable[str | tuple[int, ...]], size: tuple[int, int] = (37, 29)) -> None:
+    first, *rest = (Image.new("RGB", size, colour) for colour in colours)
+    first.save(path, format="PDF", save_all=True, append_images=rest)
 
 
 def serve_colours(
@@ -85,7 +85,9 @@ def serve_colours(
     """Answer with the page's colour so requests and retained output can be matched independently."""
 
     def respond(image_url: str) -> tuple[int, str]:
-        colour = tuple(round(channel / step) for channel in request_colour(image_url))
+        with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as image:
+            pixel = image.convert("RGB").getpixel((0, 0))
+        colour = tuple(round(channel / step) for channel in pixel)
         if before_reply is not None:
             before_reply(colour)
         answer = "<x_0.1><y_0.1>CELL-{}-{}-{}<x_0.9><y_0.9><class_Text>".format(*colour)
@@ -150,23 +152,19 @@ def partition(tmp_path: Path, entries: list[dict], size: int = 64, pdfs: int = 8
     return manifest, tasks
 
 
-def physical_pages(task: FileGroupTask) -> Iterator[dict]:
+def parsed_pages(task: FileGroupTask, content: Callable[[int], dict], **metadata) -> InterleavedBatch:
+    """Build the page inputs to postprocessing from a real partitioner's physical page identities."""
+    rows = []
     for serialized in task.data:
         entry = json.loads(serialized)
         chunk = entry["_page_chunk"]
-        for page in chunk["page_indices"]:
-            yield {
-                "sample_id": chunk["sample_id"],
-                "document_id": chunk["document_id"],
-                "pdf_name": entry["file_name"],
-                "url": entry["url"],
-                "page_number": page,
-            }
-
-
-def parsed_pages(task: FileGroupTask, content: Callable[[int], dict], **metadata) -> InterleavedBatch:
-    """Build the page inputs to postprocessing from a real partitioner's physical page identities."""
-    rows = [{**source, **content(source["page_number"])} for source in physical_pages(task)]
+        source = {
+            "sample_id": chunk["sample_id"],
+            "document_id": chunk["document_id"],
+            "pdf_name": entry["file_name"],
+            "url": entry["url"],
+        }
+        rows.extend({**source, "page_number": page, **content(page)} for page in chunk["page_indices"])
     return InterleavedBatch(
         dataset_name="test",
         data=pa.Table.from_pylist(rows),
@@ -179,29 +177,22 @@ def parsed_pages(task: FileGroupTask, content: Callable[[int], dict], **metadata
     )
 
 
-def project(
-    task: FileGroupTask,
-    *,
-    failed: set[int] | None = None,
-    no_elements: set[int] | None = None,
-    text_only: set[int] | None = None,
-) -> list[InterleavedBatch]:
-    def content(page: int) -> dict:
-        image = image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0)))
-        if failed and page in failed:
-            error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
-            return {"binary_content": image, "parse_document": None, "materialize_error": error}
-        blocks = [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"}]
-        if no_elements and page in no_elements:
-            blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
-        elif not text_only or page not in text_only:
-            blocks += [
-                {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
-                {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
-            ]
-        return {"binary_content": image, "parse_document": json.dumps({"blocks": blocks}), "materialize_error": None}
-
-    return NemotronParsePostprocessStage().process(parsed_pages(task, content, model_path="model@immutable"))
+def _page_content(
+    page: int, *, failed: Collection[int] = (), no_elements: Collection[int] = (), text_only: Collection[int] = ()
+) -> dict:
+    image = image_to_bytes(Image.new("RGB", (20, 20), (page % 256, 0, 0)))
+    if page in failed:
+        error = json.dumps({"stage": "fullpage", "type": "GenerationError", "message": "retained"})
+        return {"binary_content": image, "parse_document": None, "materialize_error": error}
+    blocks = [{"class": "Text", "bbox": [0.1, 0.1, 0.9, 0.9], "content": f"page {page}"}]
+    if page in no_elements:
+        blocks = [{"class": "Picture", "bbox": [0, 0, 0, 0], "content": ""}]
+    elif page not in text_only:
+        blocks += [
+            {"class": "Table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "<table/>"},
+            {"class": "Picture", "bbox": [0.1, 0.1, 0.9, 0.9], "content": "picture"},
+        ]
+    return {"binary_content": image, "parse_document": json.dumps({"blocks": blocks}), "materialize_error": None}
 
 
 def projected_ranges(
@@ -209,7 +200,12 @@ def projected_ranges(
 ) -> tuple[Path, list[InterleavedBatch]]:
     """Partition the manifest and run real postprocessing on every range."""
     manifest, tasks = partition(tmp_path, entries, size)
-    return manifest, [chunk for task in tasks for chunk in project(task, **outcomes)]
+    content = partial(_page_content, **outcomes)
+    ranges = []
+    for task in tasks:
+        batch = parsed_pages(task, content, model_path="model@immutable")
+        ranges.extend(NemotronParsePostprocessStage().process(batch))
+    return manifest, ranges
 
 
 @contextmanager
