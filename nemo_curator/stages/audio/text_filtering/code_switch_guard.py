@@ -378,12 +378,20 @@ def repair_code_switch(
     return fixed, reverted
 
 
+def _drops_words(tn: str, target: str) -> bool:
+    """True when ``target`` leaves out words of the transcript (the repair does not judge dropped words)."""
+    old_keys, new_keys = [_word_key(w) for w in tn.split()], [_word_key(w) for w in target.split()]
+    return any(
+        op == "delete" for op, *_ in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
+    )
+
+
 def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | None] = (), language: str = "") -> str:
     """Return why ``target`` is not a rendering of ``transcript`` at all ('' when it is).
 
     Reports model commentary, a target far longer than the transcript, and a whole translation into Latin script.
-    A target entirely in Latin script is not a translation when every one of its words is supported (see
-    ``repair_code_switch``): the whole utterance was English. Single unsupported words are not reported here:
+    A target entirely in Latin script is not a translation when it drops no word of the transcript and every
+    one of its words is supported (see ``repair_code_switch``): the whole utterance was English. Single unsupported words are not reported here:
     ``repair_code_switch`` puts them back.
     """
     tn = transcript
@@ -394,6 +402,7 @@ def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | 
         problem == _TRANSLATION
         and _base_language(language) not in _UNSPACED
         and not _has_digit(target)
+        and not _drops_words(tn, target)
         and not repair_code_switch(tn, target, witnesses, language)[1]
     ):
         return ""

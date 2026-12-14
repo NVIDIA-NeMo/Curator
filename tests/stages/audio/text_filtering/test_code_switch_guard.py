@@ -159,3 +159,8 @@ def test_supported_english_words_stay(transcript: str, target: str, witnesses: l
 def test_fully_english_utterance_is_not_a_translation() -> None:
     assert code_switch_problem("компютър интернет", "computer internet", ["computer internet"], "bg") == ""
     assert code_switch_problem("четири седем осем", "4 7 8", [], "bg") == "target is a translation into Latin script"
+
+
+def test_shortened_target_is_still_a_translation() -> None:
+    reason = code_switch_problem("компютър е много полезен computer", "computer", (), "bg")  # noqa: RUF001
+    assert reason == "target is a translation into Latin script"
