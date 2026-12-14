@@ -124,6 +124,54 @@ class TestEmbeddingModelStage:
             expected_normalized = torch.nn.functional.normalize(expected_value.unsqueeze(0), dim=1).squeeze(0)
             assert torch.allclose(result[i], expected_normalized, atol=1e-5)
 
+    def test_last_token_pooling_left_padding(self) -> None:
+        stage = EmbeddingModelStage(model_identifier="test-model", pooling="last_token", padding_side="left")
+        attention_mask = torch.tensor(
+            [
+                [0, 1, 1, 1],
+                [1, 1, 1, 1],
+                [0, 0, 0, 1],
+            ]
+        )
+        token_embeddings = torch.tensor(
+            [
+                [[999.0, 999.0], [1.0, 2.0], [2.0, 3.0], [3.0, 1.0]],
+                [[4.0, 4.0], [5.0, 5.0], [6.0, 6.0], [7.0, 1.0]],
+                [[999.0, 999.0], [998.0, 998.0], [997.0, 997.0], [1.0, 5.0]],
+            ]
+        )
+
+        result = stage._get_last_token((token_embeddings,), attention_mask)
+
+        expected = F.normalize(torch.tensor([[3.0, 1.0], [7.0, 1.0], [1.0, 5.0]]), dim=1)
+        assert torch.allclose(result, expected, atol=1e-6)
+
+    def test_last_token_pooling_matches_across_padding_sides(self) -> None:
+        stage = EmbeddingModelStage(model_identifier="test-model", pooling="last_token")
+        lengths = [2, 5, 3]
+        seq_len, hidden = 5, 3
+        torch.manual_seed(0)
+        real_tokens = [torch.randn(n, hidden) for n in lengths]
+
+        def padded(side: str) -> tuple[torch.Tensor, torch.Tensor]:
+            embeddings = torch.full((len(lengths), seq_len, hidden), 1e3)
+            mask = torch.zeros((len(lengths), seq_len), dtype=torch.long)
+            for i, tokens in enumerate(real_tokens):
+                n = tokens.shape[0]
+                cols = slice(0, n) if side == "right" else slice(seq_len - n, seq_len)
+                embeddings[i, cols] = tokens
+                mask[i, cols] = 1
+            return embeddings, mask
+
+        right_embeddings, right_mask = padded("right")
+        left_embeddings, left_mask = padded("left")
+        right = stage._get_last_token((right_embeddings,), right_mask)
+        left = stage._get_last_token((left_embeddings,), left_mask)
+
+        expected = F.normalize(torch.stack([tokens[-1] for tokens in real_tokens]), dim=1)
+        assert torch.allclose(right, expected, atol=1e-6)
+        assert torch.allclose(left, expected, atol=1e-6)
+
     @pytest.mark.parametrize("pooling_strategy", ["mean_pooling", "last_token"])
     @patch("nemo_curator.stages.text.embedders.base.AutoModel")
     def test_process_end_to_end(self, mock_auto_model: Mock, pooling_strategy: str) -> None:
