@@ -295,7 +295,7 @@ def test_nested_contract_declares_iteration_and_segment_writes() -> None:
     assert contract.cardinality == "1:1 nested-list"
     assert contract.iteration_key == "segments"
     assert contract.reads.data_keys == ["segments"]
-    assert [spec.data_keys for spec in contract.reads_one_of] == [["resampled_audio_filepath"]]
+    assert [spec.data_keys for spec in contract.reads_one_of] == [["resampled_audio_filepath"], ["audio_filepath"]]
     assert contract.conditional_writes[0].writes.segment_data_keys == ["t", "w"]
 
 
@@ -305,6 +305,7 @@ def test_nested_slice_auto_accepts_waveform_or_file() -> None:
     assert [spec.data_keys for spec in contract.reads_one_of] == [
         ["waveform", "sampling_rate"],
         ["resampled_audio_filepath"],
+        ["audio_filepath"],
     ]
 
 
