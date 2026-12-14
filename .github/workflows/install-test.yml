@@ -293,6 +293,7 @@ jobs:
               INSTALL_CMD="pip install --no-cache-dir \
                 --extra-index-url https://download.pytorch.org/whl/cu130 \
                 --extra-index-url https://wheels.vllm.ai/0.22.0/cu130 \
+                --extra-index-url https://developer.download.nvidia.com/compute/redist \
                 '.[$extra]'"
             elif [ "$extra" = "text_cuda13" ]; then
               INSTALL_CMD="uv pip install --no-cache \
