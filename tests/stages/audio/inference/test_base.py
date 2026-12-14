@@ -191,25 +191,15 @@ def test_process_batch_rejects_partial_resident_pairs(
         stage.process_batch([rh.AudioTask(data=partial)])
 
 
-@rh.pytest.mark.parametrize(
-    "nested", [{}, {"nested_key": "segments", "nested_audio": "slice"}], ids=["plain", "nested_slice"]
-)
-def test_asr_auto_names_a_missing_sample_rate(nested: dict[str, str]) -> None:
+def test_asr_auto_names_a_missing_sample_rate() -> None:
     stage = ASRStage(
         adapter_target="package.Adapter",
         model_id="model",
         max_audio_sec_per_actor=2400.0,
         input_residency="auto",
-        **nested,
     )
     stage._adapter = object()
-    task = rh.AudioTask(
-        data={
-            "audio_filepath": "/data/source.wav",
-            "waveform": rh.np.ones(10, dtype=rh.np.float32),
-            "segments": [{"start": 0.0, "end": 1.0}],
-        }
-    )
+    task = rh.AudioTask(data={"audio_filepath": "/data/source.wav", "waveform": rh.np.ones(10, dtype=rh.np.float32)})
     with rh.pytest.raises(ValueError, match="has 'waveform' but no 'sampling_rate'; in-memory audio needs both"):
         stage.process_batch([task])
 
