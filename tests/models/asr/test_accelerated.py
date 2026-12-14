@@ -233,3 +233,36 @@ def test_compiled_ensemble_checks_routed_decoder_completion(monkeypatch: pytest.
     adapter.layer_types = ("unknown",)
     with pytest.raises(ValueError, match="No matching"):
         adapter.load_model(num_gpus=1)
+
+
+@pytest.mark.gpu
+def test_pinned_ctc_mixed_batch_matches_singletons() -> None:
+    from importlib.metadata import version
+
+    import soundfile as sf
+    from omegaconf import OmegaConf
+
+    from nemo_curator.models.asr.accelerated import CompiledCTCASR
+
+    root = Path(__file__).resolve().parents[3]
+    preset = OmegaConf.load(root / "tutorials/audio/verified_nonspeech/asr/granite_ctc.yaml")
+    for package, required in preset.adapter_kwargs.runtime_versions.items():
+        if version(package) != required:
+            pytest.skip(f"Run in the Granite CTC worker environment with {package}=={required}")
+
+    audio, rate = sf.read(root / "tests/fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav", dtype="float32")
+    assert rate == 16000
+    speech = {"waveform": audio[: 4 * rate], "sample_rate": rate}
+    # A short trailing chunk that produces a genuine CTC blank with the pinned model.
+    tail = _item(512)
+    model = CompiledCTCASR(preset.model_id, **preset.adapter_kwargs)
+    model.load_model(num_gpus=1)
+    try:
+        (spoken,) = model.transcribe_batch([speech])
+        (empty,) = model.transcribe_batch([tail])
+        assert spoken.text == "in this video you will learn about gin roos for personal"
+        assert empty.text == ""
+        assert not empty.skipped
+        assert model.transcribe_batch([speech, tail]) == [spoken, empty]
+    finally:
+        model.unload_model()
