@@ -254,6 +254,22 @@ def test_whisperx_unreadable_file_fails_the_batch(tmp_path: Path, monkeypatch: p
     assert seen == []
 
 
+def test_whisperx_unreadable_file_without_duration_counts_as_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The header cannot give a length, so the row is skipped before the audio is read."""
+    bad = tmp_path / "bad.wav"
+    bad.write_bytes(b"not audio")
+    stage, seen = _whisperx_stage(monkeypatch)
+    data = {"resampled_audio_filepath": str(bad)}
+    task = AudioTask(data=dict(data))
+
+    assert stage.process_batch([task]) == [task]
+
+    assert task.data == {**data, "vad_segments": []}
+    assert seen == []
+
+
 def test_whisperx_fanout_children_copy_the_row_and_add_the_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

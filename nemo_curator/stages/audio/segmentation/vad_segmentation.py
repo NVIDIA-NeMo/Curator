@@ -145,8 +145,10 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         min_audio_duration_s: Recordings shorter than this many seconds skip VAD:
             a nested parent gets an empty ``segments_key`` list and fan-out emits
             nothing. The length comes from the resident waveform when it is used,
-            else from ``duration_key``, else from the file header. ``None``
-            (default) runs VAD on every recording.
+            else from ``duration_key``, else from the file header. A file whose
+            header cannot be read counts as shorter, so it is skipped here and
+            never reaches ``fail_on_audio_error``. ``None`` (default) runs VAD
+            on every recording.
         fail_on_vad_error: Raise when the adapter reports a failure for a
             recording or returns an unusable result, instead of keeping a
             ``read_error`` row. The adapter's own exception is raised

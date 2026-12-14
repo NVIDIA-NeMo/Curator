@@ -106,7 +106,7 @@ vad = VADSegmentationStage(
 )
 ```
 
-Each item is `{"start", "end", "segments"}` in seconds, where `segments` lists the `(start, end)` VAD chunks merged into the item. The row keeps its other fields. A recording shorter than 0.5 s gets an empty list without running VAD; its length comes from the row's `duration` field, or from the file header when the field is absent. An unreadable file or a VAD failure raises an error. `adapter_kwargs={"vad_offset": ...}` sets the WhisperX offset (default `0.363`).
+Each item is `{"start", "end", "segments"}` in seconds, where `segments` lists the `(start, end)` VAD chunks merged into the item. The row keeps its other fields. A recording shorter than 0.5 s gets an empty list without running VAD; its length comes from the row's `duration` field, or from the file header when the field is absent. This check runs before the audio is read, and a file whose header cannot be read counts as shorter, so a row without `duration` that points at an unreadable file also gets an empty list. An unreadable file that passes the check, or a VAD failure, raises an error. `adapter_kwargs={"vad_offset": ...}` sets the WhisperX offset (default `0.363`).
 
 With `nested=False`, each item becomes its own task: a copy of the row without its audio paths, waveform and `vad_segments`, plus the item's waveform slice, `sample_rate`, `start`/`end` in seconds, `start_ms`/`end_ms`, `duration`, `segment_num` and `original_file`. Add `omit_parent_keys=["pred_text"]` to leave the row's transcript out of each task.
 
@@ -123,7 +123,7 @@ With `nested=False`, each item becomes its own task: a copy of the row without i
 | `sample_rate_key` | str | `"sample_rate"` | Input task key containing the sample rate. |
 | `nested` | bool | `False` | When `True`, segments inherit the parent task's `mappings` field for nested re-segmentation (used in per-speaker filter chains). |
 | `item_format` | str | `"slice"` | `"slice"` writes speech items with `start_ms`/`end_ms`, `duration`, `segment_num` and `original_file`; `"span"` writes the adapter's `{start, end, segments}` items in seconds. |
-| `min_audio_duration_s` | float or None | `None` | Recordings shorter than this skip VAD: a nested row gets an empty list and fan-out emits nothing. |
+| `min_audio_duration_s` | float or None | `None` | Recordings shorter than this skip VAD: a nested row gets an empty list and fan-out emits nothing. A file whose header cannot be read counts as shorter. |
 | `fail_on_audio_error` | bool | `False` | Raise when a recording cannot be read, instead of keeping a `read_error` row. |
 | `fail_on_vad_error` | bool | `False` | Raise when VAD fails for a recording, instead of keeping a `read_error` row. The model's own exception is raised unchanged. |
 | `omit_parent_keys` | list of str | `[]` | Row fields not copied into speech items. |
