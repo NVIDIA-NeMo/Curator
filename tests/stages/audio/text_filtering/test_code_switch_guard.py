@@ -16,7 +16,12 @@
 
 import pytest
 
-from nemo_curator.stages.audio.text_filtering.code_switch_guard import code_switch_problem, sounds_like
+from nemo_curator.stages.audio.text_filtering.code_switch_guard import (
+    code_switch_problem,
+    repair_code_switch,
+    sounds_like,
+    spells_acronym,
+)
 
 
 @pytest.mark.parametrize(
@@ -31,24 +36,56 @@ from nemo_curator.stages.audio.text_filtering.code_switch_guard import code_swit
 )
 def test_respelled_english_words_pass(transcript: str, target: str, language: str) -> None:
     assert code_switch_problem(transcript, target, [], language) == ""
+    assert repair_code_switch(transcript, target, [], language) == (target, [])
+
+
+@pytest.mark.parametrize(
+    ("transcript", "target", "language", "repaired"),
+    [
+        ("Европейския съюз е тук", "European Union е тук", "bg", "Европейския съюз е тук"),  # noqa: RUF001
+        ("par cilvēktiesībām šodien", "par human rights šodien", "lv", "par cilvēktiesībām šodien"),
+        ("ήταν έλεγχο εκεί", "ήταν check εκεί", "el", "ήταν έλεγχο εκεί"),
+        ("wir haben fünf Punkte", "wir haben five Punkte", "de", "wir haben fünf Punkte"),
+        # only the unsupported word is put back: "computer" is a respelling and stays
+        ("компютър в Европейския съюз", "computer в European Union", "bg", "computer в Европейския съюз"),
+    ],
+)
+def test_translated_native_words_are_put_back(transcript: str, target: str, language: str, repaired: str) -> None:
+    assert code_switch_problem(transcript, target, [transcript], language) == ""
+    fixed, reverted = repair_code_switch(transcript, target, [transcript], language)
+    assert fixed == repaired
+    assert reverted
+
+
+def test_english_word_heard_by_another_transcript_passes() -> None:
+    target = "ήταν check εκεί"
+    assert repair_code_switch("ήταν έλεγχο εκεί", target, [target], "el") == (target, [])
 
 
 @pytest.mark.parametrize(
     ("transcript", "target", "language"),
     [
-        ("Европейския съюз е тук", "European Union е тук", "bg"),  # noqa: RUF001
-        ("par cilvēktiesībām šodien", "par human rights šodien", "lv"),
-        ("ήταν έλεγχο εκεί", "ήταν check εκεί", "el"),
-        ("wir haben fünf Punkte", "wir haben five Punkte", "de"),
+        ("इंश्योरेंस एजेंसी में", "Insurance agency में", "hi"),
+        ("आई सी यू में", "ICU में", "hi"),
+        ("in nineteen eighty one", "in 1981", "en"),
+        ("यह कंटेंट है", "यह content है", "hi"),
     ],
 )
-def test_translated_native_words_are_reported(transcript: str, target: str, language: str) -> None:
-    reason = code_switch_problem(transcript, target, [transcript], language)
-    assert "neither heard nor a respelling" in reason or "rewords the transcript" in reason
+def test_loanwords_acronyms_and_digits_stay(transcript: str, target: str, language: str) -> None:
+    assert repair_code_switch(transcript, target, [], language) == (target, [])
 
 
-def test_english_word_heard_by_another_transcript_passes() -> None:
-    assert code_switch_problem("ήταν έλεγχο εκεί", "ήταν check εκεί", ["ήταν check εκεί"], "el") == ""
+def test_latin_script_rewording_puts_the_whole_target_back() -> None:
+    transcript = "he paid one point seven million dollars to Mister Smith"
+    fixed, reverted = repair_code_switch(transcript, "he paid $1.7 million to Mr. Smith yesterday", [], "en")
+    assert fixed == transcript
+    assert reverted
+
+
+def test_spells_acronym() -> None:
+    assert spells_acronym("आई सी यू", "ICU")
+    assert not spells_acronym("ДДС", "VAT")
+    assert not spells_acronym("компютър", "computer")
 
 
 def test_model_commentary_is_reported() -> None:
@@ -64,7 +101,9 @@ def test_whole_translation_is_reported() -> None:
 
 
 def test_unspaced_language_skips_word_test() -> None:
-    assert code_switch_problem("チーム日本のお家芸復活へ", "Team Japanのお家芸復活へ", [], "ja") == ""
+    target = "Team Japanのお家芸復活へ"
+    assert code_switch_problem("チーム日本のお家芸復活へ", target, [], "ja") == ""
+    assert repair_code_switch("チーム日本のお家芸復活へ", target, [], "ja") == (target, [])
 
 
 def test_sounds_like() -> None:
@@ -81,5 +120,5 @@ def test_sounds_like() -> None:
         ("Bu çizim yüzeylerine projeksiyon denir.", "Bu çizim yüzeylerine projection denir.", "tr"),
     ],
 )
-def test_rewording_in_latin_script_is_dropped(transcript: str, target: str, language: str) -> None:
-    assert code_switch_problem(transcript, target, (), language)
+def test_rewording_in_latin_script_is_put_back(transcript: str, target: str, language: str) -> None:
+    assert repair_code_switch(transcript, target, (), language)[0] == transcript
