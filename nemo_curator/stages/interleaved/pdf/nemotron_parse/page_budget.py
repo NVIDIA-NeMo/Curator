@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import ray
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
 
     from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 
@@ -173,41 +173,27 @@ def iter_manifest_documents(
     """Read and uniquely identify counted manifest documents in their original order."""
     with open(manifest_path) as manifest:
         records = (json.loads(line) for line in manifest if line.strip())
-        for identity, sample, entry in admitted_documents(
-            records, file_name_field, max_pdfs, file_names_field=file_names_field
-        ):
-            yield {**identity, "sample": sample, "entry": entry}
-
-
-def admitted_documents(
-    records: Iterable[dict[str, Any]],
-    file_name_field: str,
-    max_pdfs: int | None = None,
-    *,
-    file_names_field: str | None = None,
-) -> Iterator[tuple[dict[str, str], str, dict[str, Any]]]:
-    """Check unique document and sample identities without changing the manifest items."""
-    if max_pdfs is not None and max_pdfs < 0:
-        msg = "max_pdfs must be nonnegative"
-        raise ValueError(msg)
-    seen, samples = set(), set()
-    for entry in islice(records, max_pdfs):
-        if file_names_field is not None:
-            if file_names_field in entry:
-                msg = "Page budgeting requires one counted, versioned PDF per manifest record"
-                raise ValueError(msg)
-            if not entry.get(file_name_field):
-                msg = f"Page-budget manifest record lacks a nonempty {file_name_field!r}"
-                raise ValueError(msg)
-        identity = document_identity(entry)
-        key = identity["document_id"]
-        sample = entry[file_name_field].rsplit(".", 1)[0]
-        if key in seen or sample in samples:
-            msg = f"Duplicate document or ambiguous sample_id: {entry[file_name_field]!r}"
+        if max_pdfs is not None and max_pdfs < 0:
+            msg = "max_pdfs must be nonnegative"
             raise ValueError(msg)
-        seen.add(key)
-        samples.add(sample)
-        yield identity, sample, entry
+        seen, samples = set(), set()
+        for entry in islice(records, max_pdfs):
+            if file_names_field is not None:
+                if file_names_field in entry:
+                    msg = "Page budgeting requires one counted, versioned PDF per manifest record"
+                    raise ValueError(msg)
+                if not entry.get(file_name_field):
+                    msg = f"Page-budget manifest record lacks a nonempty {file_name_field!r}"
+                    raise ValueError(msg)
+            identity = document_identity(entry)
+            key = identity["document_id"]
+            sample = entry[file_name_field].rsplit(".", 1)[0]
+            if key in seen or sample in samples:
+                msg = f"Duplicate document or ambiguous sample_id: {entry[file_name_field]!r}"
+                raise ValueError(msg)
+            seen.add(key)
+            samples.add(sample)
+            yield {**identity, "sample": sample, "entry": entry}
 
 
 def output_inventory_scope(
