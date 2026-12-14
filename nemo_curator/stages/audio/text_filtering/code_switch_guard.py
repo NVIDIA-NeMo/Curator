@@ -62,6 +62,7 @@ _FOLD = str.maketrans(
         "w": "v",
         "z": "s",
         "y": "i",
+        "j": "k",
         "x": "s",
         "f": "p",
         "b": "p",
