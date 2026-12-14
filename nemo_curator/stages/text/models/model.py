@@ -14,6 +14,7 @@
 
 import gc
 import os
+from collections import defaultdict
 from collections.abc import Generator
 from typing import Literal
 
@@ -145,6 +146,9 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         raise NotImplementedError(msg)
 
     def collect_outputs(self, processed_outputs: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+        if not processed_outputs:
+            # An empty batch has no inference batches; every output column is empty.
+            return defaultdict(lambda: np.empty(0))
         result = {}
         for key in processed_outputs[0]:
             result[key] = np.concatenate([out[key] for out in processed_outputs], axis=0)

@@ -91,6 +91,8 @@ class EmbeddingModelStage(ModelStage):
             return self._get_last_token(outputs, model_input_batch[ATTENTION_MASK_FIELD]).cpu()
 
     def collect_outputs(self, processed_outputs: list[torch.Tensor]) -> list[list[float]]:
+        if not processed_outputs:
+            return []
         return torch.cat(processed_outputs, dim=0).numpy().tolist()
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:

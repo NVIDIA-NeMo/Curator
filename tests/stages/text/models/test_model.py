@@ -249,6 +249,17 @@ class TestModelStage:
         assert INPUT_ID_FIELD in kwargs
         assert ATTENTION_MASK_FIELD in kwargs
 
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_process_empty_batch(self, has_seq_order: bool):
+        stage = MockModelStage(model_identifier="test/model", has_seq_order=has_seq_order)
+        stage.setup()
+
+        df = self.create_sample_dataframe(0, include_seq_order=has_seq_order)
+        result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df)).to_pandas()
+
+        assert result.empty
+        assert result.columns.tolist() == ["text", "predictions"]
+
     @patch("nemo_curator.stages.text.models.model.torch.cuda.empty_cache")
     @patch("nemo_curator.stages.text.models.model.gc.collect")
     def test_teardown(self, mock_gc_collect: Mock, mock_cuda_empty_cache: Mock):
