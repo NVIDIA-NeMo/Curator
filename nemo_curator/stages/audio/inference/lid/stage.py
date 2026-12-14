@@ -34,7 +34,13 @@ from loguru import logger
 from nemo_curator.models.audio.lid.base import AudioLIDAdapter, AudioLIDResult
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, ConditionalWrite, Gates, IOSpec, StageContract
 from nemo_curator.stages.audio._agent._residency import InputResidency, validate_audio_key_configuration
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, read_in_threads
+from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
+    ensure_mono,
+    ensure_waveform_2d,
+    read_in_threads,
+    record_call_metrics,
+)
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.resources import Resources
 
@@ -255,6 +261,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
         msg = f"{type(self).__name__} only supports process_batch"
         raise NotImplementedError(msg)
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Prepare eligible audio, identify it in one adapter call, and merge results."""
         retry_reasons = set(self.retry_skip_reasons)
@@ -279,6 +286,7 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
         if len(results) != len(items):
             msg = f"Audio LID adapter returned {len(results)} results for {len(items)} items (must match 1:1)"
             raise RuntimeError(msg)
+        add_stage_metrics(self, {"audio_duration": sum(item["waveform"].size for item in items) / self.sample_rate})
 
         for task_index, result in zip(valid_indices, results, strict=True):
             self._write_result(tasks[task_index], result)

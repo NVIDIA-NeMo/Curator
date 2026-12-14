@@ -44,7 +44,7 @@ from nemo_curator.stages.audio._agent._residency import (
     InputResidency,  # runtime import: the agent catalog resolves it
     scoped_audio_io_specs,
 )
-from nemo_curator.stages.audio.common import read_in_threads
+from nemo_curator.stages.audio.common import add_stage_metrics, read_in_threads, record_call_metrics
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
 from nemo_curator.stages.audio.model_input_segmentation import (
     AudioSegment,
@@ -368,10 +368,8 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         """Normalize an optional adapter-specific supported-language allowlist."""
         if value is None:
             return None
-        if isinstance(value, str):
-            msg = "ASRStage.supported_language_codes takes a list of language codes, not a comma-separated string"
-            raise TypeError(msg)
-        codes = {str(code).strip().lower() for code in value if str(code).strip()}  # type: ignore[attr-defined]
+        raw_codes = value.split(",") if isinstance(value, str) else list(value)  # type: ignore[arg-type]
+        codes = {str(code).strip().lower() for code in raw_codes if str(code).strip()}
         return codes or None
 
     def _create_adapter(self) -> ASRAdapter:
@@ -534,7 +532,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             }
             if self._uses_resident(task):
                 item["waveform"] = task.data[self.waveform_key]
-                item["sample_rate"] = self._resident_sample_rate(task)
+                item["sample_rate"] = task.data.get(self.sample_rate_key)
             else:
                 item["audio_filepath"] = task.data[self.audio_filepath_key]
             items.append(item)
@@ -579,6 +577,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         msg = f"{type(self).__name__} only supports process_batch"
         raise NotImplementedError(msg)
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Run one ASR batch."""
         if len(tasks) == 0:
@@ -944,6 +943,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         if any(result is None for result in aligned):
             msg = "Local batch planning did not produce a result for every supported item"
             raise RuntimeError(msg)
+        add_stage_metrics(self, {"audio_duration": sum(item["audio_seconds"] for item in items)})
         return [result for result in aligned if result is not None]
 
     def _plan_adapter_batches(

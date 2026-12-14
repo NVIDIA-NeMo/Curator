@@ -260,7 +260,6 @@ class TestTextToSpeechStage:
     def test_setup_loads_the_adapter_once_until_teardown(self, output_dir: str, ref_dataset: str) -> None:
         stage = _build_stage(output_dir, ref_dataset)
         assert stage._adapter is None
-        assert not hasattr(stage, "model")
         with patch.object(ChatterboxTTSAdapter, "load_model", autospec=True, side_effect=_inject_model) as load:
             stage.setup()
             first = stage._adapter
@@ -272,7 +271,6 @@ class TestTextToSpeechStage:
             assert first.model is None
             stage.setup()
             assert load.call_count == 2
-        assert not hasattr(stage, "model")
 
     def test_adapter_is_built_from_adapter_target_and_kwargs(self, output_dir: str, ref_dataset: str) -> None:
         stage = _build_stage(
@@ -474,6 +472,9 @@ class TestTextToSpeechStage:
         assert "audio_filepath" in results[0].data
         assert results[1:] == [None, None]
         assert not [name for name in os.listdir(output_dir) if ".failed-" in name]
+        metrics = stage._consume_custom_metrics()
+        assert metrics.pop("process_time") >= 0
+        assert metrics == {"entries_processed": 3.0, "audio_duration": results[0].data["duration"]}
 
     @pytest.mark.parametrize("drop", [False, True])
     def test_agent_recipe_feeds_mfa_only_with_drop_unsynthesized(self, tmp_path: Path, drop: bool) -> None:

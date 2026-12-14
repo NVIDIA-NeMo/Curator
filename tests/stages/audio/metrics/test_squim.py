@@ -66,3 +66,6 @@ def test_resident_waveform_layout_preserves_samples_through_batch(
         "stoi_squim": 0.5,
         "sisdr_squim": 2.0,
     }
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 1.0, "segments_scored": 1.0, "audio_duration": 0.5 if nested else 1.0}

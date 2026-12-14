@@ -41,7 +41,12 @@ from nemo_curator.stages.audio._agent._residency import (
     residency_read_specs,
     validate_input_residency,
 )
-from nemo_curator.stages.audio.common import read_in_threads, validate_read_threads
+from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
+    read_in_threads,
+    record_call_metrics,
+    validate_read_threads,
+)
 from nemo_curator.stages.audio.inference.base import InferenceAdapter, load_adapter
 from nemo_curator.stages.audio.metrics._common import (
     metrics_mapping,
@@ -416,6 +421,7 @@ class SpeechQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, AudioTask
         msg = f"[{self.name}] is a GPU/batched inference stage. Use process_batch() instead."
         raise NotImplementedError(msg)
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Calculate Squim quality metrics across all tasks using batched GPU inference.
 
@@ -464,4 +470,11 @@ class SpeechQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, AudioTask
             msg = f"[{self.name}] Failed to compute Squim metrics: {e}"
             raise RuntimeError(msg) from e
 
+        add_stage_metrics(
+            self,
+            {
+                "segments_scored": len(sorted_waveforms),
+                "audio_duration": sum(waveform.shape[0] for waveform in sorted_waveforms) / self.target_sr,
+            },
+        )
         return tasks

@@ -46,7 +46,14 @@ from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
     validate_audio_key_configuration,
 )
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, get_audio_duration, read_in_threads
+from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
+    ensure_mono,
+    ensure_waveform_2d,
+    get_audio_duration,
+    read_in_threads,
+    record_call_metrics,
+)
 from nemo_curator.stages.audio.inference.base import (
     AdapterInferenceStage,
     _channel_first_waveform,
@@ -724,7 +731,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             if not audio_path:
                 msg = f"Task {task.task_id} has neither {self.waveform_key!r} nor {self.audio_filepath_key!r}"
                 raise KeyError(msg)
-            waveform, sample_rate = self._load_audio(str(audio_path))
+            waveform, sample_rate = self._load_audio(os.path.expanduser(str(audio_path)))
         elif sample_rate is None:
             msg = f"Task {task.task_id} has {self.waveform_key!r} but no {self.sample_rate_key!r}"
             raise KeyError(msg)
@@ -1020,7 +1027,11 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             audio_path = data.get(self.audio_filepath_key)
             if not audio_path:
                 return False
-            duration = data[self.duration_key] if self.duration_key in data else get_audio_duration(str(audio_path))
+            duration = (
+                data[self.duration_key]
+                if self.duration_key in data
+                else get_audio_duration(os.path.expanduser(str(audio_path)))
+            )
         if duration >= self.min_audio_duration_s:
             return False
         logger.warning(
@@ -1072,6 +1083,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         results_by_index: list[list[AudioTask] | None] = [None] * len(tasks)
         readable = [i for i, task in enumerate(tasks) if not task.data.get(self.read_error_key)]
         short = {i for i in readable if self._is_short_recording(tasks[i])}
+        add_stage_metrics(self, {"skipped_short": len(short)})
         readable = [i for i in readable if i not in short]
         reads = read_in_threads(self._resolve_audio, [tasks[i] for i in readable], self.audio_read_threads)
         resolved = dict(zip(readable, reads, strict=True))
@@ -1117,11 +1129,19 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             if len(adapter_results) != len(ready):
                 msg = f"VAD adapter returned {len(adapter_results)} results for {len(ready)} items (must match 1:1)"
                 raise RuntimeError(msg)
+            add_stage_metrics(
+                self,
+                {
+                    "audio_duration": sum(waveform.shape[-1] / sample_rate for _, _, waveform, sample_rate in ready),
+                    "vad_segments_detected": sum(len(result.segments) for result in adapter_results),
+                },
+            )
             for (index, task, waveform, sample_rate), result in zip(ready, adapter_results, strict=True):
                 results_by_index[index] = self._emit_adapter_result(task, waveform, sample_rate, result)
 
         return [result for task_results in results_by_index if task_results for result in task_results]
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Run one VAD batch."""
         if len(tasks) == 0:

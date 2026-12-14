@@ -191,17 +191,29 @@ def test_process_batch_rejects_partial_resident_pairs(
         stage.process_batch([rh.AudioTask(data=partial)])
 
 
-def test_asr_auto_names_a_missing_sample_rate() -> None:
+@rh.pytest.mark.parametrize("sample_rate_column", [{}, {"sampling_rate": None}], ids=["missing", "empty"])
+@rh.pytest.mark.parametrize("fail_on_audio_error", [False, True])
+def test_asr_in_memory_audio_without_a_sample_rate_follows_fail_on_audio_error(
+    sample_rate_column: dict[str, Any], fail_on_audio_error: bool
+) -> None:
     stage = ASRStage(
         adapter_target="package.Adapter",
         model_id="model",
         max_audio_sec_per_actor=2400.0,
         input_residency="auto",
+        fail_on_audio_error=fail_on_audio_error,
     )
     stage._adapter = object()
-    task = rh.AudioTask(data={"audio_filepath": "/data/source.wav", "waveform": rh.np.ones(10, dtype=rh.np.float32)})
-    with rh.pytest.raises(ValueError, match="has 'waveform' but no 'sampling_rate'; in-memory audio needs both"):
-        stage.process_batch([task])
+    waveform = rh.np.ones(10, dtype=rh.np.float32)
+    task = rh.AudioTask(data={"audio_filepath": "/data/source.wav", "waveform": waveform, **sample_rate_column})
+
+    if fail_on_audio_error:
+        with rh.pytest.raises(RuntimeError, match="failed to prepare audio for task"):
+            stage.process_batch([task])
+        return
+
+    stage.process_batch([task])
+    assert (task.data["pred_text"], task.data["_skipme"]) == ("", "audio_load_error")
 
 
 @rh.pytest.mark.parametrize("kind", ["pyannote", "sortformer"])

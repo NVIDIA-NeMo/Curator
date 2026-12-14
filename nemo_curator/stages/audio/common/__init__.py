@@ -18,10 +18,12 @@ from nemo_curator.stages.audio.common.folder_source import (
     CreateInitialManifestAudioFolderStage as CreateInitialManifestAudioFolderStage,
 )
 from nemo_curator.stages.audio.common.folder_source import _AudioFolderTask as _AudioFolderTask
+from nemo_curator.stages.audio.common.helpers import add_stage_metrics as add_stage_metrics
 from nemo_curator.stages.audio.common.helpers import ensure_mono as ensure_mono
 from nemo_curator.stages.audio.common.helpers import ensure_waveform_2d as ensure_waveform_2d
 from nemo_curator.stages.audio.common.helpers import load_audio_file as load_audio_file
 from nemo_curator.stages.audio.common.helpers import read_in_threads as read_in_threads
+from nemo_curator.stages.audio.common.helpers import record_call_metrics as record_call_metrics
 from nemo_curator.stages.audio.common.helpers import resolve_model_path as resolve_model_path
 from nemo_curator.stages.audio.common.helpers import resolve_waveform_from_item as resolve_waveform_from_item
 from nemo_curator.stages.audio.common.helpers import validate_read_threads as validate_read_threads

@@ -1143,6 +1143,35 @@ def test_min_audio_duration_skips_short_recordings_before_vad(nested: bool) -> N
         assert result == []
 
 
+def test_a_home_relative_audio_path_is_expanded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import soundfile as sf
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sf.write(tmp_path / "a.wav", np.zeros(16000, dtype=np.float32), 16000, subtype="FLOAT")
+    stage, adapter = _stage(nested=True, input_residency="file", min_audio_duration_s=0.5)
+    task = AudioTask(data={"audio_filepath": "~/a.wav"})  # no duration: the file header decides
+
+    stage.process_batch([task])
+
+    assert len(adapter.items) == 1  # not skipped as a short recording, and the file was read
+    assert task.data["audio_filepath"] == "~/a.wav"
+
+
+def test_a_batch_records_its_time_rows_audio_and_segments() -> None:
+    stage, _ = _stage(nested=True, min_audio_duration_s=0.5)
+
+    stage.process_batch([_task("long", samples=32000), _task("short", samples=1600)])
+
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {
+        "entries_processed": 2.0,
+        "skipped_short": 1.0,
+        "audio_duration": 2.0,
+        "vad_segments_detected": 1.0,
+    }
+
+
 def test_fail_on_vad_error_raises_instead_of_keeping_a_read_error_row() -> None:
     stage, _ = _stage(nested=True, fail_on_vad_error=True, results=[VADResult([], error="model failed")])
 

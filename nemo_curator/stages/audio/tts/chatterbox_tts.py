@@ -47,6 +47,7 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     Role,
     StageContract,
 )
+from nemo_curator.stages.audio.common import add_stage_metrics, record_call_metrics
 from nemo_curator.stages.audio.inference.base import InferenceAdapter, load_adapter
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
@@ -967,6 +968,7 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 # Report metadata from the published artifact, just as cache hits do.
                 audio_data, audio_sr = sf.read(audio_path)
         duration = len(audio_data) / audio_sr
+        add_stage_metrics(self, {"audio_duration": duration})
 
         task.data[self.audio_filepath_key] = audio_path
         task.data[self.duration_key] = duration
@@ -1007,6 +1009,7 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             ref_content_hash=self._hash_file_content(reference),
         )
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask | None]:
         """Synthesize conversation turns or independent manifest utterances with a shared model.
 

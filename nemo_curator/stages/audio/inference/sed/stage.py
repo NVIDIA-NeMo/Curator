@@ -58,7 +58,13 @@ from loguru import logger
 
 from nemo_curator.models.audio.sed.base import SEDAdapter
 from nemo_curator.stages.audio._agent._residency import InputResidency  # noqa: TC001 - agent catalog resolves it
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d, read_in_threads
+from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
+    ensure_mono,
+    ensure_waveform_2d,
+    read_in_threads,
+    record_call_metrics,
+)
 from nemo_curator.stages.audio.inference.base import AdapterInferenceStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.utils.hash_utils import get_deterministic_hash
@@ -179,6 +185,7 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
         msg = f"{type(self).__name__} only supports process_batch"
         raise NotImplementedError(msg)
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Prepare task audio, delegate one batch, and assemble results."""
         skip_indices = {index for index, task in enumerate(tasks) if task.data.get(self.skip_me_key)}
@@ -192,6 +199,7 @@ class SEDInferenceStage(AdapterInferenceStage[SEDAdapter]):
         if len(results) != len(items):
             msg = f"SED adapter returned {len(results)} results for {len(items)} items (must match 1:1)"
             raise RuntimeError(msg)
+        add_stage_metrics(self, {"audio_duration": sum(item["waveform"].size for item in items) / self.sample_rate})
         self._write_results(tasks, valid_indices, results, audio_paths)
 
         skipped_count = len(tasks) - len(valid_indices)

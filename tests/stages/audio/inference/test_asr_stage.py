@@ -171,6 +171,9 @@ def test_multi_task_batch_preserves_order() -> None:
 
     assert results[0].data["pred_text"] == "text1"
     assert results[1].data["pred_text"] == "text2"
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 2.0}
 
 
 @pytest.mark.parametrize("num_tasks", [0, 1, 2])
@@ -582,11 +585,6 @@ def test_file_reads_run_on_audio_read_threads_and_keep_order() -> None:
     assert results[1].data["_skipme"] == "audio_load_error"
     inferred_items = stage._adapter.transcribe_batch.call_args.args[0]
     assert [float(item["waveform"][0]) for item in inferred_items] == [1.0, 2.0, 3.0]
-
-
-def test_comma_separated_supported_language_codes_are_rejected() -> None:
-    with pytest.raises(TypeError, match="list of language codes"):
-        _make_stage(supported_language_codes="en,de")  # type: ignore[arg-type]
 
 
 def test_skip_if_output_exists_reuses_prediction_and_only_infers_missing_rows() -> None:

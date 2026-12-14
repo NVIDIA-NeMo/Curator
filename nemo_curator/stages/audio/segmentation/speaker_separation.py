@@ -57,7 +57,7 @@ from nemo_curator.stages.audio._agent._residency import (
     validate_input_residency,
     write_audio_stable,
 )
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
+from nemo_curator.stages.audio.common import add_stage_metrics, ensure_mono, ensure_waveform_2d, record_call_metrics
 from nemo_curator.stages.audio.inference.base import load_adapter
 from nemo_curator.stages.audio.segmentation.speaker_separation_module.speaker_sep import SpeakerSeparator
 from nemo_curator.stages.base import ProcessingStage
@@ -512,6 +512,7 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         waveform, sample_rate = resolved
         return ensure_mono(waveform), sample_rate
 
+    @record_call_metrics
     def process(self, task: AudioTask) -> list[AudioTask]:
         """
         Separate audio by speaker.
@@ -543,6 +544,10 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 buffer_time=self.buffer_time,
             )
 
+            add_stage_metrics(
+                self,
+                {"audio_duration": waveform.shape[-1] / sample_rate, "speakers_detected": len(speaker_audio_data)},
+            )
             if len(speaker_audio_data) == 0:
                 logger.warning("No speakers detected")
                 return []

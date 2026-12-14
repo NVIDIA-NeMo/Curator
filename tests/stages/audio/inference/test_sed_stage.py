@@ -111,6 +111,9 @@ def test_a_ragged_batch_becomes_one_adapter_call() -> None:
     stage.process_batch([_task(1.0), _task(3.0)])
     assert len(adapter.calls) == 1
     assert [len(item["waveform"]) for item in adapter.calls[0]] == [_SR, 3 * _SR]
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 4.0}
 
 
 def test_valid_frames_belong_to_each_real_waveform() -> None:

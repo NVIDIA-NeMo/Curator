@@ -114,6 +114,21 @@ def test_file_mode_leaves_unprobeable_path_for_provider_decoder(monkeypatch: pyt
     assert adapter.items[0]["audio_seconds"] == float("inf")
 
 
+def test_a_home_relative_audio_path_is_probed_for_its_length(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import soundfile as sf
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sf.write(tmp_path / "a.wav", np.zeros(16000, dtype=np.float32), 16000, subtype="FLOAT")
+    stage = InferenceDiarizationStage()
+    adapter = _RecordingAdapter(results=[DiarizationResult(segments=[])])
+    stage._adapter = adapter
+
+    stage.process_batch([AudioTask(data={"audio_filepath": "~/a.wav"})])
+
+    assert adapter.items[0]["audio_filepath"] == "~/a.wav"  # the adapter still gets the path as written
+    assert adapter.items[0]["audio_seconds"] == 1.0
+
+
 def test_non_speaker_fill_ends_at_the_last_turn_for_an_unprobeable_file(monkeypatch: pytest.MonkeyPatch) -> None:
     stage = InferenceDiarizationStage(non_speaker_segment_max_length=1.0)
     stage._adapter = _RecordingAdapter(
@@ -274,6 +289,15 @@ def test_overlapped_turns_are_kept_without_an_overlap_field(tmp_path: Path) -> N
     stage.process_batch([task])
     assert task.data["num_speakers"] == 2
     assert "overlap_segments" not in task.data
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {
+        "entries_processed": 1.0,
+        "segments_detected": 1.0,
+        "overlap_segments_detected": 1.0,
+        "speakers_detected": 2.0,
+        "audio_duration": 1.0,
+    }
     assert " B " in (tmp_path / task.data["rttm_filepath"]).read_text()
 
     fanout = InferenceDiarizationStage(input_residency="waveform", fanout=True)

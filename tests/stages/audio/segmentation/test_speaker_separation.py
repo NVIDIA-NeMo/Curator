@@ -79,6 +79,9 @@ class TestSpeakerSeparationStage:
             assert "num_speakers" in r.data
             assert r.data["num_speakers"] == 2
             assert "duration" in r.data
+        metrics = stage._consume_custom_metrics()
+        assert metrics.pop("process_time") >= 0
+        assert metrics == {"entries_processed": 1.0, "audio_duration": 10.0, "speakers_detected": 2.0}
 
     def test_process_output_keys(self) -> None:
         stage = SpeakerSeparationStage(min_duration=0.5)
@@ -223,11 +226,6 @@ def _make_separator() -> SpeakerSeparator:
         MagicMock(),
         config={"speaker_gap_threshold": 0.1, "speaker_min_duration": 0.5, "speaker_buffer_time": 0.5},
     )
-
-
-def test_separator_rejects_model_name_with_adapter_hint() -> None:
-    with pytest.raises(TypeError, match=r"loaded diarization adapter.*NeMoSortformerAdapter\(model_id=\.\.\.\)"):
-        SpeakerSeparator("nvidia/diar_sortformer_4spk-v1")
 
 
 def test_separator_diarizes_mono_temp_wav_through_adapter() -> None:

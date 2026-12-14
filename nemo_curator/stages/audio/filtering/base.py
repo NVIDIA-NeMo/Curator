@@ -39,7 +39,12 @@ from nemo_curator.stages.audio._agent._residency import (
     validate_audio_key_configuration,
     validate_input_residency,
 )
-from nemo_curator.stages.audio.common import read_in_threads, validate_read_threads
+from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
+    read_in_threads,
+    record_call_metrics,
+    validate_read_threads,
+)
 from nemo_curator.stages.audio.inference.base import load_adapter
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask
@@ -52,6 +57,10 @@ if TYPE_CHECKING:
 _VALID_MODES = {"task", "segments", "auto"}
 _VALID_ACTIONS = {"filter", "annotate"}
 MonoAudio = tuple[torch.Tensor, int]  # one item's mono (1, N) float waveform and sample rate
+
+
+def _audio_seconds(audio: MonoAudio | None) -> float:
+    return 0.0 if audio is None else audio[0].shape[-1] / audio[1]
 
 
 class AudioQualityFilterStage(ProcessingStage[AudioTask, AudioTask]):
@@ -87,6 +96,7 @@ class AudioQualityFilterStage(ProcessingStage[AudioTask, AudioTask]):
             output_keys=output_keys,
         )
 
+    @record_call_metrics
     def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
         """Score ``task`` (or each nested segment) and filter or annotate it.
 
@@ -97,8 +107,10 @@ class AudioQualityFilterStage(ProcessingStage[AudioTask, AudioTask]):
         """
         use_segments = self.mode == "segments" or (self.mode == "auto" and self.segments_key in task.data)
         if not use_segments:
-            scored = self._process_single(task, self._resolve_mono_audio(task))
-            return scored or (task if self.action == "annotate" else [])
+            audio = self._resolve_mono_audio(task)
+            kept = self._process_single(task, audio) or (task if self.action == "annotate" else [])
+            self._record_item_metrics(1, int(isinstance(kept, AudioTask)), _audio_seconds(audio))
+            return kept
         segments = task.data.get(self.segments_key)
         if segments is None:
             segments = []
@@ -109,16 +121,32 @@ class AudioQualityFilterStage(ProcessingStage[AudioTask, AudioTask]):
         readable = [temp for temp in temps if temp is not None]
         reads = iter(read_in_threads(self._resolve_mono_audio, readable, self.audio_read_threads))
         survivors = []
+        audio_seconds = 0.0
         for seg, temp in zip(segments, temps, strict=True):
             if temp is None:
                 logger.error(f"Expected each {self.segments_key!r} item to be a mapping")
                 if self.action == "annotate":
                     survivors.append(seg)
                 continue
-            if self._process_single(temp, next(reads)()) is not None or self.action == "annotate":
+            audio = next(reads)()
+            audio_seconds += _audio_seconds(audio)
+            if self._process_single(temp, audio) is not None or self.action == "annotate":
                 survivors.append(temp.data)
         task.data[self.segments_key] = survivors
+        self._record_item_metrics(len(segments), len(survivors), audio_seconds)
         return task if survivors or self.action == "annotate" else []
+
+    def _record_item_metrics(self, items: int, kept: int, audio_seconds: float) -> None:
+        """Record how many items (the row, or its segments) came in and stayed, and the audio read for them."""
+        add_stage_metrics(
+            self,
+            {
+                "input_count": items,
+                "output_count": kept,
+                "filtered_count": items - kept,
+                "audio_duration": audio_seconds,
+            },
+        )
 
     def _create_adapter(self) -> InferenceAdapter:
         """Build this filter's unloaded model adapter from ``adapter_target`` and ``adapter_kwargs``."""

@@ -211,6 +211,25 @@ def test_each_segment_is_scored_from_its_own_audio(threads: int) -> None:
     assert (first["utmos_mos"], bad, last["utmos_mos"]) == (1.0, "not-a-mapping", 2.0)
 
 
+def test_a_filter_records_what_it_read_and_kept() -> None:
+    stage = MOSFilterStage(mode="segments", mos_threshold=1.5)
+    stage._adapter = MagicMock()
+    stage._adapter.score.side_effect = lambda waveform, _sample_rate: float(waveform[0, 0])
+    segments = [{"waveform": torch.full((1, 16000), value), "sample_rate": 16000} for value in (1.0, 2.0)]
+
+    stage.process(AudioTask(data={"segments": segments}))
+
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {
+        "entries_processed": 1.0,
+        "input_count": 2.0,
+        "output_count": 1.0,
+        "filtered_count": 1.0,
+        "audio_duration": 2.0,
+    }
+
+
 @pytest.mark.parametrize("filter_cls", _FILTERS)
 @pytest.mark.parametrize("threads", [0, True, 1.5])
 def test_invalid_audio_read_threads_is_rejected(filter_cls: type[AudioQualityFilterStage], threads: object) -> None:

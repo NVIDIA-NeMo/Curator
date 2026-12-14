@@ -75,13 +75,6 @@ class SpeakerSeparator:
             config: Flat dict of ``speaker_*`` settings (gap threshold, overlap exclusion,
                 minimum duration, buffer time)
         """
-        if not callable(getattr(adapter, "diarize_batch", None)):
-            msg = (
-                f"SpeakerSeparator takes a loaded diarization adapter (with diarize_batch), got {adapter!r}; "
-                "build one with adapter = NeMoSortformerAdapter(model_id=...); adapter.load_model(num_gpus=1); "
-                "SpeakerSeparator(adapter, config)"
-            )
-            raise TypeError(msg)
         self.adapter = adapter
         self.config = config or {}
 

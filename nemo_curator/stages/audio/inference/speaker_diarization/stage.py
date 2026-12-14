@@ -54,7 +54,7 @@ from nemo_curator.stages.audio._agent._residency import (
     InputResidency,
     validate_audio_key_configuration,
 )
-from nemo_curator.stages.audio.common import ensure_mono, ensure_waveform_2d
+from nemo_curator.stages.audio.common import add_stage_metrics, ensure_mono, ensure_waveform_2d, record_call_metrics
 from nemo_curator.stages.audio.inference.base import (
     AdapterInferenceStage,
     _channel_first_waveform,
@@ -778,7 +778,7 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
                 import soundfile
 
                 audio_filepath = str(self._audio_filepath(task))
-                info = soundfile.info(audio_filepath)
+                info = soundfile.info(os.path.expanduser(audio_filepath))
                 return {
                     "audio_filepath": audio_filepath,
                     "audio_seconds": float(info.frames) / float(info.samplerate),
@@ -828,6 +828,7 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
             raise RuntimeError(msg)
         return list(results)
 
+    @record_call_metrics
     def process_batch(self, tasks: list[AudioTask]) -> list[AudioTask]:
         """Prepare, diarize, scatter results, and preserve input task order."""
         if len(tasks) == 0:
@@ -947,8 +948,9 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
         prefix = f"{self._recording_identity(task)}_" if self.global_speaker_ids else ""
         segments = self._retained(result.segments, prefix)
         overlaps = self._retained(result.overlap_segments, prefix)
+        speakers = {str(segment["speaker"]) for segment in (*segments, *overlaps)}
         if self.num_speakers_key is not None:
-            task.data[self.num_speakers_key] = len({str(segment["speaker"]) for segment in (*segments, *overlaps)})
+            task.data[self.num_speakers_key] = len(speakers)
         if result.turns is not None:
             # The adapter's whole turns with its own labels, as the provider's RTTM lists them.
             rttm_segments = self._retained(result.turns, "")
@@ -979,6 +981,15 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
             if not np.isfinite(duration):
                 duration = max((float(segment["end"]) for segment in segments), default=0.0)
             add_non_speaker_segments(segments, duration, self.non_speaker_segment_max_length)
+        add_stage_metrics(
+            self,
+            {
+                "segments_detected": len(segments),
+                "overlap_segments_detected": len(overlaps),
+                "speakers_detected": len(speakers),
+                "audio_duration": audio_seconds if np.isfinite(audio_seconds) else 0.0,
+            },
+        )
         if self.store_segments or self.fanout:
             task.data[self.diar_segments_key] = self._keyed(segments)
         keyed_overlaps = self._keyed(overlaps)

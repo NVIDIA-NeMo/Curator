@@ -5,8 +5,7 @@ tags: [needs_gpu, needs_internet_first_run, writes_disk]
 model_id: "nvidia/parakeet-tdt_ctc-1.1b (default; any NeMo ASR checkpoint)"
 model_version: "nvidia/parakeet-tdt_ctc-1.1b"   # stage default model_id
 domain: {language: "checkpoint-dependent (default = English)", style: read+conversational}
-constraints:
-  supported_sample_rates: [16000]   # inner aligner needs 16 kHz mono (no internal resample)
+constraints: {}   # no supported_sample_rates constraint: the inner ASRStage resamples any input rate to 16 kHz and downmixes to mono
 resource:
   cpus: 1.0
   gpu_mem_gb: 8.6   # measured on RTX 4090 (parakeet-tdt_ctc-1.1b, CTC decode, batch 4); dominated by the inner ASR aligner
@@ -38,7 +37,7 @@ comparison:
   accuracy_hint: "word alignments from the inner NeMo aligner"
   config_complexity: "medium"
   choose_when: "you need top-level transcript and word alignment, including for short recordings. Short inputs use a one-element split structure and still run the aligner and join. Use ASRStage for plain transcripts."
-  known_limitations: "default agent configuration requests a GPU; needs 16 kHz mono and timed segments; split chunks are written beside the source or into output_dir; per-row incremental reuse is disabled"
+  known_limitations: "default agent configuration requests a GPU; needs timed segments; split chunks are written beside the source or into output_dir; per-row incremental reuse is disabled"
 notes:
   - "Composite of SplitLongAudioStage + ASRStage (adapter_target, nested_key=split_metadata) + JoinSplitAudioMetadataStage (always run together); the inner split writes chunk WAV files to disk."
   - "When an ASR batch fails, each split is retried alone; a split that still fails gets an empty transcript and alignment."

@@ -95,6 +95,7 @@ def test_a_ray_data_numpy_batch_is_processed() -> None:
     assert len(results) == 2
     assert len(adapter.calls[0]) == 2
     assert all(_MODEL_ID in task.data["lid"] for task in results)
+    assert stage._consume_custom_metrics()["entries_processed"] == 2.0
 
 
 def test_process_rejects_non_batch_execution() -> None:
@@ -135,6 +136,9 @@ def test_a_ragged_batch_becomes_one_adapter_call_and_long_audio_is_truncated() -
 
     assert len(adapter.calls) == 1
     assert [len(item["waveform"]) for item in adapter.calls[0]] == [_SAMPLE_RATE, 2 * _SAMPLE_RATE]
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 3.0}
 
 
 @pytest.mark.parametrize(
