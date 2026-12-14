@@ -213,6 +213,7 @@ class FastGpuASR:
             self.max_seconds,
             cupy.cuda.runtime.getDeviceProperties(0)["name"].decode(),
             metadata.version("fast-gpu-asr"),
+            sorted(self.runtime_versions.items()),
             cupy.cuda.runtime.runtimeGetVersion(),
         ]
         identity.extend([tensorrt.__version__, cupy.cuda.Device(0).compute_capability])

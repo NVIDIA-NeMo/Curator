@@ -98,9 +98,9 @@ ADDITIVE_STAGE_NAMES = (
 # an intentional compatibility change; it must never conceal an unexplained one.
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
 # the additive resampling/timestamp parameters, and optional required_fields
-# on the manifest reader and its inner stage (default None).
+# on the manifest reader and its inner stage, and optional ASR worker runtime_env (all default None).
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "7c5cd2719b0691e99f3578edc02e69abd5b06b4e81a206cfde8d5ad8523c34bc"  # pragma: allowlist secret
+    "0c72ee2093ab88f7d6c82202e4b94f8a3ee996c578b2e5fdcd76849bdf466d2d"  # pragma: allowlist secret
 )
 
 

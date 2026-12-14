@@ -6,5 +6,13 @@ model_id: nvidia/parakeet-tdt-0.6b-v3
 adapter_kwargs:
   runtime_versions:
     fast-gpu-asr: 0.2.0
+    torch: 2.14.1+cpu
+    torchaudio: 2.11.0+cpu
+    scipy: 1.18.1
+    numpy: 2.5.5
+    tensorrt-cu13: 11.5.0.63
+    cupy-cuda13x: 14.2.0
+    onnx: 1.23.2
+    onnxscript: 0.7.2
   checkpoint_filename: parakeet-tdt-0.6b-v3.nemo
   revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b  # pragma: allowlist secret (public Hugging Face commit)
