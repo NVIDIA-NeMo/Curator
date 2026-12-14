@@ -107,7 +107,8 @@ RUN chmod +x /opt/venv/env.sh \
 CMD ["bash"]
 
 FROM trt_llm AS granary
-# The eight-speaker checkpoint needs this NeMo encoder and EOS needs CUDA 13 compatibility libraries.
+# The eight-speaker checkpoint needs this NeMo encoder; hosts with an older GPU driver need the CUDA 13 compatibility libraries.
+# shortcut: NeMo is pinned to a fork commit (no release loads this checkpoint), switch to the first nemo-toolkit release that does.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git-lfs cuda-compat-13-3=610.57.04-1ubuntu1 \
     && git lfs install --system \
