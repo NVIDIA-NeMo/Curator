@@ -16,10 +16,18 @@
 
 import subprocess
 import sys
+from collections.abc import Callable
 
 import pytest
 
-HEAVY = ("whisperx", "pyannote.audio", "nemo.collections.asr", "nemo_text_processing", "onnxruntime", "librosa")
+from nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.sigmos.sigmos import SigMOS, _audio_module
+from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import _load_pyannote_pipeline
+from nemo_curator.stages.audio.inference.vad.whisperx_vad import WhisperXVADModel
+from nemo_curator.stages.audio.metrics.wer import ComputeWERStage, word_error_rate_detail
+from nemo_curator.stages.audio.tagging.inference.nemo_asr_align import NeMoASRAlignerStage
+
+# "pyannote" rather than "pyannote.audio": the diarization module must import with the whole namespace absent.
+HEAVY = ("whisperx", "pyannote", "nemo.collections.asr", "nemo_text_processing", "onnxruntime", "librosa")
 
 
 @pytest.mark.parametrize(
@@ -40,54 +48,23 @@ def test_stage_module_import_is_light(module: str) -> None:
     assert loaded == ""
 
 
-_BLOCK = """
-import sys
-from importlib.abc import MetaPathFinder
-class Block(MetaPathFinder):
-    def find_spec(self, name, path=None, target=None):
-        if name == {blocked!r} or name.startswith({blocked!r} + "."):
-            raise ImportError(f"No module named {{name!r}}")
-        return None
-sys.meta_path.insert(0, Block())
-"""
-_SIGMOS = "nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.sigmos.sigmos"
-
-
 @pytest.mark.parametrize(
     ("blocked", "call", "extra"),
     [
-        (
-            "whisperx",
-            "from nemo_curator.stages.audio.inference.vad.whisperx_vad import WhisperXVADModel; WhisperXVADModel(device='cpu')",
-            "--extra audio_common",
-        ),
-        (
-            "pyannote",
-            "from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import _load_pyannote_pipeline; _load_pyannote_pipeline('m', None)",
-            "--extra audio_common",
-        ),
-        (
-            "nemo",
-            "from nemo_curator.stages.audio.metrics.wer import word_error_rate_detail; word_error_rate_detail(['a'], ['a'])",
-            "--extra audio_common",
-        ),
-        (
-            "nemo_text_processing",
-            "from nemo_curator.stages.audio.metrics.wer import ComputeWERStage; ComputeWERStage().setup()",
-            "--extra audio_common",
-        ),
-        (
-            "nemo",
-            "from nemo_curator.stages.audio.tagging.inference.nemo_asr_align import NeMoASRAlignerStage; NeMoASRAlignerStage().load_model()",
-            "--extra audio_common",
-        ),
-        ("onnxruntime", f"from {_SIGMOS} import _audio_module; _audio_module('onnxruntime')", "--extra audio_cpu"),
-        ("librosa", f"from {_SIGMOS} import SigMOS; SigMOS(model_dir='.')", "--extra audio_cpu"),
+        ("whisperx", lambda: WhisperXVADModel(device="cpu"), "--extra audio_common"),
+        ("pyannote", lambda: _load_pyannote_pipeline("m", None), "--extra audio_common"),
+        ("nemo", lambda: word_error_rate_detail(["a"], ["a"]), "--extra audio_common"),
+        ("nemo_text_processing", lambda: ComputeWERStage().setup(), "--extra audio_common"),
+        ("nemo", lambda: NeMoASRAlignerStage().load_model(), "--extra audio_common"),
+        ("onnxruntime", lambda: _audio_module("onnxruntime"), "--extra audio_cpu"),
+        ("librosa", lambda: SigMOS(model_dir="."), "--extra audio_cpu"),
     ],
 )
-def test_missing_model_package_names_its_extra(blocked: str, call: str, extra: str) -> None:
-    code = _BLOCK.format(blocked=blocked) + call
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)  # noqa: S603
-    assert proc.returncode != 0
-    assert proc.stderr.splitlines()[-1].startswith("ImportError:"), proc.stderr[-2000:]
-    assert extra in proc.stderr.splitlines()[-1]
+def test_missing_model_package_names_its_extra(
+    blocked: str, call: Callable[[], object], extra: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # In this process so coverage counts the branch. None in sys.modules fails an import, loaded submodules included.
+    for name in [blocked, *(m for m in sys.modules if m.startswith(blocked + "."))]:
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ImportError, match=extra):
+        call()
