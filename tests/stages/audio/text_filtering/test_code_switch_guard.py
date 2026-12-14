@@ -46,7 +46,7 @@ def test_respelled_english_words_pass(transcript: str, target: str, language: st
         ("par cilvēktiesībām šodien", "par human rights šodien", "lv", "par cilvēktiesībām šodien"),
         ("ήταν έλεγχο εκεί", "ήταν check εκεί", "el", "ήταν έλεγχο εκεί"),
         ("wir haben fünf Punkte", "wir haben five Punkte", "de", "wir haben fünf Punkte"),
-        # only the unsupported word is put back: "computer" is a respelling and stays
+        # only the unsupported edit is put back: "computer" is a respelling and stays
         ("компютър в Европейския съюз", "computer в European Union", "bg", "computer в Европейския съюз"),
     ],
 )
@@ -122,3 +122,40 @@ def test_sounds_like() -> None:
 )
 def test_rewording_in_latin_script_is_put_back(transcript: str, target: str, language: str) -> None:
     assert repair_code_switch(transcript, target, (), language)[0] == transcript
+
+
+def test_number_written_as_digits_stays_in_latin_script() -> None:
+    assert code_switch_problem("tengo cinco libros", "tengo 5 libros", (), "es") == ""
+    assert repair_code_switch("tengo cinco libros", "tengo 5 libros", (), "es") == ("tengo 5 libros", [])
+
+
+def test_digit_does_not_carry_changed_words() -> None:
+    transcript = "wir haben fünf rote Autos"
+    fixed, reverted = repair_code_switch(transcript, "wir haben 5 blue cars", (), "de")
+    assert fixed == transcript
+    assert reverted
+
+
+def test_respelling_does_not_carry_a_translated_word() -> None:
+    transcript = "этот супермаркет рядом"
+    fixed, reverted = repair_code_switch(transcript, "этот supermarket nearby", (), "ru")
+    assert "nearby" not in fixed
+    assert reverted
+
+
+@pytest.mark.parametrize(
+    ("transcript", "target", "witnesses", "language"),
+    [
+        ("यह ए आई है", "यह AI है", ["यह AI है"], "hi"),  # two-letter word another transcript has
+        ("это computer и компютър", "это computer и computer", [], "ru"),
+        ("फर्स्ट इयर में", "first year में", [], "hi"),
+        ("я читаю нью йорк таймс", "я читаю New York Times", [], "ru"),
+    ],
+)
+def test_supported_english_words_stay(transcript: str, target: str, witnesses: list[str], language: str) -> None:
+    assert repair_code_switch(transcript, target, witnesses, language) == (target, [])
+
+
+def test_fully_english_utterance_is_not_a_translation() -> None:
+    assert code_switch_problem("компютър интернет", "computer internet", ["computer internet"], "bg") == ""
+    assert code_switch_problem("четири седем осем", "4 7 8", [], "bg") == "target is a translation into Latin script"

@@ -55,6 +55,8 @@ _MIN_WORDS_FOR_SCRIPT_TEST = 2
 _MIN_ENGLISH_WORD_LEN = 3
 _SYLLABLE_NAME_LEN = 3
 _LATIN_LANGUAGE_MIN = 0.8
+_MIN_WORD_COVER = 0.5
+_TRANSLATION = "target is a translation into Latin script"
 _FOLD = str.maketrans(
     {
         "c": "k",
@@ -85,6 +87,9 @@ _EN_SOUND = [
         (r"c(?=[eiy])", "s"),
         (r"g(?=[eiy])", "j"),
         (r"dg", "j"),
+        (r"ew", "yu"),
+        (r"igh", "ai"),
+        (r"ea", "i"),
     )
 ]
 _LETTER_NAMES = dict(
@@ -236,41 +241,96 @@ def _whole_text_problem(tn: str, target: str) -> str:
         and _latin_share(target) > _TRANSLATION_MIN_LATIN
         and len(tn.split()) >= _MIN_WORDS_FOR_SCRIPT_TEST
     ):
-        return "target is a translation into Latin script"
+        return _TRANSLATION
     return ""
 
 
-def _has_digit(tokens: list[str]) -> bool:
-    return any(c.isdigit() for t in tokens for c in t)
+def _has_digit(s: str) -> bool:
+    return any(c.isdigit() for c in s)
 
 
 def _base_language(language: str) -> str:
     return str(language or "").lower().replace("_", "-").split("-")[0]
 
 
-def _english_edit_supported(  # noqa: PLR0913, PLR0917
+def _nearby(old_keys: list[str], j: int, n_new: int) -> list[str]:
+    """The transcript words that new word ``j`` of ``n_new`` may respell: the ones at about the same position."""
+    if n_new <= 1 or len(old_keys) <= 1:
+        return old_keys
+    centre = round(j * (len(old_keys) - 1) / (n_new - 1))
+    return old_keys[max(0, centre - 1) : centre + 2]
+
+
+def _joined_cover(old_keys: list[str], new_keys: list[str]) -> list[float] | None:
+    """Compare the replaced words and the new words read as one string each ("फर्स्ट इयर" / "first year").
+
+    None when the two do not sound alike; otherwise, for each new word, the share of its letters that the
+    replaced words account for, so a translated word beside a long respelling still shows.
+    """
+    r_old = romanize("".join(old_keys)).replace("dzh", "j")
+    parts = [(_en_sound(romanize(k)) if k.isascii() else romanize(k)) for k in new_keys]
+    r_new = "".join(parts)
+    if not r_old or not r_new:
+        return None
+    matcher = difflib.SequenceMatcher(None, r_old, r_new, autojunk=False)
+    if matcher.ratio() < _MIN_SOUND_RATIO:
+        return None
+    hit = [False] * len(r_new)
+    for _, b, size in matcher.get_matching_blocks():
+        hit[b : b + size] = [True] * size
+    cover, at = [], 0
+    for part in parts:
+        cover.append(sum(hit[at : at + len(part)]) / len(part) if part else 0.0)
+        at += len(part)
+    return cover
+
+
+def _edit_support(  # noqa: PLR0913, PLR0917
     replaces: bool,
     old: list[str],
     new: list[str],
     old_keys: list[str],
     new_keys: list[str],
-    have: set[str],
     heard: set[str],
-) -> bool:
-    """One edit in a language not written in Latin script: may the new words stay?"""
-    english = [
-        w for w in new_keys if len(w) >= _MIN_ENGLISH_WORD_LEN and w.isascii() and not w.isdigit() and w not in have
-    ]
-    if not english:
-        return False  # no new English word: a reworded native word is put back
-    english = [w for w in english if w not in heard]
-    if not english:
-        return True  # another transcript of the audio has every English word
-    return replaces and (
-        sounds_like("".join(old_keys), "".join(new_keys))
-        or spells_acronym(" ".join(old), " ".join(new))
-        or (len(english) == 1 and any(sounds_like(o, english[0]) for o in old_keys if o))
+    latin_language: bool,
+) -> list[bool]:
+    """For each new word of one edit: may it stay? Every word is checked on its own.
+
+    A number written with digits stays when the replaced words had no digits. In a language not written in Latin
+    script an English word stays when another transcript has it, when it is an acronym the replaced words spell,
+    or when it sounds like a replaced word near the same position, or the replaced words read together account
+    for it. A word too short to compare by sound stays only beside a supported English word of the same edit,
+    when no other word of the edit is unsupported.
+    """
+    number_ok = replaces and not any(_has_digit(k) for k in old_keys)
+    cover = None if latin_language or not replaces else _joined_cover(old_keys, new_keys)
+    # one transcript word written as several English words ("에플와치" -> "Apple Watch"): compared as a whole
+    one_word = replaces and not latin_language and len(old) == 1 and sounds_like(old_keys[0], "".join(new_keys))
+    flags: list[bool | None] = []
+    for j, (word, key) in enumerate(zip(new, new_keys, strict=True)):
+        if not key or key in old_keys:
+            flags.append(True)  # punctuation only, or a word the edit kept
+        elif _has_digit(key):
+            flags.append(number_ok)
+        elif latin_language or not key.isascii():
+            flags.append(False)  # a reworded word
+        elif key in heard or spells_acronym(" ".join(old), word):
+            flags.append(True)
+        elif len(key) < _MIN_ENGLISH_WORD_LEN:
+            flags.append(None)
+        elif (
+            any(sounds_like(o, key) for o in _nearby(old_keys, j, len(new)) if o)
+            or (cover is not None and cover[j] >= _MIN_WORD_COVER)
+            or one_word
+        ):
+            flags.append(True)
+        else:
+            flags.append(None if len(key) == _MIN_ENGLISH_WORD_LEN else False)  # "the", "two": too short to rule out
+    anchored = all(f is not False for f in flags) and any(
+        f is True and k.isascii() and len(k) >= _MIN_ENGLISH_WORD_LEN and k not in old_keys and not _has_digit(k)
+        for f, k in zip(flags, new_keys, strict=True)
     )
+    return [anchored if f is None else f for f in flags]
 
 
 def repair_code_switch(
@@ -278,11 +338,13 @@ def repair_code_switch(
 ) -> tuple[str, list[str]]:
     """Return ``target`` with every unsupported edit put back to the transcript's wording, and those edits.
 
-    Supported edits: case / punctuation / spacing; numbers written as digits; in a language not written in Latin
+    Supported edits: case / punctuation / spacing; a number written as digits; in a language not written in Latin
     script, an English word that one of ``witnesses`` (the other transcripts of the audio) has, that sounds like
-    the word it replaces, or an acronym whose letter names the transcript spells. A reworded native word is put
-    back. In a Latin-script language a foreign word is already in Latin letters, so one unsupported edit puts
-    the whole target back to the transcript (no half-rewritten sentence). Languages written without spaces are
+    the word it replaces, or an acronym whose letter names the transcript spells. Each new word needs its own
+    support: a number or a good respelling does not carry the words next to it, and one unsupported word puts
+    its whole edit back. A reworded native word is put back. In a Latin-script language a foreign word is
+    already in Latin letters, so one unsupported edit puts the whole target back to the transcript (no
+    half-rewritten sentence). Languages written without spaces are
     returned unchanged.
     """
     tn = transcript
@@ -293,28 +355,21 @@ def repair_code_switch(
     tw, cw = tn.split(), target.split()
     tk, ck = [_word_key(w) for w in tw], [_word_key(w) for w in cw]
     latin_language = _latin_share(tn) > _LATIN_LANGUAGE_MIN
-    have = set(tk)
     heard = set() if latin_language else {_word_key(w) for v in witnesses if isinstance(v, str) for w in v.split()}
     out: list[str] = []
     reverted: list[str] = []
     for op, a0, a1, b0, b1 in difflib.SequenceMatcher(None, tk, ck, autojunk=False).get_opcodes():
-        old, new = tw[a0:a1], cw[b0:b1]
-        if op == "equal" or "".join(tk[a0:a1]) == "".join(ck[b0:b1]):
+        old, new, old_keys, new_keys = tw[a0:a1], cw[b0:b1], tk[a0:a1], ck[b0:b1]
+        if op == "equal" or "".join(old_keys) == "".join(new_keys):
             out += new
             continue
         if op == "delete" and not latin_language:
             continue
-        if op == "replace" and _has_digit(new) and not _has_digit(old):
+        if new and all(_edit_support(op == "replace", old, new, old_keys, new_keys, heard, latin_language)):
             out += new
             continue
-        supported = not latin_language and _english_edit_supported(
-            op == "replace", old, new, tk[a0:a1], ck[b0:b1], have, heard
-        )
-        if supported:
-            out += new
-        else:
-            out += old
-            reverted.append(f"{' '.join(old) or '(nothing)'} -> {' '.join(new) or '(nothing)'}")
+        out += old
+        reverted.append(f"{' '.join(old) or '(nothing)'} -> {' '.join(new) or '(nothing)'}")
     if not reverted:
         return target, []
     fixed = " ".join(out)
@@ -323,14 +378,23 @@ def repair_code_switch(
     return fixed, reverted
 
 
-def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | None] = (), language: str = "") -> str:  # noqa: ARG001
+def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | None] = (), language: str = "") -> str:
     """Return why ``target`` is not a rendering of ``transcript`` at all ('' when it is).
 
     Reports model commentary, a target far longer than the transcript, and a whole translation into Latin script.
-    Single unsupported words are not reported here: ``repair_code_switch`` puts them back. ``witnesses`` and
-    ``language`` are accepted for the callers' convenience and are not used.
+    A target entirely in Latin script is not a translation when every one of its words is supported (see
+    ``repair_code_switch``): the whole utterance was English. Single unsupported words are not reported here:
+    ``repair_code_switch`` puts them back.
     """
     tn = transcript
     if not isinstance(tn, str) or not tn or not isinstance(target, str) or target.strip() == tn.strip():
         return ""
-    return _whole_text_problem(tn, target)
+    problem = _whole_text_problem(tn, target)
+    if (
+        problem == _TRANSLATION
+        and _base_language(language) not in _UNSPACED
+        and not _has_digit(target)
+        and not repair_code_switch(tn, target, witnesses, language)[1]
+    ):
+        return ""
+    return problem
