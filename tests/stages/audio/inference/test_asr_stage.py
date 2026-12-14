@@ -1164,6 +1164,31 @@ def test_setup_rejects_invalid_stage_gpu_resource(requested_gpus: float) -> None
     fake_adapter.unload_model.assert_called_once_with()
 
 
+def test_worker_reuses_loaded_adapter_across_batches_and_chunks() -> None:
+    stage = ASRStage(
+        adapter_target="tests.fake.Adapter",
+        model_id="mock/model",
+        waveform_key="waveform",
+        max_audio_sec_per_actor=1,
+        max_inference_duration_s=1,
+    )
+    adapter = MagicMock()
+    adapter.transcribe_batch.return_value = [ASRResult(text="chunk")]
+    constructor = MagicMock(return_value=adapter)
+    waveform = np.zeros(3 * _SR, dtype=np.float32)
+    with patch("hydra.utils.get_class", return_value=constructor):
+        stage.setup()
+        for _ in range(4):
+            (result,) = stage.process_batch([_make_waveform_task(waveform=waveform)])
+            assert result.data["pred_text"] == "chunk chunk chunk"
+        constructor.assert_called_once()
+        adapter.load_model.assert_called_once_with(num_gpus=1)
+        assert adapter.transcribe_batch.call_count == 12
+        adapter.unload_model.assert_not_called()
+        stage.teardown()
+        adapter.unload_model.assert_called_once()
+
+
 def test_setup_failure_cleans_partial_adapter_and_allows_retry() -> None:
     stage = ASRStage(
         adapter_target=_QWEN_ADAPTER_TARGET,

@@ -40,6 +40,10 @@ python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evi
 | Fast GPU ASR | `parakeet`, `parakeet_v2` | Export the official NVIDIA v3 or v2 NeMo checkpoint to TensorRT on the worker GPU. Workers reuse a cached engine with the same checkpoint, GPU type, build profile and runtime. |
 | Compiled Conformer CTC | `granite_ctc` | Run the Open ASR encoder strategy with compiled Conformer layers, BF16 and bucketed feature lengths. True input lengths mask the padded frames. |
 
+Each ASR worker loads its engine at startup and reuses it across windows and batches. Each additional worker or independently launched pipeline pays its own startup cost. Feed multiple shards to a long-running pipeline to amortize that cost.
+
+For Nemotron Transcribe, the Curator stage batch size follows the vLLM `max_num_seqs` setting. The stage also limits each call to the longest window duration times the number of windows. The preset admits 128 windows of up to 30 seconds. To limit it to 64 in the first ASR slot, use `asr@first_asr=nemotron_transcribe first_asr.adapter_kwargs.engine_kwargs.max_num_seqs=64 first_asr.max_audio_sec_per_actor=1920`. Measure steady-state throughput on your GPU and window distribution.
+
 For a preset that needs its own packages, provision a complete Curator worker environment on every node. Set the slot's Ray `runtime_env.py_executable` to its Python interpreter. Use the same Ray version as the driver. For example:
 
 ```bash

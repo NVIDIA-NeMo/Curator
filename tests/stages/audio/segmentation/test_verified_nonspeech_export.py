@@ -215,3 +215,19 @@ def test_recipe_composes_independent_asr_presets(preset: str) -> None:
             assert adapter.model_id == model.model_id
             assert stage.adapter_target == model.adapter_target
             assert adapter.revision == model.adapter_kwargs.revision
+
+
+@pytest.mark.parametrize(("slot", "index", "other_index"), [("first_asr", 7, 8), ("second_asr", 8, 7)])
+def test_transcribe_slot_can_fill_vllm_capacity(slot: str, index: int, other_index: int) -> None:
+    from hydra import compose, initialize_config_dir
+
+    from tutorials.audio.verified_nonspeech import run
+
+    with initialize_config_dir(config_dir=str(Path(run.__file__).parent), version_base=None):
+        cfg = compose(config_name="pipeline", overrides=[f"asr@{slot}=nemotron_transcribe"])
+        stage = cfg.stages[index]
+        assert stage.batch_size == stage.adapter_kwargs.engine_kwargs.max_num_seqs
+        assert stage.max_audio_sec_per_actor >= stage.batch_size * stage.max_inference_duration_s
+        other = cfg.stages[other_index]
+        assert other.batch_size == 32
+        assert other.max_audio_sec_per_actor == 480

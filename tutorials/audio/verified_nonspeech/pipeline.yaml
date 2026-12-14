@@ -97,7 +97,8 @@ stages:
     fail_on_audio_error: true
     pred_text_key: asr_first
     skip_me_key: first_skip
-    max_audio_sec_per_actor: 480
+    batch_size: ${oc.select:first_asr.batch_size,32}
+    max_audio_sec_per_actor: ${oc.select:first_asr.max_audio_sec_per_actor,480}
     max_inference_duration_s: 30
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: second_asr
@@ -111,7 +112,8 @@ stages:
     fail_on_audio_error: true
     pred_text_key: asr_second
     skip_me_key: second_skip
-    max_audio_sec_per_actor: 480
+    batch_size: ${oc.select:second_asr.batch_size,32}
+    max_audio_sec_per_actor: ${oc.select:second_asr.max_audio_sec_per_actor,480}
     max_inference_duration_s: 30
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_path}
