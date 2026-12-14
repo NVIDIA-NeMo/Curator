@@ -133,3 +133,43 @@ def test_fastgpu_caches_a_complete_export(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert engine.call_args_list[0] == engine.call_args_list[1]
     with pytest.raises(ValueError, match="one GPU"):
         adapter.load_model(num_gpus=0)
+
+
+def test_compiled_ctc_preserves_real_lengths(monkeypatch: pytest.MonkeyPatch):
+    import torch
+
+    from nemo_curator.models.asr import accelerated
+
+    adapter = accelerated.CompiledCTCASR("org/model", "rev", frame_bucket=4)
+    snapshot = Mock(return_value="/cache/snapshot")
+    auto_model, auto_processor = Mock(), Mock()
+    model = auto_model.from_pretrained.return_value.eval.return_value.to.return_value
+    model.encoder.layers = [Mock(), Mock()]
+    processor = auto_processor.from_pretrained.return_value
+    processor.hop_length = 2
+    processor.stack_factor = 3
+    lengths = torch.tensor([7, 22])
+    processor.prepare_audio.return_value = torch.zeros(2, 22), lengths
+    processor.return_value = {"input_features": torch.zeros(2, 4, 3)}
+    mask = torch.tensor([[False, False, True, True], [False, False, False, False]])
+    processor._build_mask.return_value = mask
+    processor.batch_decode.return_value = ["", "speech"]
+    monkeypatch.setattr(accelerated, "snapshot_download", snapshot)
+    monkeypatch.setitem(
+        sys.modules, "transformers", SimpleNamespace(AutoModel=auto_model, AutoProcessor=auto_processor)
+    )
+    adapter.download_weights_on_node()
+    adapter.load_model(num_gpus=1)
+    auto_processor.from_pretrained.assert_called_once_with("/cache/snapshot", trust_remote_code=True)
+    for layer in model.encoder.layers:
+        layer.compile.assert_called_once_with(mode="default", dynamic=False)
+    assert not adapter.transcribe_batch([])
+    assert [r.text for r in adapter.transcribe_batch([_item(7), _item(22)])] == ["", "speech"]
+    assert processor.call_args.args[0].shape == (2, 24)
+    processor._build_mask.assert_called_once_with(lengths, 4, torch.device("cpu"))
+    assert model.transcribe.call_args.kwargs["attention_mask"] is mask
+    assert model.transcribe.call_args.kwargs["input_features"].dtype == torch.bfloat16
+    adapter.unload_model()
+    assert adapter._model is None
+    with pytest.raises(ValueError, match="one GPU"):
+        adapter.load_model(num_gpus=0)

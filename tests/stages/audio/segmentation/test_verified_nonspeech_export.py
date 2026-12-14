@@ -196,6 +196,7 @@ def test_lhotse_decodes_indexed_pax_member_at_native_offset(tmp_path: Path) -> N
         "cohere_nano",
         "oruk",
         "musci",
+        "sov",
         "granite_ctc",
     ],
 )
