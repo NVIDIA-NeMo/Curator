@@ -89,6 +89,46 @@ def test_a_composite_child_adapter_that_cannot_be_imported_is_reported_before_th
     assert "AudioDataFilterStage -> VADSegmentationStage" in issues[0]["message"]
 
 
+@pytest.mark.parametrize(
+    ("ref", "adapter_target", "package"),
+    [
+        ("VADSegmentationStage", "nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter", "whisperx"),
+        (
+            "InferenceDiarizationStage",
+            "nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter",
+            "pyannote.audio",
+        ),
+    ],
+)
+def test_a_package_an_adapter_requires_is_reported_before_the_run(
+    monkeypatch: pytest.MonkeyPatch, ref: str, adapter_target: str, package: str
+) -> None:
+    import importlib.util
+
+    from nemo_curator.stages.audio.audio_agent.recipe import build_stages
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == package else find_spec(name, *a))
+    recipe = Recipe.from_dict({"stages": [{"ref": ref, "params": {"adapter_target": adapter_target}}]})
+    stages, issues = build_stages(recipe)
+
+    assert stages is None
+    assert [issue["code"] for issue in issues] == ["adapter_import_error"]
+    assert package in issues[0]["message"]
+
+
+def test_an_adapter_kwargs_key_the_adapter_does_not_take_is_reported_before_the_run() -> None:
+    from nemo_curator.stages.audio.audio_agent.recipe import build_stages
+
+    params = {"adapter_kwargs": {"model_path": "/models/diar.nemo"}}  # the adapter takes model_id
+    stages, issues = build_stages(Recipe.from_dict({"stages": [{"ref": "SpeakerSeparationStage", "params": params}]}))
+
+    assert stages is None
+    assert [issue["code"] for issue in issues] == ["bad_params"]
+    assert "model_path" in issues[0]["message"]
+    assert "model_id" in issues[0]["fix"]
+
+
 class TestTheConfirmGateAnchor:
     def test_a_round_trip_through_to_dict_keeps_the_hash(self) -> None:
         """The host is handed a hash by ``validate`` and passes the recipe back to ``run`` as a

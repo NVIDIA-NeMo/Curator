@@ -630,7 +630,7 @@ class InferenceDiarizationStage(AgentReady, AdapterInferenceStage[DiarizationAda
     def _source_audio(self, task: AudioTask) -> tuple[np.ndarray, int]:
         if self._uses_resident(task):
             return _channel_first_waveform(task.data[self.waveform_key]), int(task.data[self.sample_rate_key])
-        audio, rate = self._load_audio(str(self._audio_filepath(task)))
+        audio, rate = self._load_audio(os.path.expanduser(str(self._audio_filepath(task))))
         return _channel_first_waveform(audio), rate
 
     def _export_session_name(self, task: AudioTask) -> str:

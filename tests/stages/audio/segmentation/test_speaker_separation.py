@@ -257,6 +257,28 @@ def test_separator_diarizes_mono_temp_wav_through_adapter() -> None:
     }
 
 
+@pytest.mark.parametrize("with_turns", [True, False])
+def test_separator_keeps_turns_an_adapter_marks_as_overlapped(with_turns: bool) -> None:
+    # An adapter with its own overlap detection moves those turns out of
+    # ``segments``; the separator still needs them to cut or drop the overlap.
+    whole = [
+        {"start": 0.0, "end": 3.0, "speaker": "speaker_0"},
+        {"start": 2.0, "end": 5.0, "speaker": "speaker_1"},
+    ]
+    adapter = MagicMock()
+    adapter.diarize_batch.return_value = [
+        DiarizationResult(segments=[], overlap_segments=whole, turns=whole if with_turns else None)
+    ]
+    separator = SpeakerSeparator(adapter, config={"speaker_min_duration": 0.5, "speaker_buffer_time": 0.5})
+    waveform = torch.zeros(1, 800)
+
+    assert separator.diarize_audio(waveform, sample_rate=8000) == whole
+    assert separator.process_audio(waveform, sample_rate=8000, exclude_overlaps=True) == {
+        "speaker_0": [(0.0, 1.5)],
+        "speaker_1": [(3.5, 5.0)],
+    }
+
+
 def test_stage_runs_offline_sortformer_through_adapter() -> None:
     stage = SpeakerSeparationStage(resources=Resources(gpus=0.0))
     adapter = stage._create_adapter()

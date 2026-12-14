@@ -129,6 +129,22 @@ def test_a_home_relative_audio_path_is_probed_for_its_length(tmp_path: Path, mon
     assert adapter.items[0]["audio_seconds"] == 1.0
 
 
+def test_fanout_reads_a_home_relative_audio_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import soundfile as sf
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sf.write(tmp_path / "a.wav", np.zeros(16000, dtype=np.float32), 16000, subtype="FLOAT")
+    stage = InferenceDiarizationStage(input_residency="file", fanout=True)
+    stage._adapter = _RecordingAdapter(
+        results=[DiarizationResult(segments=[{"start": 0.0, "end": 0.5, "speaker": "speaker_0"}])]
+    )
+
+    (child,) = stage.process_batch([AudioTask(data={"audio_filepath": "~/a.wav"})])
+
+    assert child.data["waveform"].shape == (1, 8000)
+    assert child.data["original_file"] == "~/a.wav"
+
+
 def test_non_speaker_fill_ends_at_the_last_turn_for_an_unprobeable_file(monkeypatch: pytest.MonkeyPatch) -> None:
     stage = InferenceDiarizationStage(non_speaker_segment_max_length=1.0)
     stage._adapter = _RecordingAdapter(

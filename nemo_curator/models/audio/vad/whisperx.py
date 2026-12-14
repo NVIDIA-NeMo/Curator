@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from .base import VADResult, VADSegment, _validate_detection_options
 
@@ -77,6 +77,8 @@ class WhisperXVADAdapter:
     ``min_interval_ms`` and ``speech_pad_ms`` belong to the shared VAD stage
     contract; WhisperX has no equivalent and ignores them.
     """
+
+    REQUIRED_PACKAGES: ClassVar[tuple[str, ...]] = ("whisperx",)  # imported when the model loads
 
     threshold: float = 0.5
     min_duration_sec: float = 2.0

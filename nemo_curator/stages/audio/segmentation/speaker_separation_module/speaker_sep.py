@@ -267,6 +267,8 @@ class SpeakerSeparator:
 
         The mono audio is written to a temporary WAV at its own sample rate and
         given to the adapter as a file, so the model performs its own resampling.
+        Returns the provider's whole turns, overlapped ones included: overlap
+        handling is this class's own step (``speaker_exclude_overlaps``).
         """
         # Check if input is a path or waveform
         if isinstance(audio_path_or_waveform, str):
@@ -288,7 +290,10 @@ class SpeakerSeparator:
             wav = waveform.squeeze(0) if waveform.dim() > 1 else waveform
             sf.write(temp_path, wav.cpu().numpy(), sample_rate)
             with torch.no_grad():
-                return self.adapter.diarize_batch([{"audio_filepath": temp_path}])[0].segments
+                result = self.adapter.diarize_batch([{"audio_filepath": temp_path}])[0]
+            if result.turns is not None:
+                return result.turns
+            return [*result.segments, *result.overlap_segments]
         finally:
             if temp_path and os.path.exists(temp_path):
                 os.unlink(temp_path)

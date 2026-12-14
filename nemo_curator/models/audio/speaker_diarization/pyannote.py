@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import random
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from loguru import logger
 
@@ -50,6 +50,8 @@ def has_overlap(turn: Any, overlaps: list) -> bool:  # noqa: ANN401
 @dataclass
 class PyAnnoteDiarizationAdapter:
     """Diarize recordings with a pyannote pipeline plus WhisperX VAD splitting."""
+
+    REQUIRED_PACKAGES: ClassVar[tuple[str, ...]] = ("pyannote.audio", "whisperx")  # imported when the model loads
 
     model_id: str = "pyannote/speaker-diarization-3.1"
     sample_rate: int = 16000

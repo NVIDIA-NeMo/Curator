@@ -65,19 +65,22 @@ def add_stage_metrics(stage: Any, metrics: dict[str, float]) -> None:  # noqa: A
 def record_call_metrics(method: _Call) -> _Call:
     """Record ``process_time`` and ``entries_processed`` for each ``process`` or ``process_batch`` call.
 
-    The backend attaches a stage's metrics to the tasks a call returns, so a call that returns
-    none keeps its metrics for the next call that does.
+    The backend collects a stage's metrics once per batch and attaches them to the tasks the
+    batch returns, so a call that returns none keeps its metrics for the next call that does.
+    On a per-row ``process`` that applies only while no earlier row of the batch has recorded
+    metrics: after one has, the batch has a task to carry the totals of all its rows.
     """
 
     @functools.wraps(method)
     def wrapper(stage: Any, tasks: Any) -> Any:  # noqa: ANN401
+        batch_has_metrics = bool(getattr(stage, "_custom_metrics", None))
         add_stage_metrics(stage, vars(stage).pop("_held_metrics", {}))
         started = time.perf_counter()
         result = method(stage, tasks)
         entries = 1 if isinstance(tasks, Task) else len(tasks)
         add_stage_metrics(stage, {"process_time": time.perf_counter() - started, "entries_processed": entries})
         returned = [result] if result is None or isinstance(result, Task) else result
-        if all(task is None for task in returned):
+        if not batch_has_metrics and all(task is None for task in returned):
             stage._held_metrics = stage._consume_custom_metrics()
         return result
 

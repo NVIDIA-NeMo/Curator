@@ -45,7 +45,11 @@ from nemo_curator.stages.audio._agent._residency import (
     scoped_audio_io_specs,
 )
 from nemo_curator.stages.audio.common import add_stage_metrics, read_in_threads, record_call_metrics
-from nemo_curator.stages.audio.inference.base import AdapterInferenceStage, _inference_audio_read_specs
+from nemo_curator.stages.audio.inference.base import (
+    _CANONICAL_AUDIO_FILEPATH_KEY,
+    AdapterInferenceStage,
+    _inference_audio_read_specs,
+)
 from nemo_curator.stages.audio.model_input_segmentation import (
     AudioSegment,
     plan_audio_segments,
@@ -179,7 +183,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     transcribed alone); with
     ``nested_audio="slice"`` each mapping's ``start``/``end`` seconds select a
     slice of the task audio, mappings shorter than ``min_nested_duration_s``
-    are left untouched, and word times are shifted to the task timeline.
+    are left untouched, and word times are shifted to the task timeline. The
+    task file is ``audio_filepath_key``, or ``audio_filepath`` when the row has
+    no such key; a row with no path is left untouched.
     Nested mode writes no ``_skipme``/notes control columns.
     ``nested_on_error`` decides what a failing transcription call does:
     ``"retry"`` (the default) transcribes that group's mappings one at a time
@@ -421,6 +427,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 audio_filepath_key=self.audio_filepath_key,
                 waveform_key=self.waveform_key,
                 sample_rate_key=self.sample_rate_key,
+                fallback_audio_filepath_keys=(_CANONICAL_AUDIO_FILEPATH_KEY,),
             ),
             writes=IOSpec(),
             conditional_writes=[
@@ -658,7 +665,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         except _AudioPreparationError:
             raise
         except Exception as exc:
-            files = [task.data.get(self.audio_filepath_key, task.data.get("audio_filepath")) for task in tasks]
+            files = [self._row_audio_path(task) for task in tasks]
             msg = f"[{self.name}] Exception for audio list: {files}, error: {exc}"
             raise ValueError(msg) from exc
 
@@ -716,10 +723,14 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             for index, task in enumerate(tasks)
             if isinstance(task.data.get(self.nested_key), list)
             and not self._uses_resident(task)
-            and task.data.get(self.audio_filepath_key)
+            and self._row_audio_path(task)
         ]
-        paths = [str(tasks[index].data[self.audio_filepath_key]) for index in indices]
+        paths = [str(self._row_audio_path(tasks[index])) for index in indices]
         return dict(zip(indices, read_in_threads(self._load_audio, paths, self.audio_read_threads), strict=True))
+
+    def _row_audio_path(self, task: AudioTask) -> Any:  # noqa: ANN401
+        """Return the row's ``audio_filepath_key`` value, or its ``audio_filepath`` when that key is absent."""
+        return task.data.get(self.audio_filepath_key, task.data.get(_CANONICAL_AUDIO_FILEPATH_KEY))
 
     def _nested_items(
         self, task: AudioTask, read_file: Callable[[], tuple[np.ndarray, int]] | None = None
@@ -729,7 +740,8 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         In slice mode the task audio is read once, on the first mapping long enough to transcribe,
         through ``read_file`` when the batch's files were handed to reader threads. Task audio that
         cannot be prepared fails the run with ``fail_on_audio_error``; otherwise that task's mappings
-        get empty text and words, and the other tasks are still transcribed.
+        get empty text and words, and the other tasks are still transcribed. A file-backed task with
+        no audio path is left untouched.
         """
         entries = task.data.get(self.nested_key)
         if not isinstance(entries, list):
@@ -767,7 +779,16 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     def _slice_parent_audio(
         self, task: AudioTask, entries: list[Any], read_file: Callable[[], tuple[np.ndarray, int]] | None
     ) -> tuple[np.ndarray, int] | None:
-        """Return the task audio to slice; if it cannot be prepared, leave its mappings empty and return None."""
+        """Return the task audio to slice, or None when there is none.
+
+        A file-backed task with no audio path is left untouched. Audio that cannot be prepared
+        follows ``fail_on_audio_error``: the run fails, or the task's mappings get empty text and words.
+        """
+        if not self._uses_resident(task) and not self._row_audio_path(task):
+            logger.warning(
+                "ASRStage ({}): task {} has no audio path; left untouched", self.adapter_target, task.task_id
+            )
+            return None
         try:
             return self._task_audio(task) if read_file is None else read_file()
         except Exception as exc:
@@ -793,8 +814,11 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             if sample_rate <= 0:  # would slice nothing, or the wrong samples
                 msg = f"sample rate must be > 0, got {sample_rate}"
                 raise ValueError(msg)
-            return np.asarray(task.data[self.waveform_key]), sample_rate
-        return self._load_audio(str(task.data[self.audio_filepath_key]))
+            waveform = task.data[self.waveform_key]
+            if torch.is_tensor(waveform):  # NumPy cannot read a tensor on a GPU or one that tracks gradients
+                waveform = waveform.detach().cpu()
+            return np.asarray(waveform), sample_rate
+        return self._load_audio(str(self._row_audio_path(task)))
 
     def _partition_inference_tasks(self, tasks: list[AudioTask]) -> tuple[list[AudioTask], int]:
         tasks_to_process: list[AudioTask] = []

@@ -16,8 +16,10 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 
+from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.stages.audio.common import (
     add_stage_metrics,
     ensure_mono,
@@ -105,3 +107,16 @@ def test_metrics_of_a_call_that_returns_nothing_go_to_the_next_call_that_returns
     metrics = stage._consume_custom_metrics()
     assert metrics.pop("process_time") >= 0
     assert metrics == {"entries_processed": 2.0, "audio_duration": 4.0}
+
+
+@pytest.mark.parametrize("drops", [(False, True), (True, False)])
+def test_a_batch_that_keeps_one_row_reports_the_totals_of_all_its_rows(drops: tuple[bool, bool]) -> None:
+    stage = _DroppingStage()
+
+    # The backend collects the stage's metrics once, after the per-row calls of the batch.
+    (kept,) = BaseStageAdapter(stage).process_batch([AudioTask(data={"drop": drop}) for drop in drops])
+
+    metrics = dict(kept._stage_perf[-1].custom_metrics)
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 4.0}
+    assert "_held_metrics" not in vars(stage)

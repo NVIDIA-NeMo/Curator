@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 import soundfile as sf
+import torch
 
 from nemo_curator.models.audio.asr.base import ASRResult
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
@@ -476,6 +477,36 @@ def test_nested_slice_mode_follows_fail_on_audio_error_for_in_memory_audio(sampl
     assert bad.data["segments"] == [{"start": 0.0, "end": 2.0, "pred_text": "", "words": []}]
     with pytest.raises(RuntimeError, match="failed to prepare audio"):
         _stage(**options, fail_on_audio_error=True).process_batch(tasks())
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_nested_slice_mode_slices_an_in_memory_tensor_numpy_cannot_read(device: str) -> None:
+    stage = _stage(input_residency="waveform", nested_key="segments", nested_audio="slice", fail_on_audio_error=True)
+    # NumPy refuses a tensor on a GPU and, on any device, one that tracks gradients.
+    waveform = torch.zeros(2 * _SR, device=device, requires_grad=True)
+    segments = [{"start": 0.0, "end": 2.0}, {"start": 0.5, "end": 1.5}]
+    task = AudioTask(data={"waveform": waveform, "sampling_rate": _SR, "segments": segments})
+
+    stage.process_batch([task])
+
+    assert [segment["pred_text"] for segment in segments] == ["hello 2.0", "hello 1.0"]
+
+
+def test_nested_slice_mode_falls_back_to_audio_filepath_and_leaves_a_row_without_a_path(tmp_path: Path) -> None:
+    stage = _stage(words_key="words", nested_key="segments", nested_audio="slice", fail_on_audio_error=True)
+    assert validate_pipeline([stage], initial_keys={"audio_filepath", "segments"}, initial_task_type="AudioTask").ok
+    wav = _wav(tmp_path / "row.wav", 2.0)
+
+    def task(**paths: str) -> AudioTask:
+        return AudioTask(data={**paths, "segments": [{"start": 0.0, "end": 2.0}]})
+
+    canonical_only = task(audio_filepath=wav)
+    untouched = [task(), task(resampled_audio_filepath="", audio_filepath=wav)]  # the fallback is for an absent key
+
+    stage.process_batch([untouched[0], canonical_only, untouched[1]])
+
+    assert canonical_only.data["segments"][0]["pred_text"] == "hello 2.0"
+    assert [row.data["segments"] for row in untouched] == [[{"start": 0.0, "end": 2.0}]] * 2
 
 
 def test_nested_slice_mode_reads_the_row_file_by_default(tmp_path: Path) -> None:

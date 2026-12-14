@@ -452,10 +452,42 @@ def _accepted_params(cls: type) -> list[str]:
     return [n for n, p in sig.parameters.items() if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
-def _adapter_import_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any] | None:
-    """The issue for a stage, or a composite's child stage, whose ``adapter_target`` cannot be imported, else None."""
+def _adapter_problem(adapter_target: str, adapter_kwargs: object) -> tuple[str, str, str] | None:
+    """Return ``(code, problem, fix)`` for an adapter a worker could not build from this configuration, else None.
+
+    An adapter module imports its provider package only when the model loads, so the class names
+    such a package in ``REQUIRED_PACKAGES`` for it to be checked here instead of on a worker.
+    """
+    import importlib.util
+
     import hydra.utils
 
+    install = "check adapter_target against the stage's card, or install the audio extra it needs"
+    try:
+        adapter_cls = hydra.utils.get_class(adapter_target)
+        missing = [
+            name for name in getattr(adapter_cls, "REQUIRED_PACKAGES", ()) if not importlib.util.find_spec(name)
+        ]
+        parameters = inspect.signature(adapter_cls).parameters.values()
+    except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
+        return (
+            "adapter_import_error",
+            f"cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
+            install,
+        )
+    if missing:
+        return "adapter_import_error", f"needs {missing} for its adapter {adapter_target!r}; not installed", install
+    if isinstance(adapter_kwargs, Mapping) and not any(p.kind is p.VAR_KEYWORD for p in parameters):
+        accepted = [p.name for p in parameters if p.kind is not p.VAR_POSITIONAL]
+        unknown = sorted(set(map(str, adapter_kwargs)).difference(accepted))
+        if unknown:
+            problem = f"has adapter_kwargs {unknown} that its adapter {adapter_target!r} does not take"
+            return "bad_params", problem, f"accepted adapter_kwargs: {accepted}"
+    return None
+
+
+def _adapter_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any] | None:
+    """The issue for a stage, or a composite's child stage, whose adapter cannot be built, else None."""
     from nemo_curator.stages.audio._agent._composite import expand_composites
 
     # A composite's adapters sit on the stages it decomposes into, which are the ones that run.
@@ -464,16 +496,16 @@ def _adapter_import_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[st
         adapter_target = getattr(candidate, "adapter_target", None)
         if not isinstance(adapter_target, str) or not adapter_target:
             continue
-        try:
-            hydra.utils.get_class(adapter_target)
-        except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
+        problem = _adapter_problem(adapter_target, getattr(candidate, "adapter_kwargs", None))
+        if problem is not None:
+            code, message, fix = problem
             return {
-                "code": "adapter_import_error",
+                "code": code,
                 "severity": "error",
                 "stage_index": idx,
                 "stage": ref,
-                "message": f"{owner!r} cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
-                "fix": "check adapter_target against the stage's card, or install the audio extra it needs",
+                "message": f"{owner!r} {message}",
+                "fix": fix,
             }
     return None
 
@@ -483,8 +515,9 @@ def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dic
 
     Instantiation doubles as a pre-flight check: a ``ref`` whose module failed to
     import (missing optional dep) or whose required params are absent yields an
-    actionable issue instead of a stage, and so does an ``adapter_target`` that
-    cannot be imported. ``resources`` is applied via ``.with_()``.
+    actionable issue instead of a stage, and so does an adapter that cannot be
+    imported, lacks a package it requires, or does not take an ``adapter_kwargs``
+    key. ``resources`` is applied via ``.with_()``.
     Returns ``(None, issues)`` if any stage could not be built.
     """
     from nemo_curator.stages.audio.audio_agent._resolve import resolve_stage_class
@@ -574,7 +607,7 @@ def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dic
                 }
             )
             continue
-        adapter_issue = _adapter_import_issue(idx, s.ref, inst)
+        adapter_issue = _adapter_issue(idx, s.ref, inst)
         if adapter_issue is not None:
             issues.append(adapter_issue)
             continue

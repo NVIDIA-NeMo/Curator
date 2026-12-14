@@ -142,6 +142,8 @@ pyannote = InferenceDiarizationStage(
 
 Overlapped turns always count toward `num_speakers`, go into the RTTM and become fan-out children; `overlap_segments_key` also stores them on the manifest. Set `rttm_next_to_audio=True` to write `<audio file name>.rttm` (for example `a.wav.rttm`) beside each audio file, or `rttm_out_dir` to write RTTM files below that directory with each file's path under `rttm_filepath`. RTTM files list PyAnnote's whole turns, with `waveform` as the recording name. The adapter cuts long turns into chunks of random length seeded from each turn's start and end, so a rerun gives the same chunks. With `fail_on_audio_error=True`, an audio file that cannot be decoded raises an error; with the default `False`, it gets empty segments and the note `audio_load_error`.
 
+The example reads audio files. For in-memory audio (`input_residency="waveform"`) held as integer PCM (int16 or int32), also set `scale_pcm_waveform=True`, so the samples reach the model in [-1, 1].
+
 ### `InferenceDiarizationStage` Parameters
 
 | Parameter | Type | Default | Description |
