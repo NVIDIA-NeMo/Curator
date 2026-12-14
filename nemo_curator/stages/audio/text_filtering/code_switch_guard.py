@@ -391,8 +391,8 @@ def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | 
 
     Reports model commentary, a target far longer than the transcript, and a whole translation into Latin script.
     A target entirely in Latin script is not a translation when it drops no word of the transcript and every
-    one of its words is supported (see ``repair_code_switch``): the whole utterance was English. Single unsupported words are not reported here:
-    ``repair_code_switch`` puts them back.
+    one of its words is supported (see ``repair_code_switch``): the whole utterance was English. Single
+    unsupported words are not reported here: ``repair_code_switch`` puts them back.
     """
     tn = transcript
     if not isinstance(tn, str) or not tn or not isinstance(target, str) or target.strip() == tn.strip():
