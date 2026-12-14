@@ -452,11 +452,15 @@ def _accepted_params(cls: type) -> list[str]:
     return [n for n, p in sig.parameters.items() if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
-def _adapter_problem(adapter_target: str, adapter_kwargs: object) -> tuple[str, str, str] | None:
+def _adapter_problem(
+    adapter_target: str, adapter_kwargs: object, runtime_env: object = None
+) -> tuple[str, str, str] | None:
     """Return ``(code, problem, fix)`` for an adapter a worker could not build from this configuration, else None.
 
     An adapter module imports its provider package only when the model loads, so the class names
     such a package in ``REQUIRED_PACKAGES`` for it to be checked here instead of on a worker.
+    A stage with a ``runtime_env`` runs in a worker environment this process cannot see, so its
+    packages are left for the worker to report.
     """
     import importlib.util
 
@@ -465,9 +469,8 @@ def _adapter_problem(adapter_target: str, adapter_kwargs: object) -> tuple[str, 
     install = "check adapter_target against the stage's card, or install the audio extra it needs"
     try:
         adapter_cls = hydra.utils.get_class(adapter_target)
-        missing = [
-            name for name in getattr(adapter_cls, "REQUIRED_PACKAGES", ()) if not importlib.util.find_spec(name)
-        ]
+        required = () if runtime_env else getattr(adapter_cls, "REQUIRED_PACKAGES", ())
+        missing = [name for name in required if not importlib.util.find_spec(name)]
         parameters = inspect.signature(adapter_cls).parameters.values()
     except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
         return (
@@ -496,7 +499,9 @@ def _adapter_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any]
         adapter_target = getattr(candidate, "adapter_target", None)
         if not isinstance(adapter_target, str) or not adapter_target:
             continue
-        problem = _adapter_problem(adapter_target, getattr(candidate, "adapter_kwargs", None))
+        problem = _adapter_problem(
+            adapter_target, getattr(candidate, "adapter_kwargs", None), getattr(candidate, "runtime_env", None)
+        )
         if problem is not None:
             code, message, fix = problem
             return {
