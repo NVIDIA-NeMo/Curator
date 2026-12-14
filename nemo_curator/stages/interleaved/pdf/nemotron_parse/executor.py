@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import ray
@@ -26,10 +27,7 @@ from nemo_curator.backends.ray_data.utils import get_actor_compute_strategy_for_
 from nemo_curator.backends.slurm_array import SLURM_ARRAY_ENABLED_ENV_VAR, resolve_slurm_array_config
 from nemo_curator.backends.utils import RayStageSpecKeys, execute_setup_on_node, register_loguru_serializer
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
-    PDFPageExecutionStage,
-    output_inventory_scope,
-)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import PDFPageExecutionStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
@@ -180,6 +178,15 @@ class PDFConcurrentRangeAdapter(_PDFRayStageAdapter):
         return super()._map_batches(dataset, ConcurrentRangeActor, {**kwargs, "max_concurrency": calls})
 
 
+def _manifest_scope(
+    stage: PDFPartitioningStage | PDFDocumentMergeStage | PDFPageBudgetValidationStage,
+) -> tuple[Path, int | None, str]:
+    if stage.manifest_path is None:
+        msg = "A manifest path is required to match a PDF selection"
+        raise TypeError(msg)
+    return Path(stage.manifest_path).resolve(), stage.max_pdfs, stage.file_name_field
+
+
 class PDFPageExecutor(RayDataExecutor):
     """Run page-budget PDF processing and reconcile every output against the selected manifest."""
 
@@ -206,13 +213,11 @@ class PDFPageExecutor(RayDataExecutor):
             )
             raise ValueError(msg)
         if merges:
-            scopes = {scope for stage in validators for scope in (stage.finalizes, stage.finalizes_scope)}
-            required = {stage.required_finalizer for stage in merges}
-            required.update(
-                output_inventory_scope(stage.manifest_path, stage.max_pdfs, stage.file_name_field)
-                for stage in page_sources
-            )
-            if required - scopes:
+            # A grouped merge has no manifest of its own, but still needs a final inventory check.
+            scopes = {_manifest_scope(stage) for stage in validators}
+            required = {_manifest_scope(stage) for stage in page_sources}
+            required.update(_manifest_scope(stage) for stage in merges if stage.manifest_path is not None)
+            if not scopes or required - scopes:
                 msg = "Required final driver validation is missing for the selected PDF manifest"
                 raise ValueError(msg)
         for stage in merges:

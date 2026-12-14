@@ -21,7 +21,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     PDFPageExecutionStage,
     identity_digest,
     iter_manifest_documents,
-    output_inventory_scope,
     valid_page_indices,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
@@ -103,12 +102,6 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
-
-    @property
-    def required_finalizer(self) -> str | tuple[str, str, int | None, str]:
-        if self.manifest_path is None:
-            return "pdf_page_budget_validation"
-        return output_inventory_scope(self.manifest_path, self.max_pdfs, self.file_name_field)
 
     def ray_stage_spec(self) -> dict[str, Any]:
         if self.manifest_path is None:

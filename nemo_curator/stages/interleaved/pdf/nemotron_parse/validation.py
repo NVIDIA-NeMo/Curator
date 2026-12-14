@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -20,7 +20,6 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     identity_digest,
     is_sha256_hex,
     iter_manifest_documents,
-    output_inventory_scope,
     selected_pages,
     validate_boolean_flags,
 )
@@ -169,14 +168,9 @@ class PDFPageBudgetValidationStage(PDFPageExecutionStage, ProcessingStage[FileGr
     stream_page_tasks: bool = field(default=False, kw_only=True)
     name: str = "pdf_page_budget_validation"
     is_resumable: bool = False
-    finalizes: ClassVar[str] = "pdf_page_budget_validation"
 
     def __post_init__(self) -> None:
         _check_output_version(self.expected_output_version)
-
-    @property
-    def finalizes_scope(self) -> tuple[str, str, int | None, str]:
-        return output_inventory_scope(self.manifest_path, self.max_pdfs, self.file_name_field)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []

@@ -196,13 +196,6 @@ def iter_manifest_documents(
             yield {**identity, "sample": sample, "entry": entry}
 
 
-def output_inventory_scope(
-    manifest_path: str, max_pdfs: int | None, file_name_field: str
-) -> tuple[str, str, int | None, str]:
-    """Identify the finalizer for the same manifest selection."""
-    return ("pdf_page_budget_validation", str(Path(manifest_path).resolve()), max_pdfs, file_name_field)
-
-
 def ordered_chunk_pages(chunk: dict[str, Any], pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Check the actual input pages and return them in the admitted selection order."""
     expected = chunk["page_indices"]
