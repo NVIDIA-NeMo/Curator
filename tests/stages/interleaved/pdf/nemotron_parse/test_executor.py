@@ -35,6 +35,7 @@ from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch, Task
 from tests.backends.utils import capture_logs
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
+    page_output_stages,
     page_output_writer,
     page_reader,
     page_validator,
@@ -79,7 +80,7 @@ def test_real_ray_other_backends_reject_page_stages_before_publishing(
 ):
     manifest, chunks = projected_ranges(tmp_path, [pdf("long.pdf", 130), pdf("short.pdf", 3)])
     del chunks[1]
-    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+    merger, writer, validator = page_output_stages(tmp_path, manifest)
 
     def run(stages: list[ProcessingStage]) -> list[Task] | None:
         if through_pipeline:
@@ -257,7 +258,7 @@ def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, la
         assert len(chunks) == 5
         expected_documents, expected_pages = 5, 10
 
-    merger, writer, validator = _page_output_stages(tmp_path, manifest)
+    merger, writer, validator = page_output_stages(tmp_path, manifest)
     if not large:
         writer = writer.with_(resources=Resources(cpus=0.5))
     stages = [merger, writer, validator]
@@ -276,17 +277,9 @@ def test_real_ray_fanin_publishes_and_validates_all_documents(tmp_path: Path, la
         ]
 
 
-def _page_output_stages(tmp_path: Path, manifest: Path) -> list[ProcessingStage]:
-    return [
-        PDFDocumentMergeStage(manifest_path=str(manifest)),
-        page_output_writer(tmp_path / "out"),
-        page_validator(manifest),
-    ]
-
-
 @pytest.fixture
 def single_pdf_stages(tmp_path: Path, single_pdf_manifest: Path) -> list[ProcessingStage]:
-    return _page_output_stages(tmp_path, single_pdf_manifest)
+    return page_output_stages(tmp_path, single_pdf_manifest)
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -303,7 +296,7 @@ def test_real_ray_rejects_missing_or_duplicate_ranges(tmp_path: Path, missing: b
     else:
         chunks.append(copy.deepcopy(chunks[1]))
     with pytest.raises(error, match=message):
-        PDFPageExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=chunks)
+        PDFPageExecutor().execute(page_output_stages(tmp_path, manifest), initial_tasks=chunks)
     if missing:
         (published,) = (tmp_path / "out").glob("*.parquet")
         assert pq.read_table(published, columns=["pdf_name"])["pdf_name"][0].as_py() == "short.pdf"
@@ -319,7 +312,7 @@ class _ExitWithBufferedPDF(PDFDocumentMergeStage):
 @pytest.mark.usefixtures("shared_ray_client")
 def test_real_ray_loss_of_buffered_pdf_actor_fails_the_run(tmp_path: Path):
     manifest, chunks = projected_ranges(tmp_path, [pdf("partial.pdf", 4)], size=2)
-    _, writer, validator = _page_output_stages(tmp_path, manifest)
+    _, writer, validator = page_output_stages(tmp_path, manifest)
     merger = _ExitWithBufferedPDF(manifest_path=str(manifest)).with_(
         ray_stage_spec={"ray_remote_args": {"scheduling_strategy": "SPREAD"}}
     )
@@ -336,12 +329,12 @@ def test_real_ray_incomplete_unlisted_document_fails_even_when_expected_outputs_
     manifest, expected = projected_ranges(admitted, [pdf("expected.pdf", 2)])
     _, extra = projected_ranges(unlisted, [pdf("unlisted.pdf", 3)], 2)
     with pytest.raises(ray.exceptions.RayTaskError, match="outside the admitted manifest"):
-        PDFPageExecutor().execute(_page_output_stages(tmp_path, manifest), initial_tasks=[*expected, extra[0]])
+        PDFPageExecutor().execute(page_output_stages(tmp_path, manifest), initial_tasks=[*expected, extra[0]])
 
 
 def test_streaming_merge_requires_final_validation_of_the_same_manifest_selection(tmp_path: Path):
     manifest = write_manifest(tmp_path, [pdf("expected.pdf", 2)])
-    merge, writer, _ = _page_output_stages(tmp_path, manifest)
+    merge, writer, _ = page_output_stages(tmp_path, manifest)
     shorter = page_validator(manifest, max_pdfs=1)
     with pytest.raises(ValueError, match="Required final driver validation is missing"):
         PDFPageExecutor().execute([merge, writer, shorter])
@@ -481,11 +474,11 @@ def served_documents(tmp_path: Path, http_endpoint: SimpleNamespace, parse_packa
     def pipeline(output: str, **mode: object) -> Pipeline:
         reader = served_page_reader(
             parse_package,
-            manifest_path=str(manifest),
-            pdf_dir=str(source),
+            manifest,
+            source,
+            http_endpoint.endpoint,
             pages_per_task=2,
             inference_batch_size=2,
-            inference_server_endpoint=http_endpoint.endpoint,
             inference_server_reuse_encoded_images=True,
             **mode,
         )
@@ -553,7 +546,7 @@ def test_real_ray_concurrent_ranges_publish_a_later_pdf_first_and_match_the_grou
 @pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize("lost", ["every range", "one PDF"])
 def test_real_ray_concurrent_ranges_fail_final_validation_when_output_is_missing(
-    http_endpoint: SimpleNamespace, served_documents: Callable, lost: str
+    tmp_path: Path, http_endpoint: SimpleNamespace, served_documents: Callable, lost: str
 ):
     serve_colours(http_endpoint)
     pipeline = served_documents("lost", range_per_task=True, inference_concurrent_ranges=2)
@@ -567,3 +560,7 @@ def test_real_ray_concurrent_ranges_fail_final_validation_when_output_is_missing
     postprocess.process = lose_output
     with pytest.raises(ValueError, match="Missing whole PDFs"):
         pipeline.run(PDFPageExecutor())
+    outputs = _published(tmp_path / "lost")
+    assert {row["pdf_name"] for rows in outputs.values() for row in rows} == (
+        set() if lost == "every range" else {"split.pdf"}
+    )

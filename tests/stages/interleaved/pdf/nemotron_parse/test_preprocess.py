@@ -21,7 +21,6 @@ import os
 import queue
 import signal
 import time
-import zipfile
 from collections.abc import Callable
 from functools import partial
 from importlib.util import find_spec
@@ -48,6 +47,8 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     manifest_task,
     page_reader,
     partition,
+    pdf,
+    write_cc_pdf_zip,
     write_pdf_jsonl,
 )
 
@@ -381,7 +382,7 @@ def test_unreadable_and_unrenderable_documents_respect_failure_and_png_options(
 
 
 def test_page_budget_unreadable_source_retains_each_expected_physical_page(tmp_path: Path):
-    _, tasks = partition(tmp_path, [{"file_name": "missing.pdf", "num_pages": 3}], 2)
+    _, tasks = partition(tmp_path, [pdf("missing.pdf", 3)], 2)
     rows = render_rows(preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path), retain_failures=True), *tasks)
     assert [row["page_number"] for row in rows] == [0, 1, 2]
     assert all(row["document_id"] for row in rows)
@@ -396,7 +397,7 @@ def test_page_budget_stale_count_fails_before_inference(monkeypatch: pytest.Monk
 
 
 def test_real_pdf_page_budget_preserves_full_document_and_render_hashes(tmp_path: Path, pdf_stage: Callable):
-    _, tasks = partition(tmp_path, [{"file_name": "three.pdf", "num_pages": 3}], 2, pdfs=1)
+    _, tasks = partition(tmp_path, [pdf("three.pdf", 3)], 2, pdfs=1)
     split_rows = render_rows(pdf_stage(max_pages=1), *tasks)
     # Legacy max_pages=1 must not truncate explicit page-mode ranges.
     assert [row["page_number"] for row in split_rows] == [0, 1, 2]
@@ -421,9 +422,8 @@ def test_render_ranges_preserve_pixels_and_failures(pdf_stage: Callable) -> None
 def test_render_contract_checks_final_harness_settings_before_work(extraction_contract: dict):
     from nemo_curator.backends.ray_data.utils import is_actor_stage
 
-    config = extraction_contract
-    config["render"]["timeout_s"] = 600
-    reader = page_reader(manifest_path="unused.jsonl", page_budget_extraction_config=config)
+    extraction_contract["render"]["timeout_s"] = 600
+    reader = page_reader(manifest_path="unused.jsonl", page_budget_extraction_config=extraction_contract)
     renderer = reader._preprocessor
     assert not is_actor_stage(renderer)
     with pytest.raises(ExtractionConfigMismatchError, match="rendering"):
@@ -454,23 +454,13 @@ class TestPDFPreprocessStage:
         assert len(result_df["binary_content"].iloc[0]) > 0
 
     def test_missing_pdf_returns_none(self, tmp_path: Path):
-        pdf_dir = tmp_path / "empty"
-        pdf_dir.mkdir()
-
         task = manifest_task({"file_name": "missing.pdf"})
-
-        stage = preprocess.PDFPreprocessStage(pdf_dir=str(pdf_dir))
-        result = stage.process(task)
-        assert result is None
+        stage = preprocess.PDFPreprocessStage(pdf_dir=str(tmp_path))
+        assert stage.process(task) is None
 
     def test_zip_mode(self, tmp_path: Path):
         """PDFs extracted from CC-MAIN zip archives."""
-        zip_dir = tmp_path / "0000-0999"
-        zip_dir.mkdir(parents=True)
-        pdf_bytes = blank_pdf([(100, 100)])
-        with zipfile.ZipFile(zip_dir / "0001.zip", "w") as zf:
-            zf.writestr("0001234.pdf", pdf_bytes)
-
+        write_cc_pdf_zip(tmp_path, blank_pdf([(100, 100)]))
         task = manifest_task({"file_name": "0001234.pdf", "url": "http://test"})
         stage = preprocess.PDFPreprocessStage(zip_base_dir=str(tmp_path))
         result = stage.process(task)

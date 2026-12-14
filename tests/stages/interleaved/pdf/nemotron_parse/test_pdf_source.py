@@ -14,10 +14,7 @@
 
 """Tests for PDF input from ZIP and JSONL corpus files."""
 
-from __future__ import annotations
-
-import zipfile
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -28,76 +25,52 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
     read_jsonl_entries,
     resolve_cc_pdf_zip_path,
 )
-from tests.stages.interleaved.pdf.nemotron_parse.utils import write_pdf_jsonl
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from tests.stages.interleaved.pdf.nemotron_parse.utils import write_cc_pdf_zip, write_pdf_jsonl
 
 
 class TestCCPDFZipHelpers:
-    def test_resolve_cc_pdf_zip_path(self):
-        zip_path, member = resolve_cc_pdf_zip_path("0001234.pdf", "/data/zips")
-        assert member == "0001234.pdf"
-        assert "0000-0999" in zip_path
-        assert "0001.zip" in zip_path
-
-    def test_resolve_higher_numbers(self):
-        zip_path, member = resolve_cc_pdf_zip_path("5432100.pdf", "/data/zips")
-        assert member == "5432100.pdf"
-        assert "5000-5999" in zip_path
-        assert "5432.zip" in zip_path
+    @pytest.mark.parametrize(
+        ("name", "directory", "archive"),
+        [("0001234.pdf", "0000-0999", "0001.zip"), ("5432100.pdf", "5000-5999", "5432.zip")],
+    )
+    def test_resolve_cc_pdf_zip_path(self, name: str, directory: str, archive: str):
+        zip_path, member = resolve_cc_pdf_zip_path(name, "/data/zips")
+        assert member == name
+        assert Path(zip_path) == Path("/data/zips") / directory / archive
 
     def test_extract_pdf_from_zip(self, tmp_path: Path):
-        zip_dir = tmp_path / "0000-0999"
-        zip_dir.mkdir(parents=True)
-        zip_path = zip_dir / "0001.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("0001234.pdf", b"%PDF-test-content")
-
-        result = extract_pdf_from_zip("0001234.pdf", str(tmp_path))
-        assert result == b"%PDF-test-content"
+        write_cc_pdf_zip(tmp_path, b"%PDF-test-content")
+        assert extract_pdf_from_zip("0001234.pdf", str(tmp_path)) == b"%PDF-test-content"
 
     def test_extract_missing_returns_none(self, tmp_path: Path):
-        result = extract_pdf_from_zip("9999999.pdf", str(tmp_path))
-        assert result is None
+        assert extract_pdf_from_zip("9999999.pdf", str(tmp_path)) is None
 
 
 class TestExtractPdfFromJsonl:
-    """Tests for extract_pdf_from_jsonl: byte_offset, line_idx, and neither paths."""
-
     def test_byte_offset_path(self, tmp_path: Path):
         pdf_bytes = b"%PDF-fake-content"
         jsonl_file = tmp_path / "data.jsonl"
         write_pdf_jsonl(jsonl_file, [pdf_bytes])
-        result = extract_pdf_from_jsonl(str(jsonl_file), byte_offset=0)
-        assert result == pdf_bytes
+        assert extract_pdf_from_jsonl(str(jsonl_file), byte_offset=0) == pdf_bytes
 
     def test_line_idx_path(self, tmp_path: Path):
-        pdf_bytes_0 = b"%PDF-line0"
-        pdf_bytes_1 = b"%PDF-line1"
         jsonl_file = tmp_path / "data.jsonl"
-        write_pdf_jsonl(jsonl_file, [pdf_bytes_0, pdf_bytes_1])
-        result = extract_pdf_from_jsonl(str(jsonl_file), line_idx=1)
-        assert result == pdf_bytes_1
+        write_pdf_jsonl(jsonl_file, [b"%PDF-line0", b"%PDF-line1"])
+        assert extract_pdf_from_jsonl(str(jsonl_file), line_idx=1) == b"%PDF-line1"
 
     def test_neither_returns_none(self, tmp_path: Path):
         jsonl_file = tmp_path / "empty.jsonl"
         jsonl_file.write_bytes(b"")
-        result = extract_pdf_from_jsonl(str(jsonl_file))
-        assert result is None
+        assert extract_pdf_from_jsonl(str(jsonl_file)) is None
 
     @pytest.mark.parametrize("line_idx", [None, 0])
     def test_bad_offset_returns_none(self, tmp_path: Path, line_idx: int | None):
         jsonl_file = tmp_path / "data.jsonl"
         write_pdf_jsonl(jsonl_file, [b"%PDF-x"])
-        # Seeking beyond end of file returns empty line, JSON decode fails
-        result = extract_pdf_from_jsonl(str(jsonl_file), line_idx=line_idx, byte_offset=99999)
-        assert result is None
+        assert extract_pdf_from_jsonl(str(jsonl_file), line_idx=line_idx, byte_offset=99999) is None
 
 
 class TestExtractPdfsFromJsonlBatch:
-    """Tests for extract_pdfs_from_jsonl_batch."""
-
     def test_batch_extraction(self, tmp_path: Path):
         jsonl_file = tmp_path / "batch.jsonl"
         pdfs = [f"%PDF-{i}".encode() for i in range(3)]

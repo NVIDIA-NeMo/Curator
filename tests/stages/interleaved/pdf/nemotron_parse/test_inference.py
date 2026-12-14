@@ -149,7 +149,20 @@ def transport_client(
     return client
 
 
-_http_stage = partial(transport_client, inference_batch_size=2, request_timeout_s=2)
+@contextmanager
+def http_client(
+    endpoint: SimpleNamespace, limit: int = 2, *, timeout: int = 2, **options
+) -> Iterator[inference.NemotronParseHTTPClientStage]:
+    """Run the real HTTP transport with the test parser and close all worker resources."""
+    client = transport_client(endpoint.endpoint, inference_batch_size=limit, request_timeout_s=timeout, **options)
+    if client.concurrent_ranges > 1:
+        client._range_requests = inference._RangeRequests(client)
+    with stage_lifecycle(client):
+        yield client
+
+
+# Socket timeouts must never release a held request before the test checks cancellation.
+range_client = partial(http_client, timeout=60, concurrent_ranges=2, reuse_encoded_images=True)
 
 
 def table_completion() -> SimpleNamespace:
@@ -272,22 +285,31 @@ def test_real_parser_retains_failed_page_and_successful_sibling(raw: str, reason
 def test_real_parser_uses_bounded_existing_transport(monkeypatch: pytest.MonkeyPatch):
     pytest.importorskip("nemotron_parse.inference")
     active = peak = 0
+    requests = []
+    both_active = asyncio.Event()
 
     async def query(**kwargs) -> SimpleNamespace:
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
-        await asyncio.sleep(0.01)
+        requests.append(kwargs)
+        if active == 2:
+            both_active.set()
+        await asyncio.wait_for(both_active.wait(), timeout=10)
         active -= 1
-        assert kwargs["messages"][0]["content"][0]["text"].endswith("<predict_text_in_pic>")
-        assert kwargs["generation_config"].temperature == 0.2
         return table_completion()
 
     transport = mock_transport(monkeypatch, query)
     stage = served_client(inference_batch_size=2, max_retries=7, request_timeout_s=91)
     with stage_lifecycle(stage, setup=True):
         result = stage.process(task(("red", "blue", "green", "yellow")))
-        assert result.to_pyarrow().num_rows == 4
+        table = result.to_pyarrow()
+        assert table.num_rows == len(requests) == 4
+        assert table["materialize_error"].null_count == 4
+        # Assertions inside query would be caught and retained as page errors.
+        for request in requests:
+            assert request["messages"][0]["content"][0]["text"].endswith("<predict_text_in_pic>")
+            assert request["generation_config"].temperature == 0.2
         assert peak == 2
         transport.assert_called_once()
         assert transport.call_args.kwargs["max_retries"] == 7
@@ -383,6 +405,11 @@ def request_metrics(client: inference.NemotronParseHTTPClientStage) -> tuple[Int
 def test_served_metrics_count_every_stage_response(http_endpoint: SimpleNamespace, mode: str, stages: tuple[str, ...]):
     result, metrics = request_metrics(transport_client(http_endpoint.endpoint, parse_mode=mode, stages=stages))
     assert len(http_endpoint.requests) == len(stages)
+    assert result._metadata["inference_server_endpoint"] == http_endpoint.endpoint
+    assert result._metadata["model_path"] == "served"
+    assert result._metadata["proc_size"] == [2048, 1664]
+    assert "inference_server_request_time" in metrics
+    assert "vllm_inference_time" not in metrics
     assert "_parse_metrics" not in result.to_pyarrow().column_names
     assert metrics["num_valid_pages"] == 1
     assert metrics["num_requests"] == len(stages)
@@ -493,9 +520,8 @@ def test_encoded_image_reuse_falls_back_without_changing_request_pixels(http_end
         )
         return PARSED_TABLE
 
-    client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
-    client._parser.parse = parse
-    with count_image_saves() as encodes, stage_lifecycle(client):
+    with http_client(http_endpoint, reuse_encoded_images=True) as client, count_image_saves() as encodes:
+        client._parser.parse = parse
         result = client.process(batch)
         assert not result.to_pyarrow().to_pylist()[0]["materialize_error"]
     assert encodes.call_count == (0 if case == "eligible" else 1)
@@ -531,9 +557,8 @@ def test_encoded_image_context_resets_and_input_stream_closes_after_parser_failu
 
 def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: SimpleNamespace):
     marked = task(("red", "blue"), marked=True)
-    client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
     unmarked = task(("red", "blue"))
-    with count_image_saves() as encoded, stage_lifecycle(client):
+    with http_client(http_endpoint, reuse_encoded_images=True) as client, count_image_saves() as encoded:
         for batch, count in [(marked, 0), (unmarked, 2), (marked, 2)]:
             assert client.process(batch).to_pyarrow().num_rows == 2
             assert encoded.call_count == count
@@ -541,8 +566,7 @@ def test_encoded_image_reuse_does_not_leak_to_unmarked_envelopes(http_endpoint: 
 
 def test_multi_range_batch_preserves_page_outputs_and_request_counts(http_endpoint: SimpleNamespace):
     tasks = [task(("red", "blue"), marked=True), task(("green", "red"), marked=True)]
-    client = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
-    with stage_lifecycle(client):
+    with http_client(http_endpoint, reuse_encoded_images=True) as client:
         expected = [client.process(t).to_pyarrow() for t in tasks]
         requests = sorted(http_endpoint.raw)
         client._consume_custom_metrics()
@@ -556,25 +580,20 @@ def test_multi_range_batch_preserves_page_outputs_and_request_counts(http_endpoi
 
 
 @contextmanager
-def range_client(endpoint: str, limit: int = 2) -> Iterator[inference.NemotronParseHTTPClientStage]:
-    """Serve ranges through one shared request pool, as an HTTP actor does for its concurrent Ray calls."""
-    client = _http_stage(endpoint, inference_batch_size=limit, concurrent_ranges=2, reuse_encoded_images=True)
-    client._range_requests = inference._RangeRequests(client)
-    with stage_lifecycle(client):
-        yield client
-
-
-def hold_red_pages(endpoint: SimpleNamespace) -> tuple[threading.Event, threading.Event]:
+def hold_red_pages(endpoint: SimpleNamespace) -> Iterator[tuple[threading.Semaphore, threading.Event]]:
     """Block red pages while requests for other colours can finish."""
-    held, release = threading.Event(), threading.Event()
+    arrivals, release = threading.Semaphore(0), threading.Event()
 
     def hold(seen: tuple) -> None:
         if seen == (255, 0, 0):
-            held.set()
-            assert release.wait(30)
+            arrivals.release()
+            assert release.wait(45)
 
     serve_colours(endpoint, hold)
-    return held, release
+    try:
+        yield arrivals, release
+    finally:
+        release.set()
 
 
 def run_range(client: inference.NemotronParseHTTPClientStage, batch: InterleavedBatch) -> tuple[pa.Table, dict]:
@@ -586,15 +605,17 @@ def run_range(client: inference.NemotronParseHTTPClientStage, batch: Interleaved
 def test_later_range_finishes_on_released_credits_while_an_earlier_response_is_held(http_endpoint: SimpleNamespace):
     first, later = task(("red", "blue"), marked=True), task(("green", "yellow", "white"), marked=True)
     serve_colours(http_endpoint)
-    unshared = _http_stage(http_endpoint.endpoint, reuse_encoded_images=True)
-    with stage_lifecycle(unshared):
+    with http_client(http_endpoint, reuse_encoded_images=True) as unshared:
         expected = [unshared.process(batch).to_pyarrow() for batch in (first, later)]
     requests = sorted(http_endpoint.raw)
 
-    held, release = hold_red_pages(http_endpoint)
-    with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
+    with (
+        range_client(http_endpoint) as client,
+        ThreadPoolExecutor(1) as calls,
+        hold_red_pages(http_endpoint) as (arrivals, release),
+    ):
         slow = calls.submit(run_range, client, first)
-        assert held.wait(10)
+        assert arrivals.acquire(timeout=10)
         # Blue returned its credit. All three later pages pass through it while red keeps the other.
         finished, metrics = run_range(client, later)
         assert not slow.done()
@@ -625,7 +646,7 @@ def test_ranges_under_pressure_keep_the_request_ceiling_and_pending_limits(
         monkeypatch.setattr(inference, "_PENDING_RANGE_BYTES", byte_allowance_pages * page_bytes)
     lock, seen = threading.Lock(), Counter()
 
-    with range_client(http_endpoint.endpoint, limit) as client, ThreadPoolExecutor(len(ranges)) as calls:
+    with range_client(http_endpoint, limit) as client, ThreadPoolExecutor(len(ranges)) as calls:
         pool = client._range_requests
 
         def reply(_colour: tuple) -> None:
@@ -660,12 +681,17 @@ def test_cancelled_range_drains_its_requests_and_returns_its_credits_to_the_next
     http_endpoint: SimpleNamespace,
 ):
     cancelled, other = task(("red",) * 3, marked=True), task(("green", "blue"), marked=True)
-    held, release = hold_red_pages(http_endpoint)
-    with range_client(http_endpoint.endpoint) as client, ThreadPoolExecutor(1) as calls:
+    with (
+        range_client(http_endpoint) as client,
+        ThreadPoolExecutor(1) as calls,
+        hold_red_pages(http_endpoint) as (arrivals, release),
+    ):
         pool = client._range_requests
         rows, reuse = client._prepare_task(cancelled)
         doomed = pool.submit(rows, reuse)
-        assert held.wait(10)
+        # Confirm both requests reached the server before cancelling either of them.
+        for _ in range(2):
+            assert arrivals.acquire(timeout=10)
         waiting = calls.submit(run_range, client, other)
         # Both credits are held by red pages the server will not answer, and the third red page waits.
         assert not waiting.done()
@@ -696,7 +722,7 @@ def test_range_contract_failure_is_raised_as_itself_and_spares_the_other_range(h
     broken, other = task(("red", "blue", "white"), marked=True), task(("green",), marked=True)
     red = broken.to_pyarrow()["binary_content"][0].as_py()
     serve_colours(http_endpoint)
-    with range_client(http_endpoint.endpoint) as client:
+    with range_client(http_endpoint) as client:
         parse = client._parse_image
 
         def refuse_red(image: bytes, *args: bool) -> dict:
@@ -714,7 +740,7 @@ def test_range_contract_failure_is_raised_as_itself_and_spares_the_other_range(h
 
 
 def test_closed_request_pool_refuses_new_ranges(http_endpoint: SimpleNamespace):
-    with range_client(http_endpoint.endpoint) as client:
+    with range_client(http_endpoint) as client:
         pool = client._range_requests
     with pytest.raises(RuntimeError, match="closed"):
         pool.submit([], False)
@@ -725,13 +751,7 @@ def test_closed_request_pool_refuses_new_ranges(http_endpoint: SimpleNamespace):
 def test_encoded_image_reuse_preserves_actual_sdk_retry_and_failure(http_endpoint: SimpleNamespace, status: int):
     batch = task(marked=True)
     http_endpoint.statuses = [status, 200]
-    client = _http_stage(
-        http_endpoint.endpoint,
-        reuse_encoded_images=True,
-        max_retries=1,
-        retry_base_delay_s=0,
-    )
-    with stage_lifecycle(client):
+    with http_client(http_endpoint, reuse_encoded_images=True, max_retries=1, retry_base_delay_s=0) as client:
         rows = client.process(batch).to_pyarrow().to_pylist()
         assert bool(rows[0]["materialize_error"]) is (status == 400)
         if status == 429:
@@ -802,15 +822,13 @@ def test_repetition_detection_adds_one_field_to_the_request_body_and_nothing_whe
     http_endpoint: SimpleNamespace,
 ):
     for setting in (None, (128, 200), (128, 200, 1), (128, 200, 8)):
-        client = _http_stage(http_endpoint.endpoint, repetition_detection=setting)
-        with stage_lifecycle(client):
+        with http_client(http_endpoint, repetition_detection=setting) as client:
             client.process(task())
         assert client._custom_metrics["repetition_stops"] == 0
 
     plain, guarded, explicit_one, explicit_eight = http_endpoint.raw
     image_url = http_endpoint.requests[-1]["messages"][0]["content"][1]["image_url"]["url"]
-    client = _http_stage(http_endpoint.endpoint, repetition_detection=(128, 200))
-    with stage_lifecycle(client):
+    with http_client(http_endpoint, repetition_detection=(128, 200)) as client:
         for reason, stops in (("length", 0), ("repetition", 1)):
             http_endpoint.outputs[image_url] = (TABLE, reason)
             client.process(task())

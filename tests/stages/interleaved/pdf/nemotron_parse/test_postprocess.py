@@ -31,17 +31,16 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import (
     build_interleaved_rows,
     crop_to_bbox,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.utils import TaskPerfUtils
 from nemo_curator.utils.performance_utils import StagePerfStats
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
-    page_output_writer,
-    page_validator,
+    page_output_stages,
     parsed_pages,
     partition,
     pdf,
+    projected_ranges,
     warn_writer,
 )
 
@@ -147,10 +146,35 @@ def test_outputs_with_and_without_errors_read_back_together(tmp_path: Path):
         batch = page_batch(sample_id, [page])
         files.extend(writer.process(NemotronParsePostprocessStage().process(batch)).data)
     read = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="test", data=files))
-    rows = pa.concat_tables([batch.to_pyarrow() for batch in (read if isinstance(read, list) else [read])]).to_pylist()
+    rows = read.to_pyarrow().to_pylist()
     errors = {row["sample_id"]: row["materialize_error"] for row in rows if row["materialize_error"]}
     assert errors == {"failed": TOKEN_LIMIT_ERROR, "unopened": TOKEN_LIMIT_ERROR}
     assert any(row["sample_id"] == "parsed" and row["text_content"] == "Hello" for row in rows)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "wrong", "wrong_document"])
+def test_postprocessing_verifies_actual_physical_identity(tmp_path: Path, mutation: str):
+    _, (source,) = partition(tmp_path, [pdf("a.pdf", 3)])
+    batch = parsed_pages(source, lambda _page: {})
+    rows = batch.data.drop(["url"]).to_pylist()
+    if mutation == "missing":
+        rows.pop()
+    elif mutation == "duplicate":
+        rows[-1] = rows[0]
+    elif mutation == "wrong":
+        rows[-1]["page_number"] = 99
+    else:
+        rows[-1]["document_id"] = "another-document"
+    batch.data = pa.Table.from_pylist(rows)
+    with pytest.raises(ValueError, match=r"Missing|physical"):
+        NemotronParsePostprocessStage().process(batch)
+
+
+def test_fanout_does_not_repeat_other_documents_metadata(tmp_path: Path):
+    _, output = projected_ranges(tmp_path, [pdf(f"{i}.pdf") for i in range(4)])
+    for task in output:
+        assert "pdf_page_chunks" not in task._metadata
+        assert task._metadata["source_files"] == [task._metadata["pdf_chunk"]["source_locator"]]
 
 
 @pytest.mark.usefixtures("shared_ray_client")
@@ -188,12 +212,7 @@ def test_page_fanout_metrics_survive_real_ray_regrouping(tmp_path: Path):
         ]
         initial.append(batch)
     results = PDFPageExecutor().execute(
-        [
-            NemotronParsePostprocessStage(),
-            PDFDocumentMergeStage(),
-            page_output_writer(tmp_path / "out"),
-            page_validator(manifest),
-        ],
+        [NemotronParsePostprocessStage(), *page_output_stages(tmp_path, manifest, streaming_merge=False)],
         initial_tasks=initial,
     )
     assert len(results) == 9
@@ -239,10 +258,14 @@ class TestCropToBbox:
 
 
 class TestBuildInterleavedRows:
+    @staticmethod
+    def one_page(blocks: list[dict]) -> list[dict]:
+        with Image.new("RGB", (100, 100), color="white") as image:
+            return build_interleaved_rows("s1", "http://example.com", "test.pdf", [image], [blocks])
+
     def test_basic_output(self):
-        img = Image.new("RGB", (100, 100), color="white")
         blocks = [{"class": "Text", "bbox": [0.0, 0.0, 1.0, 1.0], "content": "Hello"}]
-        rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [img], [blocks])
+        rows = self.one_page(blocks)
         assert len(rows) >= 2
         assert rows[0]["modality"] == "metadata"
         assert rows[0]["sample_id"] == "s1"
@@ -255,26 +278,20 @@ class TestBuildInterleavedRows:
         assert len(rows) == 1
         assert rows[0]["modality"] == "metadata"
 
-
-class TestBuildInterleavedRowsExtended:
     def test_table_element(self):
-        with Image.new("RGB", (100, 100), color="white") as image:
-            blocks = [
-                {"class": "Table", "bbox": [0.0, 0.0, 1.0, 1.0], "content": "<table><tr><td>A</td></tr></table>"}
-            ]
-            rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [image], [blocks])
+        blocks = [{"class": "Table", "bbox": [0.0, 0.0, 1.0, 1.0], "content": "<table><tr><td>A</td></tr></table>"}]
+        rows = self.one_page(blocks)
         assert rows[1]["modality"] == "table"
         assert rows[1]["content_type"] == "text/html"
         assert rows[1]["text_content"] == blocks[0]["content"]
 
     def test_picture_and_caption_keep_reading_order(self):
-        with Image.new("RGB", (100, 100), color="white") as image:
-            blocks = [
-                {"class": "Text", "bbox": [0.0, 0.0, 1.0, 0.1], "content": "Intro"},
-                {"class": "Picture", "bbox": [0.1, 0.2, 0.9, 0.5], "content": ""},
-                {"class": "Caption", "bbox": [0.1, 0.55, 0.9, 0.6], "content": "Fig. 1"},
-            ]
-            rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [image], [blocks])
+        blocks = [
+            {"class": "Text", "bbox": [0.0, 0.0, 1.0, 0.1], "content": "Intro"},
+            {"class": "Picture", "bbox": [0.1, 0.2, 0.9, 0.5], "content": ""},
+            {"class": "Caption", "bbox": [0.1, 0.55, 0.9, 0.6], "content": "Fig. 1"},
+        ]
+        rows = self.one_page(blocks)
         assert [row["modality"] for row in rows] == ["metadata", "text", "image", "text"]
         assert rows[1]["text_content"] == "Intro"
         assert rows[2]["binary_content"]

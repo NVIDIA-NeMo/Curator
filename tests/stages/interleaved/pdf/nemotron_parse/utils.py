@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import os
+import zipfile
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -25,6 +26,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import Nemotro
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import output_version, parser_package_identity
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PDFPageBudgetValidationStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.writer import PDFPageParquetWriter
 from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
@@ -47,13 +49,18 @@ def fullpage_request(model: str, prompt: str, settings: dict) -> dict:
     return {"model": model, "stage": "fullpage", "prompt": prompt, "generation": asdict(generation)}
 
 
-def served_page_reader(package: ModuleType, **options) -> NemotronParsePDFReader:
+def served_page_reader(
+    package: ModuleType, manifest: Path, pdf_dir: Path, endpoint: str, **options
+) -> NemotronParsePDFReader:
     config = {
         **TEST_EXTRACTION_CONFIG,
         "parser": parser_package_identity(),
         "request": fullpage_request("served", package.PROMPT, asdict(package.GenerationSettings())),
     }
     reader = page_reader(
+        manifest_path=str(manifest),
+        pdf_dir=str(pdf_dir),
+        inference_server_endpoint=endpoint,
         page_budget_extraction_config=config,
         inference_server_model_name="served",
         inference_server_client_num_workers=1,
@@ -72,6 +79,13 @@ def chat_request_spec(name: str, properties: dict, **schemas: dict) -> dict:
         "paths": {"/v1/chat/completions": {"post": {"requestBody": body}}},
         "components": {"schemas": {name: {"properties": properties}, **schemas}},
     }
+
+
+def write_cc_pdf_zip(root: Path, content: bytes) -> None:
+    directory = root / "0000-0999"
+    directory.mkdir()
+    with zipfile.ZipFile(directory / "0001.zip", "w") as archive:
+        archive.writestr("0001234.pdf", content)
 
 
 def write_pdf_jsonl(path: Path, pdfs: Iterable[bytes]) -> list[int]:
@@ -141,6 +155,14 @@ def page_validator(
     manifest: Path, *, expected_output_version: str = TEST_OUTPUT_VERSION, **options
 ) -> PDFPageBudgetValidationStage:
     return PDFPageBudgetValidationStage(str(manifest), expected_output_version, **options)
+
+
+def page_output_stages(tmp_path: Path, manifest: Path, *, streaming_merge: bool = True) -> list[ProcessingStage]:
+    return [
+        PDFDocumentMergeStage(manifest_path=str(manifest) if streaming_merge else None),
+        page_output_writer(tmp_path / "out"),
+        page_validator(manifest),
+    ]
 
 
 def manifest_task(*records: dict, metadata: dict | None = None) -> FileGroupTask:

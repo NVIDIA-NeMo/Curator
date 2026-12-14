@@ -15,7 +15,6 @@
 """Validate opt-in served reader configuration."""
 
 import json
-import time
 from collections import Counter
 from functools import partial
 from pathlib import Path
@@ -50,25 +49,9 @@ PNG_REUSE_MODE_ERROR = r"requires served Parse 3\.5 single mode"
 
 
 def test_served_options_do_not_rebind_existing_positional_endpoint():
-    reader = _positional_reader(
-        10,
-        None,
-        300,
-        50,
-        4,
-        64,
-        8192,
-        False,
-        False,
-        10,
-        "pdf_dataset",
-        "file_name",
-        "cc_pdf_file_names",
-        "url",
-        "http://unused/v1",
-        "served-model",
-        8,
-    )
+    processing = (10, None, 300, 50, 4, 64, 8192, False, False, 10)
+    fields = ("pdf_dataset", "file_name", "cc_pdf_file_names", "url")
+    reader = _positional_reader(*processing, *fields, "http://unused/v1", "served-model", 8)
     assert reader.inference_server_endpoint == "http://unused/v1"
     assert reader._inference.model_name == "served-model"
     assert reader._inference.num_workers() == 8
@@ -239,12 +222,7 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
     }
     served = []
 
-    def before_reply(cell: tuple[int, int, int]) -> None:
-        served.append(cell)
-        # A parent stays open long enough for the actor to render the task after it.
-        time.sleep(0.3)
-
-    serve_colours(http_endpoint, before_reply, refused=cells["refused.pdf", 2], step=32)
+    serve_colours(http_endpoint, served.append, refused=cells["refused.pdf", 2], step=32)
     for name, count in pages.items():
         if name != "absent.pdf":
             colours = (tuple(32 * value for value in cells[name, page]) for page in range(count))
@@ -265,12 +243,7 @@ def test_real_ray_range_modes_publish_the_same_pages_as_grouped_mode(
     }.items():
         start = len(http_endpoint.requests)
         reader = served_page_reader(
-            parse_package,
-            manifest_path=str(manifest),
-            pdf_dir=str(tmp_path),
-            pages_per_task=4,
-            inference_server_endpoint=http_endpoint.endpoint,
-            **options,
+            parse_package, manifest, tmp_path, http_endpoint.endpoint, pages_per_task=4, **options
         )
         if arm == "streaming_persistent_reuse":
             pipeline = build_pdf_pipeline(reader, str(tmp_path / arm))

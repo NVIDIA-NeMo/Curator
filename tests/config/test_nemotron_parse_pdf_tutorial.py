@@ -31,6 +31,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.executor import PDFPageExecutor
 from tests.backends.utils import capture_logs
 from tests.utils.nemotron_parse_pdf_helpers import (
+    REPO_ROOT,
     TEST_EXTRACTION_CONFIG,
     completed_pdf,
     invoke_pdf,
@@ -220,11 +221,10 @@ def test_managed_parse_mode_starts_one_replica_per_ray_gpu(tmp_path: Path, serve
     ],
 )
 def test_served_install_declares_pdf_renderer(path: str, section_marker: str):
-    root = Path(__file__).parents[2]
-    section = (root / path).read_text().split(section_marker, 1)[1]
+    section = (REPO_ROOT / path).read_text().split(section_marker, 1)[1]
     command = re.search(r"nemo-curator\[([^]]+)\]", section)
     assert command is not None
-    optional = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    optional = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
     dependencies = [requirement for extra in command[1].split(",") for requirement in optional[extra]]
     assert any(re.match(r"^pypdfium2(?:$|[<>=!~;])", requirement) for requirement in dependencies)
 
@@ -325,7 +325,10 @@ def test_page_task_entry_points_require_fresh_output(entry_point: SimpleNamespac
         options.extend(["--num-replicas", "1", "--inference-server-num-gpus", "1"])
     raises = entry_point.tutorial and existing_output
     with pytest.raises(FileExistsError, match="already exists") if raises else nullcontext():
-        entry_point.invoke(*options)
+        status = entry_point.invoke(*options)
+    if not entry_point.tutorial:
+        assert status == int(existing_output)
+        assert entry_point.report.call_args.args[0]["metrics"]["is_success"] is (not existing_output)
     assert entry_point.hooks.run.call_count == int(not existing_output)
     if not existing_output:
         assert isinstance(entry_point.hooks.run.call_args.args[0], PDFPageExecutor)

@@ -14,13 +14,10 @@ import pytest
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import reassembly
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import identity_digest
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
 from nemo_curator.tasks import InterleavedBatch
 from tests.stages.interleaved.pdf.nemotron_parse.utils import (
     edit_page_rows,
-    parsed_pages,
-    partition,
     pdf,
     projected_ranges,
 )
@@ -93,24 +90,6 @@ def test_failures_and_zero_extracted_elements_remain_accounted(tmp_path: Path):
     assert outcomes[64] == {"page_number": 64, "status": "failed", "element_count": 1}
     assert outcomes[65] == {"page_number": 65, "status": "success", "element_count": 0}
     assert any(row.get("materialize_error") for row in rows if row.get("page_number") == 64)
-
-
-@pytest.mark.parametrize("mutation", ["missing", "duplicate", "wrong", "wrong_document"])
-def test_postprocessing_verifies_actual_physical_identity(tmp_path: Path, mutation: str):
-    _, (source,) = partition(tmp_path, [pdf("a.pdf", 3)])
-    batch = parsed_pages(source, lambda _page: {})
-    rows = batch.data.drop(["url"]).to_pylist()
-    if mutation == "missing":
-        rows.pop()
-    elif mutation == "duplicate":
-        rows[-1] = rows[0]
-    elif mutation == "wrong":
-        rows[-1]["page_number"] = 99
-    else:
-        rows[-1]["document_id"] = "another-document"
-    batch.data = pa.Table.from_pylist(rows)
-    with pytest.raises(ValueError, match=r"Missing|physical"):
-        NemotronParsePostprocessStage().process(batch)
 
 
 def test_merge_receives_ranges_in_batches():
@@ -263,10 +242,3 @@ def test_contiguous_positions_do_not_hide_reversed_physical_pages(tmp_path: Path
         rows[1:] = reversed(rows[1:])
     with pytest.raises(ValueError, match="selection order"):
         PDFDocumentMergeStage().process_batch([chunk])
-
-
-def test_fanout_does_not_repeat_other_documents_metadata(tmp_path: Path):
-    _, output = projected_ranges(tmp_path, [pdf(f"{i}.pdf") for i in range(4)])
-    for task in output:
-        assert "pdf_page_chunks" not in task._metadata
-        assert task._metadata["source_files"] == [task._metadata["pdf_chunk"]["source_locator"]]
