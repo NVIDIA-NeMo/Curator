@@ -44,7 +44,7 @@ from nemo_curator.stages.audio.io.nemo_speech_reader import NeMoSpeechAudioReade
 reader = NeMoSpeechAudioReader(
     yaml_path="/data/input_cfg.yaml",
     language_filter=["en"],
-    output_dir="/data/output",  # enables .done-marker restart
+    output_dir="/data/output",  # required with the default resume_mode; enables .done-marker restart
 )
 ```
 
@@ -52,7 +52,7 @@ reader = NeMoSpeechAudioReader(
 |---|---|---|
 | `yaml_path` / `input_cfg` | `""` / `None` | NeMo input configuration file or inline configuration (inline wins) |
 | `corpus_filter`, `language_filter` | `None` | Keep only these corpora or languages |
-| `output_dir` | `None` | Writer output directory, used to skip shards with a `.done` marker |
+| `output_dir` | `None` | Writer output directory, used to skip shards with a `.done` marker. Required with the default `resume_mode="done_markers"` |
 | `resume_mode` | `"done_markers"` | Use `"checkpoint"` when running with `Pipeline.run(checkpoint_path=...)`. Do not combine the two. |
 | `max_audio_duration_sec` | 12 hours | Longer rows are marked `audio_too_long` instead of decoded |
 | `keep_waveform` | `True` | Keep the decoded waveform on the task |
@@ -125,7 +125,7 @@ stage = ManifestGroupExportStage(output_dir="/data/by_speaker", group_by="speake
 
 ## ASR Inference
 
-These stages subclass `ASRStage` and fix the adapter for one model family. Refer to [ASR Inference](/curate-audio/process-data/asr-inference) for the general adapter-based stage. All three read an in-memory waveform from `waveform_key` (default `waveform`) at the sample rate in `sample_rate_key` (default `sampling_rate`), write the transcript to `pred_text_key` (default `asr_prediction`), and record notes under `additional_notes`. They request one GPU by default.
+These stages subclass `ASRStage` and fix the adapter for one model family. Refer to [ASR Inference](/curate-audio/process-data/asr-inference) for the general adapter-based stage. All three read an in-memory waveform from `waveform_key` (default `waveform`) at the sample rate in `sample_rate_key` (default `sampling_rate`), write the transcript to `pred_text_key` (default `asr_prediction`), and record notes under `additional_notes`. They remove the waveform after transcription unless `keep_waveform=True` (default `False`), so set it on every ASR stage except the last when several run in sequence. They request one GPU by default.
 
 ### InferenceParakeetStage
 
@@ -173,7 +173,7 @@ stage = InferenceIndicTranscribeStage(engine_dir="/engines/indic_transcribe", nu
 
 | Parameter | Default | Description |
 |---|---|---|
-| `engine_dir` | `""` | Directory containing the prebuilt engine |
+| `engine_dir` | `""` | Directory containing the prebuilt engine. Required: the empty default fails when the worker starts |
 | `num_beams` | `4` | Beam width |
 | `max_new_tokens` | `374` | Decoding limit |
 | `pnc` | `False` | Request punctuation and capitalization |
@@ -199,7 +199,7 @@ Base class shared by the adapter-backed inference stages (`ASRStage`, `AudioLIDI
 
 ### AudioLIDInferenceStage
 
-Identifies the spoken language of a task's leading audio window through a model adapter. Each model writes its result to `task.data["lid"][model_id]` as a mapping with `language`, `confidence`, and `tag`. Run several instances with different `model_id` values to build an ensemble, then select with `SelectAudioLanguageStage`.
+Identifies the spoken language of a task's leading audio window through a model adapter. Each model writes its result to `task.data["lid"][model_id]` as a mapping with `language`, `confidence`, and `tag`. Run several instances with different `model_id` values to build an ensemble, then select with `SelectAudioLanguageStage`, which accepts only the three model IDs it is configured with.
 
 ```python
 from nemo_curator.stages.audio.inference.lid.stage import AudioLIDInferenceStage
@@ -232,7 +232,7 @@ from nemo_curator.stages.audio.postprocessing.lid_selection import SelectAudioLa
 stage = SelectAudioLanguageStage()
 ```
 
-The model IDs it looks for (`speechbrain_model_id`, `indic_transcribe_model_id`, `whisper_model_id`) default to `SpeechBrainLangID`, `IndicTranscribeLangID`, and `WhisperLangID`.
+The model IDs it looks for (`speechbrain_model_id`, `indic_transcribe_model_id`, `whisper_model_id`) default to `SpeechBrainLangID`, `IndicTranscribeLangID`, and `WhisperLangID`. Every entry under `lid` must use one of these IDs, each with a distinct `tag`; any other entry raises `ValueError`.
 
 ## Transcript Text Processing
 
@@ -254,8 +254,8 @@ stage = AudioTextLLMStage(
 | Parameter | Default | Description |
 |---|---|---|
 | `endpoint`, `model_name` | required | Server URL and served model |
-| `prompt` | `""` | System message, or a user message when it contains `{text}`. `{language}` and `{language_rules}` resolve per row. |
-| `mode` | `"text"` | `"recover_entities"` uses `ground_truth_key`; `"language_id"` checks the prediction against `language_key` |
+| `prompt` | `""` | Required unless `operations` is set. System message, or a user message when it contains `{text}`. `{language}` and `{language_rules}` resolve per row. |
+| `mode` | `"text"` | `"recover_entities"` uses `ground_truth_key` and needs a `user_prompt` template; `"language_id"` checks the prediction against `language_key` |
 | `operations` | `None` | Several independent operations sent as one concurrent batch |
 | `validation_mode` | `"none"` | `"itn"` or `"tn"` rejects rewrites that add words or drift script |
 | `max_concurrent_requests` | `16` | Concurrent requests per worker |
@@ -460,7 +460,7 @@ from nemo_curator.stages.audio.common.value_filters import PreserveByValueCondit
 stage = PreserveByValueConditionsStage(
     conditions=[
         {"input_value_key": "duration", "target_value": 1.0, "operator": "ge"},
-        {"input_value_key": "wer", "target_value": 20.0, "operator": "le"},
+        {"input_value_key": "wer_pct", "target_value": 20.0, "operator": "le"},
     ],
 )
 ```
