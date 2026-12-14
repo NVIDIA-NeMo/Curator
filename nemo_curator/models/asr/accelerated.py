@@ -17,20 +17,27 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from huggingface_hub import hf_hub_download, snapshot_download
 
 from nemo_curator.models.asr.base import ASRResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import torch
 
 _SAMPLE_RATE = 16_000
 
@@ -146,6 +153,14 @@ class VLLMSpeechASR:
         if len(outputs) != len(waves):
             msg = "Missing vLLM output for a waveform"
             raise ValueError(msg)
+        # Older transcription plugins parse text alone. Newer vLLM models also accept the model config.
+        parse = self._model_cls.post_process_output
+        try:
+            inspect.signature(parse).bind("", self._config)
+        except TypeError:
+            parser_args = ()
+        else:
+            parser_args = (self._config,)
         results = []
         for output in outputs:
             (choice,) = output.outputs
@@ -155,7 +170,7 @@ class VLLMSpeechASR:
             if not isinstance(choice.text, str):
                 msg = "Missing vLLM transcript"
                 raise TypeError(msg)
-            text = self._model_cls.post_process_output(choice.text, self._config)
+            text = parse(choice.text, *parser_args)
             results.extend(_results([text], 1))
         return results
 
@@ -303,3 +318,99 @@ class CompiledCTCASR:
             mask = processor._build_mask(lengths, features.shape[1], features.device)
             output = self._model.transcribe(input_features=features.to(torch.bfloat16), attention_mask=mask)
             return _results(processor.batch_decode(output.preds), len(waves))
+
+
+@dataclass
+class CompiledEnsembleASR:
+    """Compile repeated GPU layers and check the decoders actually selected by a routed ensemble."""
+
+    model_id: str
+    revision: str
+    layer_types: tuple[str, ...]
+    primary_decoder: str
+    duration_decoder: str
+    runtime_versions: dict[str, str] = field(default_factory=dict)
+
+    def _snapshot(self) -> str:
+        return snapshot_download(self.model_id, revision=self.revision)
+
+    def download_weights_on_node(self) -> None:
+        self._snapshot()
+
+    def load_model(self, *, num_gpus: int) -> None:
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq
+
+        _check_versions(self.runtime_versions)
+        if num_gpus != 1:
+            msg = "The compiled ensemble needs one GPU per worker"
+            raise ValueError(msg)
+        self._model = (
+            AutoModelForSpeechSeq2Seq.from_pretrained(self._snapshot(), trust_remote_code=True, dtype=torch.bfloat16)
+            .eval()
+            .to("cuda")
+        )
+        layers = [m for m in self._model.modules() if type(m).__name__ in self.layer_types]
+        if not layers:
+            msg = "No matching layers for regional compilation"
+            raise ValueError(msg)
+        for layer in layers:
+            layer.compile(dynamic=True)
+        self._decoders = {name: m for name, m in self._model.named_children() if hasattr(m, "generate")}
+        if not {self.primary_decoder, self.duration_decoder} <= self._decoders.keys():
+            msg = "Missing a declared ensemble decoder"
+            raise ValueError(msg)
+
+    def unload_model(self) -> None:
+        self._decoders = {}
+        self._model = None
+
+    def _score(self, waves: list[np.ndarray]) -> list[ASRResult]:
+        import torch
+
+        primary_rows = 0
+        complete = True
+
+        def checked(name: str, module: torch.nn.Module, generate: Callable) -> Callable:
+            def run(*args: object, **kwargs: Any) -> object:  # noqa: ANN401 - checkpoint-specific generation arguments
+                nonlocal primary_rows, complete
+                if name != self.duration_decoder:
+                    kwargs["forced_eos_token_id"] = None
+                result = generate(*args, **kwargs)
+                if name == self.duration_decoder:
+                    frames = module.encoder._get_subsampling_output_length(kwargs["attention_mask"].sum(-1))
+                    done = result.durations.sum(-1) >= frames
+                else:
+                    prompt = kwargs.get("decoder_input_ids", kwargs.get("input_ids"))
+                    tokens = getattr(result, "sequences", result)[:, prompt.shape[-1] :]
+                    eos = torch.as_tensor(kwargs["eos_token_id"], device=tokens.device)
+                    done = torch.isin(tokens, eos).any(dim=1)
+                complete &= bool(done.all())
+                if name == self.primary_decoder:
+                    primary_rows += done.numel()
+                return result
+
+            return run
+
+        # The ensemble dynamically routes subsets of each batch to different decoders.
+        # Its outer generate() synthesizes EOS even for unfinished inner generations.
+        with ExitStack() as stack, torch.inference_mode():
+            for name, module in self._decoders.items():
+                previous = vars(module).get("generate")
+                wrapper = checked(name, module, module.generate)
+                module.generate = wrapper
+                if previous is None:
+                    stack.callback(delattr, module, "generate")
+                else:
+                    stack.callback(setattr, module, "generate", previous)
+            results = _results(self._model.transcribe(waves, batch_size=len(waves)), len(waves))
+        if complete and primary_rows >= len(waves):
+            return results
+        if len(waves) == 1:
+            return [ASRResult(text="", skipped=True, skip_reason="unfinished_generation")]
+        # The native router hides its item indices. Retry separately to isolate incomplete rows.
+        return [self._score([wave])[0] for wave in waves]
+
+    def transcribe_batch(self, items: list[dict]) -> list[ASRResult]:
+        waves = _waveforms(items)
+        return self._score(waves) if waves else []

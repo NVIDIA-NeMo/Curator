@@ -35,7 +35,8 @@ python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evi
 | Backend | Presets | How it runs |
 | --- | --- | --- |
 | vLLM | `canary`, `nemotron_transcribe`, `cohere`, `cohere_nano`, `fourier`, `musci`, `oruk` | A persistent local engine batches 16 kHz waveforms using the registered architecture's transcription prompts and output parser. The 30B Nemotron preset uses one 80 GB GPU. |
-| vLLM with checkpoint plugin | `sov` | Install the checkpoint's pinned `vllm_plugin/` into a worker environment with vLLM 0.32.0. |
+| vLLM with checkpoint plugin | `sov` | Install the checkpoint's pinned `vllm_plugin/` into a worker environment with vLLM 0.32.0. Set `VLLM_USE_FLASHINFER_SAMPLER=0` in this environment when FlashInfer JIT is unavailable. |
+| Compiled ensemble | `ishiki` | PyTorch compiles repeated audio and text layers on GPU. The adapter checks completion inside each decoder selected by the ensemble. Use an isolated worker with Transformers 5.24.0. |
 | Fast GPU ASR | `parakeet`, `parakeet_v2` | Export the official NVIDIA v3 or v2 NeMo checkpoint to TensorRT on the worker GPU. Workers reuse a cached engine with the same checkpoint, GPU type, build profile and runtime. |
 | Compiled Conformer CTC | `granite_ctc` | Run the Open ASR encoder strategy with compiled Conformer layers, BF16 and bucketed feature lengths. True input lengths mask the padded frames. |
 

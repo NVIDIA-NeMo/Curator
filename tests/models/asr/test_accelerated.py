@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -39,12 +40,13 @@ def test_transducer_capacity_and_missing_results():
         adapter.transcribe_batch([_item(10)])
 
 
-def test_vllm_uses_native_prompt_and_completion(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("parser", [lambda raw: raw.strip(), lambda raw, _config: raw.strip()])
+def test_vllm_uses_native_prompt_and_completion(monkeypatch: pytest.MonkeyPatch, parser: Callable):
     monkeypatch.setitem(sys.modules, "vllm.config.speech_to_text", SimpleNamespace(SpeechToTextParams=SimpleNamespace))
     adapter = VLLMSpeechASR("org/model", "rev", language="de")
     adapter._model_cls = Mock()
     adapter._model_cls.get_generation_prompt.side_effect = lambda p: (p.language, len(p.audio))
-    adapter._model_cls.post_process_output.side_effect = lambda raw, _: raw.strip()
+    adapter._model_cls.post_process_output = parser
     adapter._engine = Mock()
     adapter._config = object()
     adapter._stt = SimpleNamespace(max_audio_clip_s=30)
@@ -173,3 +175,61 @@ def test_compiled_ctc_preserves_real_lengths(monkeypatch: pytest.MonkeyPatch):
     assert adapter._model is None
     with pytest.raises(ValueError, match="one GPU"):
         adapter.load_model(num_gpus=0)
+
+
+def test_compiled_ensemble_checks_routed_decoder_completion(monkeypatch: pytest.MonkeyPatch):
+    import torch
+
+    from nemo_curator.models.asr import accelerated
+
+    layer = Mock()
+    primary = SimpleNamespace(generate=lambda **kw: kw["input_ids"].clone())
+    durations = SimpleNamespace(
+        generate=lambda **kw: SimpleNamespace(durations=kw["attention_mask"]),
+        encoder=SimpleNamespace(_get_subsampling_output_length=lambda size: size),
+    )
+
+    def transcribe(waves: list, batch_size: int) -> list[str]:
+        assert len(waves) == batch_size
+        prompt = torch.ones((len(waves), 1), dtype=torch.long)
+        # The inner decoder hits its token limit for the second waveform.
+        primary.generate(input_ids=prompt, eos_token_id=2, waves=waves)
+        durations.generate(attention_mask=prompt)
+        return [""] * len(waves)
+
+    def generate(
+        *, input_ids: torch.Tensor, eos_token_id: int, waves: list, forced_eos_token_id: None
+    ) -> torch.Tensor:
+        assert forced_eos_token_id is None
+        tail = torch.tensor([[eos_token_id if len(w) == 8000 else 1] for w in waves])
+        return torch.cat([input_ids, tail], dim=1)
+
+    primary.generate = generate
+    model = Mock()
+    model.eval.return_value.to.return_value = model
+    model.modules.return_value = [layer]
+    model.named_children.return_value = [("primary", primary), ("duration", durations)]
+    model.transcribe = transcribe
+    loader = Mock(return_value=model)
+    monkeypatch.setitem(
+        sys.modules, "transformers", SimpleNamespace(AutoModelForSpeechSeq2Seq=SimpleNamespace(from_pretrained=loader))
+    )
+    adapter = accelerated.CompiledEnsembleASR("org/model", "rev", ("Mock",), "primary", "duration")
+    snapshot = Mock(return_value="snapshot")
+    monkeypatch.setattr(accelerated, "snapshot_download", snapshot)
+    adapter.download_weights_on_node()
+    adapter.load_model(num_gpus=1)
+    layer.compile.assert_called_once_with(dynamic=True)
+    assert adapter.transcribe_batch([]) == []
+    a, b = adapter.transcribe_batch([_item(), _item(16000)])
+    assert a.text == ""
+    assert not a.skipped
+    assert b.skipped
+    assert b.skip_reason == "unfinished_generation"
+    assert primary.generate is generate
+    adapter.unload_model()
+    with pytest.raises(ValueError, match="one GPU"):
+        adapter.load_model(num_gpus=0)
+    adapter.layer_types = ("unknown",)
+    with pytest.raises(ValueError, match="No matching"):
+        adapter.load_model(num_gpus=1)

@@ -1,0 +1,12 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.CompiledEnsembleASR
+model_id: ishiki-labs/ishiki-asr-1.0
+adapter_kwargs:
+  revision: 902d5c85ad46066c214895c0b8f2200c1800661a  # pragma: allowlist secret (public Hugging Face commit)
+  layer_types: [Qwen3DecoderLayer, Qwen3ASRTextDecoderLayer, Qwen3ASRAudioEncoderLayer]
+  primary_decoder: ventral_stream
+  duration_decoder: transducer_stream
+  runtime_versions:
+    transformers: 5.24.0
