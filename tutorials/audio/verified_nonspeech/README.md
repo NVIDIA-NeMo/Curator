@@ -6,14 +6,16 @@ Use this recipe to create empty-transcript examples for ASR training. A selected
 
 Start at the repository root with uncompressed tar shards containing audio members readable by libsndfile. The individual audio files inside the tar can be compressed. The index records the tar header offset, end offset, member name, sample rate, frame count and channel count. Workers and training consumers need access to the same immutable shard URIs. Object storage requires a compatible fsspec backend and byte-range reads.
 
-Use a dedicated Python 3.12 environment for the bundled model policy. The ASR and diarization adapters use the generation and frame-classification APIs in Transformers 5.27.0. The general Curator audio extras pin an earlier major version. Install GPU-enabled matching Torch and torchaudio builds for your system and use the source checkout on PYTHONPATH.
+Use Python 3.12 and a dedicated environment on each worker. The default recognizers use vLLM's native transcription implementations. The diarization model uses Transformers. The following installs the tested Linux x86-64 vLLM wheel and the recipe dependencies:
 
 ```bash
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-python -m pip install 'transformers==5.27.0' 'silero-vad==6.3.0' 'ray[default,data]==2.57.0' \
-    cosmos-xenna==0.2.0 hydra-core nvidia-ml-py librosa accelerate loguru pyarrow pandas \
-    datasets fsspec scipy soundfile s3fs intervaltree sortedcontainers cytoolz lilcom \
-    audioread pyloudnorm tabulate retrying
+build=562b8b37a009ec6062cb0de38ff5856af980c5cd  # pragma: allowlist secret (public vLLM commit)
+wheel=vllm-0.35.0rc1.dev937%2Bg562b8b37a-cp311-abi3-manylinux_2_28_x86_64.whl
+python -m pip install "https://wheels.vllm.ai/$build/$wheel" 'transformers==5.27.0' \
+    'silero-vad==6.3.0' 'ray[default,data]==2.57.0' cosmos-xenna==0.2.0 hydra-core \
+    nvidia-ml-py librosa loguru pyarrow pandas datasets fsspec scipy soundfile s3fs \
+    intervaltree sortedcontainers cytoolz lilcom audioread pyloudnorm tabulate retrying
 recipe=tutorials/audio/verified_nonspeech
 python "$recipe/index_shards.py" /datasets/audio/*.tar --output sources.jsonl
 python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evidence.jsonl"
@@ -23,20 +25,34 @@ The default Xenna streaming configuration needs four GPUs and at least 12 CPU co
 
 ## Choosing recognizers
 
-The default pair is Parakeet TDT 0.6B v3 and Canary 1B v2. Select either slot independently with Hydra. For example, to use Parakeet and Nemotron 3.5 Transcribe:
+Each ASR slot selects a checkpoint, backend and pinned runtime versions from the `asr/` Hydra config group. The default is the original verification pair, `fourier` and `cohere`, using native vLLM GPU inference. To use a different pair in the same environment:
 
 ```bash
 python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evidence.jsonl" \
-    asr@first_asr=parakeet asr@second_asr=nemotron_transcribe
+    asr@first_asr=canary asr@second_asr=nemotron_transcribe
 ```
 
-The available presets are `parakeet`, `parakeet_v2` (a community Transformers conversion of the v2 checkpoint), `canary` and `nemotron_transcribe`. Each pins a Transformers checkpoint. Nemotron Transcribe loads the 30B model on one worker GPU. Size the GPU for its weights and inference batch. For Canary, set `+second_asr.adapter_kwargs.request_kwargs.source_language=de` when it occupies the second slot and the input language is German.
+| Backend | Presets | How it runs |
+| --- | --- | --- |
+| vLLM | `canary`, `nemotron_transcribe`, `cohere`, `cohere_nano`, `fourier`, `musci`, `oruk` | A persistent local engine batches 16 kHz waveforms using the registered architecture's transcription prompts and output parser. The 30B Nemotron preset uses one 80 GB GPU. |
+| vLLM with checkpoint plugin | `sov` | Install the checkpoint's pinned `vllm_plugin/` into a worker environment with vLLM 0.32.0. |
+| Fast GPU ASR | `parakeet`, `parakeet_v2` | Export the official NVIDIA v3 or v2 NeMo checkpoint to TensorRT on the worker GPU. Workers reuse a cached engine with the same checkpoint, GPU type, build profile and runtime. |
+| Compiled Conformer CTC | `granite_ctc` | Run the Open ASR encoder strategy with compiled Conformer layers, BF16 and bucketed feature lengths. True input lengths mask the padded frames. |
 
-To add another recognizer, copy an ASR preset and specify its model repository, immutable revision and generation interface (`tdt`, `speech_seq2seq` or `multimodal_lm`). Optional `request_kwargs` and `decode_kwargs` pass processor-specific prompt and text-decoding options. Changing a preset changes the evidence fingerprint. Check a new pair against speech and nonspeech controls before using its output for training.
+For a preset that needs its own packages, provision a complete Curator worker environment on every node. Set the slot's Ray `runtime_env.py_executable` to its Python interpreter. Use the same Ray version as the driver. For example:
+
+```bash
+python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evidence.jsonl" \
+    asr@first_asr=parakeet_v2 'first_asr_runtime_env={py_executable:/opt/curator-fastgpu/bin/python}'
+```
+
+The TensorRT worker uses `fast-gpu-asr==0.2.0`, CPU PyTorch 2.14.1 and CPU torchaudio 2.11.0. Use the PyTorch CPU wheel index for those last two packages. Set `XDG_CACHE_HOME` to a writable cache with space for engine building. The compiled CTC worker uses PyTorch 2.8.0, matching torchaudio, Transformers 4.57.6 and the remote-code implementation from the pinned checkpoint. The default vLLM environment can run both default ASR slots directly.
+
+The runtime version configured in a preset is checked inside the worker. To adapt a preset, configure the adapter class, model ID, immutable revision and its inference parameters. For example, `+first_asr.adapter_kwargs.language=de` sets the transcription language on a vLLM Canary first slot. Check a new pair against speech and nonspeech controls before using its output for training.
 
 ## Selection
 
-Silero and Nemotron diarization locate speech independently on every original channel. The recipe proposes crops in the remaining gaps. It rechecks crops using overlapping windows, a shifted pass and windows aligned to the original recording. Identical physical windows on the same channel share one inference result across all their candidate crops and passes. Each window goes through both speech activity models and both recognizers. Words, activity or incomplete results disqualify a crop. Prompted recognizers must emit an end-of-sequence token after the prompt for every chunk. Transducers must advance through all valid encoder frames for each input. The exporter checks window coverage and conflicting evidence across duplicate recordings before counting hours.
+Silero and Nemotron diarization locate speech independently on every original channel. The recipe proposes crops in the remaining gaps. It rechecks crops using overlapping windows, a shifted pass and windows aligned to the original recording. Identical physical windows on the same channel share one inference result across all their candidate crops and passes. Each window goes through both speech activity models and both recognizers. Words, activity or incomplete results disqualify a crop. vLLM generations that hit their token limit disqualify the crop. The TensorRT and CTC engines decode complete, duration-bounded inputs. The exporter checks window coverage and conflicting evidence across duplicate recordings before counting hours.
 
 ```bash
 python "$recipe/export.py" evidence*.jsonl --output verified-release \

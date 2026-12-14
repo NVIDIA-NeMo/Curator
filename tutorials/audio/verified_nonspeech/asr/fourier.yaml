@@ -1,0 +1,9 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
+model_id: oruk/oruk-fourier-2b
+adapter_kwargs:
+  runtime_versions:
+    vllm: 0.35.0rc1.dev937+g562b8b37a
+  revision: f6380e78e53e25c29f011548dcb86fee7548e10a  # pragma: allowlist secret (public Hugging Face commit)

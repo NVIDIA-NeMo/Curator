@@ -180,6 +180,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     max_inference_duration_s: float = 2400.0
     local_bucketing: bool = False
     num_workers_override: int | None = None
+    runtime_env: dict[str, Any] | None = None
 
     BATCH_ONLY = True
     INTERNAL_KEY_FIELDS = frozenset({"source_lang_key", "language_key", "extras_key", "skip_me_key", "notes_key"})

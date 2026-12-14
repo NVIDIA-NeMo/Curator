@@ -1,7 +1,9 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
 model_id: nvidia/canary-1b-v2
 adapter_kwargs:
-  architecture: speech_seq2seq
+  runtime_versions:
+    vllm: 0.35.0rc1.dev937+g562b8b37a
   revision: d455706339a6b32e1aa40f82c713a482a0c938e2  # pragma: allowlist secret (public Hugging Face commit)

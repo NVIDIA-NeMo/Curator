@@ -1,0 +1,9 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
+model_id: Musci-research/Musci-ASR-qwen-1019-hf
+adapter_kwargs:
+  runtime_versions:
+    vllm: 0.35.0rc1.dev937+g562b8b37a
+  revision: 90caacb67144e9f105dc1b66964789ae803b6b29  # pragma: allowlist secret (public Hugging Face commit)

@@ -185,7 +185,20 @@ def test_lhotse_decodes_indexed_pax_member_at_native_offset(tmp_path: Path) -> N
     np.testing.assert_array_equal(cut.load_audio(), left[None, start:end].astype(np.float32) / 32768)
 
 
-@pytest.mark.parametrize("preset", ["parakeet", "parakeet_v2", "nemotron_transcribe"])
+@pytest.mark.parametrize(
+    "preset",
+    [
+        "parakeet",
+        "parakeet_v2",
+        "nemotron_transcribe",
+        "fourier",
+        "cohere",
+        "cohere_nano",
+        "oruk",
+        "musci",
+        "granite_ctc",
+    ],
+)
 def test_recipe_composes_independent_asr_presets(preset: str) -> None:
     from hydra import compose, initialize_config_dir
     from hydra.utils import get_class
@@ -198,5 +211,5 @@ def test_recipe_composes_independent_asr_presets(preset: str) -> None:
         for stage, model in zip(cfg.stages[-3:-1], (cfg.first_asr, cfg.second_asr), strict=True):
             adapter = get_class(stage.adapter_target)(stage.model_id, **stage.adapter_kwargs)
             assert adapter.model_id == model.model_id
-            assert adapter.architecture == model.adapter_kwargs.architecture
+            assert stage.adapter_target == model.adapter_target
             assert adapter.revision == model.adapter_kwargs.revision

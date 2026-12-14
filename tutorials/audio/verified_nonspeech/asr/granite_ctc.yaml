@@ -1,0 +1,9 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.CompiledCTCASR
+model_id: ibm-granite/granite-speech-5.0-470m-turboctc
+adapter_kwargs:
+  runtime_versions:
+    transformers: 4.57.6
+  revision: 78b07c8e131eede3d59b95545efc8506b45a505b  # pragma: allowlist secret (public Hugging Face commit)

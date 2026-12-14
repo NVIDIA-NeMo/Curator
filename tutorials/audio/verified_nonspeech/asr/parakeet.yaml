@@ -1,7 +1,10 @@
 # Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+adapter_target: nemo_curator.models.asr.accelerated.FastGpuASR
 model_id: nvidia/parakeet-tdt-0.6b-v3
 adapter_kwargs:
-  architecture: tdt
+  runtime_versions:
+    fast-gpu-asr: 0.2.0
+  checkpoint_filename: parakeet-tdt-0.6b-v3.nemo
   revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b  # pragma: allowlist secret (public Hugging Face commit)

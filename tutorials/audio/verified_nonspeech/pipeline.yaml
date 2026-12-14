@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 defaults:
-  - asr@first_asr: parakeet
-  - asr@second_asr: canary
+  - asr@first_asr: fourier
+  - asr@second_asr: cohere
   - _self_
   - override hydra/job_logging: none
   - override hydra/hydra_logging: none
@@ -20,6 +20,8 @@ documentation: |
 manifest_path: ???
 output_path: ???
 requested_intervals_key: null
+first_asr_runtime_env: null
+second_asr_runtime_env: null
 min_seconds: 0.5
 max_seconds: 3600
 seed: 0
@@ -85,7 +87,8 @@ stages:
     channel_intervals_key: crop_diar
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: first_asr
-    adapter_target: nemo_curator.models.asr.transcription_request.TransformersASRAdapter
+    runtime_env: ${first_asr_runtime_env}
+    adapter_target: ${first_asr.adapter_target}
     model_id: ${first_asr.model_id}
     adapter_kwargs: ${first_asr.adapter_kwargs}
     waveform_key: waveform
@@ -95,10 +98,11 @@ stages:
     pred_text_key: asr_first
     skip_me_key: first_skip
     max_audio_sec_per_actor: 480
-    max_inference_duration_s: 60
+    max_inference_duration_s: 30
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: second_asr
-    adapter_target: nemo_curator.models.asr.transcription_request.TransformersASRAdapter
+    runtime_env: ${second_asr_runtime_env}
+    adapter_target: ${second_asr.adapter_target}
     model_id: ${second_asr.model_id}
     adapter_kwargs: ${second_asr.adapter_kwargs}
     waveform_key: waveform
@@ -108,6 +112,6 @@ stages:
     pred_text_key: asr_second
     skip_me_key: second_skip
     max_audio_sec_per_actor: 480
-    max_inference_duration_s: 60
+    max_inference_duration_s: 30
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_path}
