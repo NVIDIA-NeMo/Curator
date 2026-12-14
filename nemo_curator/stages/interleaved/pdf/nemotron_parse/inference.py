@@ -219,19 +219,20 @@ class _RangeRequests:
         self, rows: list[dict[str, Any]], reuse_encoded_images: bool
     ) -> tuple[list[dict[str, Any]], int]:
         sizes = [len(row.get("binary_content") or b"") for row in rows]
+        range_bytes = sum(sizes)
         # asyncio.Lock wakes waiters in arrival order, so one range at a time waits at the front.
         async with self._turn:
             # Enter once no earlier page waits for a request credit. A range larger than the byte
             # allowance may hold it alone.
             while self.pending_pages >= self._credits or (
-                self.pending_bytes and self.pending_bytes + sum(sizes) > _PENDING_RANGE_BYTES
+                self.pending_bytes and self.pending_bytes + range_bytes > _PENDING_RANGE_BYTES
             ):
                 self._released.clear()
                 await self._released.wait()
             joined = self.pending_ranges
             self.pending_ranges += 1
             self.pending_pages += len(rows)
-            self.pending_bytes += sum(sizes)
+            self.pending_bytes += range_bytes
 
         async def request(row: dict[str, Any], size: int) -> dict[str, Any]:
             try:
@@ -555,14 +556,14 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         image_metrics: Counter[str] = Counter()
         token = _PARSE_TRACE.set((requests, image_metrics))
         try:
-            image_args = (row["binary_content"], True) if reuse_encoded_images else (row["binary_content"],)
+            image_bytes = row["binary_content"]
             verified_blank = (
                 self._recovery_tokenizer is not None and row.get("source_ref") == '{"verified_blank":true}'
             )
             document = (
                 {"blocks": [], "page_recovery": {"state": "empty", "reason": "verified_blank"}}
                 if verified_blank
-                else self._parse_image(*image_args)
+                else self._parse_image(image_bytes, reuse_encoded_images)
             )
             if not verified_blank and (not isinstance(document, dict) or not document.get("blocks")):
                 error = {
@@ -600,7 +601,7 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         result["_parse_metrics"] = _page_metrics(requests, image_metrics)
         return result
 
-    def _parse_image(self, image_bytes: bytes, reuse_encoded_image: bool = False) -> dict[str, Any]:
+    def _parse_image(self, image_bytes: bytes, reuse_encoded_image: bool) -> dict[str, Any]:
         with io.BytesIO(image_bytes) as stream, Image.open(stream) as image:
             prepared = None
             if reuse_encoded_image and self.reuse_encoded_images and self.parse_mode == "single":
@@ -626,22 +627,20 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             finally:
                 _PARSE_ENCODED_IMAGE.reset(token)
 
-    def _check_parse_task(self, metadata: dict[str, Any]) -> None:
+    def _prepare_task(self, task: InterleavedBatch) -> tuple[list[dict[str, Any]], bool]:
+        metadata = task._metadata
         if getattr(self, "_parser", None) is None:
             msg = "Call setup() before processing served Parse 3.5 pages"
             raise RuntimeError(msg)
         if "pdf_page_chunks" in metadata:
             check_task_extraction_identity(metadata, self.extraction_config, "worker")
-
-    def _prepare_task(self, task: InterleavedBatch) -> tuple[list[dict[str, Any]], bool]:
-        self._check_parse_task(task._metadata)
         table = task.to_pyarrow()
         if "page_number" not in table.column_names:
             msg = "Served Parse 3.5 requires physical page numbers; use PDFPreprocessStage(retain_failures=True)"
             raise ValueError(msg)
         pages = table.to_pylist()
         reuse_encoded_images = self.reuse_encoded_images and has_png_batch_provenance(
-            task._metadata, (row.get("binary_content") for row in pages)
+            metadata, (row.get("binary_content") for row in pages)
         )
         return pages, reuse_encoded_images
 
@@ -653,7 +652,10 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
         else:
             rows, joined = self._range_requests.parse(pages, reuse_encoded_images)
             self._log_metrics({"ranges_in_flight": joined + 1})
-        return self._finish_parse_task(task, rows, started)
+        elapsed = time.perf_counter() - started
+        result, metrics = self._parse_result(task, rows)
+        self._log_metrics({"inference_server_request_time": elapsed, **metrics})
+        return result
 
     def process_batch(self, tasks: list[InterleavedBatch]) -> list[InterleavedBatch]:
         if len(tasks) <= 1 or self._range_requests is not None:
@@ -683,14 +685,6 @@ class NemotronParseHTTPClientStage(ProcessingStage[InterleavedBatch, Interleaved
             {"inference_server_request_time": time.perf_counter() - started, "ranges_per_batch": len(tasks), **metrics}
         )
         return outputs
-
-    def _finish_parse_task(
-        self, task: InterleavedBatch, rows: list[dict[str, Any]], started: float
-    ) -> InterleavedBatch:
-        elapsed = time.perf_counter() - started
-        result, metrics = self._parse_result(task, rows)
-        self._log_metrics({"inference_server_request_time": elapsed, **metrics})
-        return result
 
     def _parse_result(self, task: InterleavedBatch, rows: list[dict[str, Any]]) -> tuple[InterleavedBatch, Counter]:
         image_counts = Counter(image_reuse_count=0, image_encode_count=0, image_reuse_fallback_count=0)

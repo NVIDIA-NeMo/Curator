@@ -6,10 +6,7 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from dataclasses import dataclass, field
-from itertools import groupby
-from operator import itemgetter
 from typing import Any
 
 import pyarrow as pa
@@ -17,62 +14,22 @@ import pyarrow.compute as pc
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    PDF_ROW_IDENTITY_FIELDS,
     PROVENANCE_FIELDS,
     PDFPageExecutionStage,
     identity_digest,
     iter_manifest_documents,
-    valid_page_indices,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import (
+    PAGE_OUTPUT_SCHEMA,
+    align_page_output,
+    validate_document_rows,
+)
 from nemo_curator.tasks import InterleavedBatch
 
 _MERGE_BUFFER_BYTES = 512 * 1024**2
 
-_row_header = itemgetter("sample_id", "pdf_name")
 _CHUNK_IDENTITY_FIELDS = (*PROVENANCE_FIELDS, "total_pages", "sample_id", "pdf_name")
-
-
-def validate_document_rows(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Check persisted page outcomes against actual extracted content rows."""
-    metadata = [row for row in rows if row["modality"] == "metadata"]
-    content = [row for row in rows if row["modality"] != "metadata"]
-    if len(metadata) != 1 or metadata[0]["position"] != -1:
-        msg = "Each document/range must have exactly one metadata row at position -1"
-        raise ValueError(msg)
-    info = json.loads(metadata[0]["text_content"])
-    provenance = info["pdf_provenance"]
-    outcomes = info["page_outcomes"]
-    indexes = [outcome["page_number"] for outcome in outcomes]
-    if (
-        not valid_page_indices(indexes)
-        or info["num_pages"] != len(indexes)
-        or [row["position"] for row in content] != list(range(len(content)))
-    ):
-        msg = "Invalid page outcomes or document reading order"
-        raise ValueError(msg)
-    page_numbers = [row["page_number"] for row in content]
-    counts = Counter(page_numbers)
-    if set(counts) - set(indexes):
-        msg = "Extracted content contains an unexpected physical page"
-        raise ValueError(msg)
-    if [page for page, _ in groupby(page_numbers)] != [page for page in indexes if page in counts]:
-        msg = "Extracted content does not follow the declared physical-page selection order"
-        raise ValueError(msg)
-    failed = {row["page_number"] for row in content if row.get("materialize_error")}
-    for outcome in outcomes:
-        page = outcome["page_number"]
-        if (
-            type(outcome["element_count"]) is not int
-            or outcome["element_count"] != counts[page]
-            or outcome["status"] != ("failed" if page in failed else "success")
-        ):
-            msg = f"Page outcome does not match delivered elements/failure for page {page}"
-            raise ValueError(msg)
-    header = _row_header(metadata[0])
-    if any(row.get("document_id") != provenance["document_id"] or _row_header(row) != header for row in rows):
-        msg = "Mixed document identities in extracted output"
-        raise ValueError(msg)
-    return info, content
 
 
 @dataclass
@@ -178,16 +135,15 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
                 raise ValueError(msg)
             table = align_page_output(task.to_pyarrow())
             rows = table.drop(["binary_content"]).to_pylist()
-            info, elements = validate_document_rows(rows)
+            info, chunk_metadata = validate_document_rows(rows)
             if [outcome["page_number"] for outcome in info["page_outcomes"]] != chunk["page_indices"]:
                 msg = "Chunk outcomes do not match the selected physical pages"
                 raise ValueError(msg)
-            chunk_metadata = next(row for row in rows if row["modality"] == "metadata")
             if document_info is None:
                 document_info, metadata_row = info, chunk_metadata
-            elif info["pdf_provenance"] != document_info["pdf_provenance"] or _row_header(
-                chunk_metadata
-            ) != _row_header(metadata_row):
+            elif info["pdf_provenance"] != document_info["pdf_provenance"] or any(
+                chunk_metadata[key] != metadata_row[key] for key in PDF_ROW_IDENTITY_FIELDS
+            ):
                 msg = "Inconsistent document identities or source/parser versions across PDF chunks"
                 raise ValueError(msg)
             outcomes.extend(info["page_outcomes"])
@@ -201,14 +157,16 @@ class PDFDocumentMergeStage(PDFPageExecutionStage, ProcessingStage[InterleavedBa
             ):
                 merged = table
                 continue
+            # Validation requires exactly one metadata row per range.
+            end = position + len(rows) - 1
             element_table = table.filter(pc.not_equal(table["modality"], "metadata"))
             element_table = element_table.set_column(
                 element_table.schema.get_field_index("position"),
                 PAGE_OUTPUT_SCHEMA.field("position"),
-                pa.array(range(position, position + len(elements)), type=pa.int32()),
+                pa.array(range(position, end), type=pa.int32()),
             )
             content.append(element_table)
-            position += len(elements)
+            position = end
         indexes = [outcome["page_number"] for outcome in outcomes]
         if (
             len(indexes) != first["total_pages"]

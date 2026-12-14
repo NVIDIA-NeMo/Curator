@@ -25,6 +25,14 @@ from tests.stages.interleaved.pdf.nemotron_parse.utils import (
 )
 
 
+def test_schema_rejects_undeclared_columns_instead_of_dropping_them():
+    table = pa.Table.from_pylist([], schema=validation.PAGE_OUTPUT_SCHEMA).append_column(
+        "customer_metadata", pa.array([])
+    )
+    with pytest.raises(ValueError, match="customer_metadata"):
+        validation.align_page_output(table)
+
+
 class WrittenPDFs:
     """Two real writer outputs and the independent inventory used to validate them."""
 

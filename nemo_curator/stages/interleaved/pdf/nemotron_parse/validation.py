@@ -1,13 +1,17 @@
 # Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Independent manifest-to-Parquet reconciliation for bounded PDF experiments."""
+"""Validate PDF output fields, page outcomes and the files delivered for a manifest."""
 
 from __future__ import annotations
 
+import json
 import os
 import stat
+from collections import Counter
 from dataclasses import dataclass, field
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 import pyarrow as pa
@@ -21,11 +25,24 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     is_sha256_hex,
     iter_manifest_documents,
     selected_pages,
+    valid_page_indices,
     validate_boolean_flags,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import validate_document_rows
+from nemo_curator.stages.interleaved.utils.schema import align_table
 from nemo_curator.tasks import FileGroupTask
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
 
+PAGE_OUTPUT_SCHEMA = pa.schema(
+    [field.with_type(pa.large_string()) if pa.types.is_string(field.type) else field for field in INTERLEAVED_SCHEMA]
+    + [
+        pa.field("page_number", pa.int64()),
+        pa.field("element_class", pa.large_string()),
+        pa.field("url", pa.large_string()),
+        pa.field("pdf_name", pa.large_string(), nullable=False),
+        pa.field("document_id", pa.large_string(), nullable=False),
+    ]
+)
+_row_header = itemgetter("sample_id", "pdf_name")
 _COLUMNS = [
     *PDF_ROW_IDENTITY_FIELDS,
     "url",
@@ -36,6 +53,57 @@ _COLUMNS = [
     "materialize_error",
 ]
 _FileIdentity = tuple[int, int, int, int, int]
+
+
+def align_page_output(table: pa.Table) -> pa.Table:
+    """Align known PDF fields without silently discarding undeclared columns."""
+    if unknown := set(table.column_names) - set(PAGE_OUTPUT_SCHEMA.names):
+        msg = f"Undeclared output columns: {sorted(unknown)}"
+        raise ValueError(msg)
+    return align_table(table, PAGE_OUTPUT_SCHEMA)
+
+
+def validate_document_rows(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Check the extracted rows and return the decoded document info and its metadata row."""
+    metadata = [row for row in rows if row["modality"] == "metadata"]
+    content = [row for row in rows if row["modality"] != "metadata"]
+    if len(metadata) != 1 or metadata[0]["position"] != -1:
+        msg = "Each document/range must have exactly one metadata row at position -1"
+        raise ValueError(msg)
+    info = json.loads(metadata[0]["text_content"])
+    provenance = info["pdf_provenance"]
+    outcomes = info["page_outcomes"]
+    indexes = [outcome["page_number"] for outcome in outcomes]
+    if (
+        not valid_page_indices(indexes)
+        or info["num_pages"] != len(indexes)
+        or [row["position"] for row in content] != list(range(len(content)))
+    ):
+        msg = "Invalid page outcomes or document reading order"
+        raise ValueError(msg)
+    page_numbers = [row["page_number"] for row in content]
+    counts = Counter(page_numbers)
+    if set(counts) - set(indexes):
+        msg = "Extracted content contains an unexpected physical page"
+        raise ValueError(msg)
+    if [page for page, _ in groupby(page_numbers)] != [page for page in indexes if page in counts]:
+        msg = "Extracted content does not follow the declared physical-page selection order"
+        raise ValueError(msg)
+    failed = {row["page_number"] for row in content if row.get("materialize_error")}
+    for outcome in outcomes:
+        page = outcome["page_number"]
+        if (
+            type(outcome["element_count"]) is not int
+            or outcome["element_count"] != counts[page]
+            or outcome["status"] != ("failed" if page in failed else "success")
+        ):
+            msg = f"Page outcome does not match delivered elements/failure for page {page}"
+            raise ValueError(msg)
+    header = _row_header(metadata[0])
+    if any(row.get("document_id") != provenance["document_id"] or _row_header(row) != header for row in rows):
+        msg = "Mixed document identities in extracted output"
+        raise ValueError(msg)
+    return info, metadata[0]
 
 
 def _check_output_version(expected_output_version: str) -> None:
@@ -58,14 +126,14 @@ def _file_identity(status: os.stat_result) -> _FileIdentity | None:
 def _receipt(table: pa.Table) -> dict[str, Any]:
     """Check the published rows and keep what manifest reconciliation compares."""
     rows = table.to_pylist()
-    info, _ = validate_document_rows(rows)
+    info, metadata = validate_document_rows(rows)
     outcomes = info.pop("page_outcomes")
     return {
         "info": info,
         "pages": [outcome["page_number"] for outcome in outcomes],
         "failed": sum(outcome["status"] == "failed" for outcome in outcomes),
-        "sample_id": rows[0]["sample_id"],
-        "pdf_name": rows[0]["pdf_name"],
+        "sample_id": metadata["sample_id"],
+        "pdf_name": metadata["pdf_name"],
         "consistent_urls": all(row["url"] == info.get("url") for row in rows),
     }
 

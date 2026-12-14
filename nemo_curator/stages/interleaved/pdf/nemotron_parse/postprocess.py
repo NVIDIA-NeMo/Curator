@@ -32,7 +32,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
     ordered_chunk_pages,
     output_version,
 )
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import align_page_output
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import align_page_output
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import InterleavedBatch
 

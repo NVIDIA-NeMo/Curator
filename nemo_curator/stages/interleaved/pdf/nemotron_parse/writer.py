@@ -15,7 +15,7 @@ from fsspec.utils import get_protocol
 
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import is_sha256_hex
-from nemo_curator.stages.interleaved.pdf.nemotron_parse.schema import PAGE_OUTPUT_SCHEMA, align_page_output
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.validation import PAGE_OUTPUT_SCHEMA, align_page_output
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 
 
