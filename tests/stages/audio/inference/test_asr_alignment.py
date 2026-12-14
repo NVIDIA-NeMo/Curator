@@ -458,6 +458,26 @@ def test_nested_slice_mode_fails_strict_runs_on_an_unreadable_row_file(tmp_path:
         stage.process_batch(tasks)
 
 
+@pytest.mark.parametrize("sampling_rate", [None, 0])
+def test_nested_slice_mode_follows_fail_on_audio_error_for_in_memory_audio(sampling_rate: int | None) -> None:
+    options = {"input_residency": "waveform", "words_key": "words", "nested_key": "segments", "nested_audio": "slice"}
+
+    def tasks() -> list[AudioTask]:
+        waveform = np.zeros(2 * _SR, dtype=np.float32)
+        return [
+            AudioTask(data={"waveform": waveform, "sampling_rate": rate, "segments": [{"start": 0.0, "end": 2.0}]})
+            for rate in (sampling_rate, _SR)
+        ]
+
+    bad, good = tasks()
+    _stage(**options).process_batch([bad, good])
+
+    assert good.data["segments"][0]["pred_text"] == "hello 2.0"
+    assert bad.data["segments"] == [{"start": 0.0, "end": 2.0, "pred_text": "", "words": []}]
+    with pytest.raises(RuntimeError, match="failed to prepare audio"):
+        _stage(**options, fail_on_audio_error=True).process_batch(tasks())
+
+
 def test_nested_slice_mode_reads_the_row_file_by_default(tmp_path: Path) -> None:
     stage = _stage(words_key="words", nested_key="segments", nested_audio="slice")
     segments = [{"start": 1.0, "end": 3.0}]

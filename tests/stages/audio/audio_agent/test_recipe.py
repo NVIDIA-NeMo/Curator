@@ -77,6 +77,18 @@ def test_an_adapter_that_cannot_be_imported_is_reported_before_the_run() -> None
     assert "no_such_module" in issues[0]["message"]
 
 
+def test_a_composite_child_adapter_that_cannot_be_imported_is_reported_before_the_run() -> None:
+    from nemo_curator.stages.audio.audio_agent.recipe import build_stages
+
+    config = {"vad": {"adapter_target": "nemo_curator.models.audio.vad.no_such_module.NoSuchAdapter"}}
+    recipe = Recipe.from_dict({"stages": [{"ref": "AudioDataFilterStage", "params": {"config": config}}]})
+    stages, issues = build_stages(recipe)
+
+    assert stages is None
+    assert [issue["code"] for issue in issues] == ["adapter_import_error"]
+    assert "AudioDataFilterStage -> VADSegmentationStage" in issues[0]["message"]
+
+
 class TestTheConfirmGateAnchor:
     def test_a_round_trip_through_to_dict_keeps_the_hash(self) -> None:
         """The host is handed a hash by ``validate`` and passes the recipe back to ``run`` as a

@@ -453,23 +453,28 @@ def _accepted_params(cls: type) -> list[str]:
 
 
 def _adapter_import_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any] | None:
-    """The issue for a stage whose ``adapter_target`` cannot be imported, else None."""
+    """The issue for a stage, or a composite's child stage, whose ``adapter_target`` cannot be imported, else None."""
     import hydra.utils
 
-    adapter_target = getattr(stage, "adapter_target", None)
-    if not isinstance(adapter_target, str) or not adapter_target:
-        return None
-    try:
-        hydra.utils.get_class(adapter_target)
-    except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
-        return {
-            "code": "adapter_import_error",
-            "severity": "error",
-            "stage_index": idx,
-            "stage": ref,
-            "message": f"{ref!r} cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
-            "fix": "check adapter_target against the stage's card, or install the audio extra it needs",
-        }
+    from nemo_curator.stages.audio._agent._composite import expand_composites
+
+    # A composite's adapters sit on the stages it decomposes into, which are the ones that run.
+    children = [(leaf.label, leaf.stage) for leaf in expand_composites([stage]).stages if leaf.composite_ref]
+    for owner, candidate in [(ref, stage), *children]:
+        adapter_target = getattr(candidate, "adapter_target", None)
+        if not isinstance(adapter_target, str) or not adapter_target:
+            continue
+        try:
+            hydra.utils.get_class(adapter_target)
+        except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
+            return {
+                "code": "adapter_import_error",
+                "severity": "error",
+                "stage_index": idx,
+                "stage": ref,
+                "message": f"{owner!r} cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
+                "fix": "check adapter_target against the stage's card, or install the audio extra it needs",
+            }
     return None
 
 
