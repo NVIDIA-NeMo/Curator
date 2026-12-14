@@ -514,7 +514,7 @@ class TestDualPurposePathParams:
         assert len(_safety.path_violations(_safety.recipe_path_params(recipe))) == violations
 
     def test_an_adapter_model_file_outside_the_workspace_is_blocked(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
-        """Filter model files moved into ``adapter_kwargs``; the lock follows them there."""
+        """A filter's model file is named in ``adapter_kwargs``; the lock checks it there."""
         monkeypatch.setenv("AUDIO_AGENT_WORKSPACE", str(tmp_path))
         recipe = Recipe.from_dict(
             {"stages": [{"ref": "BandFilterStage", "params": {"adapter_kwargs": {"model_path": "/etc/band.joblib"}}}]}

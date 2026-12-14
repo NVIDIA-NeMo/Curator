@@ -501,8 +501,6 @@ class _TinyAudioSegment:
         return [0, 500, -500, 0] * 100
 
 
-# Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-# SpeakerSeparationStage, and was the sole coverage of fan-out metadata isolation.
 def test_agent_fanout_children_have_isolated_metadata() -> None:
     """Fan-out children must own independent _metadata / _stage_perf copies.
 
@@ -554,7 +552,7 @@ def _stubbed_speaker_stage(**kwargs: object) -> SpeakerSeparationStage:
     return stage
 
 
-def test_positional_constructor_order_is_preserved() -> None:
+def test_leading_fields_keep_their_positional_order() -> None:
     resources = Resources(cpus=2.0, gpus=0.0)
     stage = SpeakerSeparationStage(False, 1.2, 0.2, 0.3, "custom-name", 4, resources)
 

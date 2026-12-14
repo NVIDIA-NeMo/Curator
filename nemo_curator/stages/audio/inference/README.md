@@ -45,7 +45,7 @@ The contract has three controls:
 | Field | Default | Purpose |
 |---|---:|---|
 | `max_audio_sec_per_actor` | required | Maximum padded audio seconds planned for one adapter call |
-| `max_inference_duration_s` | `2400` | Model-specific maximum duration of one segment |
+| `max_inference_duration_s` | `2400` | Model-specific maximum duration of one segment; `None` sends each input whole |
 | `local_bucketing` | `false` | Stable-sort by duration and optimize call boundaries inside the current planning window |
 
 There are no bucket edges, per-bucket limits, item-count caps, timers, queues,
@@ -122,9 +122,12 @@ for a later call, another actor, or another worker.
 
 `local_bucketing` controls reordering only. It never controls segmentation.
 
-After decode, downmix, and resampling, `ASRStage` always calls
+After decode, downmix, and resampling, `ASRStage` calls
 [`plan_audio_segments`](../model_input_segmentation.py) with
-`max_inference_duration_s`. For sample rate `s` and model limit `D`, the
+`max_inference_duration_s`. The one exception is
+`max_inference_duration_s=None`: the stage then plans one segment per prepared
+input, however long, and an input longer than `max_audio_sec_per_actor` gets an
+adapter call of its own. For sample rate `s` and model limit `D`, the
 maximum samples in one segment are:
 
 ```text
@@ -281,7 +284,7 @@ in the current candidate window.
 | Control | Boundary | Effect |
 |---|---|---|
 | `batch_size` | Backend to stage | Maximum candidate parent rows normally supplied to one `process_batch()` call; a larger window offers more regrouping choices but uses more host memory |
-| `max_inference_duration_s` | Parent waveform to segment | Always splits prepared audio at the model-specific single-input limit |
+| `max_inference_duration_s` | Parent waveform to segment | Splits prepared audio at the model-specific single-input limit; `None` turns splitting off |
 | `local_bucketing` | Segment planning order | `true` uses stable ascending duration order; `false` keeps original order |
 | `max_audio_sec_per_actor` | Planned adapter call | Caps the padded-seconds proxy in both ordering modes |
 | Adapter-native settings | Inside adapter/model | Preserve any model-specific decoding or implementation controls |
@@ -326,10 +329,12 @@ An implementation is correct only when all of these properties hold:
 2. Every eligible segment has one duration computed after final waveform
    preparation.
 3. Every eligible segment is submitted exactly once per planning pass. In nested
-   mode, a group whose model call fails (other than running out of memory) is
-   retried one split at a time.
+   mode with `nested_on_error="retry"`, a group whose model call fails for any
+   reason, running out of memory included, is retried one split at a time.
 4. Every nonempty adapter call satisfies
-   `len(call) * max(duration) <= max_audio_sec_per_actor`.
+   `len(call) * max(duration) <= max_audio_sec_per_actor`, except a call that
+   holds one input which alone is over the budget (possible only with
+   `max_inference_duration_s=None`).
 5. Bucketing off greedily packs the original segment order. Bucketing on uses
    stable ascending duration order and chooses the contiguous partition with
    the fewest calls and then the fewest total padded seconds.
@@ -438,9 +443,9 @@ This design intentionally does not provide:
 - feature-weighted cost estimation;
 - reordering beyond the stable duration sort or optimization across
   noncontiguous subsets;
-- adaptive or OOM-retry scheduling (running out of memory always fails the run;
-  nested mode's one-at-a-time retry after a model error is error recovery, not
-  scheduling);
+- adaptive or OOM-retry scheduling (plain mode lets an out-of-memory error fail
+  the run; nested mode's one-at-a-time retry after any model error is error
+  recovery, not scheduling);
 - automatic budget tuning;
 - a guarantee of higher throughput for every model and distribution.
 

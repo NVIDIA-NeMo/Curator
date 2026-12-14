@@ -763,7 +763,7 @@ of entry size.  All memory is in `task.data`:
 | Median ALM manifest row | ~1.2 MB | ~4 MB | ~4 MB | 347 B |
 | Largest ALM manifest row | 10.8 MB | 39.3 MB | 39.3 MB | 349 B |
 
-The largest entry observed (`fused_ia_top3.jsonl`) is a
+The largest entry observed is a
 6.3-hour podcast with 6 616 segments and 54 912 word-level timestamps:
 
 ```json
@@ -982,7 +982,7 @@ threshold like `--wer_threshold 30`, it would be dropped by
 
 ## End-to-end `AudioTask` trace (ALM pipeline)
 
-Below is a real entry from `fused_ia_top3.jsonl` (a 2-speaker, 1041s
+Below is a real entry (a 2-speaker, 1041s
 Internet Archive podcast) flowing through every stage in
 `tutorials/audio/alm/pipeline.yaml`.
 

@@ -18,11 +18,10 @@
 
 from __future__ import annotations
 
-import inspect
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -34,7 +33,6 @@ from nemo_curator.models.audio.speaker_diarization.pyannote import PyAnnoteDiari
 from nemo_curator.stages.audio._agent._agent_registry import build_contract, static_contract
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
-from nemo_curator.stages.audio._agent._residency import resolve_audio_path
 from nemo_curator.stages.audio.inference import base as inference_base
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.stages.audio.inference.base import _channel_first_waveform
@@ -65,12 +63,9 @@ class _FakeAnnotation:
         segments: list[dict[str, Any]],
         *,
         overlap_segments: list[object] | None = None,
-        fail_after_rttm: bool = False,
     ) -> None:
         self._segments = segments
         self._overlap_segments = overlap_segments or []
-        self._tracks = list(segments)
-        self._fail_after_rttm = fail_after_rttm
         self.uri = "waveform"  # pyannote names an in-memory payload "waveform"
 
     def get_overlap(self) -> SimpleNamespace:
@@ -79,30 +74,23 @@ class _FakeAnnotation:
     def crop(self, _segment: object) -> _FakeAnnotation:
         return self
 
-    def write_rttm(self, stream: Any) -> None:  # noqa: ANN401
-        stream.write("SPEAKER fake 1 0.000 0.100 <NA> <NA> speaker_0 <NA> <NA>\n")
-
     def itertracks(self, *, yield_label: bool) -> Iterator[tuple[SimpleNamespace, None, str]]:
         assert yield_label
-        if self._fail_after_rttm:
-            msg = "failure after RTTM write"
-            raise RuntimeError(msg)
         for segment in self._segments:
             yield SimpleNamespace(start=segment["start"], end=segment["end"]), None, segment["speaker"]
 
 
-def _make_stage(  # noqa: PLR0913
+def _make_stage(
     kind: str,
     monkeypatch: pytest.MonkeyPatch,
     *,
     input_residency: str = "file",
     fanout: bool = False,
     rttm_out_dir: str | None = None,
-    fail_after_rttm: bool = False,
 ) -> tuple[Any, list[int]]:
     seen_lengths: list[int] = []
     if kind == "pyannote":
-        annotation = _FakeAnnotation(_SEGMENTS, fail_after_rttm=fail_after_rttm)
+        annotation = _FakeAnnotation(_SEGMENTS)
 
         def infer(payload: dict[str, Any], *, hook: object) -> SimpleNamespace:
             assert hook is not None

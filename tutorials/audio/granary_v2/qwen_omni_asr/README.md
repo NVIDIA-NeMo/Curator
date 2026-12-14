@@ -261,8 +261,7 @@ paths are shortened; generated text and stage decisions are shown as recorded.
 
 ## Observed throughput
 
-The 2026-10-20 runs used Curator `8d275057`
-and the environment documented above. One run per executor processed the same
+The 2026-10-20 runs used the environment documented above. One run per executor processed the same
 22,710 unique English LibriSpeech clips, totaling 80.61259 audio hours.
 Each received one exclusive node with 224 logical CPUs and 8 × NVIDIA H100
 80GB HBM3 GPUs, batch size 32, two GPUs per ASR worker, and automatic worker scaling.

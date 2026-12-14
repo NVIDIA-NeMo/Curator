@@ -147,7 +147,7 @@ def _constructor_defaults(cls: type) -> dict[str, Any]:
 def _compatibility_payload() -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     # Additive opt-in stages must not force the legacy compatibility hash to
-    # move. The payload intentionally remains scoped to the original stages that still exist.
+    # move, so the payload covers only ``LEGACY_STAGE_NAMES``.
     for name in LEGACY_STAGE_NAMES:
         cls = get_agent_ready_stage_class(name)
         contract = static_contract(cls).to_dict()

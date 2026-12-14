@@ -906,20 +906,13 @@ def _composite_legibility(stage_id: str) -> list[str]:
 
 def _default_adapter_target(stage_id: str) -> str | None:
     """The stage's default ``adapter_target``, or ``None`` when it has none."""
-    import dataclasses
-
     from nemo_curator.stages.audio.audio_agent._resolve import resolve_stage_class
 
     try:
-        cls = resolve_stage_class(stage_id)
+        default = getattr(resolve_stage_class(stage_id), "adapter_target", None)
     except Exception:  # noqa: BLE001 - an unresolvable stage is reported by the params check
         return None
-    if not dataclasses.is_dataclass(cls):
-        return None
-    for f in dataclasses.fields(cls):
-        if f.name == "adapter_target" and isinstance(f.default, str):
-            return f.default
-    return None
+    return default if isinstance(default, str) else None
 
 
 def check_card(  # noqa: C901, PLR0912, PLR0915 - one branch per card section

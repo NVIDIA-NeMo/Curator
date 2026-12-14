@@ -114,6 +114,23 @@ def test_file_mode_leaves_unprobeable_path_for_provider_decoder(monkeypatch: pyt
     assert adapter.items[0]["audio_seconds"] == float("inf")
 
 
+def test_non_speaker_fill_ends_at_the_last_turn_for_an_unprobeable_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = InferenceDiarizationStage(non_speaker_segment_max_length=1.0)
+    stage._adapter = _RecordingAdapter(
+        results=[DiarizationResult(segments=[{"start": 0.5, "end": 1.0, "speaker": "speaker_0"}])]
+    )
+    monkeypatch.setattr("soundfile.info", lambda _path: (_ for _ in ()).throw(RuntimeError("codec")))
+
+    task = AudioTask(task_id="unprobed", data={"audio_filepath": "/provider/native.codec"})
+    stage.process_batch([task])
+
+    # The file length is unknown (inf), so the fill stops at the end of the last turn.
+    assert [(s["speaker"], s["start"], s["end"]) for s in task.data["diar_segments"]] == [
+        ("no-speaker", 0, 0.5),
+        ("speaker_0", 0.5, 1.0),
+    ]
+
+
 def test_file_mode_isolates_a_bad_decode_without_losing_valid_peers(monkeypatch: pytest.MonkeyPatch) -> None:
     class _SelectiveAdapter:
         def diarize_batch(self, items: list[dict]) -> list[DiarizationResult]:

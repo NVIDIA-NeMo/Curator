@@ -449,6 +449,9 @@ def test_split_asr_align_join_keeps_explicit_asr_bounds() -> None:
     asr = SplitASRAlignJoinStage(max_audio_sec_per_actor=900.0, max_inference_duration_s=300.0).decompose()[1]
 
     assert (asr.max_audio_sec_per_actor, asr.max_inference_duration_s) == (900.0, 300.0)
+    # With no actor budget given, a chunk longer than the default budget raises the budget to fit.
+    asr = SplitASRAlignJoinStage(max_inference_duration_s=7200.0).decompose()[1]
+    assert asr.max_audio_sec_per_actor == 7200.0
 
 
 class TestJoinSplitAudioMetadataStage:

@@ -215,7 +215,7 @@ class SpeechQualityMetricsStage(AgentReady, ProcessingStage[AudioTask, AudioTask
             gates=Gates(
                 requires_gpu=self.resources.requires_gpu,
                 requires_internet_first_run=True,
-                # ``_compute_metrics_batched`` zero-pads each batch to its longest member and
+                # ``TorchSquimAdapter.score_batch`` zero-pads each batch to its longest member and
                 # calls the model with no lengths, so padding reads as silence and a clip's
                 # scores depend on which clips sorted beside it. Pass lengths and this becomes True.
                 per_row_independent=False,

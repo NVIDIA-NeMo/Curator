@@ -226,7 +226,7 @@ class TextToSpeechStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
     drop_unsynthesized: bool = False
-    # A field (last, so positional args keep main's order) so pipeline_identity sees the range.
+    # A field (last of the positional fields) so pipeline_identity sees the range.
     exaggeration_range: tuple[float, float] | None = None
     _: KW_ONLY
     reference_audio_key: str | None = None

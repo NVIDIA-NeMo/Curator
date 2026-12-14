@@ -172,7 +172,10 @@ class AudioQualityFilterStage(ProcessingStage[AudioTask, AudioTask]):
             return None
         if resolved is None:
             if self.WARN_WHEN_NO_AUDIO:
-                logger.warning(f"[{task.task_id}] No usable {self.input_residency!r} audio input found")
+                wanted = f"{self.waveform_key}+{self.sample_rate_key}"
+                if self.input_residency != "waveform":
+                    wanted += f" or valid {self.audio_filepath_key}"
+                logger.warning(f"[{task.task_id}] No {wanted} found")
             return None
         waveform, sample_rate = resolved
         try:

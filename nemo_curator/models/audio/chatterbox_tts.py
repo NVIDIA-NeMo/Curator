@@ -91,7 +91,10 @@ class ChatterboxTTSAdapter:
         logger.info(f"Pre-downloaded Chatterbox weights from {_CHATTERBOX_REPO_ID}@{_CHATTERBOX_MODEL_REVISION}")
 
     def load_model(self, *, num_gpus: int) -> None:  # noqa: ARG002 (placement follows ``device``)
-        """Load the model from the downloaded snapshot (downloading only if node setup did not)."""
+        """Load the model from the pinned snapshot.
+
+        The stage's node setup uses another adapter, so a worker resolves the snapshot again here (a cache hit).
+        """
         if self.snapshot_dir is None:
             self.download_weights_on_node()
 

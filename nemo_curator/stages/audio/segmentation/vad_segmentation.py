@@ -485,7 +485,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 self.segments_key,
                 self.vad_empty_key,
                 self.read_error_key,
-                *([self.skip_me_key] if self.skip_me_key is not None else []),
+                *skip_me,
             ]
         return [], [
             *([self.output_waveform_key] if self.keep_segment_waveform_in_task else []),
@@ -498,7 +498,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             self.num_speakers_key,
             self.vad_empty_key,
             self.read_error_key,
-            *([self.skip_me_key] if self.skip_me_key is not None else []),
+            *skip_me,
         ]
 
     def describe(self) -> StageContract:

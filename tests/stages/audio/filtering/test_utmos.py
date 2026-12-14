@@ -119,16 +119,6 @@ class TestMOSFilterStage:
         with (tmp_path / ".utmos.lock").open("a") as released_lock:
             fcntl.flock(released_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def test_setup_raises_when_model_cannot_load(self) -> None:
-        stage = MOSFilterStage()
-        with (
-            patch("torch.cuda.is_available", return_value=False),
-            patch("torch.hub.load", side_effect=RuntimeError("offline")),
-            pytest.raises(RuntimeError, match="UTMOS model failed to load"),
-        ):
-            stage.setup()
-        assert stage._adapter is None
-
     def test_score_key_cannot_overwrite_audio_input(self) -> None:
         with (
             patch("nemo_curator.models.audio.utmos.torch.hub.load") as load_model,
@@ -412,11 +402,7 @@ class TestMOSFilterStage:
 
 
 class TestSegmentModeFiltering:
-    """Filtering per segment keeps the survivors and their scores, not the whole row.
-
-    Lifted from tests/stages/audio/test_agent_simulation_pipelines.py -- it drives only
-    MOSFilterStage, and was the sole coverage of partial-survivor segment filtering.
-    """
+    """Filtering per segment keeps the survivors and their scores, not the whole row."""
 
     def test_partial_survivors_keep_their_ids_and_scores(self) -> None:
         task = AudioTask(

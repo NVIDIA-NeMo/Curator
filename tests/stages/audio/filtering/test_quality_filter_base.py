@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 
 from nemo_curator.stages.audio.filtering.band import BandFilterStage
 from nemo_curator.stages.audio.filtering.base import AudioQualityFilterStage
@@ -59,6 +60,7 @@ def test_adapter_is_built_from_adapter_target_and_kwargs(
     adapter = stage._create_adapter()
 
     assert isinstance(adapter, MagicMock)
+    assert all(getattr(adapter, name) == value for name, value in adapter_kwargs.items())
     assert stage.adapter_kwargs == adapter_kwargs
     assert stage.adapter_kwargs is not adapter_kwargs
 
@@ -189,3 +191,28 @@ def test_malformed_nested_carriers_follow_action_policy(
         assert result is task
         if segments is None:
             assert task.data["segments"] == []
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_each_segment_is_scored_from_its_own_audio(threads: int) -> None:
+    stage = MOSFilterStage(mode="segments", action="annotate", mos_threshold=None, audio_read_threads=threads)
+    stage._adapter = MagicMock()
+    stage._adapter.score.side_effect = lambda waveform, _sample_rate: float(waveform[0, 0])
+    segments = [
+        {"waveform": torch.full((1, 8), 1.0), "sample_rate": 16000},
+        "not-a-mapping",
+        {"waveform": torch.full((1, 8), 2.0), "sample_rate": 16000},
+    ]
+    task = AudioTask(data={"segments": segments})
+
+    assert stage.process(task) is task
+
+    first, bad, last = task.data["segments"]
+    assert (first["utmos_mos"], bad, last["utmos_mos"]) == (1.0, "not-a-mapping", 2.0)
+
+
+@pytest.mark.parametrize("filter_cls", _FILTERS)
+@pytest.mark.parametrize("threads", [0, True, 1.5])
+def test_invalid_audio_read_threads_is_rejected(filter_cls: type[AudioQualityFilterStage], threads: object) -> None:
+    with pytest.raises(ValueError, match="audio_read_threads must be a positive integer"):
+        filter_cls(audio_read_threads=threads)

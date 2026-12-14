@@ -167,7 +167,7 @@ def test_a_mismatched_sample_rate_is_resampled_before_inference() -> None:
     librosa.resample.assert_called_once()
 
 
-@pytest.mark.parametrize("waveform_key", ["waveform", None])  # None was the documented file mode
+@pytest.mark.parametrize("waveform_key", ["waveform", None])  # file input needs no waveform key
 def test_file_mode_loads_audio_for_the_adapter(tmp_path: Path, waveform_key: str | None) -> None:
     audio_path = tmp_path / "sample.wav"
     soundfile.write(audio_path, np.zeros(_SAMPLE_RATE, dtype=np.float32), _SAMPLE_RATE)

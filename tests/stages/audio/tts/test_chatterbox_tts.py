@@ -1011,6 +1011,16 @@ class TestTextToSpeechStage:
         )
         manifest = other._cache_manifest(**base)
         assert TextToSpeechStage._output_filename(manifest) != baseline
+        # The same adapter with another checkpoint makes other audio too.
+        retrained = _build_stage(
+            output_dir,
+            ref_dataset,
+            adapter_target="unittest.mock.MagicMock",
+            adapter_kwargs={"api_key": "secret-token", "checkpoint": Path("/models/tts-v2")},
+        )
+        assert TextToSpeechStage._output_filename(retrained._cache_manifest(**base)) != (
+            TextToSpeechStage._output_filename(manifest)
+        )
         # The sidecar stores this manifest: it must reload unchanged and hold no adapter setting.
         saved = json.dumps(manifest, sort_keys=True)
         assert json.loads(saved) == manifest

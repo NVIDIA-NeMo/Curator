@@ -340,7 +340,7 @@ and 347-new-token limit.
 
 ## Observed throughput
 
-The 2026-10-20 runs used Curator `8d275057` and the immutable Granary image
+The 2026-10-20 runs used the immutable Granary image
 described above. One run per executor received one node with
 8 × NVIDIA H100 80GB HBM3 GPUs, batch size 64 and eight workers
 per model, using the same 216,164 Hindi clips (531.75763 audio hours) and engine bundles.

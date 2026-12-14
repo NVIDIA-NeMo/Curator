@@ -59,7 +59,7 @@ params_of_note:
   num_speakers_key: Whole-recording count, written by default under num_speakers. Set None to disable; when enabled, every fan-out child inherits the computed recording-level count.
   input_residency: "Unset (default): waveform when waveform_key is set, else file. Or file, waveform, auto. Auto prefers a complete waveform/sample_rate pair, falls back to the file only when both are absent, and rejects a partial pair."
   rttm_out_dir: "optional dir to also write RTTM files (sets writes_to_disk when provided)"
-  rttm_next_to_audio: "True writes <audio stem>.rttm beside each audio file (local or cloud) with no manifest key; exclusive with rttm_out_dir. Audio files sharing a stem in one folder write the same RTTM, so delta reuse is off and smoke runs turn it off"
+  rttm_next_to_audio: "True writes <audio file name>.rttm (a.wav gives a.wav.rttm) beside each audio file (local or cloud) with no manifest key; exclusive with rttm_out_dir. Rows that name the same audio file write the same RTTM, so delta reuse is off and smoke runs turn it off"
   fail_on_audio_error: "False (default) writes empty segments, num_speakers 0 and the note audio_load_error for a file that cannot be read or decoded, and continues; True raises and fails the run"
   rttm_naming: task_id (default) uses the safe task/shard layout and requires stable framework task IDs. source_hash derives a source-stable directory for subset retry and metadata continuation. legacy uses unsharded session filenames and may overwrite duplicate labels.
 semantic_facts:
@@ -120,7 +120,7 @@ notes:
   - The stage is batch-only and preserves parent ordering when scattering model results and emitting turns.
   - File annotation delegates decoding to the adapter. File fan-out also needs the stage's audio loader to decode source slices.
   - Fan-out is not resumable through executor checkpoints because zero-child completion is not recorded. This is distinct from metadata continuation and per-file delta reuse.
-  - "Per-row independent for delta reuse with every adapter, except when RTTM files go beside the audio (named by stem, so a.wav and a.flac in one folder share a.rttm) or go to rttm_out_dir with task_id naming (ties a row's file name to framework task IDs) or legacy naming (duplicate session labels share one file)."
+  - "Per-row independent for delta reuse with every adapter, except when RTTM files go beside the audio (named <audio file name>.rttm, so rows that name the same audio file share one file) or go to rttm_out_dir with task_id naming (ties a row's file name to framework task IDs) or legacy naming (duplicate session labels share one file)."
   - "Default task_id RTTM naming uses safe task/shard directories and requires stable framework task IDs. Metadata checkpoints do not restore that identity."
   - "With rttm_naming=source_hash, the digest includes the session label and the full real source path for file input, or selected waveform content/shape/dtype/sample rate for resident input. Temporary paths, task IDs, shard metadata, and processing order do not affect it. Identical content and labels can share a resident export; moving a file changes its path-based name."
   - "Output key is `diar_segments`; MergeAlignmentDiarizationStage defaults to reading `segments` -- set its segments_key=diar_segments (or rename) when chaining."

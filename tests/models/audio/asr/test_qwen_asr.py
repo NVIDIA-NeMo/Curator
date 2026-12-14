@@ -416,7 +416,7 @@ def test_qwen_asr_real_single_gpu_smoke() -> None:
         model_id=_MODEL_ID,
         max_new_tokens=64,
         max_inference_batch_size=1,
-        # The 12 GB local smoke-test GPU cannot allocate Qwen3-ASR's full
+        # A 12 GB GPU cannot allocate Qwen3-ASR's full
         # 65,536-token default KV cache. The adapter's defaults remain
         # unchanged because this is an explicit test-only engine override.
         vllm_kwargs={"max_model_len": 8192},

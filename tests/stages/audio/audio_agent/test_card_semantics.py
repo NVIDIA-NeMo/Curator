@@ -627,8 +627,7 @@ def test_a_stage_shipping_without_a_card_fails_the_gate_unless_waived(monkeypatc
 def test_the_checkpoint_stage_card_describes_a_writer_that_is_not_a_sink() -> None:
     """ManifestCheckpointStage writes to disk without ending the pipeline, and its card must say so.
 
-    Relocated from tests/stages/audio/test_common.py: the subject is a stage this branch added,
-    but what is asserted is its CARD -- agent knowledge, not module behaviour, so a module owner
+    What is asserted is its CARD -- agent knowledge, not module behaviour, so a module owner
     should not have to maintain it. ``card_conformance`` checks cards are well formed; this
     checks this card says the right thing.
     """

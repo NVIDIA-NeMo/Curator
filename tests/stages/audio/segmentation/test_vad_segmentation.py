@@ -1201,3 +1201,28 @@ def test_span_items_take_the_segments_of_any_adapter() -> None:
 def test_item_options_are_validated(options: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         VADSegmentationStage(**options)
+
+
+@pytest.mark.gpu
+def test_whisperx_real_model_finds_both_speech_items_of_the_fixture(wav_filepath: Path) -> None:
+    stage = VADSegmentationStage(
+        adapter_target="nemo_curator.models.audio.vad.whisperx.WhisperXVADAdapter",
+        threshold=0.5,
+        min_duration_sec=0.0,
+        max_duration_sec=40.0,
+        nested=True,
+        segments_key="vad_segments",
+        audio_filepath_key="resampled_audio_filepath",
+        input_residency="file",
+        item_format="span",
+        min_audio_duration_s=0.5,
+        fail_on_audio_error=True,
+        fail_on_vad_error=True,
+        resources=Resources(gpus=1),
+    )
+    stage.setup()
+
+    task = AudioTask(data={"resampled_audio_filepath": str(wav_filepath), "duration": 60.0})
+    (result,) = stage.process_batch([task])
+
+    assert len(result.data["vad_segments"]) == 2

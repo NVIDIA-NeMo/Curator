@@ -28,7 +28,7 @@ params_of_note:
   model_id: "the ASR checkpoint id (default nvidia/parakeet-tdt_ctc-1.1b)"
   adapter_target: "ASR adapter class path (default NeMoASRAdapter); the adapter must return word timestamps"
   adapter_kwargs: "adapter constructor options, used as given (not merged with the default); default {enable_local_attention: true, decoder_type: rnnt, timestamps: true}. {enable_local_attention: true, decoder_type: ctc, timestamps: true} avoids CUDA graphs, so it is the safer fallback if RNNT decode crashes with a CUDA-graph error."
-  max_audio_sec_per_actor: "padded audio seconds per adapter call (default 3600)"
+  max_audio_sec_per_actor: "padded audio seconds per adapter call; null (default) uses 3600, or max_inference_duration_s when that is larger"
   max_inference_duration_s: "null (default) transcribes every split whole, however long; a number transcribes longer splits in chunks and stitches their transcripts"
   output_dir: "chunk WAV directory; None (default) writes beside the source. The composite declares per_row_independent=False for either setting; changing the directory does not enable incremental row reuse."
 param_dependencies:

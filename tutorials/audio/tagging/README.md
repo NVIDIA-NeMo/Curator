@@ -280,7 +280,7 @@ Set as `+stages.2.adapter_kwargs.segmentation_batch_size=<value>` (the leading `
 
 ### `max_audio_sec_per_actor` (ASR stages, default in configs: 1280 / 640)
 
-Caps the padded audio seconds sent to the NeMo model in one forward pass (32 chunks × 40 s for stage 4, 32 segments × 20 s for stage 10). Halve it if you see CUDA OOM errors during the ASR alignment stage. Stage 4 sets `max_inference_duration_s: null`, so a split longer than this cap is still transcribed whole, in a forward pass of its own. It also sets `audio_read_threads: 10`, so up to 10 split files are decoded at once before each forward pass.
+Caps the padded audio seconds sent to the NeMo model in one forward pass (32 chunks × 40 s for stage 4, 32 segments × 20 s for stage 10). Halve it if you see CUDA OOM errors during the ASR alignment stage. Stage 10 also sets `max_inference_duration_s: 640`, which must not be larger than `max_audio_sec_per_actor`, so lower both together (for example `stages.10.max_audio_sec_per_actor=320 stages.10.max_inference_duration_s=320`). Stage 4 sets `max_inference_duration_s: null`, so a split longer than this cap is still transcribed whole, in a forward pass of its own. It also sets `audio_read_threads: 10`, so up to 10 split files are decoded at once before each forward pass.
 
 ## GPU Memory Requirements
 
@@ -298,7 +298,7 @@ Both configs default to `execution_mode: streaming`, where Xenna reserves one wh
 
 | GPU | Fits? | Notes |
 |-----|-------|-------|
-| T4 (16 GB) | Yes | Reduce `segmentation_batch_size` to 32 and `max_audio_sec_per_actor` to 320 |
+| T4 (16 GB) | Yes | Reduce `segmentation_batch_size` to 32 and `max_audio_sec_per_actor` to 320 (on stage 10 also set `max_inference_duration_s` to 320) |
 | A10G (24 GB) | Yes | Default settings work |
 | A100 (40/80 GB) | Yes | Can increase batch sizes for throughput |
 

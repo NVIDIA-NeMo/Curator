@@ -425,8 +425,6 @@ class TestAcceptsEitherSegmentShape:
         assert not (set(rows[0].data) & set(_NEVER_PASS_KEYS) - {"segments"})
 
 
-# Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-# TimestampMapperStage, so it belongs with the rest of that stage's regressions.
 def test_timestamp_mapper_multispeaker_maps_distinct_windows() -> None:
     """Regression: SpeakerSep->VAD per-speaker segments map to DISTINCT original windows.
 

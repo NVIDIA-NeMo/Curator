@@ -449,9 +449,8 @@ def _fake_ffmpeg_convert(cmd: list[str], **_: Any) -> SimpleNamespace:  # noqa: 
 class TestSkippingExistingOutput:
     """Re-running is idempotent on disk, but an in-memory run must never wrongly skip.
 
-    Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-    ResampleAudioStage, and counts ffmpeg invocations -- a property the naming tests above
-    do not cover, since they count output FILES rather than conversions.
+    Counts ffmpeg invocations -- a property the naming tests above do not cover, since
+    they count output FILES rather than conversions.
     """
 
     def test_disk_output_is_converted_once_but_memory_output_every_time(

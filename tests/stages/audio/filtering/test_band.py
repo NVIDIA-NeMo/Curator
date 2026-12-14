@@ -56,7 +56,7 @@ def _stage(*, mode: str = "task", scorable: bool = True, input_residency: str = 
 
 
 class TestBandFilterStage:
-    def test_positional_constructor_order_is_preserved(self) -> None:
+    def test_leading_fields_keep_their_positional_order(self) -> None:
         resources = Resources(cpus=2)
 
         stage = BandFilterStage("narrow_band", "custom", 8, resources)
