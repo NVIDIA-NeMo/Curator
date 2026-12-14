@@ -21,6 +21,8 @@ import json
 import zipfile
 from typing import TYPE_CHECKING
 
+import pytest
+
 from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_source import (
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
@@ -92,10 +94,11 @@ class TestExtractPdfFromJsonl:
         result = extract_pdf_from_jsonl(str(jsonl_file))
         assert result is None
 
-    def test_bad_offset_returns_none(self, tmp_path: Path):
+    @pytest.mark.parametrize("line_idx", [None, 0])
+    def test_bad_offset_returns_none(self, tmp_path: Path, line_idx: int | None):
         jsonl_file = self._make_jsonl_file(tmp_path, [b"%PDF-x"])
         # Seeking beyond end of file returns empty line, JSON decode fails
-        result = extract_pdf_from_jsonl(str(jsonl_file), byte_offset=99999)
+        result = extract_pdf_from_jsonl(str(jsonl_file), line_idx=line_idx, byte_offset=99999)
         assert result is None
 
 

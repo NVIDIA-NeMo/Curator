@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -77,23 +78,14 @@ def extract_pdf_from_jsonl(
     Prefer ``byte_offset`` (O(1) seek) over ``line_idx`` (O(N) linear scan).
     When both are absent, returns None.
     """
-    import base64
-
-    try:
+    with contextlib.suppress(Exception):
         if byte_offset is not None:
-            with open(jsonl_file, "rb") as f:
-                f.seek(byte_offset)
-                line = f.readline()
-                record = json.loads(line)
-                return base64.b64decode(record["content"])
+            return extract_pdfs_from_jsonl_batch(jsonl_file, [byte_offset])[byte_offset]
         if line_idx is not None:
             with open(jsonl_file) as f:
                 for i, line in enumerate(f):
                     if i == line_idx:
-                        record = json.loads(line)
-                        return base64.b64decode(record["content"])
-    except Exception:  # noqa: BLE001
-        return None
+                        return base64.b64decode(json.loads(line)["content"])
     return None
 
 
@@ -106,19 +98,14 @@ def extract_pdfs_from_jsonl_batch(
     Opens the file once and seeks to each byte offset in sorted order.
     Returns a dict mapping byte_offset -> pdf_bytes (None on error).
     """
-    import base64
-
     results: dict[int, bytes | None] = {}
     try:
         with open(jsonl_file, "rb") as f:
             for offset in sorted(offsets):
-                result: bytes | None = None
+                results[offset] = None
                 with contextlib.suppress(Exception):
                     f.seek(offset)
-                    line = f.readline()
-                    record = json.loads(line)
-                    result = base64.b64decode(record["content"])
-                results[offset] = result
+                    results[offset] = base64.b64decode(json.loads(f.readline())["content"])
     except OSError:
         for offset in offsets:
             results[offset] = None
