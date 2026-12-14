@@ -22,18 +22,27 @@ import numpy as np
 import pytest
 import torch
 
-from nemo_curator.models.asr.transcription_request import TranscriptionRequestASR
+from nemo_curator.models.asr.transcription_request import TransformersASRAdapter
 
 
-@pytest.mark.parametrize("family", ["fourier", "cohere"])
-def test_transcript_batch_preserves_empty_and_speech(family: Literal["fourier", "cohere"]):
-    adapter = TranscriptionRequestASR("test-model", family)
+@pytest.mark.parametrize(
+    ("architecture", "chunked"), [("multimodal_lm", False), ("speech_seq2seq", False), ("speech_seq2seq", True)]
+)
+def test_transcript_batch_preserves_empty_and_speech(
+    architecture: Literal["multimodal_lm", "speech_seq2seq"], chunked: bool
+):
+    adapter = TransformersASRAdapter("test-model", architecture)
     chunks = [(0, None), (1, None)]
     inputs = MagicMock()
     inputs.to.return_value = inputs
     inputs.keys.return_value = []
     inputs.input_ids = torch.tensor([[0, 1], [0, 1]])
-    inputs.__getitem__.side_effect = {"audio_chunk_index": chunks, "decoder_input_ids": inputs.input_ids}.__getitem__
+    inputs.get.return_value = chunks if chunked else None
+    inputs.__getitem__.side_effect = {
+        "input_ids": inputs.input_ids,
+        "audio_chunk_index": chunks,
+        "decoder_input_ids": inputs.input_ids,
+    }.__getitem__
     adapter._processor = Mock()
     adapter._processor.apply_transcription_request.return_value = inputs
     adapter._processor.decode.return_value = ["", "spoken words"]
@@ -44,9 +53,9 @@ def test_transcript_batch_preserves_empty_and_speech(family: Literal["fourier", 
     item = {"waveform": np.zeros(8000, dtype=np.float32), "sample_rate": 16000}
     assert [r.text for r in adapter.transcribe_batch([item, item])] == ["", "spoken words"]
     decoded, kwargs = adapter._processor.decode.call_args
-    if family == "fourier":
+    if not chunked:
         assert torch.equal(decoded[0], ids[:, 2:])
-        assert kwargs == {"return_format": "transcription_only"}
+        assert kwargs == {"skip_special_tokens": True}
     else:
         assert torch.equal(decoded[0], ids)
         assert kwargs["audio_chunk_index"] == chunks
@@ -55,9 +64,9 @@ def test_transcript_batch_preserves_empty_and_speech(family: Literal["fourier", 
         adapter.transcribe_batch([item, item])
 
 
-@pytest.mark.parametrize("family", ["fourier", "cohere"])
-def test_unfinished_generation_is_skipped(family: Literal["fourier", "cohere"]):
-    adapter = TranscriptionRequestASR("test-model", family, max_new_tokens=1)
+@pytest.mark.parametrize("architecture", ["multimodal_lm", "speech_seq2seq"])
+def test_unfinished_generation_is_skipped(architecture: Literal["multimodal_lm", "speech_seq2seq"]):
+    adapter = TransformersASRAdapter("test-model", architecture, max_new_tokens=1)
     adapter._model = Mock()
     adapter._model.generation_config.eos_token_id = 2
     adapter._processor = Mock()
@@ -65,12 +74,17 @@ def test_unfinished_generation_is_skipped(family: Literal["fourier", "cohere"]):
     inputs.to.return_value = inputs
     inputs.keys.return_value = []
     # EOS in the prompt must not count. One incomplete chunk vetoes its entire input.
-    owners = [(0, 0), (0, 1), (1, None)] if family == "cohere" else [(0, None), (1, None)]
+    owners = [(0, 0), (0, 1), (1, None)] if architecture == "speech_seq2seq" else [(0, None), (1, None)]
     inputs.input_ids = torch.tensor([[2]] * len(owners))
-    inputs.__getitem__.side_effect = {"audio_chunk_index": owners, "decoder_input_ids": inputs.input_ids}.__getitem__
+    inputs.get.return_value = owners if architecture == "speech_seq2seq" else None
+    inputs.__getitem__.side_effect = {
+        "input_ids": inputs.input_ids,
+        "audio_chunk_index": owners,
+        "decoder_input_ids": inputs.input_ids,
+    }.__getitem__
     adapter._processor.apply_transcription_request.return_value = inputs
     adapter._processor.decode.return_value = [".", ""]
-    ids = [[2, 1], [2, 2], [2, 2]] if family == "cohere" else [[2, 1], [2, 2]]
+    ids = [[2, 1], [2, 2], [2, 2]] if architecture == "speech_seq2seq" else [[2, 1], [2, 2]]
     adapter._model.generate.return_value = torch.tensor(ids)
     item = {"waveform": np.zeros(8000, dtype=np.float32), "sample_rate": 16000}
     incomplete, quiet = adapter.transcribe_batch([item, item])
@@ -80,18 +94,21 @@ def test_unfinished_generation_is_skipped(family: Literal["fourier", "cohere"]):
     assert quiet.text == ""
 
 
-@pytest.mark.parametrize(("family", "gpus"), [("fourier", 1), ("cohere", 0)])
+@pytest.mark.parametrize(("architecture", "gpus"), [("multimodal_lm", 1), ("speech_seq2seq", 0)])
 def test_pinned_model_lifecycle(
-    family: Literal["fourier", "cohere"], gpus: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    architecture: Literal["multimodal_lm", "speech_seq2seq"],
+    gpus: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ):
     revision = "a" * 40
-    adapter = TranscriptionRequestASR("example/model", family, revision=revision)
+    adapter = TransformersASRAdapter("example/model", architecture, revision=revision)
     download = Mock()
     monkeypatch.setattr("huggingface_hub.snapshot_download", download)
     adapter.download_weights_on_node()
     assert download.call_args.args == ("example/model",)
     assert download.call_args.kwargs["revision"] == revision
-    TranscriptionRequestASR(str(tmp_path), family).download_weights_on_node()
+    TransformersASRAdapter(str(tmp_path), architecture).download_weights_on_node()
     assert download.call_count == 1
 
     processor, multimodal, seq2seq = Mock(), Mock(), Mock()
@@ -101,7 +118,7 @@ def test_pinned_model_lifecycle(
     monkeypatch.setitem(sys.modules, "transformers", provider)
     adapter.load_model(num_gpus=gpus)
     processor.from_pretrained.assert_called_once_with("example/model", revision=revision)
-    factory, unused = (multimodal, seq2seq) if family == "fourier" else (seq2seq, multimodal)
+    factory, unused = (multimodal, seq2seq) if architecture == "multimodal_lm" else (seq2seq, multimodal)
     factory.from_pretrained.assert_called_once_with(
         "example/model", revision=revision, dtype=torch.bfloat16 if gpus else torch.float32
     )
@@ -117,9 +134,33 @@ def test_pinned_model_lifecycle(
 
 @pytest.mark.parametrize(("rate", "wave"), [(8000, [0.0]), (16000, []), (16000, [np.nan]), (16000, [[0.0]])])
 def test_invalid_transcription_audio_never_reaches_processor(rate: int, wave: list):
-    adapter = TranscriptionRequestASR("example/model", "cohere")
+    adapter = TransformersASRAdapter("example/model", "speech_seq2seq")
     adapter._model = Mock()
     adapter._processor = Mock()
     with pytest.raises(ValueError, match="finite nonempty mono 16 kHz"):
         adapter.transcribe_batch([{"sample_rate": rate, "waveform": wave}])
     adapter._processor.apply_transcription_request.assert_not_called()
+
+
+def test_frame_completion_is_per_input():
+    adapter = TransformersASRAdapter("example/model", "tdt")
+    adapter._model = Mock()
+    adapter._processor = Mock()
+    inputs = MagicMock()
+    inputs.to.return_value = inputs
+    inputs.keys.return_value = []
+    inputs.__getitem__.return_value = torch.tensor([[1, 0], [1, 1]])
+    adapter._processor.return_value = inputs
+    adapter._model.encoder._get_subsampling_output_length.side_effect = lambda lengths: lengths
+    output = SimpleNamespace(sequences=torch.zeros(2, 2, dtype=torch.long), durations=torch.tensor([[0, 1], [0, 1]]))
+    adapter._model.generate.return_value = output
+    adapter._processor.decode.return_value = ["", ""]
+    item = {"waveform": np.zeros(8000, dtype=np.float32), "sample_rate": 16000}
+    quiet, incomplete = adapter.transcribe_batch([item, item])
+    assert quiet.text == ""
+    assert not quiet.skipped
+    assert incomplete.skipped
+    assert adapter._model.generate.call_args.kwargs == {"return_dict_in_generate": True}
+    output.durations = torch.tensor([[0, -1], [0, 1]])
+    with pytest.raises(ValueError, match="frame advance"):
+        adapter.transcribe_batch([item, item])

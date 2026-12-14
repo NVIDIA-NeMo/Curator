@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 defaults:
+  - asr@first_asr: parakeet
+  - asr@second_asr: canary
   - _self_
   - override hydra/job_logging: none
   - override hydra/hydra_logging: none
@@ -82,12 +84,10 @@ stages:
       revision: 52a432672732425e4c19765b9fec9b5810e6f4ba  # pragma: allowlist secret (public Hugging Face commit)
     channel_intervals_key: crop_diar
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
-    name: fourier_asr
-    adapter_target: nemo_curator.models.asr.transcription_request.TranscriptionRequestASR
-    model_id: oruk/oruk-fourier-2b
-    adapter_kwargs:
-      family: fourier
-      revision: f6380e78e53e25c29f011548dcb86fee7548e10a  # pragma: allowlist secret (public Hugging Face commit)
+    name: first_asr
+    adapter_target: nemo_curator.models.asr.transcription_request.TransformersASRAdapter
+    model_id: ${first_asr.model_id}
+    adapter_kwargs: ${first_asr.adapter_kwargs}
     waveform_key: waveform
     sample_rate_key: sample_rate
     keep_waveform: true
@@ -97,12 +97,10 @@ stages:
     max_audio_sec_per_actor: 480
     max_inference_duration_s: 60
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
-    name: cohere_asr
-    adapter_target: nemo_curator.models.asr.transcription_request.TranscriptionRequestASR
-    model_id: CohereLabs/cohere-transcribe-2.0
-    adapter_kwargs:
-      family: cohere
-      revision: 48365bd792a8542f8a833ee468c261106a9dc80d  # pragma: allowlist secret (public Hugging Face commit)
+    name: second_asr
+    adapter_target: nemo_curator.models.asr.transcription_request.TransformersASRAdapter
+    model_id: ${second_asr.model_id}
+    adapter_kwargs: ${second_asr.adapter_kwargs}
     waveform_key: waveform
     sample_rate_key: sample_rate
     keep_waveform: false

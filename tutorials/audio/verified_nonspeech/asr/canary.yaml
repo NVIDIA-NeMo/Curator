@@ -1,0 +1,7 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+model_id: nvidia/canary-1b-v2
+adapter_kwargs:
+  architecture: speech_seq2seq
+  revision: d455706339a6b32e1aa40f82c713a482a0c938e2  # pragma: allowlist secret (public Hugging Face commit)

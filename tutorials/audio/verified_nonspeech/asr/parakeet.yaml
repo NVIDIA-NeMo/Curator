@@ -1,0 +1,7 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+model_id: nvidia/parakeet-tdt-0.6b-v3
+adapter_kwargs:
+  architecture: tdt
+  revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b  # pragma: allowlist secret (public Hugging Face commit)

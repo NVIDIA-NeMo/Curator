@@ -183,3 +183,20 @@ def test_lhotse_decodes_indexed_pax_member_at_native_offset(tmp_path: Path) -> N
     export([write(tmp_path / "windows.jsonl", evidence(start, end, member=ref))], release, bins=1)
     (cut,) = CutSet.from_file(release / "cuts.jsonl")
     np.testing.assert_array_equal(cut.load_audio(), left[None, start:end].astype(np.float32) / 32768)
+
+
+@pytest.mark.parametrize("preset", ["parakeet", "parakeet_v2", "nemotron_transcribe"])
+def test_recipe_composes_independent_asr_presets(preset: str) -> None:
+    from hydra import compose, initialize_config_dir
+    from hydra.utils import get_class
+
+    from tutorials.audio.verified_nonspeech import run
+
+    with initialize_config_dir(config_dir=str(Path(run.__file__).parent), version_base=None):
+        cfg = compose(config_name="pipeline", overrides=[f"asr@first_asr={preset}", "asr@second_asr=canary"])
+        run._check_checkpoints(cfg)
+        for stage, model in zip(cfg.stages[-3:-1], (cfg.first_asr, cfg.second_asr), strict=True):
+            adapter = get_class(stage.adapter_target)(stage.model_id, **stage.adapter_kwargs)
+            assert adapter.model_id == model.model_id
+            assert adapter.architecture == model.adapter_kwargs.architecture
+            assert adapter.revision == model.adapter_kwargs.revision

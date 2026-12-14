@@ -12,38 +12,42 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Batched Fourier and Cohere inference with Transformers transcription requests."""
+"""Batched ASR with Transformers acoustic transducers and prompted generation models."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from nemo_curator.models.asr.base import ASRResult
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _SAMPLE_RATE = 16000
 
 
 @dataclass
-class TranscriptionRequestASR:
-    """Fourier decodes generated IDs after the prompt; Cohere reassembles audio chunks.
+class TransformersASRAdapter:
+    """Select the Transformers auto class by its decoding interface.
 
     A successful empty transcript remains a valid ASRResult. Malformed model
     output and inference failures raise before results reach downstream filters.
     """
 
     model_id: str
-    family: Literal["fourier", "cohere"]
+    architecture: Literal["multimodal_lm", "speech_seq2seq", "tdt"]
     revision: str | None = None
-    language: str = "en"
+    request_kwargs: dict[str, Any] = field(default_factory=dict)
+    decode_kwargs: dict[str, Any] = field(default_factory=lambda: {"skip_special_tokens": True})
     max_new_tokens: int = 96
     _model: Any = field(default=None, init=False, repr=False)
     _processor: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.family not in ("cohere", "fourier") or self.max_new_tokens < 1:
-            msg = "Expected a supported transcription-request family and positive token limit"
+        if self.architecture not in ("speech_seq2seq", "multimodal_lm", "tdt") or self.max_new_tokens < 1:
+            msg = "Expected a supported ASR architecture and positive token limit"
             raise ValueError(msg)
 
     def download_weights_on_node(self) -> None:
@@ -61,14 +65,15 @@ class TranscriptionRequestASR:
         import transformers
 
         if num_gpus not in (0, 1):
-            msg = "TranscriptionRequestASR supports at most one GPU per worker"
+            msg = "TransformersASRAdapter supports at most one GPU per worker"
             raise ValueError(msg)
         self._processor = transformers.AutoProcessor.from_pretrained(self.model_id, revision=self.revision)
-        factory = (
-            transformers.AutoModelForSpeechSeq2Seq
-            if self.family == "cohere"
-            else transformers.AutoModelForMultimodalLM
-        )
+        factory_name = {
+            "multimodal_lm": "AutoModelForMultimodalLM",
+            "speech_seq2seq": "AutoModelForSpeechSeq2Seq",
+            "tdt": "AutoModelForTDT",
+        }[self.architecture]
+        factory = getattr(transformers, factory_name)
         self._model = (
             factory.from_pretrained(
                 self.model_id, revision=self.revision, dtype=torch.bfloat16 if num_gpus else torch.float32
@@ -97,33 +102,17 @@ class TranscriptionRequestASR:
             msg = "Transcription request requires finite nonempty mono 16 kHz input"
             raise ValueError(msg)
         with torch.inference_mode():
-            inputs = self._processor.apply_transcription_request(audio=waves, language=self.language).to(
-                self._model.device, self._model.dtype
-            )
-            # A forced EOS at the token limit would make an unfinished sequence look complete.
-            ids = self._model.generate(
-                **inputs, max_new_tokens=self.max_new_tokens, do_sample=False, forced_eos_token_id=None
-            )
-            if self.family == "cohere":
-                chunks = inputs["audio_chunk_index"]
-                owners = [sample for sample, _ in chunks]
-                prompt_length = inputs["decoder_input_ids"].shape[1]
-                texts = self._processor.decode(ids, skip_special_tokens=True, audio_chunk_index=chunks)
+            if self.architecture == "tdt":
+                texts, unfinished = self._transcribe_frames(waves)
             else:
-                owners = list(range(len(items)))
-                prompt_length = inputs.input_ids.shape[1]
-                texts = self._processor.decode(ids[:, prompt_length:], return_format="transcription_only")
-            eos = self._model.generation_config.eos_token_id
-            rows, _ = ids.shape
-            if eos is None or rows != len(owners) or set(owners) != set(range(len(items))):
-                msg = "Cannot verify generation completion for every transcription request"
-                raise ValueError(msg)
-            eos_ids = torch.as_tensor(eos, device=ids.device)
-            completed = torch.isin(ids[:, prompt_length:], eos_ids).any(dim=1).tolist()
-            unfinished = {owner for owner, done in zip(owners, completed, strict=True) if not done}
+                texts, unfinished = self._transcribe_prompt(waves)
         if isinstance(texts, str):
             texts = [texts]
-        if len(texts) != len(items) or any(not isinstance(t, str) for t in texts):
+        if (
+            not isinstance(texts, (list, tuple))
+            or len(texts) != len(items)
+            or any(not isinstance(t, str) for t in texts)
+        ):
             msg = "ASR processor did not return one string per input"
             raise ValueError(msg)
         return [
@@ -132,3 +121,50 @@ class TranscriptionRequestASR:
             else ASRResult(text=t)
             for i, t in enumerate(texts)
         ]
+
+    def _transcribe_frames(self, waves: list[np.ndarray]) -> tuple[list[str], set[int]]:
+        # Transducers consume encoder frames and have no generated EOS or text prompt.
+        inputs = self._processor(
+            audio=waves,
+            sampling_rate=_SAMPLE_RATE,
+            return_tensors="pt",
+            return_attention_mask=True,
+            **self.request_kwargs,
+        ).to(self._model.device, self._model.dtype)
+        output = self._model.generate(**inputs, return_dict_in_generate=True)
+        sequences = output.sequences
+        if sequences.ndim != 2 or sequences.shape[0] != len(waves):  # noqa: PLR2004
+            msg = "Expected one transducer sequence per input"
+            raise ValueError(msg)
+        if output.durations.shape != sequences.shape or (output.durations < 0).any():
+            msg = "Expected one nonnegative frame advance per transducer token"
+            raise ValueError(msg)
+        required = self._model.encoder._get_subsampling_output_length(inputs["attention_mask"].sum(-1))
+        unfinished = (output.durations.sum(-1) < required).nonzero().flatten().tolist()
+        return self._processor.decode(sequences, **self.decode_kwargs), set(unfinished)
+
+    def _transcribe_prompt(self, waves: list[np.ndarray]) -> tuple[list[str], set[int]]:
+        import torch
+
+        inputs = self._processor.apply_transcription_request(audio=waves, **self.request_kwargs).to(
+            self._model.device, self._model.dtype
+        )
+        # Forced EOS at the token limit would make unfinished generations look complete.
+        ids = self._model.generate(
+            **inputs, max_new_tokens=self.max_new_tokens, do_sample=False, forced_eos_token_id=None
+        )
+        prompt_key = "decoder_input_ids" if self.architecture == "speech_seq2seq" else "input_ids"
+        generated = ids[:, inputs[prompt_key].shape[1] :]
+        chunks = inputs.get("audio_chunk_index")
+        owners = list(range(len(waves))) if chunks is None else [owner for owner, _ in chunks]
+        eos = self._model.generation_config.eos_token_id
+        if eos is None or ids.shape[0] != len(owners) or set(owners) != set(range(len(waves))):
+            msg = "Cannot verify generation completion for every transcription request"
+            raise ValueError(msg)
+        completed = torch.isin(generated, torch.as_tensor(eos, device=ids.device)).any(dim=1).tolist()
+        unfinished = {owner for owner, done in zip(owners, completed, strict=True) if not done}
+        if chunks is None:
+            texts = self._processor.decode(generated, **self.decode_kwargs)
+        else:
+            texts = self._processor.decode(ids, audio_chunk_index=chunks, **self.decode_kwargs)
+        return texts, unfinished

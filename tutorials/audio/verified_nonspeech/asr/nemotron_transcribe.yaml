@@ -1,0 +1,7 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+model_id: nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
+adapter_kwargs:
+  architecture: multimodal_lm
+  revision: c889ab03f31f12d73b74227bc56f3d3b22ac1fa6  # pragma: allowlist secret (public Hugging Face commit)
