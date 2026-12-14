@@ -164,3 +164,8 @@ def test_fully_english_utterance_is_not_a_translation() -> None:
 def test_shortened_target_is_still_a_translation() -> None:
     reason = code_switch_problem("компютър е много полезен computer", "computer", (), "bg")  # noqa: RUF001
     assert reason == "target is a translation into Latin script"
+
+
+def test_restored_word_beside_the_same_english_word_is_not_a_dropped_word() -> None:
+    target = "computer computer internet server"
+    assert code_switch_problem("компютър computer интернет сървър", target, [target], "bg") == ""

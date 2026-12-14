@@ -379,11 +379,20 @@ def repair_code_switch(
 
 
 def _drops_words(tn: str, target: str) -> bool:
-    """True when ``target`` leaves out words of the transcript (the repair does not judge dropped words)."""
+    """True when ``target`` leaves out words of the transcript (the repair does not judge dropped words).
+
+    A transcript word the alignment could not pair is still accounted for when the target has the same word or
+    one that sounds like it ("компютър computer" -> "computer computer" pairs only one of the two).
+    """
     old_keys, new_keys = [_word_key(w) for w in tn.split()], [_word_key(w) for w in target.split()]
-    return any(
-        op == "delete" for op, *_ in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
-    )
+    targets = {k for k in new_keys if k}
+    for op, a0, a1, _, _ in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes():
+        if op != "delete":
+            continue
+        for old in filter(None, old_keys[a0:a1]):
+            if old not in targets and not any(sounds_like(old, new) for new in targets):
+                return True
+    return False
 
 
 def code_switch_problem(transcript: str, target: str, witnesses: Iterable[str | None] = (), language: str = "") -> str:
