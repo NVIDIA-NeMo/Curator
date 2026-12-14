@@ -45,7 +45,7 @@ overrides = [
     { name = "hydra-core", specifier = "==1.3.4" },
     { name = "nixl-cu13", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')", specifier = ">=0.10.0", index = "https://pypi.org/simple" },
     { name = "numba", specifier = "==0.65.0" },
-    { name = "nvidia-nvjitlink", specifier = ">=13.3,<14" },
+    { name = "nvidia-nvjitlink", specifier = ">=13.4,<14" },
     { name = "packaging", specifier = ">=25" },
     { name = "pyarrow", specifier = ">=19,<24" },
     { name = "setuptools", specifier = ">=80.10.1" },
@@ -1443,8 +1443,8 @@ nvvm = [
 
 [[package]]
 name = "cudf-cu13"
-version = "26.12.0a848.post261208201023"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
     { name = "cuda-bindings" },
@@ -1460,19 +1460,19 @@ dependencies = [
     { name = "packaging" },
     { name = "pandas" },
     { name = "pyarrow" },
-    { name = "pylibcudf-cu13", extra = ["pyarrow"] },
+    { name = "pylibcudf-cu13" },
     { name = "rich" },
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cudf-cu13/26.12.0a848.post261208201023/cudf_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cudf-cu13/26.12.0a848.post261208201023/cudf_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl" },
+    { url = "https://files.pythonhosted.org/packages/f5/3d/79f5ca2aa9e186519b97c49de3dea70692ef837846411db2d55405752b54/cudf_cu13-26.12.0-cp312-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:8b77ee88f8959ccef913d8b9120e80665ff67baa27e61a8f50c84a80de93f880", size = 999879, upload-time = "2026-12-10T21:09:59.011Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/b6/245fa5c9f373691f194a14218ec196626f3f6e6a3b4999098d2ecf440abe/cudf_cu13-26.12.0-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e7f9cc442613fc591091f9a20b742bf9c1cda2cc7a16ec7ba330c9f5bdeef5c9", size = 1000237, upload-time = "2026-12-10T21:10:46.261Z" },
 ]
 
 [[package]]
 name = "cudf-streaming-cu13"
-version = "26.12.0a848.post261208201023"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "libcudf-streaming-cu13" },
     { name = "pylibcudf-cu13" },
@@ -1480,14 +1480,14 @@ dependencies = [
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cudf-streaming-cu13/26.12.0a848.post261208201023/cudf_streaming_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cudf-streaming-cu13/26.12.0a848.post261208201023/cudf_streaming_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/e7/c8/5c3b94809b879bb062a620f3efa4cac4717e48fa654941166d454863b14f/cudf_streaming_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:35289ab33f076a518533451db307232233b12de221c55cfdafc62025fd386da3", size = 894345, upload-time = "2026-12-10T21:10:11.36Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/4d/ad30df45209550e86fcbc89c6fcdce977365e32ed6524bc0e59dfb7ed71a/cudf_streaming_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:157fcfc75d966d5df70b4736d77e1b372fde87dba04436836d0e46a0137a3d1f", size = 969309, upload-time = "2026-12-10T21:10:37.706Z" },
 ]
 
 [[package]]
 name = "cuml-cu13"
-version = "26.12.0a217.post261208202812"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings" },
     { name = "cuda-core", extra = ["cu13"] },
@@ -1509,8 +1509,8 @@ dependencies = [
     { name = "treelite" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cuml-cu13/26.12.0a217.post261208202812/cuml_cu13-26.12.0a217.post261208202812-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/cuml-cu13/26.12.0a217.post261208202812/cuml_cu13-26.12.0a217.post261208202812-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/4f/9d/af4cc7132230b79e0706a3a554b5e68bb7760376fda2c1fee840fe9a0946/cuml_cu13-26.12.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:829bf4577c0f0619d75d978645951e29644f7405458cd1ff9118620ffa87f063", size = 5613957, upload-time = "2026-12-10T21:10:29.688Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/99/ba752fd61981987d3412ac4782d542e7c1783dd0ee9aae39d2652f97f92c/cuml_cu13-26.12.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c4d77f83146c8b82a8f264a239899bac5a2e125626580fabecfe5126644101ad", size = 6031047, upload-time = "2026-12-10T21:11:06.002Z" },
 ]
 
 [[package]]
@@ -1693,8 +1693,8 @@ wheels = [
 
 [[package]]
 name = "dask-cuda"
-version = "26.12.0a18.post261208050519"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "cuda-core" },
@@ -1706,12 +1706,7 @@ dependencies = [
     { name = "zict" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/dask-cuda/26.12.0a18.post261208050519/dask_cuda-26.12.0a18.post261208050519-py3-none-manylinux_2_28_aarch64.manylinux_2_28_x86_64.whl" },
-]
-
-[package.optional-dependencies]
-cu13 = [
-    { name = "cuda-core", extra = ["cu13"] },
+    { url = "https://files.pythonhosted.org/packages/1d/0b/d6c6839e5c371f41d4e5bb9ab64176f38704b81abbc13f716da05e25ea67/dask_cuda-26.12.0-py3-none-manylinux_2_28_aarch64.manylinux_2_28_x86_64.whl", hash = "sha256:0d6dc2c12f1cfbedbb7e228a33285f1c8eb76d13509eff92cec5810cd2af0d57", size = 105681, upload-time = "2026-12-10T21:42:01.919Z" },
 ]
 
 [[package]]
@@ -1971,15 +1966,15 @@ wheels = [
 
 [[package]]
 name = "distributed-ucxx-cu13"
-version = "0.53.0a44.post261208052534"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "0.53.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rapids-dask-dependency" },
     { name = "ucxx-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/distributed-ucxx-cu13/0.53.0a44.post261208052534/distributed_ucxx_cu13-0.53.0a44.post261208052534-py3-none-manylinux_2_28_aarch64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/65/62/5a187b74d5695f629ef9e548269f6babdc940b5a4d0f73efad89b2a29d0e/distributed_ucxx_cu13-0.53.0-py3-none-manylinux_2_28_aarch64.manylinux_2_28_x86_64.whl", hash = "sha256:4ab63b1a13608a18c342321c73d93fb41492ee9ffdf5a1ae9a08c8ac3f59fad8", size = 32341, upload-time = "2026-12-10T21:11:58.854Z" },
 ]
 
 [[package]]
@@ -3966,8 +3961,8 @@ wheels = [
 
 [[package]]
 name = "libcudf-cu13"
-version = "26.12.0a848.post261208201023"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-pathfinder" },
     { name = "cuda-toolkit", extra = ["nvrtc"] },
@@ -3978,28 +3973,28 @@ dependencies = [
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcudf-cu13/26.12.0a848.post261208201023/libcudf_cu13-26.12.0a848.post261208201023-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcudf-cu13/26.12.0a848.post261208201023/libcudf_cu13-26.12.0a848.post261208201023-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/56/d6/e889732bee10f300605928bad73a23413e05c1b1a17ee89cfdc7f57bd41e/libcudf_cu13-26.12.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4228789fed9646f51530fa549fe903bc24d869eaa995a2574eb14ac59e945495", size = 287271454, upload-time = "2026-12-10T21:12:19.324Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/85/78c5b3418ca45eb1419f5da6a8330fc774d90e12885585d3f38e284c5e28/libcudf_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:456a06e8297f226631ff0049e516047e44bc8a87b6d240484553c7ad0a36054f", size = 292045578, upload-time = "2026-12-10T21:13:04.542Z" },
 ]
 
 [[package]]
 name = "libcudf-streaming-cu13"
-version = "26.12.0a848.post261208201023"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "libcudf-cu13" },
     { name = "librapidsmpf-cu13" },
     { name = "librmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcudf-streaming-cu13/26.12.0a848.post261208201023/libcudf_streaming_cu13-26.12.0a848.post261208201023-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcudf-streaming-cu13/26.12.0a848.post261208201023/libcudf_streaming_cu13-26.12.0a848.post261208201023-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/b9/96/99ebfb19f17644092ae2527cf9edccfd818921de0247efbc0715e51b2f56/libcudf_streaming_cu13-26.12.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9e52f7707295ec113f3cefade79092a43a3837312ff21f52713b5bcbfd438cdd", size = 540529, upload-time = "2026-12-10T21:12:39.544Z" },
+    { url = "https://files.pythonhosted.org/packages/27/bb/9d74085b762fdd8ca18f9507e0e5051f339015315aee4c44e4dc425a3990/libcudf_streaming_cu13-26.12.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1a8ebd8c1fdf9a308b3e44dce5862d867760bcf92ba4f0926a134f3a79b64004", size = 553738, upload-time = "2026-12-10T21:12:58.621Z" },
 ]
 
 [[package]]
 name = "libcugraph-cu13"
-version = "26.12.0a62.post261208055756"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-toolkit", extra = ["cublas", "curand", "cusolver", "cusparse"] },
     { name = "libcuvs-cu13" },
@@ -4007,14 +4002,14 @@ dependencies = [
     { name = "librmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcugraph-cu13/26.12.0a62.post261208055756/libcugraph_cu13-26.12.0a62.post261208055756-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcugraph-cu13/26.12.0a62.post261208055756/libcugraph_cu13-26.12.0a62.post261208055756-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/74/a3/edde04b0cc1bc593d634c8ebe867df1b92e4f632f09a32d6c22167a2f75c/libcugraph_cu13-26.12.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fba2401e39fab073ee86a2bf1fd96a169cf6db6b9a624c32eae9660f229af41f", size = 501100290, upload-time = "2026-12-10T21:12:32.993Z" },
+    { url = "https://files.pythonhosted.org/packages/06/ce/965b253e3f68d8e056b7ca092304f46140f37cd905ee8ced3f3cb7161663/libcugraph_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a64c28913e0b81279db81405bcda640bb91b90530b9a6e8d160ea796a35ff39a", size = 506842063, upload-time = "2026-12-10T21:13:26.002Z" },
 ]
 
 [[package]]
 name = "libcuml-cu13"
-version = "26.12.0a217.post261208202812"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-toolkit", extra = ["cublas", "cufft", "curand", "cusolver", "cusparse"] },
     { name = "libcuvs-cu13" },
@@ -4025,14 +4020,14 @@ dependencies = [
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcuml-cu13/26.12.0a217.post261208202812/libcuml_cu13-26.12.0a217.post261208202812-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcuml-cu13/26.12.0a217.post261208202812/libcuml_cu13-26.12.0a217.post261208202812-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/b4/70/681a5572b4cadc573bd07c48c0ab574ad26dd7b7608339b1d8a763e073c9/libcuml_cu13-26.12.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:dcd73c4e0d6785b584e793f64693978945553cbb2504d91653152bfeabf99aa7", size = 45268712, upload-time = "2026-12-10T21:12:16.845Z" },
+    { url = "https://files.pythonhosted.org/packages/18/db/0bebf497872b193423bc03146a316f3251ea5214e5dc55de7dedd72911b4/libcuml_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8b27bca432fc48afa1d225d7e911f39d75b437186baa04252b677cff13db943d", size = 45710961, upload-time = "2026-12-10T21:12:44.45Z" },
 ]
 
 [[package]]
 name = "libcuvs-cu13"
-version = "26.12.0a237.post261208055610"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-pathfinder" },
     { name = "cuda-toolkit", extra = ["cublas", "curand", "cusolver", "cusparse", "nvrtc"] },
@@ -4043,42 +4038,42 @@ dependencies = [
     { name = "nvidia-nvjitlink" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcuvs-cu13/26.12.0a237.post261208055610/libcuvs_cu13-26.12.0a237.post261208055610-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libcuvs-cu13/26.12.0a237.post261208055610/libcuvs_cu13-26.12.0a237.post261208055610-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/4b/50/89071d1ea782b48c18272a6f6aac3d1a3b6d35c4364a07e7fa66985a5036/libcuvs_cu13-26.12.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d64b2709ca6b77f658ee6f7961802cb1a684d7c72600ae2a867185340c8fb75c", size = 216291628, upload-time = "2026-12-10T21:12:36.417Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/42/f8326b9bd23987268bd1d62c32ef1b825469d833a9215a051dae1cb5dc41/libcuvs_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e56178614a3f2b812eb073144a8c8478575b4943fa9ec5489d4c4c617442ce08", size = 217814068, upload-time = "2026-12-10T21:13:34.412Z" },
 ]
 
 [[package]]
 name = "libkvikio-cu13"
-version = "26.12.0a51.post261208050525"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-pathfinder" },
     { name = "cuda-toolkit", extra = ["cufile"] },
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libkvikio-cu13/26.12.0a51.post261208050525/libkvikio_cu13-26.12.0a51.post261208050525-py3-none-manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libkvikio-cu13/26.12.0a51.post261208050525/libkvikio_cu13-26.12.0a51.post261208050525-py3-none-manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/bc/45/0c9f8e6e249d8fa9ba5f7ee07ee327f0c70376674fea0d3e8f4aa7bded0f/libkvikio_cu13-26.12.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:137bc2c47859f1d95c3942be4b1593d6f7e8f734b45b1e64f815de94447483d7", size = 4437527, upload-time = "2026-12-10T21:12:20.636Z" },
+    { url = "https://files.pythonhosted.org/packages/65/4f/dde507d4ad6c42d239ac02c4df9b659685fcc49145e94373a7d120b02f40/libkvikio_cu13-26.12.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:962793662dbd980b3b7aa8d0335cd5f58b61ffd5aa62a26fa8612a92b8997665", size = 4268134, upload-time = "2026-12-10T21:13:18.114Z" },
 ]
 
 [[package]]
 name = "libnvforest-cu13"
-version = "26.12.0a59.post261208055608"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "libraft-cu13" },
     { name = "librmm-cu13" },
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libnvforest-cu13/26.12.0a59.post261208055608/libnvforest_cu13-26.12.0a59.post261208055608-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libnvforest-cu13/26.12.0a59.post261208055608/libnvforest_cu13-26.12.0a59.post261208055608-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/a5/34/6ec40a2b2474e128c714c480cdbc2ebed113fa0be90f5609995ca40b96f3/libnvforest_cu13-26.12.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:032f1f167ceb7b6f6b2d51d299145a0e81a19bc595bad3e1548feba6357ebe8a", size = 25134878, upload-time = "2026-12-10T21:12:25.768Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/db/9192efcc29f5a47a8a9680c503942eeb34b55e69cb6ab7f9202612d19c7d/libnvforest_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b16bd28e1bcc1db81f9fcedb24dac5791eecbb670309952e7e6eb143d87f1fe5", size = 25215366, upload-time = "2026-12-10T21:12:49.551Z" },
 ]
 
 [[package]]
 name = "libraft-cu13"
-version = "26.12.0a57.post261208054351"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-toolkit", extra = ["cublas", "curand", "cusolver", "cusparse"] },
     { name = "librmm-cu13" },
@@ -4086,34 +4081,34 @@ dependencies = [
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libraft-cu13/26.12.0a57.post261208054351/libraft_cu13-26.12.0a57.post261208054351-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libraft-cu13/26.12.0a57.post261208054351/libraft_cu13-26.12.0a57.post261208054351-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/85/bd/9af5a16b2d0298537679146320976f1182a899fbf56798d935f090821054/libraft_cu13-26.12.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:15cb55e2d02a403d9758df7727147aec3ce725b73f9414592cbcb35ab4cf7f59", size = 9665836, upload-time = "2026-12-10T21:12:25.521Z" },
+    { url = "https://files.pythonhosted.org/packages/32/13/52e31340afff1bce0092df24089718b60481eacf74ef1b0755d6986d501b/libraft_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e9579f3497f87d906661b6a0697e04e9ed9f489073d234146a241c7f6ad964de", size = 9703426, upload-time = "2026-12-10T21:13:04.98Z" },
 ]
 
 [[package]]
 name = "librapidsmpf-cu13"
-version = "26.12.0a89.post261208055803"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "libkvikio-cu13" },
     { name = "librmm-cu13" },
     { name = "libucxx-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/librapidsmpf-cu13/26.12.0a89.post261208055803/librapidsmpf_cu13-26.12.0a89.post261208055803-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/librapidsmpf-cu13/26.12.0a89.post261208055803/librapidsmpf_cu13-26.12.0a89.post261208055803-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/2e/50/7d471262bfce3caa6bae9bb775be619b126bc780d9c3764012d4d4a62952/librapidsmpf_cu13-26.12.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:46dadc55fc02d2d6ff536a7355831f4c96ae6cd378e2f6fc8a2fa81eeb369488", size = 2881952, upload-time = "2026-12-10T21:12:28.76Z" },
+    { url = "https://files.pythonhosted.org/packages/31/07/e1ca1fc6bbd4871a943e60595b85d2ee9649df756f747a93fd037e15e51a/librapidsmpf_cu13-26.12.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2c06a4fb1a06e5ef16e99dae4539aeff16704dd240e91784157967e6283f9255", size = 3130502, upload-time = "2026-12-10T21:12:53.329Z" },
 ]
 
 [[package]]
 name = "librmm-cu13"
-version = "26.12.0a41.post261208050524"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rapids-logger" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/librmm-cu13/26.12.0a41.post261208050524/librmm_cu13-26.12.0a41.post261208050524-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/librmm-cu13/26.12.0a41.post261208050524/librmm_cu13-26.12.0a41.post261208050524-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/3e/3c/03b64c02786588e425ee9052b0b50dd0ad6f422f256d7b9b7559d19315dc/librmm_cu13-26.12.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:248893cecbb75ad05563c2c1af4436521f4b0b41047e81472e2ef7dfedb1555f", size = 5450157, upload-time = "2026-12-10T21:12:32.48Z" },
+    { url = "https://files.pythonhosted.org/packages/27/f5/5fc5264d1f9794712f787edcd89f761d191683a1462a6b3933ff035da499/librmm_cu13-26.12.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:51f3a2ae4abc6974d3dbe8e428c90749457e79738d8d95fe2bce00b0a7791fb4", size = 5461233, upload-time = "2026-12-10T21:12:55.948Z" },
 ]
 
 [[package]]
@@ -4150,15 +4145,15 @@ wheels = [
 
 [[package]]
 name = "libucxx-cu13"
-version = "0.53.0a44.post261208052534"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "0.53.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "librmm-cu13" },
     { name = "libucx-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libucxx-cu13/0.53.0a44.post261208052534/libucxx_cu13-0.53.0a44.post261208052534-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/libucxx-cu13/0.53.0a44.post261208052534/libucxx_cu13-0.53.0a44.post261208052534-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/f6/f7/d28b3a5d528defff67baa971ceea8fcc7c0f2b6c28eb531c649f6821d059/libucxx_cu13-0.53.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:561a529dfd5f1557c412e0a2cd8892cce5df595baea1dd661bb660b5150014bd", size = 5376558, upload-time = "2026-12-10T21:43:32.343Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/62/83822affa578c9daabc4f94fef92dba312d9cafeda598b204e54a7722c32/libucxx_cu13-0.53.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:473bc075b3c9aba2529a88310d1ee3a5a3480595a5edc191209da4073cbed958", size = 5397719, upload-time = "2026-12-10T21:43:53.238Z" },
 ]
 
 [[package]]
@@ -5438,9 +5433,9 @@ requires-dist = [
     { name = "comment-parser" },
     { name = "cosmos-xenna", specifier = "==0.2.0" },
     { name = "cuda-python", marker = "extra == 'audio-cuda13'", specifier = ">=13.0.1,<14" },
-    { name = "cudf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
-    { name = "cudf-streaming-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
-    { name = "cuml-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
+    { name = "cudf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
+    { name = "cudf-streaming-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
+    { name = "cuml-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
     { name = "cvcuda-cu13", marker = "extra == 'video-cuda13'" },
     { name = "data-designer", marker = "extra == 'sdg-cpu'", specifier = ">=1.0.1" },
     { name = "datasets", specifier = ">=4.0.0" },
@@ -5539,8 +5534,8 @@ requires-dist = [
     { name = "pycuda", marker = "extra == 'video-cuda13'" },
     { name = "pydub", marker = "extra == 'audio-common'", specifier = ">=0.25.1" },
     { name = "pylance", marker = "extra == 'lance'", specifier = ">=7" },
-    { name = "pylibcugraph-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
-    { name = "pylibraft-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
+    { name = "pylibcugraph-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
+    { name = "pylibraft-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
     { name = "pyloudnorm", marker = "extra == 'audio-common'" },
     { name = "pynvvideocodec", marker = "platform_machine == 'x86_64' and sys_platform != 'darwin' and extra == 'video-media'", specifier = "==2.0.2" },
     { name = "pypdfium2", marker = "extra == 'interleaved-cpu'" },
@@ -5548,8 +5543,8 @@ requires-dist = [
     { name = "quack-kernels", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'vllm') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'vllm')", specifier = ">=0.4.1" },
     { name = "qwen-asr", marker = "platform_machine == 'x86_64' and sys_platform != 'darwin' and extra == 'audio-cuda13'", specifier = "==0.0.6" },
     { name = "qwen-omni-utils", marker = "extra == 'audio-cuda13'", specifier = ">=0.0.9" },
-    { name = "raft-dask-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
-    { name = "rapidsmpf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0a0,<26.13" },
+    { name = "raft-dask-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
+    { name = "rapidsmpf-cu13", marker = "extra == 'deduplication-cuda13'", specifier = ">=26.12.0,<26.13" },
     { name = "ray", extras = ["data", "default"], specifier = ">=2.57.0" },
     { name = "ray", extras = ["serve"], marker = "extra == 'inference-server'", specifier = ">=2.57.0" },
     { name = "requests", marker = "extra == 'translation-nmt'" },
@@ -5988,8 +5983,8 @@ wheels = [
 
 [[package]]
 name = "nvforest-cu13"
-version = "26.12.0a59.post261208055608"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings" },
     { name = "cuda-core", extra = ["cu13"] },
@@ -6002,8 +5997,8 @@ dependencies = [
     { name = "treelite" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/nvforest-cu13/26.12.0a59.post261208055608/nvforest_cu13-26.12.0a59.post261208055608-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/nvforest-cu13/26.12.0a59.post261208055608/nvforest_cu13-26.12.0a59.post261208055608-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/a2/54/bf4d27e4446883c7a0a1981be14bf07748ac951ac99a7e3136c2678875d5/nvforest_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3438ae6ec612174a244e2082e307a6598e9b02d1ccff04db87b402d173a6242a", size = 912161, upload-time = "2026-12-10T21:43:40.456Z" },
+    { url = "https://files.pythonhosted.org/packages/39/40/09eb32189c32a0e78e206bce1a690e42cd765d1648398f772092a50349b2/nvforest_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ed1688685e117057ec9cbc042a0461a56b488eec4ff436a5fd5aef5eeb80a107", size = 968618, upload-time = "2026-12-10T21:44:01.496Z" },
 ]
 
 [[package]]
@@ -7985,8 +7980,8 @@ wheels = [
 
 [[package]]
 name = "pylibcudf-cu13"
-version = "26.12.0a848.post261208201023"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings" },
     { name = "libcudf-cu13" },
@@ -7994,19 +7989,14 @@ dependencies = [
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibcudf-cu13/26.12.0a848.post261208201023/pylibcudf_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibcudf-cu13/26.12.0a848.post261208201023/pylibcudf_cu13-26.12.0a848.post261208201023-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
-]
-
-[package.optional-dependencies]
-pyarrow = [
-    { name = "pyarrow" },
+    { url = "https://files.pythonhosted.org/packages/ac/f2/78d28b18494881a8c206223be978d3320e7c16e073dcc3a745da5916c434/pylibcudf_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a58b4a81e2438a85931bb3ff02d766e213cd9aab0a8c2a3de76f2ad22305d9fa", size = 8245316, upload-time = "2026-12-10T21:43:49.758Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/20/a5551842d3c9baa020a97834d015b282ee7d0ddc7d347578ba0394d5f109/pylibcudf_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6417317d51ced961ec0f5f546a2798beeae8369bbfcaff662c1e652874d76877", size = 9084201, upload-time = "2026-12-10T21:44:16.061Z" },
 ]
 
 [[package]]
 name = "pylibcugraph-cu13"
-version = "26.12.0a62.post261208055756"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cupy-cuda13x", extra = ["ctk"] },
     { name = "libcugraph-cu13" },
@@ -8016,14 +8006,14 @@ dependencies = [
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibcugraph-cu13/26.12.0a62.post261208055756/pylibcugraph_cu13-26.12.0a62.post261208055756-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibcugraph-cu13/26.12.0a62.post261208055756/pylibcugraph_cu13-26.12.0a62.post261208055756-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/26/72/147e54a6790847b462403da35920024a411c3e7f90d96555a12a23479d3f/pylibcugraph_cu13-26.12.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f1a5b41cea6e1b0b18acc90dae4c30503e8444d5650fd6e2f476503b01c019cd", size = 1924855, upload-time = "2026-12-10T21:43:54.47Z" },
+    { url = "https://files.pythonhosted.org/packages/16/81/e9654327ee1aced314827cae1aad2eca9ece0b9027c63f1670cf4f096646/pylibcugraph_cu13-26.12.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e5a0bfd449d07c059583913fe8e0fa2fed393e00cee6dcfc841319b61bd4ff26", size = 1989525, upload-time = "2026-12-10T21:44:36.392Z" },
 ]
 
 [[package]]
 name = "pylibraft-cu13"
-version = "26.12.0a57.post261208054351"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings" },
     { name = "libraft-cu13" },
@@ -8032,8 +8022,8 @@ dependencies = [
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibraft-cu13/26.12.0a57.post261208054351/pylibraft_cu13-26.12.0a57.post261208054351-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/pylibraft-cu13/26.12.0a57.post261208054351/pylibraft_cu13-26.12.0a57.post261208054351-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/8a/ab/317fc674a98b2c7e83411a5a233e06c4291647d6424ffcf8bf17258c64a2/pylibraft_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e4098d20dfa50d9a109e382287dcc460dd0ef566ce0092ba5aad8f6fa71c30c0", size = 957058, upload-time = "2026-12-11T17:16:27.585Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/d6/919007c901b5a0acc3cd7beb9ec9cb2b319fdacc8a52977fc55fab3bbf18/pylibraft_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2a58971af6072ae01f6571c923b519b4620351131f067b885985f000a4e77530", size = 983675, upload-time = "2026-12-11T17:17:15.166Z" },
 ]
 
 [[package]]
@@ -8474,10 +8464,10 @@ wheels = [
 
 [[package]]
 name = "raft-dask-cu13"
-version = "26.12.0a57.post261208054351"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "dask-cuda", extra = ["cu13"] },
+    { name = "dask-cuda" },
     { name = "distributed-ucxx-cu13" },
     { name = "libraft-cu13" },
     { name = "nvidia-nccl-cu13" },
@@ -8485,44 +8475,44 @@ dependencies = [
     { name = "rapids-dask-dependency" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/raft-dask-cu13/26.12.0a57.post261208054351/raft_dask_cu13-26.12.0a57.post261208054351-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/raft-dask-cu13/26.12.0a57.post261208054351/raft_dask_cu13-26.12.0a57.post261208054351-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/d4/98/aa27ffa906424e1b0b529eec0195ec27ffadf2d7c73d33ab41429d711169/raft_dask_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5ab5dfd54c4bc566092b1288592a237682e2e51642d38568aef5b628510cb52c", size = 1104806, upload-time = "2026-12-10T21:45:30.718Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/e1/edeae694b6b17f1ed8af3a3e784623405533d5c498ebfae4986208968ad2/raft_dask_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a13c745a2d40bf2425d4872458b7b0b76bac05fae6bfaf4c3e58bd17fad66522", size = 1159744, upload-time = "2026-12-10T21:45:52.725Z" },
 ]
 
 [[package]]
 name = "rapids-dask-dependency"
-version = "26.12.0a2.post261111003051"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bokeh" },
     { name = "dask" },
     { name = "distributed" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rapids-dask-dependency/26.12.0a2.post261111003051/rapids_dask_dependency-26.12.0a2.post261111003051-py3-none-any.whl" },
+    { url = "https://files.pythonhosted.org/packages/ca/e7/f6e7620005851aee3408ea2c69d745ababf213a704c39f37b40800a8d12d/rapids_dask_dependency-26.12.0-py3-none-any.whl", hash = "sha256:5cecd7fd7ba68c5974032e267b9ace8a5ddbfacbff6dfaa5fbdce7640242cce7", size = 10304, upload-time = "2026-12-10T21:45:32.626Z" },
 ]
 
 [[package]]
 name = "rapids-logger"
 version = "0.3.0"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rapids-logger/0.3.0/rapids_logger-0.3.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rapids-logger/0.3.0/rapids_logger-0.3.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/68/a2/2761d3ba39b18151f4e0b2d4e3480856c69ab1b439d8e530512ad618e6c2/rapids_logger-0.3.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6ca9359d6187934f93e0bbadaa1bd5af72e567e536d41227192d39967125ef32", size = 253725, upload-time = "2026-08-04T16:06:06.533Z" },
+    { url = "https://files.pythonhosted.org/packages/68/3a/78f6245eefe6654b7ec2c8e92f168ee63ec4cfb69c10c4ca71dbeffd9aff/rapids_logger-0.3.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9d9094dd241c4e0f2d0c3bad448871e62f9b915e1ef65db41b0a1cf4473b1066", size = 274252, upload-time = "2026-08-04T16:06:07.553Z" },
 ]
 
 [[package]]
 name = "rapidsmpf-cu13"
-version = "26.12.0a89.post261208055803"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "librapidsmpf-cu13" },
     { name = "rmm-cu13" },
     { name = "ucxx-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rapidsmpf-cu13/26.12.0a89.post261208055803/rapidsmpf_cu13-26.12.0a89.post261208055803-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rapidsmpf-cu13/26.12.0a89.post261208055803/rapidsmpf_cu13-26.12.0a89.post261208055803-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/e5/5a/a4eb1fd80baf3012ad60e7397e8d1c0abb453468e98db1c362e6da253988/rapidsmpf_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:42b1fe384405adfef04ae130b700dd200ffbf33e728d74c3f5fcbb6e2f61c855", size = 2410740, upload-time = "2026-12-10T21:45:32.953Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/9c/bffc030038bfbff056fd9bd473fd9d4afb2ab97df49019c835a263d0ab07/rapidsmpf_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5ad3c140fbddbeb80a0208dbc1d337e57e72a60864b2a55a4ff51ff381f09642", size = 2495891, upload-time = "2026-12-10T21:45:57.789Z" },
 ]
 
 [[package]]
@@ -8790,8 +8780,8 @@ wheels = [
 
 [[package]]
 name = "rmm-cu13"
-version = "26.12.0a41.post261208050524"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "26.12.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings" },
     { name = "librmm-cu13" },
@@ -8799,8 +8789,8 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.13' and platform_machine == 'x86_64') or (python_full_version >= '3.13' and platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine != 'aarch64' and platform_machine != 'x86_64') or (platform_machine != 'x86_64' and sys_platform != 'linux') or sys_platform == 'darwin'" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rmm-cu13/26.12.0a41.post261208050524/rmm_cu13-26.12.0a41.post261208050524-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/rmm-cu13/26.12.0a41.post261208050524/rmm_cu13-26.12.0a41.post261208050524-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/0b/cb/c6d58d867aacd3bd4a8f9cebef491cf652d26200bf70803e666adcfd0187/rmm_cu13-26.12.0-cp312-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6be860e6affc6decb0ddd2b32ef73b91e4f504aecf2a0b2d83ffe0de7ddbb522", size = 716417, upload-time = "2026-12-10T21:45:37.44Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/f6/db9345f0d0c730e1d30e9f783e0df224af7324185b9d5c4a8f107727c3ec/rmm_cu13-26.12.0-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:639a84c04dac566216a6852e96e9efb911a3aba42d53eb4fe556eb4e5f450be3", size = 736535, upload-time = "2026-12-10T21:46:00.1Z" },
 ]
 
 [[package]]
@@ -10374,8 +10364,8 @@ wheels = [
 
 [[package]]
 name = "ucxx-cu13"
-version = "0.53.0a44.post261208052534"
-source = { registry = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple" }
+version = "0.53.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-core" },
     { name = "libucxx-cu13" },
@@ -10385,8 +10375,8 @@ dependencies = [
     { name = "rmm-cu13" },
 ]
 wheels = [
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ucxx-cu13/0.53.0a44.post261208052534/ucxx_cu13-0.53.0a44.post261208052534-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl" },
-    { url = "https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ucxx-cu13/0.53.0a44.post261208052534/ucxx_cu13-0.53.0a44.post261208052534-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" },
+    { url = "https://files.pythonhosted.org/packages/29/9f/54d0cf5f0c18fbc83d528126b7939c4b2304ed1796c2f644bf4d923566be/ucxx_cu13-0.53.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:8b98989aeaef699e41a26415cb9a88f666887f4529850048ceef3a73ce8e16cc", size = 686414, upload-time = "2026-12-10T21:45:39.09Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/b8/73bc2f865bb6cd6e33ea428f9f6bddd89686ce221cfd4ee00dd7e32c6e70/ucxx_cu13-0.53.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:642bdf9d9d4538bc93209ab1fe53de016acd2a38d0bed0d4c488e912b6c08dac", size = 716453, upload-time = "2026-12-10T21:46:00.08Z" },
 ]
 
 [[package]]

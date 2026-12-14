@@ -191,17 +191,16 @@ python -m pip install \
   "nemo-curator[inference_server]"
 ```
 
-Dynamo and NIXL are resolved from public PyPI. This development checkout
-temporarily uses RAPIDS 26.12 nightlies and pins stable DALI `1.52.0`, which
+Dynamo, NIXL, and released RAPIDS 26.12 packages are resolved from public PyPI.
+This development checkout pins stable DALI `1.52.0`, which
 selects nvImageCodec 0.6.1. DALI 1.52 uses the older `nvidia-nvcomp-cu13`
 distribution alongside RAPIDS' `nvidia-libnvcomp-cu13` 6.0 distribution.
-Newer stable DALI versions pin nvCOMP 5 using that same latter package name,
-preventing them from resolving alongside RAPIDS 26.12.
+DALI 2.4 pins nvCOMP 5 using that same latter package name, preventing it
+from resolving alongside RAPIDS 26.12. DALI 2.5 uses nvCOMP 6, but upgrading
+the DALI/nvImageCodec stack requires separate compatibility validation.
 
 For this checkout, prefer `uv sync` or a locally built image so the declared
-indexes and lockfile are used. Direct `pip` or `uv pip` installation of the
-development extras that need these packages also requires
-`--extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple`.
+indexes and lockfile are used.
 For `image_cuda13`, use
 `--extra-index-url https://developer.download.nvidia.com/compute/redist`
 to obtain the stable DALI wheels directly rather than its PyPI installer stub.
