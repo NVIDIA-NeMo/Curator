@@ -253,7 +253,7 @@ python benchmarking/scripts/audio_qwen_omni_asr_benchmark.py \
   --input-manifest=/results/<group>_metadata/results/metadata.jsonl
 ```
 
-| ASR group (cohort) | ASR input clips | Ray Data | Xenna | Flagged (Ray Data / Xenna) |
+| ASR group (cohort) | ASR input clips | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** | Flagged (Ray Data / Xenna) |
 | --- | ---: | ---: | ---: | ---: |
 | `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 122,457 (343.5 h) | 68.1 min, **37.8** | 48.9 min, **52.7** | 4 / 4 |
 | `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 104,391 (386.2 h) | 72.8 min, **39.8** | 50.8 min, **57.1** | 2 / 2 |
@@ -262,17 +262,16 @@ python benchmarking/scripts/audio_qwen_omni_asr_benchmark.py \
 | `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 45,435 (86.5 h) | 48.9 min, **13.3** | 47.6 min, **13.6** | 0 / 0 |
 | `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 8,324 (29.3 h) | 11.3 min, **19.4** | 11.7 min, **18.8** | 0 / 0 |
 
-Times are `time_taken_s`, which includes model start-up and warm-up. ASR throughput is in input clip audio hours per
-GPU hour: the clips' audio hours divided by eight GPUs times `time_taken_s`. Every group's metadata output was below its
-ASR cap, so each run took all of it. The input clips are the Ray Data run's; Xenna's differ by the few clips whose
-language selection differed. The metadata and text stages' numbers are in
-[metadata/README.md](../metadata/README.md#observed-throughput) and
+Times are `time_taken_s`, which includes model start-up and warm-up. ASR throughput (bold) is in input clip audio hours
+per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB GPUs: the clips' audio hours divided by eight GPUs times
+`time_taken_s`. Every group's metadata output was below its ASR cap, so each run took all of it. The input clips are the
+Ray Data run's; Xenna's differ by the few clips whose language selection differed. The metadata and text stages' numbers
+are in [metadata/README.md](../metadata/README.md#observed-throughput) and
 [text_pipeline/README.md](../text_pipeline/README.md#observed-throughput), and the three stages' total in the
-[index](../README.md#observed-throughput). Main's Qwen3-Omni ASR benchmark measured
-28.6 (Ray Data) and 50.8 (Xenna) audio hours per GPU hour on 80.6 hours of LibriSpeech utterances with Qwen3-Omni alone
-(2026-10-20, its whole-node rates divided by eight); `en_qwen_omni_qwen_asr` also runs Qwen3-ASR recovery, the
-hallucination checks and agreement on every clip, and reaches 37.8 and 52.7 (132% and 104% of those rates) on its
-343.5 hours of VAD clips.
+[index](../README.md#observed-throughput). Main's Qwen3-Omni ASR benchmark measured 28.6 (Ray Data) and 50.8 (Xenna)
+audio-h/GPU-h on 80.6 hours of LibriSpeech utterances with Qwen3-Omni alone, on the same kind of node (2026-10-20, its
+whole-node rates divided by eight); `en_qwen_omni_qwen_asr` also runs Qwen3-ASR recovery, the hallucination checks and
+agreement on every clip, and reaches 37.8 and 52.7 (132% and 104% of those rates) on its 343.5 hours of VAD clips.
 
 ## Troubleshooting
 

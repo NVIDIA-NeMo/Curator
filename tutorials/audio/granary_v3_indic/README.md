@@ -386,24 +386,25 @@ python benchmarking/scripts/audio_text_llm_benchmark.py \
   --max-input-hours=139 --input-manifest=/results/indic_asr/results/indic_asr.jsonl
 ```
 
-| Stage | Input | Ray Data | Xenna |
+| Stage | Input | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** |
 | --- | --- | ---: | ---: |
 | Metadata | 86,937 recordings (180.0 h) | 161.8 min, **8.3** | 29.3 min, **46.1** |
 | ASR | 66,310 clips (132.6 h) | 76.5 min, **13.0** | 24.7 min, **40.2** |
 | Text | 66,310 rows (132.6 h), 530,112 requests (1,197 fallbacks) | 64.6 min, **15.4** | 60.8 min, **16.4** |
 
-Times are `time_taken_s`. Throughput is in input audio hours per GPU hour: each stage's input audio hours divided by
-eight GPUs times `time_taken_s`. Metadata and ASR include model start-up; text excludes the text server's start-up (11.4
-minutes on Ray Data, 11.7 on Xenna), and counting it gives 13.1 and 13.7. The text runs used the YAML's earlier Ray
-Serve server block in that image, which started one replica (two GPUs) before the stage and added up to three while it
-ran. The YAML now starts four Dynamo replicas before the stage, in `curator-granary-full`; that setup has not been
-measured yet. The metadata output was below the ASR and text caps, so both stages ran on all of it. ASR flagged 18
-clips. Language selection differed on a few clips between the executors, so Xenna's ASR and text stages received 66,280
-rows. On Kathbath's short recordings (7.5 s on average), Ray Data's metadata and ASR rates are about a fifth and a third
-of Xenna's. Main's metadata benchmark measured 20.8 (Ray Data) and 59.0 (Xenna) audio hours per GPU hour on English
-LibriSpeech, without Indic Transcribe, and its Indic ASR benchmark 48.5 and 450.6 on 531.8 hours of Hindi with one
-Parakeet model (2026-10-20, its whole-node rates divided by eight); this ASR stage runs two models on every clip (Indic
-Transcribe and the language's IndicConformer) across 10 languages.
+Times are `time_taken_s`. Throughput (bold) is in input audio hours per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB
+GPUs: each stage's input audio hours divided by eight GPUs times `time_taken_s`. Metadata and ASR include model
+start-up; text excludes the text server's start-up (11.4 minutes on Ray Data, 11.7 on Xenna), and counting it gives 13.1
+and 13.7. The text runs used the YAML's earlier Ray Serve server block in that image, which started one replica (two
+GPUs) before the stage and added up to three while it ran. The YAML now starts four Dynamo replicas before the stage, in
+`curator-granary-full`; that setup has not been measured yet. The metadata output was below the ASR and text caps, so
+both stages ran on all of it. ASR flagged 18 clips. Language selection differed on a few clips between the executors, so
+Xenna's ASR and text stages received 66,280 rows. On Kathbath's short recordings (7.5 s on average), Ray Data's metadata
+and ASR rates are about a fifth and a third of Xenna's. Main's metadata benchmark measured 20.8 (Ray Data) and 59.0
+(Xenna) audio-h/GPU-h on English LibriSpeech, without Indic Transcribe, and its Indic ASR benchmark 48.5 and 450.6 on
+531.8 hours of Hindi with one Parakeet model, on the same kind of node (2026-10-20, its whole-node rates divided by
+eight); this ASR stage runs two models on every clip (Indic Transcribe and the language's IndicConformer) across 10
+languages.
 
 In an earlier run (2026-11-19), the IndicConformer recovery text agreed with the primary Indic Transcribe text at 0.97
 to 0.99 character similarity in each of nine languages. The sample clips of section 2 passed sections 2 to 4 on the

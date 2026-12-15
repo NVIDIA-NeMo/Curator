@@ -24,6 +24,9 @@ shared:
     target_codec: pcm_f32le
     keep_waveform_in_task: true
     write_to_disk: false
+    # The recording's own sample rate and channel count, before the conversion to 16 kHz mono.
+    original_sampling_rate_key: original_sampling_rate
+    original_channels_key: original_channels
 
   inference_sortformer_stage:
     _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceSortformerStage

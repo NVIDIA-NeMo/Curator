@@ -21,9 +21,11 @@ import tarfile
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import soundfile as sf
-from datasets import Audio, Dataset, Features
+from datasets import Audio, Features
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarking" / "data_prep"))
 
@@ -36,7 +38,9 @@ def _parquet(path: Path, seconds: list[float]) -> str:
         buffer = io.BytesIO()
         sf.write(buffer, np.zeros(int(s * 16000), dtype=np.int16), 16000, format="WAV")
         clips.append({"bytes": buffer.getvalue(), "path": None})
-    Dataset.from_dict({"audio": clips}, features=Features({"audio": Audio(decode=False)})).to_parquet(path)
+    # Written with pyarrow: Dataset.from_dict would load torchcodec, which needs the FFmpeg libraries.
+    schema = Features({"audio": Audio(decode=False)}).arrow_schema
+    pq.write_table(pa.Table.from_pydict({"audio": clips}, schema=schema), path)
     return str(path)
 
 

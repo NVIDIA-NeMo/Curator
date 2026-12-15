@@ -104,6 +104,11 @@ def test_each_asr_group_chains_metadata_asr_and_text(tree: str, asr: str, overri
         "original_end",
     )
     assert metadata[-2].original_file_key == "original_audio_filepath"
+    # The resampler records the recording's own sample rate and channel count, lost in the conversion to 16 kHz mono.
+    assert (metadata[1].original_sampling_rate_key, metadata[1].original_channels_key) == (
+        "original_sampling_rate",
+        "original_channels",
+    )
     # Each text operation reads a key the ASR YAML or an earlier operation writes; a missing key reads as empty text.
     written = {asr_stages[-2].output_text_key}
     for stage in text[1:-1]:

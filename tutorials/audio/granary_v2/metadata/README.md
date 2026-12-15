@@ -482,7 +482,7 @@ python benchmarking/scripts/audio_granary_metadata_benchmark.py \
   --input-manifest=/datasets/<cohort>/manifest.jsonl
 ```
 
-| ASR group (cohort) | Recordings | Speech clips | Ray Data | Xenna |
+| ASR group (cohort) | Recordings | Speech clips | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** |
 | --- | ---: | ---: | ---: | ---: |
 | `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 90,579 | 126,139 | 94.8 min, **29.3** | 44.3 min, **62.6** |
 | `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 132,486 | 162,077 | 211.9 min, **21.2** | 59.6 min, **75.5** |
@@ -491,13 +491,14 @@ python benchmarking/scripts/audio_granary_metadata_benchmark.py \
 | `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 88,886 | 89,807 | 88.4 min, **16.6** | 33.4 min, **44.0** |
 | `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 5,727 | 11,354 | 12.1 min, **30.0** | 8.3 min, **43.4** |
 
-Times are `time_taken_s`, which includes model start-up. Throughput is in source audio hours per GPU hour: the cohort's
-audio hours divided by eight GPUs times `time_taken_s`. Both executors wrote the same speech clips, and their
-language-ID rejections differed by at most 20 clips per cohort. Ray Data's rate falls on cohorts of many recordings
-(18.2 and 16.6 on the Ukrainian-Lithuanian and Thai-Persian cohorts' 89,000 to 95,000 recordings), and on the
-Italian-Spanish-French cohort it fell after about 100,000 clips. Main's metadata benchmark measured 20.8 (Ray Data) and
-59.0 (Xenna) audio hours per GPU hour on 107.8 hours of LibriSpeech on the same kind of node (2026-10-20, its
-whole-node rates divided by eight); on the 370-hour LibriSpeech cohort this YAML runs at 29.3 and 62.6.
+Times are `time_taken_s`, which includes model start-up. Throughput (bold) is in source audio hours per GPU hour
+(audio-h/GPU-h) on NVIDIA H100 80 GB GPUs: the cohort's audio hours divided by eight GPUs times `time_taken_s`. Both
+executors wrote the same speech clips, and their language-ID rejections differed by at most 20 clips per cohort. Ray
+Data's rate falls on cohorts of many recordings (18.2 and 16.6 on the Ukrainian-Lithuanian and Thai-Persian cohorts'
+89,000 to 95,000 recordings), and on the Italian-Spanish-French cohort it fell after about 100,000 clips. Main's
+metadata benchmark measured 20.8 (Ray Data) and 59.0 (Xenna) audio-h/GPU-h on 107.8 hours of LibriSpeech on the same
+kind of node (2026-10-20, its whole-node rates divided by eight); on the 370-hour LibriSpeech cohort this YAML runs at
+29.3 and 62.6.
 
 ## Use your own recordings
 
