@@ -156,7 +156,7 @@ Keep checkpoint metadata until you have validated the output. After a successful
 - `EmptyTask()` is a class instance with root ID `"0"`. It replaces the former shared `EmptyTask` singleton pattern.
 - Source outputs use `Task.get_deterministic_id()` when the task type implements it. `FileGroupTask` hashes its sorted paths, which keeps unchanged file groups stable if other groups are added or removed.
 - A custom source task's deterministic ID must be stable, unique within the source, and must not contain underscores. Resumability uses the final underscore-separated lineage segment as the source ID, so underscores can make distinct sources collide during checkpoint lookup.
-- Otherwise, a source output uses its position. Reordering positional sources can make a checkpoint refer to different work.
+- Otherwise, a source output uses its position. If the source stage receives several tasks, for example from `initial_tasks`, the source ID also includes the position of the parent. Reordering positional sources can make a checkpoint refer to different work.
 - One-to-one results inherit their positional parent and append `0`.
 - A single input can fan out deterministically; child positions are appended.
 - For a custom batch mapping with multiple inputs and a different number of outputs (M→K where M is greater than one and M does not equal K), parentage is ambiguous. Outputs receive random IDs prefixed with `r`, and resumability logs a warning and leaves those sources pending.
