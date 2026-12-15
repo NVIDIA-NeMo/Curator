@@ -24,6 +24,19 @@ import torch
 from nemo_curator.models.clip import CLIPAestheticScorer, CLIPImageEmbeddings
 
 
+def _embeddings_with_mocked_encoder(features: torch.Tensor, **options: bool) -> CLIPImageEmbeddings:
+    """A CLIPImageEmbeddings whose processor and encoder are mocks, so it needs no weights and no GPU."""
+    model = CLIPImageEmbeddings(model_dir="test_models/clip", **options)
+    model.clip = Mock()
+    model.clip.get_image_features.return_value = features
+    pixel_values = Mock(to=Mock(return_value=torch.zeros(len(features), 3, 224, 224)))
+    model.processor = Mock(return_value={"pixel_values": pixel_values})
+    return model
+
+
+_TWO_IMAGES = [np.zeros((8, 8, 3), dtype=np.uint8)] * 2
+
+
 class TestCLIPImageEmbeddings:
     """Test cases for CLIPImageEmbeddings model class."""
 
@@ -205,6 +218,39 @@ class TestCLIPImageEmbeddings:
 
         norms = torch.linalg.vector_norm(out, dim=-1)
         assert torch.allclose(norms, torch.ones_like(norms), atol=1e-5)
+
+    def test_allow_tf32_is_scoped_to_the_call(self) -> None:
+        """allow_tf32 turns TF32 matmuls on for the forward pass and restores the process-wide setting after."""
+        process_setting = torch.backends.cuda.matmul.allow_tf32  # False unless the process changed torch's default
+        model = _embeddings_with_mocked_encoder(torch.ones(2, 4), allow_tf32=True)
+        seen_during_forward = []
+
+        def forward(pixel_values: torch.Tensor) -> torch.Tensor:
+            seen_during_forward.append(torch.backends.cuda.matmul.allow_tf32)
+            return torch.ones(len(pixel_values), 4)
+
+        model.clip.get_image_features.side_effect = forward
+
+        model(_TWO_IMAGES)
+
+        assert (seen_during_forward, torch.backends.cuda.matmul.allow_tf32) == ([True], process_setting)
+
+    @pytest.mark.parametrize(("device", "autocast_enabled"), [("cpu", False), ("cuda", True)])
+    def test_half_precision_autocasts_on_gpu_only(self, device: str, autocast_enabled: bool) -> None:
+        """half_precision runs the image encoder under FP16 autocast on GPU and is ignored on CPU."""
+        model = _embeddings_with_mocked_encoder(torch.ones(2, 4), half_precision=True)
+        model.device = device
+
+        with patch("nemo_curator.models.clip.torch.autocast") as autocast:
+            model(_TWO_IMAGES)
+
+        autocast.assert_called_once_with("cuda", dtype=torch.float16, enabled=autocast_enabled)
+
+    def test_half_precision_returns_float32_embeddings(self) -> None:
+        """Embeddings stay FP32 for downstream stages when the encoder produced FP16."""
+        model = _embeddings_with_mocked_encoder(torch.ones(2, 4, dtype=torch.float16), half_precision=True)
+
+        assert model(_TWO_IMAGES).dtype == torch.float32
 
     def test_encode_text_empty_raises(self) -> None:
         """encode_text must reject an empty text list."""

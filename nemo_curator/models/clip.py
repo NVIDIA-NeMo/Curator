@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
@@ -31,12 +33,32 @@ _CLIP_MODEL_ID: Final = "openai/clip-vit-large-patch14"
 _CLIP_MODEL_REVISION: Final = "32bd642"
 
 
+@contextmanager
+def _matmul_tf32(enabled: bool) -> Iterator[None]:
+    """Enable TF32 matmuls for the enclosed calls only, leaving the process-wide setting unchanged."""
+    previous = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = previous or enabled
+    try:
+        yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = previous
+
+
 class CLIPImageEmbeddings(ModelInterface):
     """Interface for generating CLIP image embeddings from input images."""
 
-    def __init__(self, model_dir: str) -> None:
-        """Initialize the CLIPImageEmbeddings model."""
+    def __init__(self, model_dir: str, allow_tf32: bool = False, half_precision: bool = False) -> None:
+        """Initialize the CLIPImageEmbeddings model.
+
+        Both options apply to image embeddings on GPU and are off by default.
+        ``allow_tf32`` runs matmuls in TF32: several times faster than strict FP32 on recent GPUs,
+        changing embeddings only at FP32 rounding level.
+        ``half_precision`` runs the image encoder under FP16 autocast (layer norms stay FP32):
+        about twice as fast again, with small changes to the embeddings.
+        """
         super().__init__()
+        self.allow_tf32 = allow_tf32
+        self.half_precision = half_precision
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.dtype = torch.float32
         self.model_dir = model_dir
@@ -101,7 +123,10 @@ class CLIPImageEmbeddings(ModelInterface):
             inputs = self.processor(images=images, return_tensors="pt")["pixel_values"]
             inputs = inputs.to(self.device)
 
-        embed = self.clip.get_image_features(pixel_values=inputs)
+        half = self.half_precision and self.device == "cuda"
+        with _matmul_tf32(self.allow_tf32), torch.autocast("cuda", dtype=torch.float16, enabled=half):
+            embed = self.clip.get_image_features(pixel_values=inputs)
+        embed = embed.float()
 
         # Normalize embeddings
         return embed / torch.linalg.vector_norm(embed, dim=-1, keepdim=True)  # type: ignore[no-any-return]

@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 import pytest
@@ -312,6 +312,44 @@ class TestImageEmbeddingStage:
         assert len(large_result.data) == 4
 
     @patch("nemo_curator.stages.image.embedders.clip_embedder.CLIPImageEmbeddings")
+    def test_setup_passes_precision_options(self, mock_clip_embeddings: Mock) -> None:
+        """The precision options reach the model: TF32 on by default, FP16 only when asked for."""
+        ImageEmbeddingStage(model_dir="test_models/clip").setup()
+        ImageEmbeddingStage(model_dir="test_models/clip", allow_tf32=False, half_precision=True).setup()
+
+        assert mock_clip_embeddings.call_args_list == [
+            call("test_models/clip", allow_tf32=True, half_precision=False),
+            call("test_models/clip", allow_tf32=False, half_precision=True),
+        ]
+
+    @patch("nemo_curator.stages.image.embedders.clip_embedder.CLIPImageEmbeddings")
+    def test_presized_images_reach_the_model_as_one_array(
+        self, mock_clip_embeddings: Mock, stage: ImageEmbeddingStage, sample_image_batch: ImageBatch
+    ) -> None:
+        """224x224 uint8 images are stacked, so the model takes its batched transform path."""
+        mock_clip_embeddings.return_value.return_value = torch.ones(2, 512)
+        stage.setup()
+
+        stage.process(sample_image_batch)
+
+        model_input = mock_clip_embeddings.return_value.call_args.args[0]
+        assert isinstance(model_input, np.ndarray)
+        assert model_input.shape == (2, 224, 224, 3)
+
+    @patch("nemo_curator.stages.image.embedders.clip_embedder.CLIPImageEmbeddings")
+    def test_other_images_reach_the_model_as_a_list(
+        self, mock_clip_embeddings: Mock, stage: ImageEmbeddingStage
+    ) -> None:
+        """Images that are not 224x224 keep the processor path, even when they all share one shape."""
+        mock_clip_embeddings.return_value.return_value = torch.ones(2, 512)
+        images = [ImageObject(image_id=str(i), image_data=np.zeros((32, 32, 3), dtype=np.uint8)) for i in range(2)]
+        stage.setup()
+
+        stage.process(ImageBatch(data=images, dataset_name="test_dataset"))
+
+        assert isinstance(mock_clip_embeddings.return_value.call_args.args[0], list)
+
+    @patch("nemo_curator.stages.image.embedders.clip_embedder.CLIPImageEmbeddings")
     def test_processor_integration(
         self, mock_clip_embeddings: Mock, stage: ImageEmbeddingStage, sample_image_batch: ImageBatch
     ) -> None:
@@ -386,7 +424,7 @@ class TestImageEmbeddingStage:
         """Test image embedding stage on GPU."""
 
         class _DummyCLIPImageEmbeddings:
-            def __init__(self, _model_dir: str | None = None) -> None:
+            def __init__(self, _model_dir: str | None = None, **_options: bool) -> None:
                 pass
 
             def setup(self) -> None:
