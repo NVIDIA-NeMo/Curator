@@ -47,8 +47,8 @@ and output paths resolve from the current working directory. Run the command
 from the repository root as shown.
 
 The first run downloads `Qwen/Qwen3-ASR-0.6B`. The pipeline allocates one GPU
-to each ASR actor. `QwenASRAdapter` constructs `Qwen3ASRModel.LLM`, matching the
-nkoluguri reference's vLLM backend and engine settings. The
+to each ASR actor. `QwenASRAdapter` constructs `Qwen3ASRModel.LLM` on the vLLM
+backend. The
 `audio_cuda13` extra installs qwen-asr without its conflicting vLLM pin, while
 the shared `vllm` extra provides the same Curator-pinned engine stack used by
 Qwen-Omni.
@@ -129,20 +129,23 @@ for its current batch, converts it to contiguous mono 16 kHz NumPy samples,
 and passes the waveform plus language to the adapter. Waveforms are not stored
 in the output task data.
 
-`ASRStage` adds the configured prediction column and, when applicable,
-`_skipme` or `additional_notes`. Non-empty adapter metadata is written as one
-nested dictionary under `asr_extras`; Qwen3-ASR currently emits
-`asr_extras.detected_language`. Override the fields with, for example,
+`ASRStage` adds the configured prediction column, records the model under its
+stage name in `additional_notes` and, when applicable, sets `_skipme`. Non-empty
+adapter metadata is written as one nested dictionary under `asr_extras`;
+Qwen3-ASR currently emits `asr_extras.detected_language`. Override the fields
+with, for example,
 `pred_text_key=qwen_transcript extras_key=qwen_metadata`, or disable metadata
 output with `extras_key=null`.
 
 Rows remain in the output when inference is skipped:
 
 - unreadable audio uses `_skipme: audio_load_error`;
-- audio shorter than the adapter minimum uses `_skipme: empty_audio`;
 - unsupported languages use `_skipme: language_not_supported`;
 - missing language metadata uses `_skipme: language_missing` unless
   `default_language` is configured.
+
+Audio shorter than the adapter minimum (1600 samples) and an empty transcript
+are written as empty text without a `_skipme` reason.
 
 The default language allowlist matches the
 [official Qwen3-ASR language table](https://github.com/QwenLM/Qwen3-ASR#supported-languages):

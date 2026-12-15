@@ -15,10 +15,10 @@
 """MCP adapter — exposes the audio-agent verbs as typed tools for MCP hosts.
 
 Thin wrapper over the exact same deterministic core as the CLI/`verbs`, so
-Claude/Cursor (or any MCP client) get native, typed tools. ``mcp`` is an optional
-dependency; the module imports without it and ``main`` prints an install hint.
+Claude/Cursor (or any MCP client) get native, typed tools. ``mcp`` is installed by the
+audio extras; the module imports without it and ``main`` prints an install hint.
 
-    pip install "mcp[cli]"
+    uv sync --extra audio_cpu                                         # or --extra audio_cuda13
     python -m nemo_curator.stages.audio.audio_agent.mcp_server        # stdio server
 """
 
@@ -446,7 +446,7 @@ def main() -> int:
     try:
         server = build_server()
     except ModuleNotFoundError:
-        print("MCP is not installed. Install it with:  pip install 'mcp[cli]'")
+        print("MCP is not installed. Install an audio extra: uv sync --extra audio_cpu or --extra audio_cuda13")
         return 1
     server.run()
     return 0

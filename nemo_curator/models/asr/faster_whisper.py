@@ -81,7 +81,13 @@ class FasterWhisperASR:
     compute_type: str = "float16"
     beam_size: int = 5
     vad_filter: bool = True
-    without_timestamps: bool = True
+    # Faster-Whisper decodes 30 s windows. Without timestamp tokens it moves a fixed 30 s ahead after
+    # each window, dropping words not yet written before the boundary, so longer audio is decoded with
+    # timestamps unless without_timestamps is True. Audio with at most timestamps_min_duration_s of speech
+    # (after vad_filter removes silence) is always decoded without them: in one window, timestamps can
+    # finish a sentence cut off at the clip's end with words that were never spoken.
+    without_timestamps: bool = False
+    timestamps_min_duration_s: float = 30.0
     cpu_compute_type: str = "int8"
     _model: Any | None = field(default=None, init=False, repr=False)
 
@@ -145,13 +151,17 @@ class FasterWhisperASR:
                 msg = f"ASRStage must provide {_TARGET_SAMPLE_RATE} Hz audio; received {sample_rate} Hz"
                 raise ValueError(msg)
 
-            segments, _ = self._model.transcribe(
-                np.ascontiguousarray(waveform),
-                language=language,
-                beam_size=self.beam_size,
-                vad_filter=self.vad_filter,
-                without_timestamps=self.without_timestamps,
+            audio = np.ascontiguousarray(waveform)
+            options = {"language": language, "beam_size": self.beam_size, "vad_filter": self.vad_filter}
+            use_timestamps = (
+                not self.without_timestamps and waveform.size > self.timestamps_min_duration_s * _TARGET_SAMPLE_RATE
             )
-            text = " ".join(segment.text for segment in segments).strip()
+            segments, info = self._model.transcribe(audio, without_timestamps=not use_timestamps, **options)
+            if use_timestamps and info.duration_after_vad <= self.timestamps_min_duration_s:
+                # VAD left at most one window of speech. Segments are decoded lazily, so the first call
+                # cost only VAD and feature extraction.
+                segments, _ = self._model.transcribe(audio, without_timestamps=True, **options)
+            # Segment texts carry their own leading space (none in CJK), as in Whisper's full-text decode.
+            text = "".join(segment.text for segment in segments).strip()
             results.append(ASRResult(text=text, extras={"language_code": language}))
         return results

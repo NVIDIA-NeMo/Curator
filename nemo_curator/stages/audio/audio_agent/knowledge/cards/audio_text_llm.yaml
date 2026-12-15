@@ -24,26 +24,31 @@ params_of_note:
   endpoint: "Required API base URL, commonly http://host:port/v1. The client calls chat.completions, not the Responses API; the server must expose a compatible chat endpoint."
   model_name: "Required served model identity. The stage does not launch the server or load weights."
   prompt: "Required nonblank prompt unless operations is supplied. In text/language_id modes, {text} creates one interpolated user message; otherwise use system plus input-as-user. Entity recovery instead sends prompt verbatim as system and formats user_prompt."
-  text_key: "Input transcript, default text. Normal text/language_id modes require a string; blank input is retained without an RPC."
+  text_key: "Input transcript, default text. Normal text/language_id modes require a string when present; missing, null or blank input is retained without an RPC."
   output_text_key: "Default processed_text. Use distinct output fields when the original transcript/reference must survive; a single operation may overwrite its input key."
   mode: "text (default), recover_entities, or language_id. Each mode has different fallback and audit semantics."
   user_prompt: "Required nonblank template for recover_entities; format fields are {ground_truth} and {normalized}."
   ground_truth_key: "Default granary_v1_prediction. Entity recovery sends a request only when both reference and normalized input are nonblank strings; its accuracy is not verified."
   language_key: "Default source_lang. Supplies prompt substitution and expected language for verification. {language} falls back to English when missing/blank; {language_rules} instead requires a known configured rule."
   language_rules: "Mapping of lowercase language codes to prompt rules. Required with {language_rules}; a row missing a matching rule raises."
-  validation_mode: "none by default. itn/tn apply rewrite heuristics and can retain the original input after rejecting a response; recover_entities bypasses these guards."
-  generation_config: "GenerationConfig or mapping; defaults include max_tokens=2048, temperature=0, seed=0, top_p=0.95. Only stream=false and n=1 are supported; model/server support for other fields varies."
+  validation_mode: "none by default. pnc keeps a reply only if its letters, marks and digits equal the input's (punctuation and case only). cs rejects new digits, a word starting with a combining mark, a script other than Latin or the input's, and a reply adding max_added_words (default 20) or more words. itn/tn apply rewrite heuristics and can retain the original input after rejecting a response; recover_entities bypasses these guards."
+  generation_config: "GenerationConfig or mapping; defaults include max_tokens=2048, temperature=0, seed=0, top_p=0.95. A reply that stops at max_tokens (finish_reason length) is discarded in every mode: the row gets generation_error_text or its input text, the note fallback (output_truncated) and, if unflagged, skip_me_key 'Output truncated:<name>'. A request the server rejects because its prompt plus max_tokens exceeds the model's context (HTTP 400 maximum context length) does not fail the batch: the row gets the same output, the note skipped (input_too_long) and, if unflagged, skip_me_key 'Input too long:<name>'. Only stream=false and n=1 are supported; model/server support for other fields varies."
   operations: "Nonempty list of independent text-mode operation mappings. Parent prompt must be empty; names/outputs must be distinct and no operation may consume an operation output."
   max_concurrent_requests: "Default 16 simultaneous requests per worker. More actors multiply endpoint load; this is not a server-wide concurrency limit."
   request_timeout_s: "Default 120 seconds per client request attempt. A separate batch deadline accounts for concurrency waves, wrapper/SDK retries and backoff, so a batch can take much longer."
   max_retries: "Default 3 wrapper retries for retryable failures; underlying SDK retries also contribute to time and request count."
   num_workers_override: "Optional positive actor cap, useful for limiting total load on a shared server."
   skip_if_output_exists: "Default false. When true, output-key presence alone reuses the existing value, including empty text; a prompt/model change does not invalidate it."
-  skip_me_key: "Default _skipme. Existing truthy reasons suppress generation. Language verification may add a reason but never clears an existing one."
+  other_model_languages: "Default null handles every row. {model: [language, ...]} of languages other stages check (the TextLanguageIDStage split); those rows pass through untouched, every row needs a non-empty language, and a language listed under two models raises."
+  ignore_skip_me: "Default false. True processes rows even when skip_me_key is set; language verification still keeps an existing skip reason."
+  isolate_failed_requests: "Default false: a request that still fails after retries fails the batch, except one rejected as longer than the model's context. True isolates only the serving frontend's detokenizer panic (HTTP 500 JoinError::Panic ... is not a char boundary), which recurs for that row: it writes generation_error_text (the input text when None) with the note skipped (generation_error), and the other rows still apply. Any other failure still raises."
+  generation_error_text: "Used for a row whose request failed under isolate_failed_requests, was rejected as longer than the model's context, or whose reply stopped at max_tokens or contained U+FFFD. Default None keeps the input text; set a string such as SKIP for an output that must never hold the transcript."
+  max_added_words: "Default 20; cs mode only. A reply with this many more words than its input is rejected (fallback to the input), because it is an explanation or a romanization rather than a code-switched rewrite."
+  skip_me_key: "Default _skipme. Existing truthy reasons suppress generation unless ignore_skip_me is set. Language verification, a reply that stops at max_tokens and a request rejected as longer than the model's context may add a reason; none clears or replaces an existing one."
   notes_key: "Default additional_notes; each operation writes an outcome under its configured name. Give sequential operations distinct names to preserve their audit history."
 param_dependencies:
   operations: "All operations share endpoint, model, credentials and concurrency settings, and support text mode only. Put dependent transforms or special modes in separate stages."
-  validation_mode: "itn rejects word-count growth and novel Latin tokens except built-in allowed forms. tn checks newly introduced English markers and Latin-script drift. Both reject excessive deletion above the configured input-length floor."
+  validation_mode: "pnc compares letters, marks and digits after NFC and case-folding (Turkish i folded). itn rejects word-count growth and novel Latin tokens except built-in allowed forms. tn checks newly introduced English markers and Latin-script drift. cs rejects digits beyond the input's, a word starting with a combining mark, letters of a script other than Latin or the input's, and max_added_words or more added words (an explanation instead of the transcript). itn, tn and cs reject excessive deletion above the configured input-length floor."
   user_prompt: "Entity recovery formats {ground_truth} from ground_truth_key and {normalized} from text_key; it removes think/fence wrappers and falls back on cleaned-empty output."
 semantic_facts:
   processed_text:
@@ -53,7 +58,7 @@ semantic_facts:
     scope: "One task and operation; parallel operations have separate fields."
     propagation: "Original tasks, order, audio and task metadata survive. Existing skip/output-reuse paths may retain old output or produce an empty output without a request."
     counterexamples:
-      - "validation_mode=none retains empty or truncated content; the stage does not reject a finish_reason of length."
+      - "validation_mode=none retains empty content; a reply that stopped at max_tokens or contains U+FFFD is always replaced."
       - "A successful rewrite guard does not establish semantic equivalence, reference accuracy or correct entity recovery."
   additional_notes:
     meaning: "Operation outcome such as applied, unchanged, skipped or fallback, plus language-verification notes where applicable."
@@ -63,8 +68,8 @@ semantic_facts:
     counterexamples:
       - "An applied note reports local processing, not independent quality verification."
   _skipme:
-    meaning: "Existing rejection or a language-verification rejection added for a known expected language and a nonempty unparseable/mismatched single-language prediction."
-    provenance: "Existing task state or the finite Curator language parser."
+    meaning: "Existing rejection, 'Output truncated:<name>' for a reply that stopped at max_tokens, 'Input too long:<name>' for a request the server rejected as longer than the model's context, or a language-verification rejection added for a known expected language and a nonempty unparseable/mismatched single-language prediction."
+    provenance: "Existing task state, the response's finish_reason, the server's context-length rejection, or the finite Curator language parser."
     scope: "Task-level routing flag."
     propagation: "Rows are retained. Flagged normal text/language_id rows keep existing output or write empty text; flagged entity-recovery rows retain normalized input."
     counterexamples:
@@ -79,12 +84,12 @@ comparison:
 caveats:
   - "The presets select guards only: endpoint, model and an appropriate prompt still need configuration. The ITN/TN guards are heuristic and can both reject useful rewrites and accept meaning-changing ones."
   - "Defaults temperature=0 and seed=0 do not guarantee identical text across server/model versions or implementations."
-  - "A batch waits for responses before applying operation outputs. Request failures propagate after retries; pending requests are cancelled and the worker's client/event loop is reset on failure or teardown."
+  - "A batch waits for responses before applying operation outputs. Request failures propagate after retries, except a request rejected as longer than the model's context and, when isolate_failed_requests is set, the detokenizer panic; the batch deadline and cancellation always propagate; pending requests are cancelled and the worker's client/event loop is reset on failure or teardown."
   - "Use a synchronous worker thread; calling from a running event loop or concurrently on one stage instance is unsupported."
   - "Normal text transforms preserve row count. To exclude flagged rows, use an explicit downstream policy, taking any sink's source-row completeness requirements into account."
 notes:
   - "Dynamo supports a chat-completions frontend, but the chosen server/model must support the supplied generation settings: https://docs.nvidia.com/dynamo/latest/reference/components/frontend-configuration"
-  - "Implementation: nemo_curator/stages/audio/text_filtering/audio_text_llm.py and language_utils.py; client behavior: nemo_curator/models/client/. Examples: tutorials/audio/granary_v2/text_pipeline/text_pipeline.yaml."
+  - "Implementation: nemo_curator/stages/audio/text_filtering/audio_text_llm.py and language_utils.py; client behavior: nemo_curator/models/client/. Examples: tutorials/audio/granary_v2/text_pipeline/pipeline.yaml."
   - "No model quality, language-coverage, GPU-memory or throughput measurement is supplied by this generic wrapper; consult the actual served model's documentation."
 verified: {params: mechanical, tags: mechanical, resource: mechanical, domain: best_guess, use_cases: best_guess, comparison: best_guess, semantic_facts: mechanical, presets: mechanical}
 provenance: {model_card_url: null, card_version: 2, last_validated: "2026-10-26"}

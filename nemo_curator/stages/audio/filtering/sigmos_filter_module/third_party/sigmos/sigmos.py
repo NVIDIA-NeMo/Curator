@@ -36,14 +36,24 @@
 
 import os
 from enum import Enum
+from importlib import import_module
+from types import ModuleType
 
-import librosa
 import numpy as np
-import onnxruntime as ort
 import scipy
 from loguru import logger
 
 __all__ = ["SigMOS", "Version"]
+
+_AUDIO_EXTRA_HINT = "SigMOS requires an audio extra: uv sync --extra audio_cpu or --extra audio_cuda13"
+
+
+def _audio_module(name: str) -> ModuleType:
+    # Imported on first use so that importing SIGMOSFilterStage does not load onnxruntime or librosa.
+    try:
+        return import_module(name)
+    except ImportError as exc:
+        raise ImportError(_AUDIO_EXTRA_HINT) from exc
 
 
 class Version(Enum):
@@ -85,6 +95,9 @@ class SigMOS:
         self.window_length = 960
         self.window = np.sqrt(np.hanning(int(self.window_length) + 1)[:-1]).astype(np.float32)
 
+        # Resolved here so a missing package fails setup instead of every row.
+        _audio_module("librosa")
+        ort = _audio_module("onnxruntime")
         options = ort.SessionOptions()
         options.inter_op_num_threads = 1
         options.intra_op_num_threads = 1
@@ -111,6 +124,7 @@ class SigMOS:
             last_frame = self.frame_size
 
         padded_signal = np.pad(signal, ((self.window_length - self.frame_size, self.window_length - last_frame),))
+        librosa = _audio_module("librosa")
         frames = librosa.util.frame(padded_signal, frame_length=len(self.window), hop_length=self.frame_size, axis=0)
         spec = scipy.fft.rfft(frames * self.window, n=self.dft_size)
         return spec.astype(np.complex64)
@@ -131,6 +145,7 @@ class SigMOS:
 
     def run(self, audio: np.ndarray, sr: int | None = None) -> dict[str, float]:
         if sr is not None and sr != self.sampling_rate:
+            librosa = _audio_module("librosa")
             audio = librosa.resample(audio, orig_sr=sr, target_sr=self.sampling_rate, res_type=self.resample_type)
 
         features = self.stft(audio)

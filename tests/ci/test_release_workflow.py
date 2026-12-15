@@ -143,6 +143,20 @@ class ReleaseGuards(unittest.TestCase):
             assert "password" not in step.get("with", {})
             assert "checkout" not in step["uses"]
 
+    def test_jobs_hold_only_the_grants_their_templates_declare(self) -> None:
+        """Grant each release job only what its steps or its pinned template declare."""
+        assert WORKFLOW["permissions"] == {}
+        assert JOBS["bump"]["permissions"] == {"contents": "read", "id-token": "write"}
+        assert JOBS["finalize"]["permissions"] == {"contents": "read", "pull-requests": "read", "id-token": "write"}
+
+    def test_finalize_receives_only_the_secrets_it_reads(self) -> None:
+        """Pass finalize its secrets by name instead of every organization and repository secret."""
+        names = ("OIDC_EXCHANGE_URL", "SLACK_WEBHOOK")
+        assert JOBS["finalize"]["secrets"] == {name: "${{ secrets." + name + " }}" for name in names}
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                assert job.get("secrets") != "inherit"
+
 
 if __name__ == "__main__":
     unittest.main()

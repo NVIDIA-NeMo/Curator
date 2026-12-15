@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -66,6 +67,12 @@ def test_pipeline_identity_supports_value_filters(comparison: str) -> None:
     assert identity(comparison) == identity(comparison)
     assert identity(comparison) != identity(comparison, 2)
     assert identity(comparison) != identity("ne" if comparison == "eq" else "eq")
+
+
+def test_pipeline_identity_names_comparison_operators() -> None:
+    assert pipeline_identity([GetAudioDurationStage(duration_key=operator.ge)]) != pipeline_identity(
+        [GetAudioDurationStage(duration_key=operator.gt)]
+    )
 
 
 def test_pipeline_identity_rejects_arbitrary_callable() -> None:

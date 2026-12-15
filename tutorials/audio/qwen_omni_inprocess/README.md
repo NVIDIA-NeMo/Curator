@@ -55,8 +55,7 @@ vLLM's tensor-parallel size.
 
 ## Effective defaults
 
-The tutorial YAML makes the reference runner's effective Qwen settings
-explicit:
+The tutorial YAML makes the effective Qwen settings explicit:
 
 | Setting | Tutorial value |
 |---|---:|
@@ -73,8 +72,8 @@ explicit:
 | Maximum generated tokens | `256` |
 | Audio inputs allowed per vLLM request | `2` |
 
-Keeping these values in the YAML makes any future drift from the reference
-configuration visible in code review.
+Keeping these values in the YAML makes any future change to them visible in
+code review.
 
 The optional Hugging Face model revision lives at `adapter_kwargs.revision`
 (`model_revision` in the tutorial's top-level overrides), engine settings live
@@ -87,7 +86,7 @@ single GPU-count setting and the stage derives tensor parallelism from it.
 
 ## Select the executor
 
-The default `backend: ray_data` matches the reference runner. When using
+The default is `backend: ray_data`. When using
 Xenna, use its default streaming mode:
 
 ```bash
@@ -138,10 +137,11 @@ audio to accumulate in host RAM. The Qwen-Omni adapter validates the resulting
 16 kHz contract, and the tutorial fixes `ResampleAudioStage.target_sample_rate`
 at 16 kHz instead of exposing an incompatible override.
 
-`ASRStage` adds only the configured prediction column and, when applicable,
-`_skipme` or `additional_notes`. This tutorial defaults the prediction column
-to `pred_text`; override it through the YAML, for example
-`pred_text_key=qwen_transcript`. The writer truncates `output_path` when the
+`ASRStage` adds only the configured prediction column, the model under its
+stage name in `additional_notes` and, when applicable, `_skipme`. This tutorial
+defaults the prediction column to `pred_text`; override it through the YAML,
+for example `pred_text_key=qwen_transcript`. The writer truncates `output_path`
+when the
 run starts and then appends one JSON object per input row.
 
 Rows are handled differently depending on where processing fails:
@@ -151,9 +151,11 @@ Rows are handled differently depending on where processing fails:
 - A resampled file that cannot be reopened is logged and retained with an
   empty configured prediction column and `"_skipme": "audio_load_error"`;
   other files in the same ASR batch continue through inference.
-- Adapter prompt-preparation failures, too-short audio, and empty model outputs
-  remain in the output with an empty configured prediction column and
-  `"_skipme": "empty_audio"`.
+- Adapter prompt-preparation failures and too-short audio remain in the output
+  with an empty configured prediction column and `"_skipme": "empty_audio"`.
+- An empty model output is written as empty text without a `_skipme` reason.
+- A transcript that stops at `max_output_tokens` is discarded: the prediction
+  column is empty and `"_skipme": "Hallucination:output_truncated"`.
 - A language outside `supported_language_codes` remains in the output with an
   empty configured prediction column, `"_skipme": "language_not_supported"`,
   and an explanation under `additional_notes`.
@@ -167,14 +169,14 @@ manifest.
 
 ## Languages and prompts
 
-The default uses the reference runner's inline prompt `Transcribe the audio.`
+The default uses the inline prompt `Transcribe the audio.`
 with no language-specific or system prompt.
 Set `prompt_file` to use a UTF-8 prompt asset instead. Prompt text may contain
 `{language}`.
 
 Known ISO codes are converted to human-readable language names before prompt
 interpolation. Unknown codes are passed through in normalized lowercase form.
-The default allowlist matches the reference Qwen stage:
+The default allowlist is:
 `en`, `zh`, `ko`, `ja`, `de`, `ru`, `it`, `fr`, `es`, `pt`, `ms`, `nl`,
 `id`, `tr`, `vi`, `yue`, `ar`, and `ur`. Rows without `source_lang` are
 annotated with `language_missing` unless `default_language` is explicitly set.
