@@ -124,6 +124,16 @@ class TestEmbeddingModelStage:
             expected_normalized = torch.nn.functional.normalize(expected_value.unsqueeze(0), dim=1).squeeze(0)
             assert torch.allclose(result[i], expected_normalized, atol=1e-5)
 
+    def test_process_empty_batch(self) -> None:
+        stage = EmbeddingModelStage(model_identifier="test-model", has_seq_order=False, autocast=False)
+        stage.model = Mock(side_effect=AssertionError("the model must not run on an empty batch"))
+        df = pd.DataFrame({"text": [], INPUT_ID_FIELD: [], ATTENTION_MASK_FIELD: []})
+
+        result = stage.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+
+        assert result.empty
+        assert "embeddings" in result.columns
+
     @pytest.mark.parametrize("pooling_strategy", ["mean_pooling", "last_token"])
     @patch("nemo_curator.stages.text.embedders.base.AutoModel")
     def test_process_end_to_end(self, mock_auto_model: Mock, pooling_strategy: str) -> None:

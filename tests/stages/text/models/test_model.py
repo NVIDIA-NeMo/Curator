@@ -21,6 +21,7 @@ import torch
 from torch import nn
 
 from nemo_curator.backends.base import WorkerMetadata
+from nemo_curator.stages.text.classifiers.base import ClassifierModelStage
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
@@ -248,6 +249,33 @@ class TestModelStage:
         _args, kwargs = stage.model.call_args
         assert INPUT_ID_FIELD in kwargs
         assert ATTENTION_MASK_FIELD in kwargs
+
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_process_empty_batch(self, has_seq_order: bool):
+        stage = MockModelStage(model_identifier="test/model", has_seq_order=has_seq_order)
+        stage.setup()
+
+        df = self.create_sample_dataframe(0, include_seq_order=has_seq_order)
+        result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df)).to_pandas()
+
+        assert result.empty
+        assert result.columns.tolist() == ["text", "predictions"]
+
+    @pytest.mark.parametrize("score_field", [None, "probs"])
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_classifier_process_empty_batch(self, has_seq_order: bool, score_field: str | None):
+        # ClassifierModelStage reads its label and score columns from collected_output
+        # unconditionally, so an empty batch must still provide them.
+        stage = ClassifierModelStage(
+            model_identifier="test/model", label_field="preds", score_field=score_field, has_seq_order=has_seq_order
+        )
+
+        df = self.create_sample_dataframe(0, include_seq_order=has_seq_order)
+        result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df)).to_pandas()
+
+        expected_columns = ["text", "preds"] + ([score_field] if score_field is not None else [])
+        assert result.empty
+        assert result.columns.tolist() == expected_columns
 
     @patch("nemo_curator.stages.text.models.model.torch.cuda.empty_cache")
     @patch("nemo_curator.stages.text.models.model.gc.collect")
