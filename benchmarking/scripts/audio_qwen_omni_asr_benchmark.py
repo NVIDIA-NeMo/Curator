@@ -12,185 +12,139 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark the Qwen Omni ASR tutorial on a staged manifest."""
+"""Benchmark a Granary ASR stage YAML on a metadata stage output."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import time
 from pathlib import Path
 from typing import Any
 
+from audio_granary_metadata_benchmark import _capped_manifest, _check_fresh_outputs, _compose, _resolved_config
 from loguru import logger
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from utils import write_benchmark_results
 
-from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml
-
-_PIPELINE_CONFIG = Path(__file__).resolve().parents[2] / "tutorials/audio/granary_v2/qwen_omni_asr/pipeline.yaml"
+from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
 
 
-def _read_manifest(path: Path) -> dict[str, dict[str, Any]]:
-    rows = {}
-    with path.open(encoding="utf-8") as manifest:
-        for line_number, line in enumerate(manifest, start=1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-                audio_path = row["audio_filepath"]
-                transcript = row["text"]
-            except (json.JSONDecodeError, KeyError, TypeError) as error:
-                msg = f"Invalid manifest row {path}:{line_number}"
-                raise ValueError(msg) from error
-            if not isinstance(audio_path, str) or not audio_path.strip():
-                msg = f"Invalid audio_filepath in {path}:{line_number}"
-                raise ValueError(msg)
-            if not isinstance(transcript, str) or not transcript.strip():
-                msg = f"Empty or invalid input transcript in {path}:{line_number}"
-                raise ValueError(msg)
-            if audio_path in rows:
-                msg = f"Duplicate audio_filepath in {path}: {audio_path}"
-                raise ValueError(msg)
-            rows[audio_path] = row
-    if not rows:
-        msg = f"Manifest contains no rows: {path}"
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _pipeline_languages(cfg: DictConfig) -> set[str]:
+    """The ``source_lang`` values the YAML's language gate keeps."""
+    languages: set[str] = set()
+    for stage in OmegaConf.to_container(cfg.stages, resolve=True):
+        if stage["_target_"].endswith(".PreserveByValueStage") and stage.get("input_value_key") == "source_lang":
+            languages.add(stage["target_value"])
+        elif stage["_target_"].endswith(".PreserveByValueConditionsStage"):
+            languages.update(
+                c["target_value"] for c in stage["conditions"] if c.get("input_value_key") == "source_lang"
+            )
+    if not languages:
+        msg = "The pipeline YAML has no source_lang gate to take the language set from"
         raise ValueError(msg)
-    return rows
+    return languages
 
 
-def _collect_output_metrics(output_path: Path, input_rows: dict[str, dict[str, Any]]) -> dict[str, float | int]:
-    output_rows = _read_manifest(output_path)
-    expected_paths, actual_paths = set(input_rows), set(output_rows)
-    if expected_paths != actual_paths:
-        msg = (
-            "Output audio paths do not match input: "
-            f"missing={len(expected_paths - actual_paths)}, extra={len(actual_paths - expected_paths)}"
-        )
+def _collect_output_metrics(metadata_path: Path, output_path: Path, languages: set[str]) -> dict[str, float | int]:
+    """Every metadata clip in the YAML's languages has one output row, with a transcript unless it is flagged."""
+    metadata = _read_jsonl(metadata_path)
+    rows = _read_jsonl(output_path)
+    metadata_ids = {row["audio_item_id"] for row in metadata}
+    expected = sum(row.get("source_lang") in languages for row in metadata)
+    unique_ids = len({row["audio_item_id"] for row in rows})
+    if not rows or unique_ids != len(rows) or len(rows) != expected:
+        msg = f"{len(rows)} output rows (unique ids: {unique_ids}) for {expected} kept metadata clips"
         raise ValueError(msg)
-
-    total_duration_s = 0.0
-    input_text_fallbacks = 0
-    skipped = 0
-    for audio_path, row in output_rows.items():
-        if row["text"] != input_rows[audio_path]["text"]:
-            msg = f"Input transcript changed for {audio_path}"
+    flagged = 0
+    duration_s = 0.0
+    for row in rows:
+        if row["audio_item_id"] not in metadata_ids or row.get("source_lang") not in languages:
+            msg = f"Output row does not match the metadata manifest: {row['audio_item_id']}"
             raise ValueError(msg)
-        for field in ("primary_model_prediction", "best_prediction", "abbreviated_text"):
-            if not isinstance(row.get(field), str) or not row[field].strip():
-                msg = f"Empty or invalid {field} for {audio_path}"
-                raise ValueError(msg)
-        duration = row.get("duration")
-        if (
-            isinstance(duration, bool)
-            or not isinstance(duration, (int, float))
-            or not math.isfinite(duration)
-            or duration <= 0
-        ):
-            msg = f"Invalid duration for {audio_path}: {duration}"
+        if row.get("_skipme"):
+            flagged += 1
+        elif not isinstance(row.get("best_prediction"), str) or not row["best_prediction"].strip():
+            msg = f"Empty best_prediction for {row['audio_item_id']}"
             raise ValueError(msg)
-        source = row.get("best_prediction_source")
-        if source not in ("primary", "reference", "ground_truth"):
-            msg = f"Unexpected prediction source for {audio_path}: {source}"
-            raise ValueError(msg)
-        if source in ("reference", "ground_truth") and row["best_prediction"] != row["text"].strip():
-            msg = f"Fallback does not match input transcript for {audio_path}"
-            raise ValueError(msg)
-        skip_reason = row.get("_skipme", "")
-        if not isinstance(skip_reason, str):
-            msg = f"Invalid skip reason for {audio_path}: {skip_reason}"
-            raise ValueError(msg)  # noqa: TRY004
-        input_text_fallbacks += source in ("reference", "ground_truth")
-        skipped += bool(skip_reason)
-        total_duration_s += duration
-
+        duration_s += float(row["duration"])
+    if flagged == len(rows):
+        msg = "Every output row is flagged"
+        raise ValueError(msg)
     return {
-        "num_tasks_processed": len(output_rows),
-        "output_coverage_ratio": len(output_rows) / len(input_rows),
-        "input_text_preservation_ratio": 1.0,
-        "num_input_text_fallbacks": input_text_fallbacks,
-        "num_skipped_tasks": skipped,
-        "total_audio_duration_hours": total_duration_s / 3600,
+        "num_metadata_rows": len(metadata),
+        "num_tasks_processed": len(rows),
+        "num_skipped_tasks": flagged,
+        "total_audio_duration_hours": duration_s / 3600,
     }
 
 
-def _check_fresh_outputs(benchmark_results_path: Path) -> None:
-    # The runner precreates an empty scratch directory and params.json;
-    # write_benchmark_results merges its metadata with our parameters.
-    for name in ("results", "scratch", "metrics.json", "tasks.pkl"):
-        path = benchmark_results_path / name
-        if name == "scratch" and path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
-            continue
-        if path.exists() or path.is_symlink():
-            msg = f"Benchmark output already exists: {path}; choose a fresh results directory"
-            raise FileExistsError(msg)
-
-
-def run_audio_qwen_omni_asr_benchmark(
+def run_asr_benchmark(  # noqa: PLR0913
     benchmark_results_path: str,
     input_manifest: str,
-    model_id: str | None = None,
+    model_dir: str,
+    yaml_config: Path,
     executor: str | None = None,
-    execution_mode: str | None = None,
+    max_input_hours: float | None = None,
 ) -> dict[str, Any]:
-    """Run the shared tutorial graph and validate every output against its input."""
+    """Run an ASR stage YAML on a metadata stage's metadata.jsonl and validate every kept clip's output."""
+    config_path = yaml_config.resolve()
     results_path = Path(benchmark_results_path).resolve()
     _check_fresh_outputs(results_path)
-    input_rows = _read_manifest(Path(input_manifest))
-    cfg = OmegaConf.load(_PIPELINE_CONFIG)
-    cfg.manifest_path = str(Path(input_manifest).resolve())
-    cfg.output_path = str(results_path / "results" / "qwen_omni_asr.jsonl")
-    cfg.workspace_dir = str(results_path / "scratch")
-    if executor is not None:
-        cfg.backend = executor
-    if execution_mode is not None:
-        cfg.execution_mode = execution_mode
-    if model_id is not None:
-        if not Path(model_id).is_dir():
-            msg = f"Pre-staged model directory does not exist: {model_id}"
-            raise FileNotFoundError(msg)
-        cfg.model_id = str(Path(model_id).resolve())
+    metadata_path = _capped_manifest(Path(input_manifest).resolve(), max_input_hours, results_path)
+    if not Path(model_dir).is_dir():
+        msg = f"Model directory does not exist: {model_dir}"
+        raise FileNotFoundError(msg)
+    cfg = _compose(
+        config_path,
+        executor,
+        manifest_path=metadata_path,
+        output_dir=results_path / "results",
+        model_dir=Path(model_dir).resolve(),
+    )
     pipeline = create_pipeline_from_yaml(cfg)
     executor_obj = create_executor_from_yaml(cfg)
-
-    run_start = time.perf_counter()
-    pipeline.run(executor=executor_obj)
-    run_time_s = time.perf_counter() - run_start
-    output_metrics = _collect_output_metrics(Path(cfg.output_path), input_rows)
+    with create_ray_client_from_yaml(cfg):
+        start = time.perf_counter()
+        tasks = pipeline.run(executor=executor_obj) or []
+        run_time_s = time.perf_counter() - start
+    metrics = _collect_output_metrics(metadata_path, Path(cfg.output_path), _pipeline_languages(cfg))
     return {
         "params": {
             "executor": cfg.backend,
-            "execution_mode": cfg.execution_mode if cfg.backend == "xenna" else None,
-            "input_manifest": cfg.manifest_path,
+            "input_manifest": str(metadata_path),
+            "model_dir": cfg.model_dir,
             "benchmark_results_path": str(results_path),
-            "pipeline_config_path": str(_PIPELINE_CONFIG),
-            "pipeline_config": OmegaConf.to_container(cfg, resolve=True),
+            "pipeline_config_path": str(config_path),
+            "pipeline_config": _resolved_config(cfg),
         },
         "metrics": {
             "is_success": True,
             "time_taken_s": run_time_s,
-            **output_metrics,
-            "throughput_tasks_per_sec": output_metrics["num_tasks_processed"] / run_time_s if run_time_s else 0.0,
+            **metrics,
+            "throughput_tasks_per_sec": metrics["num_tasks_processed"] / run_time_s if run_time_s else 0.0,
             "throughput_audio_hours_per_hour": (
-                output_metrics["total_audio_duration_hours"] * 3600 / run_time_s if run_time_s else 0.0
+                metrics["total_audio_duration_hours"] * 3600 / run_time_s if run_time_s else 0.0
             ),
         },
-        "tasks": [],
+        "tasks": tasks,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark-results-path", required=True)
-    parser.add_argument("--input-manifest", required=True)
-    parser.add_argument(
-        "--model-id", default=None, help="Pre-staged Qwen model directory; otherwise use tutorial model ID."
-    )
+    parser.add_argument("--input-manifest", required=True, help="metadata.jsonl written by the metadata benchmark")
+    parser.add_argument("--model-dir", required=True, help="Prepared models directory")
+    parser.add_argument("--yaml-config", type=Path, required=True, help="ASR stage YAML of one ASR group")
     parser.add_argument("--executor", choices=["xenna", "ray_data"], default=None)
-    parser.add_argument("--execution-mode", choices=["streaming", "batch"], default=None)
     parser.add_argument("--save-tasks", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--max-input-hours", type=float, help="Run on a fixed-seed sample of this many input hours")
     args = parser.parse_args()
     save_tasks = vars(args).pop("save_tasks")
 
@@ -202,9 +156,9 @@ def main() -> int:
 
     results: dict[str, Any] = {"params": vars(args), "metrics": {"is_success": False}, "tasks": []}
     try:
-        results.update(run_audio_qwen_omni_asr_benchmark(**vars(args)))
+        results.update(run_asr_benchmark(**vars(args)))
     except Exception as error:
-        logger.exception("Qwen Omni ASR benchmark failed")
+        logger.exception(f"ASR benchmark of {args.yaml_config} failed")
         results["metrics"]["error_message"] = str(error)
     finally:
         write_benchmark_results(results, args.benchmark_results_path, save_tasks=save_tasks)

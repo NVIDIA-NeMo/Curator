@@ -179,6 +179,8 @@ stage = InferenceIndicTranscribeStage(engine_dir="/engines/indic_transcribe", nu
 | `pnc` | `False` | Request punctuation and capitalization |
 | `min_duration_sec`, `max_duration_sec` | `0.5`, `40.0` | Accepted clip duration range |
 
+The [Granary v3 Indic tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v3_indic) uses this stage as its primary ASR model.
+
 ### PrepareIndicASRInputStage
 
 Prepares Hindi clips for the Indic ASR stages. It loads 16 kHz audio as a mono `[1, samples]` waveform, resolves `audio_filepath` against `audio_root`, checks the decoded length against the manifest `duration` within 1 ms, copies the input `text` to `reference_text` and `granary_v1_prediction`, and initializes `additional_notes` and `_skipme`. It does not transcribe. `source_lang` must be `"hi"`.
@@ -188,8 +190,6 @@ from nemo_curator.stages.audio.preprocessing.indic_asr import PrepareIndicASRInp
 
 stage = PrepareIndicASRInputStage(audio_root="/data/hindi")
 ```
-
-The [Granary v2 Indic ASR tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/indic_asr) uses these stages together.
 
 ### AdapterInferenceStage
 

@@ -25,6 +25,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+# ``Hallucination:`` prefix: WhisperHallucinationStage(overwrite=True) clears it when the recovery transcript is clean.
+OUTPUT_TRUNCATED_SKIP_REASON = "Hallucination:output_truncated"
+
 
 @dataclass
 class ASRResult:
