@@ -51,9 +51,7 @@ defaults:
   run:
     shell: bash -x -e -u -o pipefail {0}
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
@@ -102,8 +100,7 @@ jobs:
       !cancelled() && !failure() && needs.validate-inputs.result == 'success'
       && needs.release-workflow-tests.result == 'success'
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       id-token: write
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_bump.yml@ef5bdc50a769fa69c86be05782f8c03233268d38
     with:
@@ -158,7 +155,7 @@ jobs:
       && needs.build-wheel.result == 'success'
       && (github.event_name != 'workflow_dispatch' || inputs.dry-run || needs.publish-wheel.result == 'success')
     permissions:
-      contents: write
+      contents: read
       pull-requests: read
       id-token: write
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_finalize.yml@ef5bdc50a769fa69c86be05782f8c03233268d38
@@ -171,7 +168,9 @@ jobs:
       publish-docs: false
       release-version: ${{ needs.bump.outputs.release-version || needs.build-wheel.outputs.version }}
       pypi-name: ${{ needs.build-wheel.outputs.pypi-name }}
-    secrets: inherit  # pragma: allowlist secret
+    secrets:
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
+      SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
 
   release-summary:
     needs: [release-workflow-tests, validate-inputs, bump, build-wheel, publish-wheel, finalize]
