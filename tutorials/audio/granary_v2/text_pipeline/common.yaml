@@ -63,7 +63,7 @@ text_model:
     compilation_config:
       cache_dir: ${cache_root}/vllm/compile
 
-# The text model server (NVIDIA Dynamo); ../asr_pipeline/README.md starts it and passes the text stage its endpoint.
+# The text model server (NVIDIA Dynamo); README.md starts it and passes the text stage its endpoint.
 inference_server:
   _target_: nemo_curator.core.serve.InferenceServer
   _convert_: all

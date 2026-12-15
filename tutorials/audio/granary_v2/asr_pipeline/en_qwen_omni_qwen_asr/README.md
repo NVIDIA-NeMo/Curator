@@ -3,12 +3,12 @@
 [pipeline.yaml](pipeline.yaml) is the ASR stage for English. It reads the metadata stage's `metadata.jsonl`, keeps the
 clips whose selected `source_lang` is `en`, transcribes them with Qwen3-Omni and recovers them with Qwen3-ASR, and
 writes `english_asr.jsonl`, which [../../text_pipeline/pipeline.yaml](../../text_pipeline/pipeline.yaml) enriches.
-[../README.md](../README.md) has the environment, the models and the commands that run the metadata, ASR and text stages
-in order.
+[../README.md](../README.md) has the commands that run this stage, after the
+[metadata stage](../../metadata/README.md) and before the [text stage](../../text_pipeline/README.md).
 
 [models.yaml](models.yaml) holds the two model stages. [pipeline_sharded.yaml](pipeline_sharded.yaml) runs stages 3 to
 10 between a shard reader and a per-shard writer; see the
-[sharded ASR example](../../README.md#sharded-asr-example).
+[sharded ASR example](../README.md#sharded-asr-example).
 
 ## Languages and what each model gets
 

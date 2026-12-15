@@ -4,7 +4,8 @@
 keeps the clips whose selected `source_lang` is one of them, transcribes them with Whisper large-v3 and recovers them
 with Qwen3-ASR-1.7B, and writes `whisper_qwen_asr_asr.jsonl`, which
 [../../text_pipeline/pipeline.yaml](../../text_pipeline/pipeline.yaml) enriches. [../README.md](../README.md) has the
-environment, the models and the commands that run the metadata, ASR and text stages in order.
+commands that run this stage, after the [metadata stage](../../metadata/README.md) and before the
+[text stage](../../text_pipeline/README.md).
 
 ## Languages and what each model gets
 

@@ -845,7 +845,7 @@ The commands below run from the repository root on one node with eight H100 80 G
 inside `curator-granary-full` for the `granary_v2` YAMLs and the `granary_v3_indic` text YAML, and
 `curator-granary-indic` for the `granary_v3_indic` metadata and ASR YAMLs, each built as its tutorial README describes.
 They use these mount points: `/models` holds the models prepared as in the [English and
-European](../tutorials/audio/granary_v2/asr_pipeline/README.md) or
+European](../tutorials/audio/granary_v2/metadata/README.md) or
 [Indic](../tutorials/audio/granary_v3_indic/README.md) README, `/datasets` the cohorts, `/results` the results and
 `/cache` the text stage's compilation cache, which later runs reuse.
 

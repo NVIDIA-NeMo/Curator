@@ -116,12 +116,13 @@ Keep input videos and output clips under `/workspace` (or mount their host direc
 
 `InferenceIndicTranscribeStage` runs a prebuilt Indic Transcribe TensorRT-LLM engine inside the Curator worker. TensorRT-LLM 1.2.1 and the existing engines need Python 3.12, Torch 2.9.1 (CUDA 12.8), and TensorRT 10.14.1.48.post1, while the base image uses Python 3.13 and Torch 2.11. The two stacks cannot share one environment. Indic Transcribe therefore keeps its own image, built from `docker/audio/Dockerfile.trt_llm`. That image runs the entire Indic pipeline and does not extend the base image.
 
-The Dockerfile has two targets:
+The Dockerfile has three targets:
 
 | Target | Contents | Use |
 |---|---|---|
 | `final` (default) | Curator with the `audio_cuda13` extra, TensorRT-LLM, NeMo 3.0.0, and a minimal FFmpeg build with the audio codecs the pipeline uses | Indic Transcribe and the other stages of the Indic pipeline |
-| `granary` | `final` plus a pinned NeMo reference commit and CUDA 13 forward-compatibility libraries | The [Granary v2 tutorials](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2) |
+| `granary` | `final` plus a pinned NeMo reference commit and CUDA 13 forward-compatibility libraries | Model preparation for the [Granary v2 tutorials](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2) |
+| `granary_serve` | `granary` plus Ray 2.57 and the CPU build of vLLM 0.22 | The metadata and ASR stages of the [Granary v3 Indic tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v3_indic) |
 
 Build from the repository root. The build checks the installed packages with `docker/audio/check_trt_llm.py --build-only`:
 
@@ -150,7 +151,7 @@ from nemo_curator.stages.audio.inference.indic_transcribe import InferenceIndicT
 stage = InferenceIndicTranscribeStage(engine_dir="/models/indic_transcribe")
 ```
 
-Do not run `uv sync` inside this image, because that replaces its pinned inference environment. The [Granary v2 Indic ASR tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/indic_asr) has the complete build, runtime setup, and engine-building commands, including memory-bounded `buildx` settings for large builds.
+Do not run `uv sync` inside this image, because that replaces its pinned inference environment. The [Granary v2 metadata tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/metadata) has the complete build, runtime setup, and engine-building commands, including memory-bounded `buildx` settings for large builds.
 
 ## Use Images on a Cluster
 

@@ -1,8 +1,8 @@
 # Granary v3 Indic pipelines
 
 These pipelines turn recordings in the 22 Indic languages into speech clips with metadata, ASR transcripts and
-enriched text, as the [English and European pipelines](../granary_v2/asr_pipeline/README.md) do for theirs. That
-README describes the stages they share (diarization, VAD, sound events, selection and the eight text operations); this
+enriched text, as the [English and European pipelines](../granary_v2/README.md) do for theirs. Their
+tutorials describe the stages they share (diarization, VAD, sound events, selection and the eight text operations); this
 one covers what differs for Indic and how to run it.
 
 The three stage YAMLs run in order, each as its own job with Curator's shared runner
@@ -48,11 +48,11 @@ The `granary_serve` target of [docker/audio/Dockerfile.trt_llm](../../../docker/
 `granary` image (Torch 2.9.1, TensorRT-LLM 1.2.1) with Ray 2.57; the Indic metadata and ASR stages run in it on
 TensorRT, TensorRT-LLM and NeMo. The text stage and its server run in `curator-granary-full`, the English and European
 pipelines' image (Torch 2.11, vLLM 0.22, NVIDIA Dynamo): build it as
-[their README](../granary_v2/asr_pipeline/README.md#1-set-up-the-environment) describes. It needs a host driver that
+[their README](../granary_v2/metadata/README.md#build-the-pipeline-image) describes. It needs a host driver that
 supports CUDA 13.0 (R580 or newer).
 
 `model_dir` holds the prepared models described in the Granary v2 metadata stage's
-[model preparation](../granary_v2/metadata/README.md#prepare-the-models): `sortformer.nemo`,
+[model preparation](../granary_v2/metadata/README.md#1-build-and-prepare-the-shared-environment): `sortformer.nemo`,
 `sed.pth`, `speechbrain/` and `whisper.pt`, plus the TensorRT engines `silero.plan` and `sed.plan`; build those inside
 `curator-granary-indic`, because TensorRT engines only load under the TensorRT version that built them. It also needs
 `indic_transcribe/` (the prebuilt TensorRT-LLM engine) and `indic_parakeet/` (`model.nemo` and its TensorRT engine,
@@ -309,7 +309,7 @@ The check prints `FLAGGED` for rows the pipeline rejected and fails if the final
 clips; it does not judge transcript quality, so read the transcripts in `$OUTPUT/run/indic.jsonl`. `$OUTPUT/run/`
 holds `metadata.jsonl` (every metadata result, including audit rows), `indic_asr.jsonl` (the ASR output),
 `indic.jsonl` (the enriched output), `audio/`, `rttm/` and `speechbrain_cache/`. For your own recordings, follow
-[Use your own recordings](../granary_v2/asr_pipeline/README.md#use-your-own-recordings) with these commands.
+[Use your own recordings](../granary_v2/metadata/README.md#use-your-own-recordings) with these commands.
 
 ## What differs for Indic
 
@@ -428,6 +428,6 @@ and transcript quality remain unverified.
   `/cache`.
 - **`uv pip check` reports conflicts in the image:** they come from the `granary` base's dependency declarations.
 - **`Input too long:` or many `Output truncated:` flags:** see the
-  [English and European troubleshooting](../granary_v2/asr_pipeline/README.md#troubleshooting).
+  [English and European troubleshooting](../granary_v2/text_pipeline/README.md#troubleshooting).
 - **Other errors:** read `$OUTPUT/server.log` and the stage's log in `$OUTPUT` (`metadata.log`, `asr.log`,
   `text.log`).

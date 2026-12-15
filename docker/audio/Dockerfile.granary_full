@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Image for the Granary v2 English and European stage pipelines (tutorials/audio/granary_v2: metadata, asr_pipeline,
-# text_pipeline). Build the base first (asr_pipeline/README.md, section 1): docker/Dockerfile with the audio_tensorrt
+# text_pipeline). Build the base first (metadata/README.md, section 1): docker/Dockerfile with the audio_tensorrt
 # and inference_server extras; it already holds this checkout at /opt/Curator.
 ARG BASE_IMAGE=curator-base
 FROM ${BASE_IMAGE}
