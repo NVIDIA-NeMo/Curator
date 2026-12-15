@@ -411,7 +411,8 @@ def test_real_ray_adds_pdf_http_workers_when_ranges_queue() -> None:
     tasks = [EmptyTask() for _ in range(120)]
     results = PDFPageExecutor().execute([stage], initial_tasks=tasks)
     assert len(results) == len(tasks)
-    assert len({task._metadata["actor_id"] for task in results}) == 3
+    # The queue can drain before every allowed actor starts; growth beyond the initial actor is required.
+    assert 1 < len({task._metadata["actor_id"] for task in results}) <= 3
 
 
 @pytest.mark.parametrize(

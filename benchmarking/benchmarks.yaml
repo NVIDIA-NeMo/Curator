@@ -145,7 +145,7 @@ datasets:
   - name: "nemotron_parse_35_model"
     formats:
     - type: "files"
-      path: "{model_weights_path}/nemotron_parse/Nemotron-3.5-Parse"
+      path: "{model_weights_path}/nemotron_parse/Nemotron-3.5-Parse-62cb1e4ba153d113ff64aaf2be6e068c377cf53c"
   # 1,800 fixed 15-minute bundles from pinned public CC-BY-4.0 LibriSpeech: 450 audio hours.
   - name: "audio_sortformer_librispeech_450h"
     formats:
@@ -1657,6 +1657,8 @@ entries:
   - name: nemotron_parse_35_pdf_inference_server_dynamo
     enabled: true
     script: nemotron_parse_pdf_benchmark.py
+    setup_script: ../tools/setup_parse35_benchmark_env.py
+    setup_args: --model-path="{dataset:nemotron_parse_35_model,files}"
     args: >-
       --benchmark-results-path={session_entry_dir}
       --executor=ray_data

@@ -23,6 +23,7 @@ import time
 import traceback
 from collections.abc import Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +256,7 @@ def run_data_setups(
     return overall_success
 
 
-def run_entry(  # noqa: PLR0913
+def run_entry(  # noqa: PLR0913, PLR0915
     entry: Entry,
     path_resolver: PathResolver,
     dataset_resolver: DatasetResolver,
@@ -288,6 +289,29 @@ def run_entry(  # noqa: PLR0913
         startup_env, configured_env_names = build_subprocess_environment(
             entry, session_entry_path, path_resolver, dataset_resolver
         )
+        if entry.setup_script:
+            setup_entry = replace(entry, script=entry.setup_script, args=entry.setup_args, save_tasks=None)
+            setup_cmd = setup_entry.get_command_to_run(session_entry_path, path_resolver, dataset_resolver)
+            setup_started = time.perf_counter()
+            setup_result = run_command_with_timeout(
+                command=setup_cmd,
+                timeout=entry.timeout_s,
+                stdouterr_path=logs_path / "setup.log",
+                env=startup_env,
+                env_value_allowlist=configured_env_names,
+                run_id=f"{run_id}-setup",
+            )
+            result_data["setup"] = {
+                "cmd": setup_cmd,
+                "elapsed_s": time.perf_counter() - setup_started,
+                **setup_result,
+            }
+            if setup_result["returncode"] != 0:
+                result_data.update(
+                    success=False, exit_code=setup_result["returncode"], timed_out=setup_result["timed_out"]
+                )
+                (session_entry_path / "results.json").write_text(json.dumps(get_obj_for_json(result_data)))
+                return False
         ray_client, ray_temp_dir = setup_ray_cluster_and_env(
             num_cpus=ray_num_cpus,
             num_gpus=ray_num_gpus,
