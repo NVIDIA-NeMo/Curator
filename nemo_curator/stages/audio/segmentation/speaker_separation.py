@@ -174,7 +174,6 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=1.0))
 
-    # Key, residency and adapter fields follow the model-setting fields above.
     audio_filepath_key: str = "audio_filepath"
     waveform_key: str = "waveform"
     sample_rate_key: str = "sample_rate"
@@ -184,7 +183,7 @@ class SpeakerSeparationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     diar_segments_key: str = "diar_segments"
     original_file_key: str = "original_file"
     input_residency: InputResidency = "auto"
-    # Output residency (defaults: in-memory waveform only, no disk).
+    # Output residency.
     keep_waveform_in_task: bool = True
     write_to_disk: bool = False
     separated_audio_dir: str | None = None

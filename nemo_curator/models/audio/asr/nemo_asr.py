@@ -283,8 +283,7 @@ class NeMoASRAdapter:
         for index, stamp in enumerate(hypothesis.timestamp[self.timestamp_type]):
             confidence = None
             if confidences is not None and index < len(confidences):
-                value = confidences[index]
-                confidence = round(float(value), 4)
+                confidence = round(float(confidences[index]), 4)
             words.append(
                 {
                     "word": stamp.get("word", stamp.get("char", "")),

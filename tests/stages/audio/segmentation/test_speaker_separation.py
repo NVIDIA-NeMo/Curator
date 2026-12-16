@@ -347,9 +347,6 @@ class _FakeDiarizationAdapter:
         self.loaded_with: int | None = None
         self.unloaded = False
 
-    def download_weights_on_node(self) -> None:
-        return None
-
     def load_model(self, *, num_gpus: int) -> None:
         if self.fail_load:
             msg = "load failed"
@@ -358,9 +355,6 @@ class _FakeDiarizationAdapter:
 
     def unload_model(self) -> None:
         self.unloaded = True
-
-    def diarize_batch(self, items: list[dict[str, Any]]) -> list[DiarizationResult]:
-        return [DiarizationResult(segments=[]) for _ in items]
 
 
 class TestMergeAdjacentSegments:
