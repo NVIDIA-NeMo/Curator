@@ -243,27 +243,27 @@ def run_data_setup_entry(
         "logs_dir": logs_path,
     }
     try:
-        try:
-            cmd = result_data["cmd"] = setup_entry.get_command_to_run(setup_path, path_resolver, dataset_resolver)
-            logger.info(f"\tRunning command {' '.join(cmd) if isinstance(cmd, list) else cmd}")
-            subprocess_env, configured_env_names = build_subprocess_environment(
-                setup_entry, setup_path, path_resolver, dataset_resolver
+        cmd = result_data["cmd"] = setup_entry.get_command_to_run(setup_path, path_resolver, dataset_resolver)
+        logger.info(f"\tRunning command {' '.join(cmd) if isinstance(cmd, list) else cmd}")
+        subprocess_env, configured_env_names = build_subprocess_environment(
+            setup_entry, setup_path, path_resolver, dataset_resolver
+        )
+        with _data_setup_lock(setup_entry.name, path_resolver, timeout_s=setup_entry.timeout_s):
+            run_data = run_command_with_timeout(
+                command=cmd,
+                timeout=setup_entry.timeout_s,
+                stdouterr_path=stdouterr_path,
+                env=subprocess_env,
+                env_value_allowlist=configured_env_names,
+                run_id=f"data_setup-{setup_entry.name}-{int(started_exec)}",
+                fancy=os.environ.get("CURATOR_BENCHMARKING_DEBUG", "0") == "0",
             )
-            with _data_setup_lock(setup_entry.name, path_resolver, timeout_s=setup_entry.timeout_s):
-                run_data = run_command_with_timeout(
-                    command=cmd,
-                    timeout=setup_entry.timeout_s,
-                    stdouterr_path=stdouterr_path,
-                    env=subprocess_env,
-                    env_value_allowlist=configured_env_names,
-                    run_id=f"data_setup-{setup_entry.name}-{int(started_exec)}",
-                    fancy=os.environ.get("CURATOR_BENCHMARKING_DEBUG", "0") == "0",
-                )
-        # Sinks have started, so a setup that cannot start must fail only the entries that use its dataset.
-        except Exception as e:
-            logger.error(f"\tData setup {setup_entry.name} not run: {e}")
-            result_data["error"] = str(e)
-            return False
+    # Sinks have started, so a setup that cannot start must fail only the entries that use its dataset.
+    except Exception as e:
+        logger.error(f"\tData setup {setup_entry.name} not run: {e}")
+        result_data["error"] = str(e)
+        return False
+    else:
         duration = time.time() - started_exec
         success = run_data["returncode"] == 0 and not run_data["timed_out"]
         result_data.update(

@@ -1166,8 +1166,8 @@ entries:
         exact_value: 1.0
       # TODO: add normalized_corpus_wer_pct max_value once a baseline is measured.
 
-  # Same real input as Xenna. Disabled in #2389 without a recorded reason;
-  # re-enable only after a GPU run confirms it finishes within the 13740s timeout.
+  # Same real input as Xenna. Disabled without a recorded reason; re-enable only
+  # after a GPU run confirms it finishes within the 13740s timeout.
   - name: audio_librispeech_raydata
     enabled: false
     script: audio_librispeech_benchmark.py

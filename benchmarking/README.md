@@ -153,8 +153,8 @@ style expression). `build_benchmark_config_plan` in
 `nemo_curator_benchmarking/config.py` and `benchmarking/run.py` both apply it,
 so a generator that merges `audio-cpu.yaml` or `audio-tensorrt.yaml` schedules
 only the entries valid on that install. Adding the CPU and TensorRT installs to
-the nightly schedule (their images and override files) is configured in the CI
-orchestration repository.
+the nightly schedule (their images and override files) is configured in that CI
+layer, outside Curator.
 
 Each generated job invokes Curator's `benchmarking/run.py` for its assigned
 entry. The jobs share a session name and results root so their per-entry outputs
@@ -475,7 +475,7 @@ For a viewer that reads results from a remote host path, include the host in the
 ```bash
 python benchmarking/run.py \
   --config config.yaml \
-  --viewer-url-template "http://rratzel-ws1:5050/run-viewer?dir=dgx-a100-01%3A{results_path_url}%2F&run={session_name_url}"
+  --viewer-url-template "http://viewer.example.com:5050/run-viewer?dir=results-host%3A{results_path_url}%2F&run={session_name_url}"
 ```
 
 Supported `--viewer-url-template` placeholders:
