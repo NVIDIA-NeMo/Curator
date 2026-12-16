@@ -18,7 +18,6 @@ set -euo pipefail
 CHECK_ONLY=0
 PYTHON=${PYTHON:-python}
 CURATOR_UNDER_TEST_REPO_DIR=${CURATOR_BENCHMARK_CURATOR_REPO_DIR:-/opt/Curator}
-FSSPEC_VERSION=2026.3.0
 
 usage() {
     cat <<'EOF'
@@ -81,37 +80,56 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 1
 fi
 
+if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: uv is required to install cv2 dependencies." >&2
+    exit 1
+fi
+
 if [ ! -d "$CURATOR_UNDER_TEST_REPO_DIR" ]; then
     echo "ERROR: Curator-under-test repo directory not found: $CURATOR_UNDER_TEST_REPO_DIR" >&2
     exit 1
 fi
 
-# Preserve editable Curator installs so mounted source edits continue to apply.
-editable=$("$PYTHON" - <<'PY'
-import json
-from importlib.metadata import PackageNotFoundError, distribution
+# Install only the extra's dependencies; preserve Curator and its native stack.
+"$PYTHON" - "$CURATOR_UNDER_TEST_REPO_DIR" <<'PY'
+import subprocess
+import sys
+import tempfile
+import tomllib
+from contextlib import suppress
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
+project = tomllib.loads((Path(sys.argv[1]) / "pyproject.toml").read_text())
+uv = project["tool"]["uv"]
+constraints = list(uv["constraint-dependencies"])
+# OpenCV must not upgrade NumPy underneath existing native extensions.
+with suppress(PackageNotFoundError):
+    constraints.append(f"numpy=={version('numpy')}")
+
+requirements = list(project["project"]["optional-dependencies"]["cv2"])
+repair_options = []
 try:
-    direct_url = distribution("nemo-curator").read_text("direct_url.json")
-except PackageNotFoundError:
-    direct_url = None
-print("yes" if json.loads(direct_url or "{}").get("dir_info", {}).get("editable", False) else "no")
+    from fsspec.parquet import open_parquet_files  # noqa: F401
+except ImportError:
+    # Constraints alone do not request an upgrade of an incompatible installed FSSpec.
+    print("Repairing missing FSSpec parquet API within Curator-under-test constraints.", file=sys.stderr)
+    requirements.append("fsspec")
+    repair_options = ["--upgrade-package", "fsspec"]
+
+with tempfile.TemporaryDirectory() as directory:
+    constraints_path = Path(directory) / "constraints.txt"
+    constraints_path.write_text("\n".join(constraints) + "\n")
+    overrides_path = Path(directory) / "overrides.txt"
+    overrides_path.write_text("\n".join(uv["override-dependencies"]) + "\n")
+    subprocess.run(
+        [
+            "uv", "--no-config", "pip", "install", "--no-sources", "--python", sys.executable,
+            "--constraint", str(constraints_path), "--override", str(overrides_path),
+            *repair_options, *requirements,
+        ],
+        check=True,
+    )
 PY
-)
-install_args=()
-if [ "$editable" = "yes" ]; then
-    install_args+=(--editable)
-fi
-
-(
-    cd "$CURATOR_UNDER_TEST_REPO_DIR" && \
-        "$PYTHON" -m pip install --upgrade-strategy only-if-needed "${install_args[@]}" ".[cv2]"
-)
-
-# Installing Curator's cv2 extra currently lets pip choose an fsspec version
-# that breaks semdedup's fsspec.parquet.open_parquet_files import. This is a
-# temporary benchmark-environment repair; the real fix is to encode the correct
-# fsspec constraint in Curator package metadata.
-"$PYTHON" -m pip install --upgrade-strategy only-if-needed "fsspec==${FSSPEC_VERSION}"
 
 check_cv2_environment

@@ -23,11 +23,14 @@ jobs:
   pre-commit-check:
     name: Pre-commit check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: 'recursive'
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -40,10 +43,9 @@ jobs:
           enable-cache: true
 
       - name: Run pre-commit checks
-        env:   
+        env:
           SKIP: ruff,ruff-format,trailing-whitespace,end-of-file-fixer,requirements-txt-fixer  # checked separately in other workflows
         run: |
           pip install pre-commit==3.6.0
           pre-commit install
           pre-commit run --all-files --show-diff-on-failure --color=always
-

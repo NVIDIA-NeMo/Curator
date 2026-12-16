@@ -1,0 +1,45 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 ASR for English; see README.md.
+defaults:
+  - common
+  - prompts/omni_asr_english
+  - models
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/en_qwen_omni_qwen_asr
+  searchpath:
+    - file://tutorials/audio/granary_v2/asr_pipeline
+
+documentation: |
+  Read the metadata stage's clips, retain English clips, transcribe with Qwen3-Omni and Qwen3-ASR recovery.
+  english_asr.jsonl holds the selected clips with both transcripts and the chosen one;
+  text_pipeline/pipeline.yaml enriches it.
+
+# The metadata stage's output, and this group's ASR output for the text stage.
+manifest_path: ${output_dir}/metadata.jsonl
+output_path: ${output_dir}/english_asr.jsonl
+
+stages:
+  - ${shared.manifest_reader}
+
+  - _target_: nemo_curator.stages.audio.common.PreserveByValueStage
+    input_value_key: source_lang
+    target_value: en
+    operator: eq
+    missing_value_policy: drop
+  - ${shared.resample_clip}
+  - ${shared.qwen_omni_primary}
+  - ${shared.whisper_hallucination_primary}
+  - ${shared.qwen_asr_recovery}
+  - ${shared.whisper_hallucination_asr}
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.manifest_writer_stage}

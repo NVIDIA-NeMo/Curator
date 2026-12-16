@@ -85,6 +85,7 @@ _LANG_CODE_TO_NAME: dict[str, str] = {
     "mk": "Macedonian",
     "ml": "Malayalam",
     "mr": "Marathi",
+    "ms": "Malay",
     "mt": "Maltese",
     "nl": "Dutch",
     "no": "Norwegian",
@@ -100,11 +101,12 @@ _LANG_CODE_TO_NAME: dict[str, str] = {
     "ta": "Tamil",
     "te": "Telugu",
     "th": "Thai",
-    "tl": "Tagalog",
+    "tl": "Filipino",  # Qwen3-ASR registers Tagalog as Filipino; Whisper reads the code, not this name
     "tr": "Turkish",
     "uk": "Ukrainian",
     "ur": "Urdu",
     "vi": "Vietnamese",
+    "yue": "Cantonese",
     "zh": "Chinese",
 }
 
@@ -131,9 +133,11 @@ def _set_note(
 class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     """Audio speech-recognition stage with a pluggable adapter.
 
-    The stage writes ``pred_text_key`` and optional control columns ``_skipme``
-    and ``additional_notes``. When ``extras_key`` is configured, it also writes
-    non-empty adapter metadata as one nested dictionary under that key.
+    The stage writes ``pred_text_key``, a note under ``additional_notes`` for
+    every row it sends to the adapter (the model, or why the row's language
+    was skipped) and the optional control column ``_skipme``. When
+    ``extras_key`` is configured, it also writes non-empty adapter metadata as
+    one nested dictionary under that key.
 
     Audio longer than ``max_inference_duration_s`` is always split into
     model-safe segments and stitched back to one result per parent row. Every
@@ -141,6 +145,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     into adapter calls bounded by ``max_audio_sec_per_actor``. Enabling
     ``local_bucketing`` first orders those segments by duration to reduce GPU
     padding; disabling it preserves their input order.
+
+    A row whose ``read_error_key`` is true has no audio (a reader's placeholder
+    for an unreadable recording). It is not sent to the adapter: it gets an
+    empty ``pred_text_key``, a note, and ``_skipme`` if that is not already set.
     """
 
     # Adapter selection.
@@ -180,9 +188,12 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     max_inference_duration_s: float = 2400.0
     local_bucketing: bool = False
     num_workers_override: int | None = None
+    read_error_key: str = "read_error"
 
     BATCH_ONLY = True
-    INTERNAL_KEY_FIELDS = frozenset({"source_lang_key", "language_key", "extras_key", "skip_me_key", "notes_key"})
+    INTERNAL_KEY_FIELDS = frozenset(
+        {"source_lang_key", "language_key", "extras_key", "skip_me_key", "notes_key", "read_error_key"}
+    )
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(requires_gpu=True, requires_internet_first_run=True, per_row_independent=True)
     )
@@ -228,10 +239,13 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             }:
                 msg = f"ASRStage.extras_key cannot collide with another output column: {self.extras_key!r}"
                 raise ValueError(msg)
-        input_keys = {self.audio_filepath_key, self.waveform_key, self.sample_rate_key, self.source_lang_key} - {
-            None,
-            "",
-        }
+        input_keys = {
+            self.audio_filepath_key,
+            self.waveform_key,
+            self.sample_rate_key,
+            self.source_lang_key,
+            self.read_error_key,
+        } - {None, ""}
         output_keys = {self.pred_text_key, self.skip_me_key, self.notes_key, self.language_key, self.extras_key} - {
             None
         }
@@ -319,11 +333,17 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 writes=IOSpec(data_keys=[self.skip_me_key]),
                 condition="the configured policy marks an adapter skip or audio preparation failure",
             ),
-            ConditionalWrite(
-                writes=IOSpec(data_keys=[self.notes_key]),
-                condition="language routing or adapter-specific result handling emits notes",
-            ),
         ]
+        # Every transcribed row gets a note: the model, or why its language was skipped.
+        if self.skip_if_output_exists:
+            conditional_writes.append(
+                ConditionalWrite(
+                    writes=IOSpec(data_keys=[self.notes_key]),
+                    condition="the row is transcribed; reused rows keep their existing notes",
+                )
+            )
+        else:
+            writes.append(self.notes_key)
         if self.language_key is not None:
             if self.skip_if_output_exists:
                 conditional_writes.append(
@@ -344,7 +364,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         return StageContract(
             reads=reads,
             optional_reads=IOSpec(
-                data_keys=[key for key in (self.source_lang_key, self.skip_me_key, self.notes_key) if key]
+                data_keys=[
+                    key for key in (self.source_lang_key, self.skip_me_key, self.notes_key, self.read_error_key) if key
+                ]
             ),
             writes=IOSpec(data_keys=writes),
             conditional_writes=conditional_writes,
@@ -479,11 +501,23 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         tasks_to_process: list[AudioTask] = []
         output_exists_skipped = 0
         for task in tasks:
+            if self.read_error_key and task.data.get(self.read_error_key):
+                self._write_read_error_row(task)
+                continue
             if self.skip_if_output_exists and task.data.get(self.pred_text_key):
                 output_exists_skipped += 1
                 continue
             tasks_to_process.append(task)
         return tasks_to_process, output_exists_skipped
+
+    def _write_read_error_row(self, task: AudioTask) -> None:
+        """Give an upstream placeholder for unreadable audio an empty transcript, without the adapter."""
+        task.data[self.pred_text_key] = ""
+        if self.language_key is not None:
+            task.data.setdefault(self.language_key, "")
+        if not task.data.get(self.skip_me_key):
+            task.data[self.skip_me_key] = "read_error"
+        _set_note(task.data, self.name, "skipped (read error)", self.notes_key)
 
     def run_inference(self, items: list[dict[str, Any]]) -> list[ASRResult]:
         """Transcribe one stage batch via the adapter."""
@@ -784,8 +818,14 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 f"lang_not_supported:{unsupported_language}",
                 self.notes_key,
             )
-        elif self.language_key is not None:
-            task.data[self.language_key] = str(result.extras.get("language_code") or item["language_code"] or "")
+        else:
+            _set_note(task.data, self.name, self.model_id or self.adapter_target, self.notes_key)
+            # Clear another group's lang_not_supported note; SelectBestPredictionStage reads it as unsupported.
+            notes = task.data[self.notes_key]
+            if str(notes.get(self.pred_text_key, "")).startswith("lang_not_supported"):
+                del notes[self.pred_text_key]
+            if self.language_key is not None:
+                task.data[self.language_key] = str(result.extras.get("language_code") or item["language_code"] or "")
 
     def _resolve_skip_reason(self, result: ASRResult) -> str:
         """Return the configured machine-readable reason for a skipped result."""

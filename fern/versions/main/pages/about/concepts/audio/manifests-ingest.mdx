@@ -89,7 +89,7 @@ manifest_data = [
         "language": "en"
     },
     {
-        "audio_filepath": "/path/to/audio2.wav", 
+        "audio_filepath": "/path/to/audio2.wav",
         "text": "Good morning",
         "duration": 2.1,
         "language": "en"
@@ -107,7 +107,7 @@ with open("manifest.jsonl", "w") as f:
 ```python
 from nemo_curator.tasks import AudioTask
 
-# Create one AudioTask per manifest entry and validate
+# Each AudioTask checks its file on creation; validate() returns the result
 for entry in manifest_data:
     audio_task = AudioTask(data=entry, filepath_key="audio_filepath")
     is_valid = audio_task.validate()

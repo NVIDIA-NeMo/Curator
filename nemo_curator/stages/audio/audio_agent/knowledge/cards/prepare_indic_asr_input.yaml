@@ -12,7 +12,7 @@ resource:
   bound: cpu
 use_cases:
   good_for:
-    - "Preparing the documented Hindi Granary-v2 input schema before ASR and reference-based evaluation."
+    - "Preparing the Hindi Granary-v2 input schema before ASR and reference-based evaluation."
     - "Preserving the existing reference while creating a waveform/rate pair for a resident ASR adapter."
   avoid_for:
     - "General multilingual loading, rate conversion, or offset-based slicing of a longer recording."
@@ -71,6 +71,5 @@ caveats:
   - "Input fields are mutated during preparation; an exception is not a transaction that restores the original task."
 notes:
   - "Implementation: nemo_curator/stages/audio/preprocessing/indic_asr.py; conformance and edge cases: tests/stages/audio/preprocessing/test_indic_asr.py."
-  - "The complete model/recovery recipe is tutorials/audio/granary_v2/indic_asr/pipeline.yaml. Its model/engine requirements belong to the later inference stages, not this loader."
 verified: {params: mechanical, tags: mechanical, constraints: mechanical, resource: mechanical, domain: mechanical, use_cases: best_guess, comparison: best_guess, semantic_facts: mechanical}
 provenance: {model_card_url: null, card_version: 2, last_validated: "2026-10-26"}
