@@ -273,9 +273,15 @@ class KnowledgeIndex:
         }
 
     def unproducible(self, roles: list[str]) -> list[str]:
-        from nemo_curator.stages.audio._agent._catalog import find_producers
+        from nemo_curator.stages.audio._agent._catalog import role_index
+        from nemo_curator.stages.audio.audio_agent._resolve import resolved_contract_for
 
-        return sorted({r for r in roles if r != "unknown" and not find_producers(r)})
+        idx = role_index()
+        # A stage unresolvable at defaults may write a role its params declare: not proven unproducible.
+        declared = {
+            role for s in idx["unresolved_stages"] for role in resolved_contract_for(s).contract.key_roles.values()
+        }
+        return sorted({r for r in roles if r != "unknown" and r not in idx["producers"] and r not in declared})
 
 
 def _tokens(text: str) -> set[str]:
