@@ -12,24 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# This module is a faithful, trimmed copy of the upstream TensorRT-LLM
-# ``canary-indic`` example runtime; ``Any``-typed tensor args and ``assert``-based
-# runtime checks are kept close to upstream on purpose.
+# Vendored code: its ``Any``-typed tensor args and ``assert``-based runtime
+# checks are kept as they are on purpose.
 # ruff: noqa: ANN401, S101
 
 """Vendored, trimmed TensorRT-LLM runtime for (Indic) Canary ASR.
 
-This is a slimmed-down copy of the reference ``run_ifb.py`` shipped with the
-TensorRT-LLM ``canary-indic`` example. Only the **static (C++ session) batch
-inference path** is kept: the CLI, HuggingFace-dataset/WER helpers, the Python
-session and the in-flight-batching threading machinery are removed.
+Only the **static (C++ session) batch inference path** is kept: there is no
+CLI, HuggingFace-dataset/WER helper, Python session or in-flight-batching
+threading machinery.
 
 The optional ``tensorrt`` / ``tensorrt_llm`` imports are guarded so CPU-only
 code can import utility functions and inspect the stage. Constructing an engine
 runtime still fails immediately with an actionable dependency error.
 
-The engine directory layout it expects (produced by the example's
-``convert_checkpoint.py`` + ``conformer_onnx_trt.py`` + ``trtllm-build``)::
+The engine directory layout it expects::
 
     engine_dir/
       encoder/encoder.plan
@@ -603,7 +600,7 @@ class CanaryDecoding:
             "kv_cache_free_gpu_memory_fraction": self.kv_cache_free_gpu_memory_fraction,
             "cross_kv_cache_fraction": self.cross_kv_cache_fraction,
         }
-        # KVCacheType is imported for parity with the reference runner's config path.
+        # Keeps the KVCacheType import in use.
         _ = KVCacheType
         return ModelRunnerCpp.from_dir(**runner_kwargs)
 

@@ -79,6 +79,21 @@ def test_untracked_reference_blocks_only_its_suffix(paired_recipe: Recipe, param
     assert reuse.verified_point(paired_recipe, 4, dataset_key="data")[0] is None
 
 
+def test_merge_runs_fresh_for_files_named_inside_turns(tmp_path: Path) -> None:
+    recipe = Recipe(
+        stages=[
+            StageRef("ManifestReader", {"manifest_path": str(tmp_path / "turns.jsonl")}),
+            StageRef("MergeConversationSDPStage", {"output_conversations_dir": str(tmp_path / "merged")}),
+            StageRef("ManifestWriterStage", {"output_path": str(tmp_path / "final.jsonl")}),
+        ]
+    )
+    boundary = untracked_audio_input(recipe)
+    assert boundary is not None
+    assert boundary[0] == 1
+    assert "turns[].audio_filepath" in boundary[1]
+    assert all(p.reuse_block for p in artifacts.plan_steps(recipe, "data")[1:])
+
+
 def test_primary_alias_is_already_covered(paired_recipe: Recipe) -> None:
     paired_recipe.stages[2].params["reference_key"] = "audio_filepath"
     assert untracked_audio_input(paired_recipe) is None

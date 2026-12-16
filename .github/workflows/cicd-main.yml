@@ -47,7 +47,7 @@ jobs:
 
   pre-flight:
     needs: [ephemeral-runner-routing]
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@d0878a142525ff79366ca96fbc0b306cd8d64670 # v1.9.0
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@8f1d0be4ca56756c0e8990fe0adce8e32bb5dba8
     with:
       default_runner_prefix: ${{ vars.DEFAULT_RUNNER_PREFIX }}
       non_nvidia_runner_prefix: ${{ needs.ephemeral-runner-routing.outputs.runner_label_base }}
@@ -55,7 +55,7 @@ jobs:
       non_nvidia_test_data_path: ${{ vars.NON_NVIDIA_TEST_DATA_PATH }}
       sso_users_filename: ${{ vars.SSO_USERS_FILENAME }}
     secrets:
-      NVIDIA_MANAGEMENT_ORG_PAT: ${{ secrets.NVIDIA_MANAGEMENT_ORG_PAT }}
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
 
   cicd-wait-in-queue:
     needs: [pre-flight]
@@ -81,6 +81,8 @@ jobs:
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     environment: nemo-ci
+    permissions:
+      contents: read
     if: |
       (
         success()
@@ -93,6 +95,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Report storage before cleanup
         run: bash .github/scripts/report_disk_usage.sh
       - name: Free up disk space on Ubuntu
@@ -161,22 +164,19 @@ jobs:
       && !cancelled()
     runs-on: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
     environment: nemo-ci
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ vars.BOT_ID }}
-          private-key: ${{ secrets.BOT_KEY }}
+          persist-credentials: false
 
       - name: main
         uses: ./.github/actions/build-container
         with:
           container-registry: ${{ env.container-registry }}
           dockerfile-path: "./docker/Dockerfile"
-          PAT: ${{ steps.app-token.outputs.token }}
           repo-name: "Curator"
 
   cicd-gpu-test-matrix:
@@ -190,10 +190,14 @@ jobs:
         || needs.pre-flight.outputs.is_merge_group == 'true'
       )
       && !cancelled()
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Verify all GPU tests are in gpu_test_groups.json
         run: python3 .github/scripts/check_gpu_test_coverage.py
       - name: Generate GPU test matrix from config
@@ -215,6 +219,8 @@ jobs:
     runs-on: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
     name: L0_Unit_Test_GPU-${{ matrix.gpu-test-group }}
     environment: nemo-ci
+    permissions:
+      contents: read
     if: |
       (
         success()
@@ -228,12 +234,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           submodules: recursive
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ vars.BOT_ID }}
-          private-key: ${{ secrets.BOT_KEY }}
+          persist-credentials: false
 
       - name: main
         uses: ./.github/actions/test-template
@@ -241,7 +242,6 @@ jobs:
           script: L0_Unit_Test_GPU
           is_unit_test: "false"
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PAT: ${{ steps.app-token.outputs.token }}
           timeout: 40
           test-data-path: ${{ needs.pre-flight.outputs.test_data_path }}
           runner: ${{ startsWith(needs.pre-flight.outputs.runner_prefix, 'ephe-v2-') && format('{0}-a{1}', needs.pre-flight.outputs.runner_prefix, github.run_attempt) || needs.pre-flight.outputs.runner_prefix }}
@@ -261,10 +261,14 @@ jobs:
       )
       && !cancelled()
     runs-on: ubuntu-latest
-    permissions: write-all
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Get workflow result
         id: result
@@ -287,6 +291,8 @@ jobs:
           echo "code=$RESULT" | tee -a $GITHUB_OUTPUT
       - name: Checkout for GH CLI
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Remove label if not cancelled
         if: |
@@ -353,6 +359,8 @@ jobs:
         || needs.Nemo_CICD_Test.result == 'success'
       )
       && !cancelled()
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -365,6 +373,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Download coverage reports of current branch
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

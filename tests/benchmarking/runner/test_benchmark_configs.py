@@ -122,9 +122,15 @@ def test_every_audio_benchmark_script_has_an_entry() -> None:
     config = merge_config_files([_CONFIG_DIR / "benchmarks.yaml"])
     registered = {entry["script"] for entry in config["entries"]}
     audio_scripts = {path.name for path in (_CONFIG_DIR / "scripts").glob("audio_*_benchmark.py")}
+    # The Granary stage scripts are run by hand in their tutorial images (README "Granary Stage Benchmarks").
+    run_by_hand = {
+        "audio_granary_metadata_benchmark.py",
+        "audio_qwen_omni_asr_benchmark.py",
+        "audio_text_llm_benchmark.py",
+    }
 
     assert audio_scripts
-    assert audio_scripts <= registered
+    assert audio_scripts - run_by_hand <= registered
 
 
 def test_audio_tensorrt_override_enables_tensorrt_entries() -> None:
@@ -133,10 +139,6 @@ def test_audio_tensorrt_override_enables_tensorrt_entries() -> None:
     tensorrt_entries = {
         "audio_model_stages_pytorch_xenna",
         "audio_model_stages_tensorrt_xenna",
-        "audio_indic_asr_xenna",
-        "audio_indic_asr_raydata",
-        "audio_granary_metadata_xenna",
-        "audio_granary_metadata_raydata",
     }
     config = merge_config_files([_CONFIG_DIR / "benchmarks.yaml", _CONFIG_DIR / "audio-tensorrt.yaml"])
     merged = _entries(config)

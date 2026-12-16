@@ -24,6 +24,8 @@ added here, and the verb surface stays stable.
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -856,6 +858,60 @@ def _check_source_schema(ctx: CheckContext) -> CheckResult:
                     "'audio_filepath' -- or, if the column is deliberately named something else, say so "
                     "explicitly on the reading stage (audio_filepath_key='<column>')"
                 ),
+                escalate_to="user",
+            )
+        ]
+    )
+
+
+@register("source_rows")
+def _check_source_rows(ctx: CheckContext) -> CheckResult:
+    """Manifest rows the first stage would reject fail validation instead of the run.
+
+    Fields nested inside a row (merging's ``turns[]``) are not data keys, so
+    ``source_schema`` cannot see them. A stage that consumes the reader's rows and
+    exposes ``validate_input_row`` checks every selected row here, without reading audio.
+    """
+    if (ctx.data_profile or {}).get("kind") != "manifest" or len(ctx.stages) < 2:  # noqa: PLR2004
+        return CheckResult()
+    validate_row = getattr(ctx.stages[1], "validate_input_row", None)
+    if not callable(validate_row):
+        return CheckResult()
+    from nemo_curator.stages.audio.audio_agent.input_identity import resolve_dataset_binding
+    from nemo_curator.stages.audio.common.manifest_reader import _row_names_file
+
+    binding = resolve_dataset_binding(ctx.recipe)
+    path = binding.profile_source
+    if binding.source_index != 0 or not path or not path.endswith((".json", ".jsonl")):
+        return CheckResult()
+    primary = binding.profile_kwargs.get("audio_filepath_key", "audio_filepath")
+    selected = binding.profile_kwargs.get("include_files")
+    wanted = None if selected is None else {os.path.abspath(os.path.expanduser(p)) for p in selected}
+    failures = []
+    try:
+        with open(path, encoding="utf-8") as stream:
+            for number, raw in enumerate(stream, 1):
+                row = json.loads(raw) if raw.strip() else None
+                if not isinstance(row, dict) or (wanted is not None and not _row_names_file(row, primary, wanted)):
+                    continue
+                try:
+                    validate_row(row)
+                except ValueError as exc:
+                    failures.append(f"line {number}: {exc}")
+    except (OSError, UnicodeError, ValueError):
+        return CheckResult()  # an unreadable manifest is the profiler's to report
+    if not failures:
+        return CheckResult()
+    ref = ctx.recipe.stages[1].ref
+    return CheckResult(
+        issues=[
+            Issue(
+                "source_schema_mismatch",
+                "error",
+                f"{len(failures)} manifest row(s) would be rejected by {ref}: " + "; ".join(failures[:3]),
+                stage_index=1,
+                stage=ref,
+                fix="correct those rows (each message names the field), point the reader at a manifest in the form this stage reads, or use a fresh output directory for a row whose destination already exists",
                 escalate_to="user",
             )
         ]

@@ -151,26 +151,11 @@ datasets:
     formats:
     - type: "files"
       path: "{datasets_path}/audio_sortformer_librispeech_450h_1800x15m_71cacbfb"
-  # Pinned Hindi cohort: 216,164 clips / 531.76h (see README "Audio Benchmark Data Setup").
-  - name: "audio_indic_asr_hindi_531h"
-    formats:
-    - type: "jsonl"
-      path: "{datasets_path}/audio_indic_asr_parakeet_hindi_531h_35376a11/manifest.jsonl"
-  # Five-hour LibriSpeech train.clean.100 sample for Qwen Omni ASR.
+  # Five-hour LibriSpeech train.clean.100 sample, the input of the YAML-pipeline entries.
   - name: "qwen_omni_asr_librispeech_5h"
     formats:
     - type: "jsonl"
       path: "{datasets_path}/qwen_omni_asr_librispeech_clean_5h_71cacbfb/manifest.jsonl"
-  # Site-staged inputs with no data_prep script yet; see the Granary metadata and
-  # audio text pipeline sections of the README for the required row format.
-  - name: "granary_metadata_input"
-    formats:
-    - type: "jsonl"
-      path: "{datasets_path}/granary_metadata_input/manifest.jsonl"
-  - name: "audio_text_llm_english"
-    formats:
-    - type: "jsonl"
-      path: "{datasets_path}/audio_text_llm_english/manifest.jsonl"
 # Data staging run before the benchmark entries. Each setup stages the dataset
 # with the same name and runs only when a selected entry references that dataset,
 # so a single-entry job prepares (or reuses) just its own input. Setups sharing
@@ -231,13 +216,6 @@ data_setups:
       --output-path {datasets_path}/audio_sortformer_librispeech_450h_1800x15m_71cacbfb
       --cache-dir {datasets_path}/_hf_cache/audio_sortformer
       --model-output-path {model_weights_path}/audio_sortformer/diar_streaming_sortformer_4spk-v2.1.nemo
-
-  - name: audio_indic_asr_hindi_531h
-    enabled: true
-    script: prepare_audio_indic_asr_data.py
-    args: >-
-      --output-path {datasets_path}/audio_indic_asr_parakeet_hindi_531h_35376a11
-      --cache-dir {datasets_path}/_hf_cache/audio_indic_asr
 
   - name: read_speech
     enabled: true
@@ -1052,7 +1030,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
@@ -1085,7 +1063,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
@@ -1356,7 +1334,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1380,7 +1358,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1404,7 +1382,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
     ray:
       num_gpus: 0
     requirements:
@@ -1429,7 +1407,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
     ray:
       num_gpus: 0
     requirements:
@@ -1457,7 +1435,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1484,7 +1462,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1584,7 +1562,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1612,7 +1590,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1697,208 +1675,6 @@ entries:
         min_value: 0.2
       - metric: throughput_audio_hours_per_hour
         min_value: 1.0
-
-  # Granary v2 tutorial benchmarks. Registered but disabled: each needs its
-  # tutorial's dedicated image, an 8xH100 node and model artifacts the default
-  # nightly environment does not provide (see the matching README sections).
-  # Enable them from a site override that supplies that image and those paths.
-  # Timeouts are about 2x, and throughput floors about half, of the 2026-10-20
-  # EOS 8xH100 results in the README. Each floor names the input it was measured
-  # on and only holds for that input; entries without a baseline on their own
-  # input (Qwen Omni on the 5 h setup, text_llm) have a TODO instead of a floor.
-  - name: audio_granary_metadata_xenna
-    enabled: false
-    script: audio_granary_metadata_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:granary_metadata_input,jsonl}
-      --model-dir={model_weights_path}/granary_metadata
-      --executor=xenna
-      --execution-mode=streaming
-    timeout_s: 1800
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_speech_segments
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_tasks_processed
-        min_value: 1
-      # ~1/2 of 472.3 audio-hours/hour (Xenna) measured on the 107.76 h, 30,631-recording
-      # LibriSpeech cohort (manifest SHA-256 9c6f7d8f...e99e). Only valid when
-      # granary_metadata_input is that cohort.
-      - metric: throughput_audio_hours_per_hour
-        min_value: 230
-
-  - name: audio_granary_metadata_raydata
-    enabled: false
-    script: audio_granary_metadata_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:granary_metadata_input,jsonl}
-      --model-dir={model_weights_path}/granary_metadata
-      --executor=ray_data
-    timeout_s: 4800
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_speech_segments
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_tasks_processed
-        min_value: 1
-      # ~1/2 of 166.3 audio-hours/hour (Ray Data) on the same 107.76 h cohort as the Xenna entry.
-      - metric: throughput_audio_hours_per_hour
-        min_value: 80
-
-  - name: audio_indic_asr_xenna
-    enabled: false
-    script: audio_indic_asr_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:audio_indic_asr_hindi_531h,jsonl}
-      --indic-transcribe-engine-dir={model_weights_path}/audio_indic_asr/indic_transcribe_trtllm/engine_bfloat16_64_new
-      --parakeet-tensorrt-engine-dir={model_weights_path}/audio_indic_asr/parakeet_indic_trt/encoder_fp16_b1_o8_m16_f8_o800_m4001
-      --regex-yaml={curator_repo_dir}/tutorials/audio/granary_v2/indic_asr/regex.yaml
-      --hall-phrases={curator_repo_dir}/tutorials/audio/whisper_hallucination/phrases.txt
-      --executor=xenna
-    timeout_s: 1800
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_output_rows
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_output_rows
-        exact_value: 216164
-      # ~1/2 of 3,604 audio-hours/hour (Xenna) measured on this entry's input, audio_indic_asr_hindi_531h.
-      - metric: throughput_audio_hours_per_hour
-        min_value: 1800
-
-  - name: audio_indic_asr_raydata
-    enabled: false
-    script: audio_indic_asr_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:audio_indic_asr_hindi_531h,jsonl}
-      --indic-transcribe-engine-dir={model_weights_path}/audio_indic_asr/indic_transcribe_trtllm/engine_bfloat16_64_new
-      --parakeet-tensorrt-engine-dir={model_weights_path}/audio_indic_asr/parakeet_indic_trt/encoder_fp16_b1_o8_m16_f8_o800_m4001
-      --regex-yaml={curator_repo_dir}/tutorials/audio/granary_v2/indic_asr/regex.yaml
-      --hall-phrases={curator_repo_dir}/tutorials/audio/whisper_hallucination/phrases.txt
-      --executor=ray_data
-    timeout_s: 10800
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_output_rows
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_output_rows
-        exact_value: 216164
-      # ~1/2 of 387.6 audio-hours/hour (Ray Data) measured on this entry's input, audio_indic_asr_hindi_531h.
-      - metric: throughput_audio_hours_per_hour
-        min_value: 190
-
-  - name: audio_qwen_omni_asr_xenna
-    enabled: false
-    script: audio_qwen_omni_asr_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:qwen_omni_asr_librispeech_5h,jsonl}
-      --model-id={model_weights_path}/qwen_omni_asr/Qwen3-Omni-30B-A3B-Instruct_26291f7
-      --executor=xenna
-      --execution-mode=streaming
-    timeout_s: 1800
-    environment:
-      VLLM_WORKER_MULTIPROC_METHOD: spawn
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_tasks_processed
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_tasks_processed
-        min_value: 1
-      # TODO: add a throughput_audio_hours_per_hour min_value once a baseline is measured on
-      # qwen_omni_asr_librispeech_5h. The README's 406.6 audio-hours/hour was measured on
-      # 80.6 h; on 5 h the 30B model startup inside time_taken_s dominates.
-
-  - name: audio_qwen_omni_asr_raydata
-    enabled: false
-    script: audio_qwen_omni_asr_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:qwen_omni_asr_librispeech_5h,jsonl}
-      --model-id={model_weights_path}/qwen_omni_asr/Qwen3-Omni-30B-A3B-Instruct_26291f7
-      --executor=ray_data
-    timeout_s: 3600
-    environment:
-      VLLM_WORKER_MULTIPROC_METHOD: spawn
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_tasks_processed
-          - throughput_audio_hours_per_hour
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_tasks_processed
-        min_value: 1
-      # TODO: add a throughput_audio_hours_per_hour min_value once a baseline is measured on
-      # qwen_omni_asr_librispeech_5h. The README's 228.4 audio-hours/hour was measured on
-      # 80.6 h; on 5 h the 30B model startup inside time_taken_s dominates.
-
-  - name: audio_text_llm_xenna
-    enabled: false
-    script: audio_text_llm_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:audio_text_llm_english,jsonl}
-      --output-dir={session_entry_dir}/output
-      --cache-root={model_weights_path}/audio_text_llm/compilation_cache
-      --executor=xenna
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_output_rows
-          - throughput_rows_per_sec
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_output_rows
-        min_value: 1
-      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
-
-  - name: audio_text_llm_raydata
-    enabled: false
-    script: audio_text_llm_benchmark.py
-    args: >-
-      --benchmark-results-path={session_entry_dir}
-      --input-manifest={dataset:audio_text_llm_english,jsonl}
-      --output-dir={session_entry_dir}/output
-      --cache-root={model_weights_path}/audio_text_llm/compilation_cache
-      --executor=ray_data
-    sink_data:
-      - name: slack
-        additional_metrics:
-          - num_output_rows
-          - throughput_rows_per_sec
-        ping_on_failure:
-          - U03C41SNADV  # Aaftab V
-    requirements:
-      - metric: num_output_rows
-        min_value: 1
-      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
 
   # Processor families with no dedicated script run their YAML through config/run.py.
   # The text filter is CPU-only; it reads LibriSpeech reference text as the transcript.

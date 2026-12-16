@@ -79,6 +79,7 @@ top_p: 1.0
 normalize_audio: true
 normalize_level: -20.0
 max_reference_duration: 60.0
+drop_unsynthesized: false
 
 stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
@@ -100,6 +101,7 @@ stages:
     normalize_audio: ${normalize_audio}
     normalize_level: ${normalize_level}
     max_reference_duration: ${max_reference_duration}
+    drop_unsynthesized: ${drop_unsynthesized}
 
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_dir}/result.jsonl
