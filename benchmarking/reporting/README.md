@@ -271,8 +271,8 @@ hosted publication or external notification is installed by this renderer.
 
 ## Text-volume measurement timing
 
-Normalization, heuristic/FastText filtering and exact/fuzzy removal use version2
-measurement contracts. Their primary timer covers the original processing pipeline
+Normalization, heuristic/FastText filtering and exact/fuzzy removal retain version1
+measurement contracts while the initial PR/MR are unmerged. Their primary timer covers the original processing pipeline
 without text-counting stages. After that timer stops, a separate pass uses the same
 executor and existing readers to reread the exact source-file groups recorded on
 writer outputs and those written output files. It does not reselect input files,
@@ -287,9 +287,12 @@ timeout. The extra reads add storage traffic and job time, and can affect cache
 state for subsequent jobs; counting after processing avoids warming the input cache
 for that same primary measurement. This is not a cache-isolation guarantee. Source
 and output files are assumed stable during the entry; no new content attestation
-is performed. Version1 inline-counting measurements remain historical evidence,
-but are incompatible with version2 estimates/history. Identification stays version1
-because its registry-count aggregation was already outside the primary timer.
+is performed. Earlier draft inline-counting runs are diagnostic evidence, not the initial
+performance baseline. Start that baseline with fresh runs of the finalized
+implementation and exclude the old draft runs from history manifests. Existing
+history policy excludes ad hoc campaigns. Contract versions become compatibility
+commitments after merge; draft revisions do not each need a version increment.
+Identification registry-count aggregation was already outside the primary timer.
 
 Driver metadata preparation/export remains outside the timer. Cached observations
 from actual processing workers and their task-metadata transport remain inside it;

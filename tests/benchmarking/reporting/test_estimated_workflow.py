@@ -377,7 +377,7 @@ class TestRollingNightlyHistory:
         elif mutation == "old":
             past.update(started_at="2026-11-25T18:00:00Z", finished_at="2026-11-25T19:00:00Z")
         elif mutation == "contract":
-            past["entries"][0]["artifacts"]["results.json"]["params"]["measurement_contract"]["version"] = 1
+            past["entries"][0]["artifacts"]["results.json"]["params"]["measurement_contract"]["version"] = 2
         elif mutation == "config":
             past["entries"][0]["artifacts"]["results.json"]["params"]["comparison_config"]["input_filetype"] = (
                 "changed"
@@ -458,7 +458,7 @@ class TestMeasurementContracts:
         if mutation == "missing":
             params.pop("measurement_contract")
         elif mutation == "version":
-            contract["version"] = 1
+            contract["version"] = 2
         elif mutation == "operation":
             contract["id"] = "different-operation"
         elif mutation == "unit":
@@ -545,7 +545,7 @@ class TestMeasurementContracts:
     def test_conflicting_saved_declarations_are_not_silently_selected(self):
         source = fixture()
         entry = source["runs"][0]["entries"][0]
-        entry["measurement_contract"] = dict(result_at(source)["params"]["measurement_contract"], version=1)
+        entry["measurement_contract"] = dict(result_at(source)["params"]["measurement_contract"], version=2)
         record = calculate(source)["rows"][0]["platforms"]["platform-a"]
         assert record["estimated_seconds"] is None
         assert "Conflicting saved measurement_contract" in str(record["reasons"])

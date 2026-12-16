@@ -86,7 +86,7 @@ def select_filter_mode(cfg: DictConfig, filter_mode: str) -> DictConfig:
 MEASUREMENT_CONTRACTS = {
     mode: measurement_contract(
         operation,
-        version=2,
+        version=1,
         timing="Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
         comparison_keys=("executor_name", "yaml_config", "overrides", "filter_mode", *models),
     )

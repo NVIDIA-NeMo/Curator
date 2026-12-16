@@ -42,7 +42,7 @@ class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.fuzzy-removal",
-    version=2,
+    version=1,
     timing="workflow construction and run including read/remove/write; excludes post-run text measurement, result aggregation/serialization",
     comparison_keys=(
         "executor",

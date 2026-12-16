@@ -98,7 +98,7 @@ def scenario_targets(scenario: dict) -> list[dict]:
                 "stage": label,
                 "measurement_contract": {
                     "id": operation,
-                    "version": 1 if scale_metric == "num_input_documents" else 2,
+                    "version": 1,
                 },
                 "scale_unit": "documents" if scale_metric == "num_input_documents" else "utf8_bytes",
                 "input_documents": docs,

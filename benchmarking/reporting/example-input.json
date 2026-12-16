@@ -136,7 +136,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.normalize-text",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -214,7 +214,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-language",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -298,7 +298,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.heuristic-filter",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -466,7 +466,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.exact-removal",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -626,7 +626,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fuzzy-removal",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -722,7 +722,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-quality",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -874,7 +874,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.normalize-text",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -952,7 +952,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-language",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1036,7 +1036,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.heuristic-filter",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1204,7 +1204,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.exact-removal",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1364,7 +1364,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fuzzy-removal",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1460,7 +1460,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-quality",
-                  "version": 2,
+                  "version": 1,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",

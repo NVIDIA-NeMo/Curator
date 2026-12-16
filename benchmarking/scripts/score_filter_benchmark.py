@@ -63,7 +63,7 @@ def create_pipeline_from_yaml(cfg: DictConfig, file_paths: list[str] | None = No
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.heuristic-filter",
-    version=2,
+    version=1,
     timing="Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
     comparison_keys=("executor_name", "yaml_config", "overrides"),
 )

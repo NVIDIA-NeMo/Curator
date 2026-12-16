@@ -47,7 +47,7 @@ from nemo_curator.stages.text.modifiers.unicode import UnicodeReformatter
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.normalize-text",
-    version=2,
+    version=1,
     timing="Pipeline.run including read/modify/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
     comparison_keys=("executor_name", "input_filetype"),
 )
@@ -151,7 +151,7 @@ def run_modify_benchmark(  # noqa: PLR0913
                 "Pipeline.run read/modify/write; excludes post-run text measurement, executor/stage construction, "
                 "file selection and result aggregation/serialization"
             ),
-            "text_measurement_version": 2,
+            "text_measurement_version": 1,
         },
         "metrics": {
             "is_success": success,
