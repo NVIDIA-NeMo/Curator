@@ -3,6 +3,7 @@
 
 import json
 import pickle
+import struct
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarking/scripts"))
 from text_metrics import MeasureText, collect_text_metrics, count_registry_documents
 
+from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
 from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 
@@ -45,6 +47,45 @@ def test_missing_measurement_is_not_zero() -> None:
         collect_text_metrics([])
     with pytest.raises(KeyError):
         collect_text_metrics([FileGroupTask(dataset_name="output", data=["unknown.parquet"])])
+
+
+@pytest.mark.parametrize("string_type", [pa.string(), pa.large_string()])
+def test_arrow_measurement_counts_only_selected_utf8_values(string_type: pa.DataType) -> None:
+    column = pa.chunked_array(
+        [pa.array(["unused", "é", "🙂"], type=string_type), pa.array(["", "a", "unused"], type=string_type)]
+    ).slice(1, 4)
+    task = DocumentBatch(dataset_name="test", data=pa.table({"body": column}), _metadata={"retained": True})
+    MeasureText("input", "body").process(task)
+    assert task._metadata["text_volume"] == {"num_input_documents": 4, "input_text_bytes": 7}
+    assert task._metadata["retained"] is True
+
+
+def test_measurement_uses_real_jsonl_reader_output(tmp_path: Path) -> None:
+    source = tmp_path / "input.jsonl"
+    source.write_text("".join(json.dumps({"text": text}) + "\n" for text in ["é", "🙂", ""]))
+    data = JsonlReaderStage().read_data([str(source)])
+    assert isinstance(data, pa.Table)
+    task = DocumentBatch(dataset_name="test", data=data)
+    MeasureText("input").process(task)
+    assert task._metadata["text_volume"] == {"num_input_documents": 3, "input_text_bytes": 6}
+
+
+@pytest.mark.parametrize("values", [["valid", None], [1, 2]])
+def test_arrow_measurement_rejects_missing_or_nontext_values(values: list) -> None:
+    task = DocumentBatch(dataset_name="test", data=pa.table({"text": values}))
+    with pytest.raises(TypeError, match="non-null strings"):
+        MeasureText("input").process(task)
+    assert "text_volume" not in task._metadata
+
+
+def test_arrow_measurement_rejects_unchecked_invalid_utf8() -> None:
+    invalid = pa.Array.from_buffers(
+        pa.string(), 1, [None, pa.py_buffer(struct.pack("<ii", 0, 1)), pa.py_buffer(b"\xff")]
+    )
+    task = DocumentBatch(dataset_name="test", data=pa.table({"text": invalid}))
+    with pytest.raises(pa.ArrowInvalid, match="UTF8"):
+        MeasureText("input").process(task)
+    assert "text_volume" not in task._metadata
 
 
 def test_document_denominator_uses_inclusive_registry_ranges(tmp_path: Path) -> None:
