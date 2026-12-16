@@ -45,7 +45,6 @@ def read_in_threads(read: Callable[[_Item], _Read], items: Iterable[_Item], thre
     threads; each call then returns that item's value or re-raises its error, so callers
     keep their per-item error handling either way.
     """
-    items = list(items)
     if threads == 1:
         return [functools.partial(read, item) for item in items]
     with ThreadPoolExecutor(threads) as pool:

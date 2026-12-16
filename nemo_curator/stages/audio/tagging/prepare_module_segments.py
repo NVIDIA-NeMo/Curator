@@ -57,7 +57,6 @@ class PrepareModuleSegmentsStage(AgentReady, ProcessingStage[AudioTask, AudioTas
         The same data as in the input manifest, but with the new segments added to the metadata.
     """
 
-    # Positional fields.
     module: str = "tts"
     min_duration: float = 5.0
     max_duration: float = 20.0

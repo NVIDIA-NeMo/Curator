@@ -197,7 +197,6 @@ _UNLOCKED_LOCATION_PARAM_NAMES = frozenset({"cache_dir", "config_path"})
 # ``nvidia/diar_sortformer_4spk-v1`` and ``tokenizer_path`` is documented as an HF tokenizer:
 # locking those by name would make the agent refuse its own default recipe, while ignoring
 # them would miss a real local path.
-# ``model_id`` is one of them on a stage and inside its ``adapter_kwargs``.
 _HUB_OR_PATH_PARAM_NAMES = frozenset({"model_id", "model_path", "tokenizer_path"})
 # Suffixes that mark a value as a concrete local artifact even when written relatively.
 _LOCAL_ARTIFACT_SUFFIXES = (

@@ -493,6 +493,7 @@ def test_metadata_extraction_runner_three_model_topology_is_representable() -> N
     ("kwargs", "match"),
     [
         ({"model_id": ""}, "model_id"),
+        ({"waveform_key": ""}, "waveform_key must be None or a non-empty string"),
         ({"sample_rate": 0}, "sample_rate"),
         ({"batch_size": 0}, "batch_size"),
         ({"min_duration_sec": -1.0}, "min_duration_sec"),

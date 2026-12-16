@@ -139,12 +139,14 @@ class AudioLIDInferenceStage(AgentReady, AdapterInferenceStage[AudioLIDAdapter])
     INTERNAL_KEY_FIELDS = frozenset({"skip_me_key"})
 
     def __post_init__(self) -> None:
+        if self.waveform_key is not None and (not isinstance(self.waveform_key, str) or not self.waveform_key.strip()):
+            msg = "AudioLIDInferenceStage.waveform_key must be None or a non-empty string"
+            raise ValueError(msg)
         super().__post_init__()
         for field_name in (
             "adapter_target",
             "model_id",
             "tag",
-            *(("waveform_key",) if self.input_residency != "file" else ()),
             "sample_rate_key",
             "audio_filepath_key",
             "results_key",

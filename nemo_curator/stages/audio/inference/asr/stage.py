@@ -645,7 +645,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             )
         return tasks
 
-    def _process_nested(self, tasks: list[AudioTask]) -> list[AudioTask]:
+    def _process_nested(self, tasks: list[AudioTask]) -> None:
         """Transcribe every mapping under ``nested_key`` and write results into it."""
         if self._adapter is None:
             msg = "Adapter not initialized - setup() was not called"
@@ -666,7 +666,6 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 entry[self.pred_text_key] = result.text
                 if self.words_key is not None:
                     entry[self.words_key] = _shift_words(result.extras.get("words", []), offset)
-        return tasks
 
     def _drops_waveform(self) -> bool:
         """Whether this stage read in-memory audio and should drop it afterwards."""
@@ -828,17 +827,15 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
         return None
 
     def _task_audio(self, task: AudioTask) -> tuple[np.ndarray, int]:
-        """Return the task's own (file or resident) audio for slicing."""
-        if self._uses_resident(task):
-            sample_rate = int(self._resident_sample_rate(task))
-            if sample_rate <= 0:  # would slice nothing, or the wrong samples
-                msg = f"sample rate must be > 0, got {sample_rate}"
-                raise ValueError(msg)
-            waveform = task.data[self.waveform_key]
-            if torch.is_tensor(waveform):  # NumPy cannot read a tensor on a GPU or one that tracks gradients
-                waveform = waveform.detach().cpu()
-            return np.asarray(waveform), sample_rate
-        return self._load_audio(str(self._row_audio_path(task)))
+        """Return the task's in-memory audio for slicing; file-backed tasks get a reader from ``_slice_file_reads``."""
+        sample_rate = int(self._resident_sample_rate(task))
+        if sample_rate <= 0:  # would slice nothing, or the wrong samples
+            msg = f"sample rate must be > 0, got {sample_rate}"
+            raise ValueError(msg)
+        waveform = task.data[self.waveform_key]
+        if torch.is_tensor(waveform):  # NumPy cannot read a tensor on a GPU or one that tracks gradients
+            waveform = waveform.detach().cpu()
+        return np.asarray(waveform), sample_rate
 
     def _partition_inference_tasks(self, tasks: list[AudioTask]) -> tuple[list[AudioTask], int]:
         tasks_to_process: list[AudioTask] = []

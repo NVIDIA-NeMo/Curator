@@ -327,7 +327,6 @@ class SnippetManifestWriterStage(AgentReady, ProcessingStage[AudioTask, AudioTas
     name: str = "SnippetManifestWriter"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
-    # Key fields come after output_path, name, batch_size and resources in the positional order.
     snippet_id_key: str = "snippet_id"
     INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"snippet_id_key"})
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
@@ -427,7 +426,6 @@ class PretrainMetricsAggregatorStage(AgentReady, ProcessingStage[AudioTask, Audi
     name: str = "PretrainMetricsAggregator"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
-    # Key fields come after output_path, name, batch_size and resources in the positional order.
     id_key: str = "id"
     snippet_id_key: str = "snippet_id"
     segments_key: str = "segments"

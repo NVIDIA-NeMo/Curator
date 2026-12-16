@@ -75,7 +75,7 @@ class SplitLongAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     suggested_max_len: float = 3600.0
     min_len: float = 1.0
 
-    # Stage metadata. Positional fields come before the key-name fields.
+    # Stage metadata.
     name: str = "SplitLongAudio"
 
     duration_key: str = "duration"
@@ -390,7 +390,7 @@ class JoinSplitAudioMetadataStage(AgentReady, ProcessingStage[AudioTask, AudioTa
 
     text_key: str = "text"
 
-    # Stage metadata. Positional fields come before the key-name fields.
+    # Stage metadata.
     name: str = "JoinSplitAudioMetadata"
 
     split_filepaths_key: str = "split_filepaths"
@@ -600,10 +600,9 @@ class SplitASRAlignJoinStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
         )
 
     def decompose(self) -> list[ProcessingStage]:
-        max_inference_duration_s = self.max_inference_duration_s
         max_audio_sec_per_actor = self.max_audio_sec_per_actor
         if max_audio_sec_per_actor is None:
-            max_audio_sec_per_actor = max(_DEFAULT_MAX_AUDIO_SEC_PER_ACTOR, max_inference_duration_s or 0.0)
+            max_audio_sec_per_actor = max(_DEFAULT_MAX_AUDIO_SEC_PER_ACTOR, self.max_inference_duration_s or 0.0)
         return [
             SplitLongAudioStage(
                 suggested_max_len=self.suggested_max_len,
@@ -616,7 +615,7 @@ class SplitASRAlignJoinStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
                 adapter_target=self.adapter_target,
                 model_id=self.model_id,
                 max_audio_sec_per_actor=max_audio_sec_per_actor,
-                max_inference_duration_s=max_inference_duration_s,
+                max_inference_duration_s=self.max_inference_duration_s,
                 adapter_kwargs=dict(self.adapter_kwargs),
                 batch_size=self.batch_size,
                 pred_text_key=self.text_key,

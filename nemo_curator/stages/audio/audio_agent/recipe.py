@@ -456,9 +456,7 @@ def _accepted_params(cls: type) -> list[str]:
     return [n for n, p in sig.parameters.items() if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
-def _adapter_problem(
-    adapter_target: str, adapter_kwargs: object, runtime_env: object = None
-) -> tuple[str, str, str] | None:
+def _adapter_problem(adapter_target: str, adapter_kwargs: object, runtime_env: object) -> tuple[str, str, str] | None:
     """Return ``(code, problem, fix)`` for an adapter a worker could not build from this configuration, else None.
 
     An adapter module imports its provider package only when the model loads, so the class names
