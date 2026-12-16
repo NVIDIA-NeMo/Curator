@@ -877,3 +877,57 @@ def test_local_protocol_conversion_preserves_source_url(tmp_path: Path, protocol
         assert task.data[stage.sample_rate_key] == 16000
         assert stage.resampled_audio_filepath_key not in task.data
         assert not destination.exists()
+
+
+@pytest.mark.parametrize("residency", ["file", "waveform", "auto"])
+def test_a_read_error_row_passes_through_unchanged(tmp_path: Path, residency: str) -> None:
+    stage = ResampleAudioStage(
+        resampled_audio_dir=str(tmp_path / "unused"),
+        input_residency=residency,
+        write_to_disk=False,
+        keep_waveform_in_task=True,
+    )
+    data = {"audio_filepath": "unreadable.wav", "read_error": True}
+    task = AudioTask(dataset_name="d", data=dict(data))
+
+    assert stage.process_batch([task]) == [task]
+    assert task.data == data
+
+
+def test_float_downmix_averages_the_channels(tmp_path: Path) -> None:
+    source = tmp_path / "stereo.wav"
+    sf.write(source, np.tile(np.float32([0.5, 0.25]), (1600, 1)), 16000, subtype="FLOAT")
+    stage = ResampleAudioStage(
+        resampled_audio_dir=str(tmp_path / "unused"),
+        target_codec="pcm_f32le",
+        write_to_disk=False,
+        keep_waveform_in_task=True,
+    )
+
+    result = stage.process(AudioTask(data={"audio_filepath": str(source)}))
+
+    # Without the gain cap ffmpeg mixes float output as (L + R) / sqrt(2), about 0.53 here.
+    np.testing.assert_allclose(np.asarray(result.data["waveform"]).ravel(), 0.375, atol=1e-6)
+
+
+def test_source_format_columns_keep_the_input_rate_and_channel_count(tmp_path: Path) -> None:
+    source = tmp_path / "stereo_48k.wav"
+    sf.write(source, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="FLOAT")
+    options = {"resampled_audio_dir": str(tmp_path / "unused"), "write_to_disk": False, "keep_waveform_in_task": True}
+    stage = ResampleAudioStage(
+        **options,
+        original_sampling_rate_key="original_sampling_rate",
+        original_channels_key="original_channels",
+    )
+
+    data = stage.process(AudioTask(data={"audio_filepath": str(source)})).data
+
+    assert (data["original_sampling_rate"], data["original_channels"]) == (48000, 2)
+    assert (data["sample_rate"], np.asarray(data["waveform"]).shape[0]) == (16000, 1)
+    # A value an earlier stage recorded is the original one; a later conversion keeps it.
+    earlier = stage.process(AudioTask(data={"audio_filepath": str(source), "original_channels": 6})).data
+    assert earlier["original_channels"] == 6
+    default = ResampleAudioStage(**options).process(AudioTask(data={"audio_filepath": str(source)})).data
+    assert not {"original_sampling_rate", "original_channels"} & set(default)
+    with pytest.raises(ValueError, match="original_sampling_rate_key"):
+        ResampleAudioStage(**options, original_channels_key="duration")

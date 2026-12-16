@@ -1,0 +1,54 @@
+---
+description: "Overview of the Granary v2 audio tutorials: metadata extraction, ASR by language group, and transcript text processing"
+categories: ["tutorials"]
+tags: ["granary", "metadata", "asr", "qwen-omni", "text-processing", "language-id"]
+personas: ["mle-focused", "data-scientist-focused"]
+difficulty: "advanced"
+content_type: "tutorial"
+modality: "audio-only"
+---
+
+# Granary v2 Tutorials
+
+The Granary v2 tutorials build speech training data from English and European recordings: prepare speech clips and metadata, transcribe them with the ASR pipeline of their language group, and then enrich the transcripts. Each tutorial lives in [`tutorials/audio/granary_v2`](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2), with its pipeline YAML and a README that covers the environment, sample data, commands, output fields, and validation commands. The 22 Indic languages run the same three steps in [`tutorials/audio/granary_v3_indic`](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v3_indic).
+
+| Step | Tutorial | Result |
+|---|---|---|
+| Prepare recordings | [Metadata](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/metadata) | Opus speech clips with speaker, sound-event, and language metadata |
+| Transcribe a language group's clips | [ASR](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/asr_pipeline) | Primary and recovery model predictions, checked for hallucinations, and the selected and cleaned transcript |
+| Process transcripts | [Text pipeline](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v2/text_pipeline) | Punctuation, language verification, normalization, captions, code switching, speech QA, and disfluency removal |
+
+Follow the tutorials in order: each reads the manifest the one before it wrote. Choose the ASR group that matches your languages.
+
+## What Each Pipeline Does
+
+**Metadata extraction** resamples recordings to mono 16 kHz and runs Sortformer diarization, Silero voice activity detection, and CNN14 sound event detection. It then identifies the language with SpeechBrain and Whisper (`AudioLIDInferenceStage` and `SelectAudioLanguageStage`; the Indic pipeline adds Indic Transcribe) and writes one Opus clip per speech segment with `AudioSegmentWriterStage`. It does not transcribe.
+
+**ASR** keeps one language group's clips and transcribes each with a primary and a recovery model through `ASRStage` (Qwen3-Omni, Qwen3-ASR, Parakeet-v3, or Whisper, depending on the group). `WhisperHallucinationStage` checks both transcripts, `SelectBestPredictionStage` picks the final text, and `RegexSubstitutionStage` and `AbbreviationConcatStage` clean it. The Indic pipeline transcribes with `InferenceIndicTranscribeStage` and recovers with Parakeet or IndicConformer.
+
+**Text pipeline** reads no audio. `AudioTextLLMStage` instances send transcripts to a shared inference server to restore punctuation, verify the language, normalize text, write captions, code-switched text and question-answer pairs, and remove disfluencies.
+
+## Run a Tutorial
+
+All three tutorials use the standard YAML entry point, one job per stage. Run from the repository root; `--config-path` is relative to `nemo_curator/config/run.py`:
+
+```bash
+python nemo_curator/config/run.py \
+  --config-path ../../tutorials/audio/granary_v2/metadata \
+  --config-name pipeline \
+  manifest_path="$PWD/work/data/manifest.jsonl" \
+  model_dir="$PWD/work/models" \
+  output_dir="$PWD/work/output"
+```
+
+Each README lists the required arguments for its pipeline; the text stage also takes the `endpoint` of the model server its README starts. The stages run on Ray Data by default; pass `backend=xenna` to run on Xenna.
+
+## Environment
+
+The three Granary v2 stages share one image, built from `docker/audio/Dockerfile.granary_full` on top of the repository's `docker/Dockerfile`. The Indic metadata and ASR stages use the `granary_serve` target of `docker/audio/Dockerfile.trt_llm`, because Indic Transcribe needs TensorRT-LLM. Refer to [Indic Transcribe TensorRT-LLM Image](/reference/infra/container-environments#indic-transcribe-tensorrt-llm-image). The metadata README has the build and model-preparation commands. The published configurations target one node with eight H100 80 GB GPUs.
+
+## Related Topics
+
+- [Audio Stage Reference](/curate-audio/process-data/stage-reference): parameters for the stages these pipelines use
+- [ASR Inference](/curate-audio/process-data/asr-inference): adapter-based ASR stages
+- [Audio Text Integration](/curate-audio/process-data/text-integration): working with transcripts

@@ -94,9 +94,14 @@ ADDITIVE_STAGE_NAMES = (
 # every changed constructor default, parameter, and contract. A new digest records
 # an intentional compatibility change; it must never conceal an unexplained one.
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
-# and the additive resampling/timestamp parameters shipped with those stages.
+# the additive resampling/timestamp parameters shipped with those stages,
+# ManifestWriterStage's additive mode (default "overwrite") and per_task_files
+# (default False), and six additive
+# optional keys: read_error_key on ASRStage and ResampleAudioStage,
+# original_sampling_rate_key and original_channels_key on ResampleAudioStage,
+# and start_sec_key and end_sec_key on VADSegmentationStage.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "84dbaf425d4647cee738ad1d879a21fedb1c13661d486bce7718eea7616bc676"  # pragma: allowlist secret
+    "20de081314d567e2581e4216969d10bb46abbc550336deedc88b4c67db145dd0"  # pragma: allowlist secret
 )
 
 
@@ -223,6 +228,13 @@ def test_stage_defaults_and_static_contracts_are_backward_compatible() -> None:
         "constructor defaults and static contracts before updating this baseline. "
         f"Expected {EXPECTED_LEGACY_COMPATIBILITY_SHA256}, got {actual}."
     )
+
+
+def test_manifest_writer_mode_is_explicitly_additive() -> None:
+    cls = get_agent_ready_stage_class("ManifestWriterStage")
+
+    assert _constructor_defaults(cls)["mode"] == "overwrite"
+    assert [parameter.name for parameter in static_contract(cls).params] == ["output_path"]
 
 
 def test_document_batch_writer_is_explicitly_additive() -> None:

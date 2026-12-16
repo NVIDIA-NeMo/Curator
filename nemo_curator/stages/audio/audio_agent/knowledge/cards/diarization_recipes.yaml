@@ -1,0 +1,19 @@
+stage_id: DiarizationRecipesStage
+category: preprocess
+summary: "Write the four FastMSS YAML recipes used to generate one- through four-speaker meetings."
+tags: [writes_disk]
+domain: {language: any, style: simulated meetings}
+resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: io}
+params_of_note:
+  corpus_dir: "The directory holding the exported paper_train.jsonl.gz CutSet. Recipes reference it when FastMSS runs."
+  count_unit: "Scales the meeting counts for the four speaker configurations in a 1:3:6:10 ratio."
+  musan_root: "When augmentation is enabled, the noise and music subdirectories must exist."
+io:
+  dependency_params: [corpus_dir, musan_root]
+  outputs:
+    output_dir: {kind: text_dir}
+notes:
+  - "One EmptyTask produces one FileGroupTask listing four absolute YAML paths in speaker-count order."
+  - "This stage writes configurations. The simulation stage consumes them to generate audio and RTTM."
+verified: {params: mechanical, tags: mechanical, io: mechanical, resource: best_guess, domain: best_guess}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2026-12-07"}

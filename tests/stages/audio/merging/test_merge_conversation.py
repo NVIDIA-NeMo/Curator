@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import copy
+import errno
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,7 @@ from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.backends.xenna.adapter import XennaStageAdapter
+from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.common.manifest_reader import ManifestReaderStage
 from nemo_curator.stages.audio.merging import MergeConversationSDPStage
 from nemo_curator.tasks import AudioTask, FileGroupTask
@@ -329,6 +332,40 @@ def test_symlink_destination_is_refused(tmp_path: Path) -> None:
     assert list(outside.iterdir()) == []
 
 
+def test_prepared_run_fails_on_existing_destination(tmp_path: Path) -> None:
+    stage = _stage(tmp_path)
+    assert isinstance(stage.process(_parent([_turn(tmp_path)])), AudioTask)
+    with pytest.raises(ValueError, match="already exists"):
+        stage.validate_input_row(_parent([_turn(tmp_path)]).data)
+    assert stage.process(_parent([_turn(tmp_path)])) == []  # native callers keep skipping
+    stage.prepare_on_driver()
+    with pytest.raises(FileExistsError):
+        stage.process(_parent([_turn(tmp_path)]))
+
+
+def test_prepared_run_fails_when_another_worker_publishes_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rename = Path.rename
+
+    def publish_first(self: Path, target: Path) -> Path:
+        (Path(target) / "speakers").mkdir(parents=True)  # another worker wins after the final check
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", publish_first)
+    stage = _stage(tmp_path)
+    assert stage.process(_parent([_turn(tmp_path)], "native")) == []  # native callers keep skipping
+    stage.prepare_on_driver()
+    with pytest.raises(OSError, match="not empty") as raised:
+        stage.process(_parent([_turn(tmp_path)], "prepared"))
+    assert raised.value.errno == errno.ENOTEMPTY
+
+
+def test_rejects_duplicate_output_keys(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="must be distinct"):
+        MergeConversationSDPStage(str(tmp_path / "output"), duration_key="audio_filepath")
+
+
 @pytest.mark.parametrize("failure", ["audio", "seglst"])
 def test_write_failure_does_not_publish_partial_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -446,3 +483,14 @@ def test_large_finite_annotation_times_are_clipped_before_sample_conversion(tmp_
     result = _merge(tmp_path, [turn])
     assert result["mfa_fallback"] is True
     assert _rows(result["ctm_filepath"]) == [["conversation", "1", "0.250000", "0.750000", "clipped"]]
+
+
+def test_is_agent_ready(tmp_path: Path) -> None:
+    ids = itertools.count()
+    turns = [_turn(tmp_path, index=i, speaker=str(i)) for i in range(2)]
+    assert_agent_ready(
+        _stage(tmp_path),
+        lambda: _parent(copy.deepcopy(turns), conversation_id=f"conversation_{next(ids)}"),
+        expected_cardinality="filter",
+        available_keys={"conversation_id", "turns"},
+    )

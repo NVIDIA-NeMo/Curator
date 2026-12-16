@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import numpy as np
 from loguru import logger
 
+from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.models.audio.vad.base import VADAdapter, _validate_detection_options
 from nemo_curator.stages.audio._agent._agent_ready import (
     AgentReady,
@@ -88,6 +89,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     Each speech item stores an original-channel, source-rate waveform slice;
     ``start_ms_key`` and ``end_ms_key`` are clamped integer offsets from the
     parent recording, and ``duration_key`` is that interval in seconds.
+    ``start_sec_key`` and ``end_sec_key``, when set, hold the same offsets in
+    seconds.
     ``original_file_key`` is source provenance, not a path to the slice, while
     ``segment_num_key`` is zero-based after invalid intervals are removed. A
     structured ``diar_segments_key`` makes ``num_speakers_key`` the count of
@@ -103,6 +106,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         output_sample_rate_key: Source-rate field written to each speech item.
         start_ms_key: Speech start offset field, in integer milliseconds.
         end_ms_key: Speech end offset field, in integer milliseconds.
+        start_sec_key: Optional field for the speech start offset in seconds.
+        end_sec_key: Optional field for the speech end offset in seconds.
         segment_num_key: Zero-based emitted-segment index field.
         original_file_key: Source-file provenance field.
         diar_segments_key: Optional diarization intervals used for overlap counts.
@@ -153,6 +158,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
     output_sample_rate_key: str = "sample_rate"
     start_ms_key: str = "start_ms"
     end_ms_key: str = "end_ms"
+    start_sec_key: str | None = None
+    end_sec_key: str | None = None
     segment_num_key: str = "segment_num"
     original_file_key: str = "original_file"
     diar_segments_key: str = "diar_segments"
@@ -175,6 +182,8 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         "diar_start_key": "start",
         "diar_end_key": "end",
         "diar_speaker_key": "speaker_id",
+        "start_sec_key": "start",
+        "end_sec_key": "end",
     }
     INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"read_error_key", "vad_empty_key", "skip_me_key"})
 
@@ -218,6 +227,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 "num_samples_key",
             )
         }
+        configurable_keys.update(self._seconds_keys())
         empty = [name for name, key in configurable_keys.items() if not isinstance(key, str) or not key.strip()]
         if empty:
             msg = f"[{self.name}] configurable task keys must be non-empty strings: {empty}"
@@ -246,6 +256,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 "output_sample_rate_key": self.output_sample_rate_key,
                 "start_ms_key": self.start_ms_key,
                 "end_ms_key": self.end_ms_key,
+                **self._seconds_keys(),
                 "segment_num_key": self.segment_num_key,
                 "duration_key": self.duration_key,
                 "original_file_key": self.original_file_key,
@@ -282,6 +293,10 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 },
             )
         self._validate_cross_role_keys()
+
+    def _seconds_keys(self) -> dict[str, str]:
+        """The optional seconds fields that are set, by field name."""
+        return {name: key for name in ("start_sec_key", "end_sec_key") if (key := getattr(self, name)) is not None}
 
     def _parent_read_keys(self) -> dict[str, str]:
         return {
@@ -324,6 +339,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 "output_sample_rate_key": self.output_sample_rate_key,
                 "start_ms_key": self.start_ms_key,
                 "end_ms_key": self.end_ms_key,
+                **self._seconds_keys(),
                 "segment_num_key": self.segment_num_key,
                 "duration_key": self.duration_key,
                 "original_file_key": self.original_file_key,
@@ -414,6 +430,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             self.output_sample_rate_key,
             self.start_ms_key,
             self.end_ms_key,
+            *self._seconds_keys().values(),
             self.segment_num_key,
             self.duration_key,
             self.original_file_key,
@@ -433,6 +450,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
             self.output_sample_rate_key,
             self.start_ms_key,
             self.end_ms_key,
+            *self._seconds_keys().values(),
             self.segment_num_key,
             self.duration_key,
             self.original_file_key,
@@ -592,9 +610,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
         )
 
     def ray_stage_spec(self) -> dict[str, Any]:
-        if self.nested:
-            return {}
-        return super().ray_stage_spec()
+        return {**super().ray_stage_spec(), RayStageSpecKeys.IS_FANOUT_STAGE: not self.nested}
 
     def _resolve_audio(self, task: AudioTask) -> tuple[torch.Tensor, int]:  # noqa: C901
         waveform = None if self.input_residency == "file" else task.data.get(self.waveform_key)
@@ -739,6 +755,10 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 self.original_file_key: self._original_file(item),
             }
         )
+        if self.start_sec_key is not None:
+            segment_data[self.start_sec_key] = start_ms / 1000.0
+        if self.end_sec_key is not None:
+            segment_data[self.end_sec_key] = end_ms / 1000.0
         if self.keep_segment_waveform_in_task:
             segment_data[self.output_waveform_key] = waveform[:, start_sample:end_sample].clone()
 
@@ -811,6 +831,7 @@ class VADSegmentationStage(AgentReady, AdapterInferenceStage[VADAdapter]):
                 AudioTask(
                     data=segment_data,
                     dataset_name=task.dataset_name,
+                    filepath_key=task.filepath_key,
                     _metadata=dict(task._metadata),
                     _stage_perf=list(task._stage_perf),
                 )

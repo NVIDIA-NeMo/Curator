@@ -21,9 +21,6 @@ inputs:
   dockerfile-path:
     description: "Path to dockerfile to build"
     required: true
-  PAT:
-    description: "GitHub Personal Access Token"
-    required: true
   repo-name:
     description: "The name of the repo to build container"
     required: true
@@ -34,6 +31,8 @@ runs:
   steps:
     - name: Checkout
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        persist-credentials: false
 
     - name: Setup python
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -68,10 +67,13 @@ runs:
       id: cache_from
       env:
         GH_TOKEN: ${{ github.token }}
+        REPO_NAME: ${{ inputs.repo-name }}
+        REGISTRY: ${{ env.container-registry }}
+        REPO_LOWER: ${{ env.REPO_LOWER }}
       run: |
         LAST_PRS=$(gh api graphql \
           -F owner="NVIDIA-NeMo" \
-          -F name=${{ inputs.repo-name }} \
+          -F name="$REPO_NAME" \
           -f query='
             query($owner: String!, $name: String!) {
               repository(owner: $owner, name: $name) {
@@ -82,7 +84,7 @@ runs:
                 }
               }
             }' | jq -r '.data.repository.pullRequests.nodes[].number' | while read -r number; do
-            echo "type=registry,ref=${{ env.container-registry }}/${{ env.REPO_LOWER }}:$number-buildcache,mode=max"
+            echo "type=registry,ref=${REGISTRY}/${REPO_LOWER}:$number-buildcache,mode=max"
           done)
 
         echo "LAST_PRS<<EOF" | tee -a $GITHUB_OUTPUT
@@ -110,5 +112,3 @@ runs:
         tags: |
           ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}
           ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ github.sha }}
-        secrets: |  # pragma: allowlist secret
-          GH_TOKEN=${{ inputs.PAT }}

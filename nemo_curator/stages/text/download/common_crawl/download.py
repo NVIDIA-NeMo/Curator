@@ -16,9 +16,10 @@ import concurrent.futures
 import gzip
 import io
 import os
+import re
 import subprocess
 import threading
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import pandas as pd
 import requests
@@ -116,7 +117,8 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
     Reads WARC records directly from Common Crawl using HTTPS or S3 range requests.
 
     This stage fetches raw HTML content from Common Crawl's public servers
-    using byte-range requests.
+    using byte-range requests. Filenames must be bucket-relative object keys;
+    HTTPS redirects are treated as failed fetches.
 
     Transport modes:
       - **HTTPS** (default): Uses ``data.commoncrawl.org`` via ``requests``.
@@ -253,6 +255,18 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
                     logger.info(f"S3 client initialized for bucket={self.s3_bucket}")
         return self._s3_client
 
+    @staticmethod
+    def _validate_warc_key(filename: str) -> str:
+        """Accept literal bucket-relative keys without URL or path overrides."""
+        if (
+            not isinstance(filename, str)
+            or re.fullmatch(r"[A-Za-z0-9._/-]+", filename) is None
+            or any(part in ("", ".", "..") for part in filename.split("/"))
+        ):
+            msg = "WARC filename must be a bucket-relative key without URL or traversal components"
+            raise ValueError(msg)
+        return filename
+
     def _s3_key_from_filename(self, filename: str) -> str:
         """Derive S3 object key from the warc_filename column value.
 
@@ -261,9 +275,10 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
         → key ``"CC-MAIN-…"``.  With an empty prefix the filename is used
         as-is (the default for the AWS ``commoncrawl`` bucket).
         """
+        self._validate_warc_key(filename)
         if self.s3_key_prefix and filename.startswith(self.s3_key_prefix):
-            return filename[len(self.s3_key_prefix) :]
-        return filename
+            filename = filename[len(self.s3_key_prefix) :]
+        return self._validate_warc_key(filename)
 
     def _read_warc_record_s3(self, row: pd.Series) -> bytes | None:
         """Fetch a single WARC record using S3 range request (boto3)."""
@@ -274,9 +289,10 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
             length = int(row[self.warc_record_length_col])
             end_byte = offset + length - 1
 
+            key = self._s3_key_from_filename(filename)
             resp = self._get_s3_client().get_object(
                 Bucket=self.s3_bucket,
-                Key=self._s3_key_from_filename(filename),
+                Key=key,
                 Range=f"bytes={offset}-{end_byte}",
             )
             raw_bytes = resp["Body"].read()
@@ -322,7 +338,7 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
             length = int(row[self.warc_record_length_col])
 
             # Build the URL
-            url = urljoin(CC_BASE_URL, filename)
+            url = CC_BASE_URL + self._validate_warc_key(filename)
 
             # HTTP Range header (inclusive end byte)
             end_byte = offset + length - 1
@@ -332,6 +348,7 @@ class CommonCrawlWARCReader(ProcessingStage[DocumentBatch, DocumentBatch]):
                 url,
                 headers=headers,
                 timeout=self.timeout,
+                allow_redirects=False,
             )
 
             # 206 Partial Content is the expected response for range requests

@@ -26,6 +26,20 @@ from nemo_curator.tasks import AudioTask
 _VALUE_OPERATORS = {"lt": lt, "le": le, "eq": eq, "ne": ne, "ge": ge, "gt": gt}
 
 
+class _OperatorName(str):
+    """The operator's name that still calls like the function ``PreserveByValueStage.operator`` used to hold."""
+
+    __slots__ = ()
+
+    @property
+    def __name__(self) -> str:
+        return str(self)
+
+    def __call__(self, left: Any, right: Any) -> bool:  # noqa: ANN401
+        return _VALUE_OPERATORS[self](left, right)
+
+
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class PreserveByValueStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Filter entries by comparing *input_value_key* against *target_value*.
 
@@ -40,23 +54,20 @@ class PreserveByValueStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             validation error for a missing input key; ``"drop"`` removes that row.
     """
 
-    name: str = "PreserveByValueStage"
+    name = "PreserveByValueStage"  # a class attribute, not a field, so a subclass can override it
     BATCH_ONLY = True  # process() raises; only process_batch is implemented (agent-discovery hint)
+    input_value_key: str
+    target_value: float | str
+    operator: Literal["lt", "le", "eq", "ne", "ge", "gt"] = "eq"
+    missing_value_policy: Literal["error", "drop"] = "error"
 
-    def __init__(
-        self,
-        input_value_key: str,
-        target_value: float | str,
-        operator: Literal["lt", "le", "eq", "ne", "ge", "gt"] = "eq",
-        missing_value_policy: Literal["error", "drop"] = "error",
-    ):
-        self.input_value_key = input_value_key
-        self.target_value = target_value
-        if missing_value_policy not in {"error", "drop"}:
+    def __post_init__(self) -> None:
+        if self.missing_value_policy not in {"error", "drop"}:
             msg = "missing_value_policy must be 'error' or 'drop'"
             raise ValueError(msg)
-        self.operator = _VALUE_OPERATORS[operator]
-        self.missing_value_policy = missing_value_policy
+        if self.operator not in _VALUE_OPERATORS:
+            raise KeyError(self.operator)
+        self.operator = _OperatorName(self.operator)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], [self.input_value_key]
@@ -134,6 +145,7 @@ class PreserveByValueConditionsStage(AgentReady, ProcessingStage[AudioTask, Audi
     name: str = "PreserveByValueConditionsStage"
     BATCH_ONLY = True
 
+    # Not a dataclass: ``conditions`` is exposed only as a normalized read-only snapshot.
     def __init__(
         self,
         conditions: list[Mapping[str, Any]] | Mapping[str, Any],

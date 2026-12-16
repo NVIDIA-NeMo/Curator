@@ -139,6 +139,10 @@ class TestPyAnnoteDiarizationStage:
         monkeypatch.setattr(PyAnnoteDiarizationStage, "is_resumable", False)
         assert PyAnnoteDiarizationStage().is_resumable is False
 
+    @pytest.mark.parametrize("fanout", [False, True])
+    def test_ray_stage_spec_keeps_fanout_key(self, fanout: bool) -> None:
+        assert PyAnnoteDiarizationStage(fanout=fanout).ray_stage_spec() == {"is_fanout_stage": fanout}
+
     def test_xenna_num_workers_routes_through_generic_num_workers(self) -> None:
         stage = PyAnnoteDiarizationStage(hf_token=self.__class__.__name__, xenna_num_workers=4)
 
@@ -225,11 +229,13 @@ def test_pyannote_preserves_durable_file_rttm(tmp_path: Path, monkeypatch: rh.py
 def test_pyannote_fanout_excludes_silence_and_includes_overlap(
     tmp_path: Path, monkeypatch: rh.pytest.MonkeyPatch
 ) -> None:
+    from pyannote.core import Segment
+
     audio_path = tmp_path / "source.wav"
     rh._write_audio(audio_path, rh.np.arange(50, dtype=rh.np.float32)[None, :])
     annotation = rh._FakeAnnotation(
         [{"start": 1.0, "end": 2.0, "speaker": "speaker_0"}, {"start": 2.0, "end": 3.0, "speaker": "speaker_1"}],
-        overlap_segments=[rh.pyannote_module.Segment(2.0, 3.0)],
+        overlap_segments=[Segment(2.0, 3.0)],
     )
     monkeypatch.setattr(rh.pyannote_module, "ProgressHook", rh._ProgressHook)
     stage = rh.PyAnnoteDiarizationStage(
