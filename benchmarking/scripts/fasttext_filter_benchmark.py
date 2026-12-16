@@ -29,10 +29,11 @@ from benchmark_metadata import capture_benchmark, measurement_contract
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from text_metrics import VOLUME_KEYS, MeasureText, collect_text_metrics
+from text_metrics import VOLUME_KEYS, measure_written_text
 from utils import load_dataset_files, setup_executor, write_benchmark_results
 
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.text.io.reader.base import BaseFileReader
 
 
 def load_hydra_yaml(config_path: Path, overrides: list[str] | None = None) -> DictConfig:
@@ -51,11 +52,7 @@ def create_pipeline_from_yaml(cfg: DictConfig, file_paths: list[str] | None = No
         stage = hydra.utils.instantiate(stage_cfg)
         if i == 0 and file_paths is not None:
             stage.file_paths = file_paths
-        if i == len(cfg.stages) - 1:
-            pipeline.add_stage(MeasureText("output", text_field=cfg.get("text_field", "text")))
         pipeline.add_stage(stage)
-        if i == 0:
-            pipeline.add_stage(MeasureText("input", text_field=cfg.get("text_field", "text")))
     return pipeline
 
 
@@ -89,8 +86,8 @@ def select_filter_mode(cfg: DictConfig, filter_mode: str) -> DictConfig:
 MEASUREMENT_CONTRACTS = {
     mode: measurement_contract(
         operation,
-        version=1,
-        timing="Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+        version=2,
+        timing="Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
         comparison_keys=("executor_name", "yaml_config", "overrides", "filter_mode", *models),
     )
     for mode, operation, models in (
@@ -147,6 +144,7 @@ def run_fasttext_filter_benchmark(  # noqa: PLR0913
 
     pipeline = create_pipeline_from_yaml(cfg, file_paths=file_paths)
 
+    run_time_taken = None
     run_start_time = time.perf_counter()
 
     try:
@@ -154,7 +152,13 @@ def run_fasttext_filter_benchmark(  # noqa: PLR0913
         output_tasks = pipeline.run(executor)
         run_time_taken = time.perf_counter() - run_start_time
 
-        text_metrics = collect_text_metrics(output_tasks)
+        text_metrics = measure_written_text(
+            output_tasks,
+            executor,
+            next(stage for stage in pipeline.stages if isinstance(stage, BaseFileReader)),
+            pipeline.stages[-1].file_extension,
+            text_field=cfg.get("text_field", "text"),
+        )
         num_documents_processed = text_metrics["num_input_documents"]
         num_kept_documents = text_metrics["num_output_documents"]
 
@@ -168,7 +172,8 @@ def run_fasttext_filter_benchmark(  # noqa: PLR0913
         logger.error(f"Benchmark failed: {e}")
         logger.debug(traceback.format_exc())
         output_tasks = []
-        run_time_taken = time.perf_counter() - run_start_time
+        if run_time_taken is None:
+            run_time_taken = time.perf_counter() - run_start_time
         num_documents_processed = 0
         num_kept_documents = 0
         text_metrics = dict.fromkeys(VOLUME_KEYS)
@@ -183,7 +188,7 @@ def run_fasttext_filter_benchmark(  # noqa: PLR0913
             "dataset_size_gb": dataset_size_gb,
             "dataset_size_unit": "GiB file cap; not measured text bytes",
             "resolved_pipeline": OmegaConf.to_container(cfg, resolve=True),
-            "timing_boundary": "Pipeline.run including measurement, read/filter/write; excludes construction, selection and result aggregation/serialization",
+            "timing_boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
             "filter_mode": filter_mode,
             "measurement_semantics": {
                 "combined": "combined language and quality filtering",

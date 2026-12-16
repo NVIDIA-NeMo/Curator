@@ -136,7 +136,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.normalize-text",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -160,7 +160,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/modify/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -214,7 +214,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-language",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -238,7 +238,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -298,7 +298,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.heuristic-filter",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -322,7 +322,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -466,7 +466,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.exact-removal",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -490,7 +490,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+                    "boundary": "Exact-ID removal construction/read/remove/write only; excludes post-run text measurement, fixture preparation, exact identification, output correctness validation and result serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -626,7 +626,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fuzzy-removal",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -650,7 +650,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+                    "boundary": "workflow construction and run including read/remove/write; excludes post-run text measurement, result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -722,7 +722,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-quality",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -746,7 +746,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -874,7 +874,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.normalize-text",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -898,7 +898,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/modify/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -952,7 +952,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-language",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -976,7 +976,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -1036,7 +1036,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.heuristic-filter",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1060,7 +1060,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -1204,7 +1204,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.exact-removal",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1228,7 +1228,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+                    "boundary": "Exact-ID removal construction/read/remove/write only; excludes post-run text measurement, fixture preparation, exact identification, output correctness validation and result serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -1364,7 +1364,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fuzzy-removal",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1388,7 +1388,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+                    "boundary": "workflow construction and run including read/remove/write; excludes post-run text measurement, result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },
@@ -1460,7 +1460,7 @@
                 "ray_enable_object_spilling": false,
                 "measurement_contract": {
                   "id": "cc.fasttext-quality",
-                  "version": 1,
+                  "version": 2,
                   "metrics": {
                     "time_taken_s": {
                       "unit": "seconds",
@@ -1484,7 +1484,7 @@
                     }
                   },
                   "timing": {
-                    "boundary": "Pipeline.run including measurement/read/filter/write; excludes construction, selection and result aggregation/serialization",
+                    "boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
                     "included": "worker resource observations and receipt writes inside primary timer; no subtraction",
                     "excluded": "driver metadata/resources and capture finalization outside primary timer"
                   },

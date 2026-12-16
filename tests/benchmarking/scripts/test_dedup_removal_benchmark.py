@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarking/scripts"))
 from dedup_removal_benchmark import MeasuredRemovalWorkflow, run_removal_benchmark
-from text_metrics import collect_text_metrics
+from text_metrics import measure_written_text
 
 from nemo_curator.pipeline.workflow import WorkflowRunResult
 from nemo_curator.tasks import DocumentBatch
@@ -40,7 +40,9 @@ def test_removal_accounts_for_a_fully_removed_batch(tmp_path: Path) -> None:
     )
     results = workflow.run(SerialExecutor())
     tasks = results.pipeline_tasks["removal"]
-    assert collect_text_metrics(tasks) == {
+    metrics = measure_written_text(tasks, SerialExecutor(), workflow.measurement_reader, "parquet")
+    assert metrics.pop("text_measurement_time_s") >= 0
+    assert metrics == {
         "num_input_documents": 3,
         "num_output_documents": 1,
         "input_text_bytes": 9,
@@ -76,7 +78,13 @@ def test_io_percentage_preserves_original_stage_boundary(
         workflow_name="removal", pipeline_tasks={"removal": [task]}, metadata={"num_duplicates_removed": 2}
     )
     monkeypatch.setattr(xenna, "XennaExecutor", SerialExecutor)
-    monkeypatch.setattr(MeasuredRemovalWorkflow, "run", lambda *_, **__: result)
+
+    def run(workflow: MeasuredRemovalWorkflow, *_args: object, **_kwargs: object) -> WorkflowRunResult:
+        workflow.measurement_reader = None
+        return result
+
+    monkeypatch.setattr(MeasuredRemovalWorkflow, "run", run)
+    monkeypatch.setattr("dedup_removal_benchmark.measure_written_text", lambda *_args: task._metadata["text_volume"])
     measured = run_removal_benchmark(
         "input",
         "ids",

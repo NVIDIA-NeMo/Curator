@@ -21,11 +21,12 @@ from typing import Any
 
 from benchmark_metadata import capture_benchmark, measurement_contract
 from loguru import logger
-from text_metrics import MeasureText, collect_text_metrics
+from text_metrics import measure_written_text
 from utils import write_benchmark_results
 
 from nemo_curator.stages.file_partitioning import FilePartitioningStage
 from nemo_curator.stages.text.deduplication.removal_workflow import TextDuplicatesRemovalWorkflow
+from nemo_curator.stages.text.io.reader.base import BaseFileReader
 from nemo_curator.tasks import EmptyTask
 from nemo_curator.tasks.utils import TaskPerfUtils
 
@@ -33,8 +34,7 @@ from nemo_curator.tasks.utils import TaskPerfUtils
 class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
     def _generate_stages(self, initial_tasks: list | None = None) -> list:
         stages = super()._generate_stages(initial_tasks)
-        stages.insert(-2, MeasureText("input"))
-        stages.insert(-1, MeasureText("output"))
+        self.measurement_reader = next(stage for stage in stages if isinstance(stage, BaseFileReader))
         return stages
 
 
@@ -42,8 +42,8 @@ class MeasuredRemovalWorkflow(TextDuplicatesRemovalWorkflow):
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.fuzzy-removal",
-    version=1,
-    timing="workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+    version=2,
+    timing="workflow construction and run including read/remove/write; excludes post-run text measurement, result aggregation/serialization",
     comparison_keys=(
         "executor",
         "input_filetype",
@@ -149,7 +149,9 @@ def run_removal_benchmark(  # noqa: PLR0913
 
     run_time_taken = time.perf_counter() - run_start_time
     num_duplicates_removed = workflow_run_result.get_metadata("num_duplicates_removed") or 0
-    text_metrics = collect_text_metrics(workflow_run_result.pipeline_tasks["removal"])
+    text_metrics = measure_written_text(
+        workflow_run_result.pipeline_tasks["removal"], executor_obj, workflow.measurement_reader, output_filetype
+    )
     removed_documents = text_metrics["num_input_documents"] - text_metrics["num_output_documents"]
 
     logger.success(f"Benchmark completed in {run_time_taken:.2f}s, removed {num_duplicates_removed} duplicates")
@@ -174,7 +176,7 @@ def run_removal_benchmark(  # noqa: PLR0913
             "input_filetype": input_filetype,
             "output_filetype": output_filetype,
             "text_field": "text",
-            "timing_boundary": "workflow construction and run including read/measure/remove/write; excludes result aggregation/serialization",
+            "timing_boundary": "workflow construction and run including read/remove/write; excludes post-run text measurement, result aggregation/serialization",
             "fixture_semantics": "IDs/registry supplied by caller; exact-vs-fuzzy lineage must be verified externally",
         },
         "metrics": {

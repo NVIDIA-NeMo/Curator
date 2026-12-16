@@ -96,7 +96,10 @@ def scenario_targets(scenario: dict) -> list[dict]:
             {
                 "entry": name,
                 "stage": label,
-                "measurement_contract": {"id": operation, "version": 1},
+                "measurement_contract": {
+                    "id": operation,
+                    "version": 1 if scale_metric == "num_input_documents" else 2,
+                },
                 "scale_unit": "documents" if scale_metric == "num_input_documents" else "utf8_bytes",
                 "input_documents": docs,
                 "input_text_bytes": text,
@@ -653,6 +656,12 @@ def render(result: dict) -> str:
                 f"<td>{esc(duration(record['estimated_seconds']))}<small>{esc(record['status'] + share)} {esc(reasons)}</small><small>{esc(annotation)}</small></td>"
             )
             metrics = record.get("metrics", {})
+            measurement_cost = (
+                f"<p>Post-run text measurement (excluded from processing runtime): "
+                f"{esc(duration(metrics['text_measurement_time_s']))}</p>"
+                if nonnegative(metrics.get("text_measurement_time_s"))
+                else ""
+            )
             volumes = {
                 key: metrics.get(key)
                 for key in (
@@ -666,6 +675,7 @@ def render(result: dict) -> str:
             evidence.append(
                 f"<h3>{esc(labels.get(platform, platform))}</h3><p>{esc(record.get('formula', 'No valid current conversion'))}</p>"
                 f"<p>Measured processing runtime: {esc(duration(record.get('seconds')))}</p>"
+                f"{measurement_cost}"
                 f"<pre>{esc(json.dumps(volumes, indent=2))}</pre>"
                 f"<p>History: {esc(record['history']['status'])}; comparable samples: {record['history']['sample_count']}; "
                 f"{esc(record['history'].get('reason', ''))}; "

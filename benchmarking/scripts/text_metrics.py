@@ -3,13 +3,18 @@
 
 """Text-volume measurements for benchmarks with one output task per input batch."""
 
+import time
 from dataclasses import dataclass
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.deduplication.id_generator import IdGeneratorBase
+from nemo_curator.stages.text.io.reader.base import BaseFileReader
+from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
+from nemo_curator.stages.text.io.reader.parquet import ParquetReaderStage
 from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 VOLUME_KEYS = ("num_input_documents", "num_output_documents", "input_text_bytes", "output_text_bytes")
@@ -58,6 +63,77 @@ class MeasureText(ProcessingStage[DocumentBatch, DocumentBatch]):
             },
         }
         return task
+
+
+@dataclass
+class MeasureWrittenText(ProcessingStage[FileGroupTask, FileGroupTask]):
+    input_reader: BaseFileReader
+    output_filetype: str
+    text_field: str = "text"
+    name: str = "measure_written_text"
+
+    def process(self, task: FileGroupTask) -> FileGroupTask:
+        output_reader = {
+            "jsonl": lambda: JsonlReaderStage(
+                read_kwargs={"engine": "pandas", "dtype": False, "convert_dates": False}
+            ),
+            "parquet": ParquetReaderStage,
+        }[self.output_filetype]()
+        counts = {}
+        for boundary, reader, paths in (
+            ("input", self.input_reader, task._metadata["source_files"]),
+            ("output", output_reader, task.data),
+        ):
+            # Read payloads only after execution; do not regenerate IDs or rerun filters.
+            data = reader.read_data(paths, reader.read_kwargs, fields=None)
+            if boundary == "output" and len(data) == 0:
+                counts.update(num_output_documents=0, output_text_bytes=0)
+                continue
+            batch = DocumentBatch(dataset_name=task.dataset_name, data=data)
+            MeasureText(boundary, self.text_field).process(batch)
+            counts.update(batch._metadata["text_volume"])
+        return FileGroupTask(dataset_name=task.dataset_name, data=task.data, _metadata={"text_volume": counts})
+
+
+def measure_written_text(  # noqa: PLR0913
+    tasks: list[FileGroupTask],
+    executor: object,
+    input_reader: BaseFileReader,
+    output_filetype: str,
+    *,
+    text_field: str = "text",
+    preserve_document_count: bool = False,
+) -> dict:
+    """Reread only completed source/output groups after the primary timer stops."""
+    started = time.perf_counter()
+    if not tasks:
+        msg = "No completed document batches to measure"
+        raise ValueError(msg)
+    seen = set()
+    for task in tasks:
+        sources = task._metadata["source_files"]
+        if not sources or not task.data or len(set(sources)) != len(sources) or any(path in seen for path in sources):
+            msg = "Post-run measurement requires disjoint, non-empty source/output file groups"
+            raise ValueError(msg)
+        seen.update(sources)
+    pipeline = Pipeline(
+        name="post_run_text_measurement",
+        stages=[MeasureWrittenText(input_reader, output_filetype, text_field)],
+    )
+    measured = pipeline.run(
+        executor,
+        initial_tasks=[
+            FileGroupTask(
+                dataset_name=task.dataset_name,
+                data=list(task.data),
+                _metadata={"source_files": list(task._metadata["source_files"])},
+            )
+            for task in tasks
+        ],
+    )
+    result = collect_text_metrics(measured, preserve_document_count=preserve_document_count)
+    result["text_measurement_time_s"] = time.perf_counter() - started
+    return result
 
 
 def collect_text_metrics(tasks: list[FileGroupTask], *, preserve_document_count: bool = False) -> dict[str, int]:

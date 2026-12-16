@@ -101,3 +101,45 @@ def test_corrupt_registry_cannot_produce_document_throughput(tmp_path: Path, ran
     registry.write_text(json.dumps({"next_id": 5, "batch_registry": ranges}))
     with pytest.raises((TypeError, ValueError)):
         count_registry_documents(str(registry))
+
+
+@pytest.mark.parametrize("output_filetype", ["jsonl", "parquet"])
+@pytest.mark.parametrize("texts", [["123", "é", "🙂"], []])
+def test_post_run_measurement_reads_exact_groups_and_keeps_original_tasks(
+    tmp_path: Path, output_filetype: str, texts: list[str]
+) -> None:
+    import pyarrow.parquet as pq
+    from text_metrics import measure_written_text
+
+    from tests.benchmarking.scripts.test_modifier_benchmark import SerialExecutor
+
+    source = tmp_path / "selected.jsonl"
+    source.write_text("".join(json.dumps({"body": text}) + "\n" for text in ["123", "é", "🙂"]))
+    (tmp_path / "unselected.jsonl").write_text('{"body": null}\n')
+    output = tmp_path / ("output." + output_filetype)
+    if output_filetype == "parquet":
+        pq.write_table(pa.table({"body": pa.array(texts, type=pa.string())}), output)
+    else:
+        output.write_text("".join(json.dumps({"body": text}) + "\n" for text in texts))
+    task = FileGroupTask(dataset_name="test", data=[str(output)], _metadata={"source_files": [str(source)]})
+    before = pickle.dumps(task)
+    metrics = measure_written_text([task], SerialExecutor(), JsonlReaderStage(), output_filetype, text_field="body")
+    assert metrics == {
+        "num_input_documents": 3,
+        "num_output_documents": len(texts),
+        "input_text_bytes": 9,
+        "output_text_bytes": sum(len(text.encode("utf-8")) for text in texts),
+        "text_measurement_time_s": metrics["text_measurement_time_s"],
+    }
+    assert metrics["text_measurement_time_s"] >= 0
+    assert pickle.dumps(task) == before
+
+
+def test_post_run_measurement_rejects_ambiguous_source_groups() -> None:
+    from text_metrics import measure_written_text
+
+    tasks = [
+        FileGroupTask(dataset_name="test", data=["output"], _metadata={"source_files": ["input"]}) for _ in range(2)
+    ]
+    with pytest.raises(ValueError, match="disjoint"):
+        measure_written_text(tasks, object(), JsonlReaderStage(), "parquet")

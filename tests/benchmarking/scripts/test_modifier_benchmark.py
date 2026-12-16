@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarking" / "scripts"))
 
 import modifier_benchmark as benchmark
+from text_metrics import MeasureText
 from utils import write_benchmark_results
 
 from nemo_curator.backends.base import BaseStageAdapter
@@ -58,14 +59,14 @@ def test_measure_text_counts_utf8_without_changing_payload(arrow: bool) -> None:
     before = payload.copy() if not arrow else payload
     task = DocumentBatch(dataset_name="test", data=payload, _metadata={"source_files": ["input"]})
 
-    assert benchmark.MeasureText("input").process(task) is task
+    assert MeasureText("input").process(task) is task
     assert task.data is payload
     assert task.data.equals(before)
     assert task._metadata == {
         "source_files": ["input"],
         "text_volume": {"num_input_documents": 4, "input_text_bytes": 9},
     }
-    benchmark.MeasureText("output").process(task)
+    MeasureText("output").process(task)
     assert task._metadata["text_volume"] == {
         "num_input_documents": 4,
         "input_text_bytes": 9,
@@ -78,14 +79,14 @@ def test_measure_text_counts_utf8_without_changing_payload(arrow: bool) -> None:
 def test_measure_text_rejects_invalid_text(text: object) -> None:
     task = DocumentBatch(dataset_name="test", data=pd.DataFrame({"text": [text]}, dtype=object))
     with pytest.raises((TypeError, UnicodeEncodeError)):
-        benchmark.MeasureText("input").process(task)
+        MeasureText("input").process(task)
     assert "text_volume" not in task._metadata
 
 
 def test_measure_text_requires_text_column() -> None:
     task = DocumentBatch(dataset_name="test", data=pa.table({"other": ["value"]}))
     with pytest.raises(KeyError):
-        benchmark.MeasureText("input").process(task)
+        MeasureText("input").process(task)
 
 
 @pytest.mark.parametrize("input_filetype", ["jsonl", "parquet"])
@@ -133,7 +134,7 @@ def test_benchmark_measures_real_pipeline_and_writes_metrics(
     assert declaration["measurement_contract"] == benchmark.MEASUREMENT_CONTRACT
     assert params["measurement_contract"] == declaration["measurement_contract"]
     # Round-trip the actual tiny reader/modifier/writer measurement through the offline renderer.
-    from benchmarking.reporting.estimated_workflow import calculate
+    from benchmarking.reporting.estimated_workflow import calculate, render
 
     bundle = json.loads(
         (Path(__file__).resolve().parents[3] / "benchmarking/reporting/example-input.json").read_text()
@@ -146,6 +147,7 @@ def test_benchmark_measures_real_pipeline_and_writes_metrics(
         "entry.json": declaration,
     }
     report = calculate(bundle)
+    assert "Post-run text measurement (excluded from processing runtime)" in render(report)
     measured = report["rows"][0]["platforms"]["platform-a"]
     assert measured["estimated_seconds"] == 4.0 * report["rows"][0]["input_text_bytes"] / metrics["input_text_bytes"]
 
@@ -173,7 +175,7 @@ def test_size_cap_measures_only_selected_documents(tmp_path: Path, monkeypatch: 
     assert metrics["input_text_bytes"] == metrics["output_text_bytes"] == 5
 
 
-@pytest.mark.parametrize("failure", ["invalid_text", "writer", "count_changed", "missing_counter", "empty"])
+@pytest.mark.parametrize("failure", ["invalid_text", "writer", "count_changed", "missing_source", "empty"])
 def test_failed_benchmark_does_not_report_complete_volumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -187,18 +189,19 @@ def test_failed_benchmark_does_not_report_complete_volumes(
             raise OSError(msg)
 
         monkeypatch.setattr(benchmark.ParquetWriter, "write_data", fail_write)
-    elif failure in {"count_changed", "missing_counter", "empty"}:
+    elif failure in {"count_changed", "missing_source", "empty"}:
         original_run = benchmark.Pipeline.run
 
         def corrupt_results(pipeline: benchmark.Pipeline, executor: SerialExecutor) -> list[Task]:
             tasks = original_run(pipeline, executor)
+            if pipeline.name != "modifier_pipeline":
+                return tasks
             if failure == "empty":
                 return []
-            counts = tasks[0]._metadata["text_volume"]
             if failure == "count_changed":
-                counts["num_output_documents"] = 0
+                pq.write_table(pa.table({"text": pa.array([], type=pa.string())}), tasks[0].data[0])
             else:
-                del counts["input_text_bytes"]
+                del tasks[0]._metadata["source_files"]
             return tasks
 
         monkeypatch.setattr(benchmark.Pipeline, "run", corrupt_results)
@@ -244,3 +247,31 @@ def test_real_backend_preserves_measurements(tmp_path: Path, monkeypatch: pytest
             assert sum(pq.read_table(task.data[0]).num_rows for task in results["tasks"]) == 6
         finally:
             client.stop()
+
+
+@pytest.mark.parametrize("measurement_fails", [False, True])
+def test_post_run_counting_is_outside_primary_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measurement_fails: bool
+) -> None:
+    source = tmp_path / "input.jsonl"
+    source.write_text('{"text": "hello"}\n')
+    clock = {"now": 100.0}
+
+    class MeasuredExecutor(SerialExecutor):
+        def execute(self, stages: list[ProcessingStage], initial_tasks: list[Task] | None = None) -> list[Task]:
+            measuring = any(stage.name == "measure_written_text" for stage in stages)
+            clock["now"] += 1000.0 if measuring else 4.0
+            if measuring and measurement_fails:
+                msg = "Post-run measurement unavailable"
+                raise OSError(msg)
+            return super().execute(stages, initial_tasks)
+
+    monkeypatch.setattr(benchmark, "setup_executor", lambda _: MeasuredExecutor())
+    monkeypatch.setattr(benchmark, "time", SimpleNamespace(perf_counter=lambda: clock["now"]))
+    result = benchmark.run_modify_benchmark(source, tmp_path / "output", "xenna", tmp_path / "results")
+    assert result["metrics"]["is_success"] is not measurement_fails
+    assert result["metrics"]["time_taken_s"] == 4.0
+    assert result["metrics"]["input_text_bytes"] == (None if measurement_fails else 5)
+    assert clock["now"] == 1104.0
+    if not measurement_fails:
+        assert "text_volume" not in result["tasks"][0]._metadata

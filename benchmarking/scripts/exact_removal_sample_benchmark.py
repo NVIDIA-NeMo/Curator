@@ -87,8 +87,8 @@ def validate_removed_output(path: Path, expected: set[str]) -> None:
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.exact-removal",
-    version=1,
-    timing="Exact-ID removal construction/read/measure/remove/write only; excludes fixture preparation, exact identification, output correctness validation and result serialization",
+    version=2,
+    timing="Exact-ID removal construction/read/remove/write only; excludes post-run text measurement, fixture preparation, exact identification, output correctness validation and result serialization",
     comparison_keys=("max_text_bytes",),
     dataset_keys=("source",),
 )

@@ -26,11 +26,12 @@ from typing import Any
 
 from benchmark_metadata import capture_benchmark, measurement_contract
 from loguru import logger
-from text_metrics import MeasureText, collect_text_metrics
+from text_metrics import measure_written_text
 from utils import load_dataset_files, setup_executor, write_benchmark_results
 
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.text.io.reader import JsonlReader, ParquetReader
+from nemo_curator.stages.text.io.reader.base import BaseFileReader
 from nemo_curator.stages.text.io.writer import ParquetWriter
 from nemo_curator.stages.text.modifiers import Modify
 from nemo_curator.stages.text.modifiers.string import (
@@ -46,8 +47,8 @@ from nemo_curator.stages.text.modifiers.unicode import UnicodeReformatter
 # Maintenance guidance: benchmarking/AGENTS.md.
 MEASUREMENT_CONTRACT = measurement_contract(
     "cc.normalize-text",
-    version=1,
-    timing="Pipeline.run including text measurement/read/modify/write; excludes construction, selection and result aggregation/serialization",
+    version=2,
+    timing="Pipeline.run including read/modify/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
     comparison_keys=("executor_name", "input_filetype"),
 )
 
@@ -87,7 +88,6 @@ def run_modify_benchmark(  # noqa: PLR0913
     else:
         reader = JsonlReader(input_path) if input_filetype == "jsonl" else ParquetReader(input_path)
     pipeline.add_stage(reader)
-    pipeline.add_stage(MeasureText("input"))
 
     modifier_classes = (
         BoilerPlateStringModifier,
@@ -100,9 +100,9 @@ def run_modify_benchmark(  # noqa: PLR0913
     for modifier_class in modifier_classes:
         pipeline.add_stage(Modify(modifier_class()))
 
-    pipeline.add_stage(MeasureText("output"))
     pipeline.add_stage(ParquetWriter(output_path))
 
+    run_time_taken = None
     run_start_time = time.perf_counter()
 
     try:
@@ -111,7 +111,13 @@ def run_modify_benchmark(  # noqa: PLR0913
         output_tasks = pipeline.run(executor)
         run_time_taken = time.perf_counter() - run_start_time
 
-        text_metrics = collect_text_metrics(output_tasks, preserve_document_count=True)
+        text_metrics = measure_written_text(
+            output_tasks,
+            executor,
+            next(stage for stage in pipeline.stages if isinstance(stage, BaseFileReader)),
+            "parquet",
+            preserve_document_count=True,
+        )
         num_documents_processed = text_metrics["num_input_documents"]
 
         logger.success(f"Benchmark completed in {run_time_taken:.2f}s")
@@ -123,7 +129,8 @@ def run_modify_benchmark(  # noqa: PLR0913
         logger.error(f"Benchmark failed: {e}")
         logger.debug(f"Full traceback:\n{error_traceback}")
         output_tasks = []
-        run_time_taken = time.perf_counter() - run_start_time
+        if run_time_taken is None:
+            run_time_taken = time.perf_counter() - run_start_time
         num_documents_processed = 0
         text_metrics = dict.fromkeys(
             ("num_input_documents", "num_output_documents", "input_text_bytes", "output_text_bytes")
@@ -141,10 +148,10 @@ def run_modify_benchmark(  # noqa: PLR0913
             "dataset_size_unit": "GiB cap on selected files, not measured text bytes",
             "text_field": "text",
             "timing_boundary": (
-                "Pipeline.run including text measurement; excludes executor/stage construction, "
+                "Pipeline.run read/modify/write; excludes post-run text measurement, executor/stage construction, "
                 "file selection and result aggregation/serialization"
             ),
-            "text_measurement_version": 1,
+            "text_measurement_version": 2,
         },
         "metrics": {
             "is_success": success,

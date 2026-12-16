@@ -268,3 +268,29 @@ independent scaling arithmetic, units/metrics, missing legacy data, resource
 metadata versus execution policy, same-SKU/cross-SKU selection, bounded history,
 original outcomes, incomplete HTML and escaped content. No schedule, launch,
 hosted publication or external notification is installed by this renderer.
+
+## Text-volume measurement timing
+
+Normalization, heuristic/FastText filtering and exact/fuzzy removal use version2
+measurement contracts. Their primary timer covers the original processing pipeline
+without text-counting stages. After that timer stops, a separate pass uses the same
+executor and existing readers to reread the exact source-file groups recorded on
+writer outputs and those written output files. It does not reselect input files,
+regenerate IDs, rerun filters or modify the original returned tasks. The existing
+one-output-task-per-input-batch assumption remains; missing or overlapping source
+groups fail measurement rather than inventing a denominator. Fully removed batches
+retain their input contribution through their empty output files.
+
+`text_measurement_time_s` records this additional pass separately; it is excluded
+from `time_taken_s` and throughput. Both passes still count toward the outer entry
+timeout. The extra reads add storage traffic and job time, and can affect cache
+state for subsequent jobs; counting after processing avoids warming the input cache
+for that same primary measurement. This is not a cache-isolation guarantee. Source
+and output files are assumed stable during the entry; no new content attestation
+is performed. Version1 inline-counting measurements remain historical evidence,
+but are incompatible with version2 estimates/history. Identification stays version1
+because its registry-count aggregation was already outside the primary timer.
+
+Driver metadata preparation/export remains outside the timer. Cached observations
+from actual processing workers and their task-metadata transport remain inside it;
+parallel observation durations are not subtracted from elapsed wall time.
