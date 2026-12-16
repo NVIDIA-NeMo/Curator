@@ -273,6 +273,9 @@ def test_the_bootstrap_goes_through_the_shared_ray_client(
     # The agent is a library caller: registering with a shared Prometheus/Grafana install
     # would be a side effect on state it does not own.
     assert client.kwargs["include_dashboard"] is False
+    capture_file = client.kwargs["ray_stdouterr_capture_file"]
+    assert os.path.dirname(capture_file) == str(temp_dir)
+    assert not os.path.exists(capture_file)
 
 
 def test_owned_local_cluster_is_cleaned_and_environment_is_restored(

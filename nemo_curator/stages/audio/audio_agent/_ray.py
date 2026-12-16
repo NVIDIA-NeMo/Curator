@@ -352,6 +352,8 @@ def ensure_cluster(  # noqa: C901, PLR0915
             # The agent is a library caller, not an operator session: registering Ray with a
             # shared Prometheus/Grafana install is a side effect on state we do not own.
             include_dashboard=False,
+            # Keep the ``ray start`` banner off stdout, which carries the CLI's JSON result.
+            ray_stdouterr_capture_file=os.path.join(temp_dir, "ray_start.log"),
         )
         # Verifies the head is responsive and stops what it started if it is not, so there is
         # no window in which a live head exists with nothing recorded to reach it.
