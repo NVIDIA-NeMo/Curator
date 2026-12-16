@@ -1041,7 +1041,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
@@ -1074,7 +1074,7 @@ entries:
           - num_images_written
           - throughput_images_per_sec
         ping_on_failure:
-          - U020C9VC05N  # Ao Tang
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # 850 deterministic shards x 1,000 unique images per shard.
@@ -1329,7 +1329,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1353,7 +1353,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1377,7 +1377,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
     ray:
       num_gpus: 0
     requirements:
@@ -1402,7 +1402,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
     ray:
       num_gpus: 0
     requirements:
@@ -1430,7 +1430,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1457,7 +1457,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1557,7 +1557,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
@@ -1585,7 +1585,7 @@ entries:
     sink_data:
       - name: slack
         ping_on_failure:
-          - U082G3E46R0  # Abhinav Garg
+          - UFACDNN5U  # Rick Ratzel
 
     requirements:
       # ensure the total number of documents processed is correct
