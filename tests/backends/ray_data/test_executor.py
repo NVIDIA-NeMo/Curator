@@ -125,8 +125,7 @@ def test_gpu_limit_excludes_inference_server_gpus(
     assert options.resource_limits == previous
 
 
-# The three tests below build the actor or call the wait in this process: code that runs only inside
-# Ray workers is not seen by the coverage measurement.
+# The three tests below run in this process: coverage does not see code that runs only inside Ray workers.
 @pytest.mark.usefixtures("shared_ray_client")
 def test_actor_reports_setup_and_teardown_to_the_tracker(tmp_path: Path) -> None:
     tracker = TeardownTracker.remote()
