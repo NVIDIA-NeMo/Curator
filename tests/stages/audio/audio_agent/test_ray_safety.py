@@ -336,6 +336,38 @@ def test_a_failed_start_stops_the_client_and_removes_the_temp_directory(
     assert _ray._STARTED == {}
 
 
+def test_a_failed_start_reports_the_captured_ray_output_on_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The capture file lives in the session directory that a failed start removes.
+
+    Its tail must reach stderr first, or the cause (e.g. Ray's minimum-memory error) is lost
+    behind a generic timeout. Stdout stays clean: it carries the CLI's JSON result.
+    """
+    temp_dir = tmp_path / "ray_audio_agent_failed_log"
+    _mock_local_start(monkeypatch, temp_dir)
+    cause = "ValueError: The configured object store size is below the minimum"
+
+    def failing_start(self: _FakeRayClient) -> None:
+        with open(self.kwargs["ray_stdouterr_capture_file"], "w") as f:
+            f.write("x" * 100_000 + "\n" + cause + "\n")
+        msg = "Ray cluster did not become responsive in time."
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(_FakeRayClient, "start", failing_start)
+
+    with pytest.raises(RuntimeError, match="did not become responsive"):
+        _ray.ensure_cluster()
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert cause in captured.err
+    assert len(captured.err) < 10_000, "the tail is bounded"
+    assert not temp_dir.exists()
+
+
 def test_shutdown_refuses_address_mismatch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
