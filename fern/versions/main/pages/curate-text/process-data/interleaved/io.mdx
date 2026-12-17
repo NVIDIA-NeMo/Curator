@@ -220,6 +220,8 @@ pipeline.run(executor)
 
 ```python
 # WDS → Parquet for analytics / ad-hoc inspection
+from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+
 pipeline.add_stage(
     InterleavedWebdatasetReader(file_paths="s3://bucket/mint1t/*.tar")
 )
