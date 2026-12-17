@@ -311,6 +311,20 @@ outcome label into a threshold. Do not pick thresholds by hand.
 
 ### 4. Plan -> validate -> critique (static loop, <= 3 iterations)
 
+Before the first validation, check required constructor arguments (including output
+locations) and trace each required read through the configured stages. Use the
+handoff checks in `references/routing.md`. A field present at ingestion can become
+unusable after a transformation.
+
+On a rejection, identify the first broken handoff. For `upstream_path_unavailable`
+or `key_role_conflict`, inspect the named stages with their actual parameters.
+For `source_schema_mismatch`, check the observed source fields and configured
+reader. Change a binding only when the role and scope match. If that cannot
+work, try a different supported representation or producer configuration before
+spending another validation attempt. Recheck affected consumers and acceptance
+fields. Preserve the original goal and existing validation limit. If no valid
+route remains, report the missing capability and stop before smoke.
+
 Emit a Recipe (YAML): `{stages: [{ref, params}], inputs, preset,
 acceptance_criteria, planning_preference}`. The complete success contract **must
 live inside this recipe before validation, smoke, confirmation, and run**. That

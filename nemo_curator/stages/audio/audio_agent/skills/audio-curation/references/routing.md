@@ -19,11 +19,26 @@ is the answer for those params; `static_params_and_hints` means it could not be 
 `contract_unresolved` names what to supply. An empty `reads`/`writes` under
 `static_params_and_hints` means **unknown**, never "requires nothing".
 
-**Close a key mismatch with the key param, not an extra stage.** When the producer writes a key
-under a different name than the consumer's default, point the consumer at it — set its `*_key`
-param to the name that was actually written, and confirm with `describe` plus those params. Use
-`producers <key>` to establish who wrote it. Adding a stage to copy, rename or re-derive a value
-that already exists spends compute and can invent data; redirecting the reader costs nothing.
+**Check each handoff before binding keys.** Start with the observed source fields.
+For each stage, check mandatory reads and one complete alternative per applicable
+group. Track the keys still usable after removals, invalidations, reconstruction
+and new writes. A catalog producer is only a candidate until its configured
+output survives every intervening stage.
+
+1. If only the name differs, point the consumer's `*_key` at a live producer
+   output with the same role and scope. Confirm both contracts with `describe`.
+   Renaming provenance cannot make it the audio of a derived item.
+2. If a value was lost, check alternative reads and existing producers' output
+   modes. A consumer can require both resident data and a path. If supported,
+   have a producer retain the data and write a file under a separate path key.
+   Check that the key survives, bind the consumer to it, and verify what the
+   consumer actually reads and overwrites. Keep source identity separate.
+3. If needed, consider a different stage order only when it preserves the
+   requested processing, units, timing and identity. Respect storage constraints,
+   disclose extra files and any change in meaning, and ask before changing the goal.
+
+For every revision, trace final output fields through the sink. Never relax
+acceptance, bypass validation or retry an equivalent rejected configuration.
 
 **A default is not the only option.** A resolved contract answers for one configuration. Read
 `contract_varies_with`: it names each enumerable param whose other settings would change the

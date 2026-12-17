@@ -216,6 +216,47 @@ def test_source_paths_must_match_the_configured_consumer(tmp_path: Path, columns
     assert any(issue["code"] == "source_schema_mismatch" for issue in result["issues"]) is ("recording" not in columns)
 
 
+@pytest.mark.parametrize("consumer", ["AudioSegmentWriterStage", "GetAudioDurationStage"])
+def test_invalidated_path_identifies_the_handoff(tmp_path: Path, consumer: str) -> None:
+    params = (
+        {"output_dir": str(tmp_path / "clips")}
+        if consumer == "AudioSegmentWriterStage"
+        else {"input_residency": "file"}
+    )
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": consumer, "params": params},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    verdict = aa.validate(recipe)
+    assert not verdict["runnable"]
+    issue = next(i for i in verdict["issues"] if i["code"] == "upstream_path_unavailable")
+    assert issue["stage"] == consumer
+    assert issue["stage_index"] == 2
+    assert "VADSegmentationStage invalidated 'audio_filepath'" in issue["message"]
+    assert "original_file" in issue["message"]
+    assert "waveform" in issue["message"]
+    assert not issue.get("escalate_to")
+    assert not any(i["code"] == "source_schema_mismatch" for i in verdict["issues"])
+
+
+def test_resident_alternative_after_path_invalidation(tmp_path: Path) -> None:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": "GetAudioDurationStage", "params": {"input_residency": "auto"}},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    stages, errors = build_stages(Recipe.from_dict(recipe))
+    assert not errors
+    assert not _missing_source_audio_keys(stages, {"audio_filepath"})
+
+
 @pytest.mark.parametrize("rebuild", [False, True])
 def test_conditional_composite_outputs_must_survive_the_suffix(tmp_path: Path, rebuild: bool) -> None:
     stages = [{"ref": "SplitASRAlignJoinStage", "params": {}}]

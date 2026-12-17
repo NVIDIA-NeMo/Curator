@@ -147,6 +147,10 @@ def run_checks(ctx: CheckContext) -> CheckResult:
 def _fix_for(code: str) -> str | None:
     return {
         "unsatisfied_reads": "insert an upstream stage that produces the missing role (see find_producers)",
+        "key_role_conflict": (
+            "Renaming a key does not change its role. Inspect configured producer writes and consumer reads. "
+            "Bind a live output with the required role and scope, or choose a supported alternative representation."
+        ),
         "dangling_key": "align the producer's *_key value with what this stage reads, or seed it from the source manifest",
         "ambiguous_default_key": (
             "set the *_key parameter explicitly to the producer you mean. Two upstream stages wrote "
@@ -771,13 +775,28 @@ def _check_diarization_continuity(ctx: CheckContext) -> CheckResult:
     return CheckResult(issues=out)
 
 
+@dataclass(frozen=True)
+class _PathGap:
+    keys: set[str]
+    consumer: str
+    index: int
+    lost: dict[str, str]
+    available: set[str]
+
+
 def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]:
+    gap = _trace_audio_paths(stages, columns)
+    return gap.keys if gap else set()
+
+
+def _trace_audio_paths(stages: list[Any], columns: set[str]) -> _PathGap | None:
     """Check configured file consumers against observed keys, not a reader's defaults."""
     from nemo_curator.stages.audio._agent._agent_registry import build_contract
     from nemo_curator.stages.audio._agent._composite import expand_composites
     from nemo_curator.stages.audio._agent._roles import role_for_value
 
     available = set(columns)
+    lost: dict[str, str] = {}
     expansion = expand_composites(stages[1:])
     if not expansion.fully_resolved:
         msg = "cannot resolve source audio consumers through an opaque composite"
@@ -804,7 +823,10 @@ def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]
             if alternatives and not any(set(spec.data_keys) <= available for spec in alternatives):
                 missing.update(key for spec in alternatives for key in missing_paths(spec, contract.key_roles))
         if missing:
-            return missing
+            # Expansion starts after the source. Report indices in the original recipe.
+            causes = {key: lost[key] for key in sorted(missing) if key in lost}
+            return _PathGap(missing, item.label, item.recipe_index + 1, causes, available)
+        before = available.copy()
         if not contract.preserves_upstream_keys:
             available.clear()
         available.difference_update(contract.removes_keys)
@@ -812,12 +834,15 @@ def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]
         prior_writes = getattr(contract, "invalidates_prior_writes", None)
         available.difference_update(getattr(prior_writes, "data_keys", ()))
         available.update(contract.writes.data_keys)
-    return set()
+        for key in before - available:
+            action = "invalidated" if key in contract.invalidates_keys else "removed"
+            lost[key] = f"{item.label} {action} {key!r}"
+    return None
 
 
 @register("source_schema")
 def _check_source_schema(ctx: CheckContext) -> CheckResult:
-    """The profiled manifest must actually carry the audio path the stages will read.
+    """Distinguish missing source columns from audio paths lost between stages.
 
     ``ManifestReaderStage`` declares ``writes=["audio_filepath"]`` but is schema-agnostic:
     it emits whatever columns each JSONL row happens to have. Validation therefore trusts
@@ -843,16 +868,38 @@ def _check_source_schema(ctx: CheckContext) -> CheckResult:
     columns = {str(c) for c in (profile.get("manifest_keys") or [])}
     if not columns:
         return CheckResult()  # nothing observed -> no evidence, so no claim
-    missing = _missing_source_audio_keys(ctx.stages, columns)
-    if not missing:
+    gap = _trace_audio_paths(ctx.stages, columns)
+    if gap is None:
         return CheckResult()
+    if gap.lost:
+        return CheckResult(
+            issues=[
+                Issue(
+                    "upstream_path_unavailable",
+                    "error",
+                    f"{gap.consumer} cannot read the configured audio path(s) {sorted(gap.keys)}. "
+                    + ". ".join(gap.lost.values())
+                    + f". Keys still available before this stage include {sorted(gap.available)[:20]}.",
+                    stage_index=gap.index,
+                    stage=gap.consumer,
+                    fix=(
+                        "Inspect configured writes, invalidations and read alternatives across the handoff. "
+                        "A source identifier cannot supply a transformed item's audio. Prefer an accepted live "
+                        "representation. Otherwise check whether an existing producer can persist the required "
+                        "audio under a distinct key that reaches the consumer. Verify role, scope and output bindings."
+                    ),
+                )
+            ]
+        )
     return CheckResult(
         issues=[
             Issue(
                 "source_schema_mismatch",
                 "error",
                 f"the manifest's columns {sorted(columns)} cannot supply the configured "
-                f"audio_filepath input key(s) {sorted(missing)} required by this recipe",
+                f"audio_filepath input key(s) {sorted(gap.keys)} required by {gap.consumer}",
+                stage_index=gap.index,
+                stage=gap.consumer,
                 fix=(
                     "convert the manifest to the NeMo format, where each row carries its audio under "
                     "'audio_filepath' -- or, if the column is deliberately named something else, say so "
