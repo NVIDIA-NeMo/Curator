@@ -210,6 +210,10 @@ class DynamoBackend(InferenceBackend):
             nats_url = f"nats://{self._infra_ip}:{nats_port}"
 
         base_env = {
+            # The actor venv starts as a copy of the driver's environment. Its vLLM pins a
+            # flashinfer-cubin release that Dynamo's newer vLLM has no match for, and
+            # FlashInfer refuses to import next to it unless the version check is off.
+            "FLASHINFER_DISABLE_VERSION_CHECK": "1",
             **backend_cfg.subprocess_env,
             "ETCD_ENDPOINTS": etcd_endpoint,
             "NATS_SERVER": nats_url,

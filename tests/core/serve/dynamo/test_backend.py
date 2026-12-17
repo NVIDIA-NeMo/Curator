@@ -320,6 +320,7 @@ class TestDynamoBackendDeploy:
             "DYN_TCP_REQUEST_TIMEOUT": "180",
             "ETCD_ENDPOINTS": "http://system-etcd:2379",
             "NATS_SERVER": "nats://system-nats:4222",
+            "FLASHINFER_DISABLE_VERSION_CHECK": "1",
         }
         assert captured == {"worker": expected, "frontend": expected}
 
