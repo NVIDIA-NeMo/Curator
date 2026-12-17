@@ -233,7 +233,7 @@ def analyze_quality_distribution(manifest_data: list) -> dict:
             "excellent": sum(1 for wer in wer_values if wer <= 10),
             "good": sum(1 for wer in wer_values if 10 < wer <= 25),
             "fair": sum(1 for wer in wer_values if 25 < wer <= 50),
-            "poor": sum(1 for wer in wer_values if wer >50)
+            "poor": sum(1 for wer in wer_values if wer > 50)
         }
     }
 ```
