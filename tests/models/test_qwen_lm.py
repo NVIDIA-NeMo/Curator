@@ -434,4 +434,15 @@ def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     with patch("nemo_curator.models.qwen_lm.download_model_from_hf") as mock_download:
         QwenLM.download_weights_on_node("~/models", variant="qwen2.5")
     assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
+    with (
+        patch("nemo_curator.models.qwen_lm.VLLM_AVAILABLE", True),
+        patch("nemo_curator.models.qwen_lm.LLM") as mock_llm,
+        patch("nemo_curator.models.qwen_lm.SamplingParams"),
+        patch("nemo_curator.models.qwen_lm.AutoTokenizer") as mock_tokenizer,
+    ):
+        QwenLM(
+            model_dir="~/models", model_variant="qwen2.5", caption_batch_size=1, fp8=False, max_output_tokens=8
+        ).setup()
+    assert mock_llm.call_args.kwargs["model"].startswith(str(home / "models"))
+    assert mock_tokenizer.from_pretrained.call_args.args[0].startswith(str(home / "models"))
     assert not (cwd / "~").exists()
