@@ -20,8 +20,8 @@ flowchart TD
 
 Run commands from this checkout's root. The default configuration needs **8 H100 80 GB GPUs**,
 128 logical CPUs, 500 GiB shared memory for Ray's object store and more host RAM (2 TiB
-recommended): the text model (Qwen3.6-27B-FP8) runs on four NVIDIA Dynamo replicas of two GPUs each (tensor
-parallelism 2), which hold all 8 GPUs while the text server is up. The three stages run one after another, each as its
+recommended): the text model (Qwen3.6-27B-FP8) runs on eight NVIDIA Dynamo replicas of one GPU each, which hold
+all 8 GPUs while the text server is up. The three stages run one after another, each as its
 own job, and the server starts only for the text stage, so the metadata and ASR stages can use the whole node. Most
 audio stages declare only the GPU memory each model needs (Qwen3-Omni takes two GPUs per actor); Ray Data scales their
 worker pools into the free GPUs. Docker and the NVIDIA Container Toolkit are required.

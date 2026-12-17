@@ -52,12 +52,11 @@ text_model:
       TORCHINDUCTOR_CACHE_DIR: ${cache_root}/torchinductor
       TRITON_CACHE_DIR: ${cache_root}/triton
   engine_kwargs:
-    # Two GPUs per replica and four replicas: one 8-GPU node.
-    tensor_parallel_size: 2
+    # One GPU per replica: two-GPU (tensor-parallel) replicas of this model stalled mid-run.
     max_model_len: 2048
     gpu_memory_utilization: 0.85
     kv_cache_dtype: auto
-    max_num_seqs: 256
+    max_num_seqs: 128  # per GPU as before; a one-GPU replica's KV cache holds no more
     trust_remote_code: true
     revision: a56219b8202864dc6d3e565be5ff1eea01f54cb4  # pragma: allowlist secret - public model revision
     compilation_config:
@@ -75,7 +74,7 @@ inference_server:
       model_identifier: ${model_identifier}
       model_name: ${model_name}
       # Fixed replicas: together they hold all eight GPUs from the server's start until it stops.
-      num_replicas: 4
+      num_replicas: 8
       runtime_env: ${text_model.runtime_env}
       engine_kwargs: ${text_model.engine_kwargs}
       # Dynamo's frontend cannot parse the `generation` tags in the model's own chat template and then never lists
