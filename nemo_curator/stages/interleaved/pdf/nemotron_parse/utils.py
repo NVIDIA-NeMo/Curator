@@ -147,10 +147,10 @@ def render_pdf_pages(
     return images
 
 
-def image_to_bytes(image: Image.Image, fmt: str = "PNG") -> bytes:
+def image_to_bytes(image: Image.Image, fmt: str = "PNG", **save_kwargs: Any) -> bytes:  # noqa: ANN401
     """Serialize a PIL Image to bytes."""
     buf = io.BytesIO()
-    image.save(buf, format=fmt)
+    image.save(buf, format=fmt, **save_kwargs)
     return buf.getvalue()
 
 

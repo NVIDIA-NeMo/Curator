@@ -147,8 +147,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     _RENDER_TIMEOUT_S: int = 60  # hard limit per PDF render; kills hung C-extension
 
-    def _render_with_timeout(self, pdf_bytes: bytes, file_name: str) -> list:
-        """Render PDF with a process-based timeout.
+    def _render_with_timeout(self, pdf_bytes: bytes, file_name: str) -> list[bytes]:
+        """Render PDF pages to PNG bytes with a process-based timeout.
 
         SIGALRM cannot be used here because Xenna runs stage workers in non-main
         threads and signal.signal() is restricted to the main thread.  Instead we
@@ -164,7 +164,9 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         def _worker() -> None:
             try:
                 pages = render_pdf_pages(pdf_bytes, dpi=dpi, max_pages=max_pages)
-                result_q.put(pages)
+                # Encode before the pipe: PNG is ~10x smaller than raw RGB, and level 1
+                # takes under half of the default level's time for the same size on pages.
+                result_q.put([image_to_bytes(page, compress_level=1) for page in pages])
             except Exception:  # noqa: BLE001
                 result_q.put([])
 
@@ -219,7 +221,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 continue
 
             logger.debug(f"Rendered {file_name}: {len(page_images)} pages")
-            for page_num, page_img in enumerate(page_images):
+            for page_num, page_png in enumerate(page_images):
                 rows.append(
                     {
                         "sample_id": sample_id,
@@ -227,7 +229,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                         "modality": "page_image",
                         "content_type": "image/png",
                         "text_content": "",
-                        "binary_content": image_to_bytes(page_img),
+                        "binary_content": page_png,
                         "source_ref": None,
                         "url": url,
                         "pdf_name": file_name,
