@@ -204,9 +204,10 @@ class TestPDFPreprocessStage:
 
         doc = pdfium.PdfDocument.new()
         doc.new_page(width=100, height=100)
-        pdf_bytes = doc.save()
+        buf = io.BytesIO()
+        doc.save(buf)
         doc.close()
-        return bytes(pdf_bytes)
+        return buf.getvalue()
 
     def test_pdf_dir_mode(self, tmp_path: Path):
         pdf_dir = tmp_path / "pdfs"
