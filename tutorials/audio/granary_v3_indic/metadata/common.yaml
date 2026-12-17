@@ -138,7 +138,7 @@ shared:
       kv_cache_free_gpu_memory_fraction: 0.1
       cross_kv_cache_fraction: 0.1
     resources:
-      gpu_memory_gb: 40  # the encoder's TensorRT context needs about 40 GB whatever the batch
+      gpu_memory_gb: 48  # the encoder's TensorRT context needs about 40 GB whatever the batch: one actor per GPU
 
   whisper_lang_i_d_tertiary:
     <<: *whisper_lid
