@@ -8,7 +8,7 @@ description: "API reference for VideoTask - the task type for video processing"
 ## Import
 
 ```python
-from nemo_curator.tasks import VideoTask
+from nemo_curator.tasks.video import VideoTask
 ```
 
 ## Class Definition
@@ -39,21 +39,19 @@ The video data is represented by a `Video` object:
 ```python
 @dataclass
 class Video:
-    """Represents a video file with metadata.
+    """Container for video content including metadata, frames, and processing results."""
 
-    Attributes:
-        path: Path to the video file.
-        start_time: Start time in seconds (for clips).
-        end_time: End time in seconds (for clips).
-        metadata: Additional metadata dictionary.
-        embeddings: Optional embedding vector.
-    """
-
-    path: str
-    start_time: float | None = None
-    end_time: float | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-    embeddings: np.ndarray | None = None
+    input_video: pathlib.Path
+    source_bytes: bytes | None = None
+    metadata: VideoMetadata = field(default_factory=VideoMetadata)
+    frame_array: npt.NDArray[np.uint8] | None = None
+    clips: list[Clip] = field(default_factory=list)
+    filtered_clips: list[Clip] = field(default_factory=list)
+    num_total_clips: int = 0
+    num_clip_chunks: int = 0
+    clip_chunk_index: int = 0
+    clip_stats: ClipStats = field(default_factory=ClipStats)
+    errors: dict[str, str] = field(default_factory=dict)
 ```
 
 ## Properties
@@ -71,19 +69,19 @@ def num_items(self) -> int:
 ## Creating VideoTask
 
 ```python
-from nemo_curator.tasks import VideoTask
-from nemo_curator.tasks.video import Video
+from pathlib import Path
+
+from nemo_curator.tasks.video import Video, VideoMetadata, VideoTask
 
 # Create a video object
 video = Video(
-    path="/data/videos/video1.mp4",
-    start_time=0.0,
-    end_time=30.0,
-    metadata={
-        "duration": 120.5,
-        "fps": 30,
-        "resolution": "1920x1080",
-    },
+    input_video=Path("/data/videos/video1.mp4"),
+    metadata=VideoMetadata(
+        duration=120.5,
+        framerate=30.0,
+        width=1920,
+        height=1080,
+    ),
 )
 
 # Create task
@@ -100,7 +98,7 @@ Do not pass `task_id` to the constructor. The framework assigns it after the tas
 ```python
 from dataclasses import dataclass
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.tasks import VideoTask
+from nemo_curator.tasks.video import VideoTask
 
 @dataclass
 class VideoFilterStage(ProcessingStage[VideoTask, VideoTask]):
@@ -118,7 +116,7 @@ class VideoFilterStage(ProcessingStage[VideoTask, VideoTask]):
 
     def process(self, task: VideoTask) -> VideoTask | None:
         video = task.data
-        duration = video.metadata.get("duration", 0)
+        duration = video.metadata.duration or 0
 
         if not (self.min_duration <= duration <= self.max_duration):
             return None
