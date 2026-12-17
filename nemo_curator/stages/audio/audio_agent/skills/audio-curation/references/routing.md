@@ -48,11 +48,16 @@ shape — at `file` a stage reads `audio_filepath`, at `waveform` it reads `wave
 may simply be set the other way. Check this before inserting a conversion or dropping the stage.
 `reads_one_of` means "any one of these sets", not "all of them": satisfy one.
 
-**A composite hides its requirements in its own contract**, which is empty by design. `describe`
-returns `expands_to` for one: `requires_upstream` is what must exist before it starts, resolved
-through your params. Check that list against the keys your upstream stages actually write — a
-mismatch here is invisible to `validate` for stages after the composite, and otherwise surfaces
-only after the models have downloaded and the GPU work has run.
+**Inspect composite requirements through their configured expansion.**
+A composite's own contract may omit its children's reads and writes.
+Use `describe` with the intended parameters and inspect `expands_to`,
+`requires_upstream`, and `requires_one_of` when present.
+
+Trace these requirements against available upstream outputs.
+`validate` expands resolvable composites and checks their configured
+children. When expansion is incomplete, follow the validator's
+reported guidance. Resolve blocking errors before proceeding and
+use smoke testing to verify uncertain handoffs when permitted.
 
 **To find who produces a key, ask instead of reading source.** `producers <role-or-key>` matches
 on either a semantic role or a literal key name. `producers` are proven writers; `candidates` are
