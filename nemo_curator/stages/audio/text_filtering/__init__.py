@@ -16,6 +16,7 @@
 
 from .abbreviation_concat import AbbreviationConcatStage
 from .audio_text_llm import AudioTextLLMStage
+from .copy_field import CopyFieldStage
 from .disfluency_wer_guard import DisfluencyWerGuardStage
 from .regex_substitution import RegexSubstitutionStage
 from .select_best_prediction import SelectBestPredictionStage
@@ -26,6 +27,7 @@ __all__ = [
     "ASRHallucinationStage",
     "AbbreviationConcatStage",
     "AudioTextLLMStage",
+    "CopyFieldStage",
     "DisfluencyWerGuardStage",
     "RegexSubstitutionStage",
     "SelectBestPredictionStage",

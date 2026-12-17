@@ -73,6 +73,20 @@ def test_model_id_needs_a_language_placeholder(model_id: str) -> None:
         IndicConformerMonolingualASR(model_id)
 
 
+def test_each_language_gets_its_own_tensorrt_engine_dir() -> None:
+    adapter = IndicConformerMonolingualASR(_TEMPLATE, tensorrt_engine_dir="/models/indic_conformer/{lang}")
+    adapter.load_model(num_gpus=1)
+
+    adapter.transcribe_batch(_items(("a", "ta"), ("b", "bn")))
+
+    assert [a.kwargs["tensorrt_engine_dir"] for a in _FakeHybrid.created] == [
+        "/models/indic_conformer/ta",
+        "/models/indic_conformer/bn",
+    ]
+    with pytest.raises(ValueError, match=r"tensorrt_engine_dir must contain '\{lang\}'"):
+        IndicConformerMonolingualASR(_TEMPLATE, tensorrt_engine_dir="/models/indic_conformer")
+
+
 def test_rows_go_to_their_language_checkpoint_in_order() -> None:
     adapter = IndicConformerMonolingualASR(_TEMPLATE, decode_mode="rnnt")
     adapter.load_model(num_gpus=1)

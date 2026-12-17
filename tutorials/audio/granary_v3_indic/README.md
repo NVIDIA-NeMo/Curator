@@ -2,7 +2,7 @@
 
 These pipelines turn recordings in the 22 Indic languages into speech clips with metadata, ASR transcripts and
 enriched text, as the [English and European pipelines](../granary_v2/README.md) do for theirs. Their
-tutorials describe the stages they share (diarization, VAD, sound events, selection and the eight text operations); this
+tutorials describe the stages they share (diarization, VAD, sound events, selection and the text operations); this
 one covers what differs for Indic and how to run it.
 
 The three stage YAMLs run in order, each as its own job with Curator's shared runner
@@ -15,8 +15,9 @@ The three stage YAMLs run in order, each as its own job with Curator's shared ru
    Transcribe (TensorRT-LLM), recovered by Parakeet-Riva (`hi`) or IndicConformer (the other languages), into
    `indic_asr.jsonl`. [asr_pipeline/README.md](asr_pipeline/README.md) lists what each model gets per language and the
    stages in order.
-3. [text_pipeline/pipeline.yaml](text_pipeline/pipeline.yaml): eight text operations on the text model server
-   (NVIDIA Dynamo, Gemma-4-31B-it-FP8), from `indic_asr.jsonl` to `indic.jsonl`.
+3. [text_pipeline/pipeline.yaml](text_pipeline/pipeline.yaml): PnC, language ID, code switching and speech QA on
+   the text model server (NVIDIA Dynamo, Gemma-4-31B-it-FP8) and two CPU language-ID models, from `indic_asr.jsonl`
+   to `indic.jsonl`.
 
 Each stage folder's `common.yaml` holds the stages and settings its YAML runs, so each stage YAML lists the stages
 it runs. [asr_pipeline/prompts/regex.yaml](asr_pipeline/prompts/regex.yaml) holds the text-cleanup rules (rule set
@@ -55,8 +56,9 @@ supports CUDA 13.0 (R580 or newer).
 [model preparation](../granary_v2/metadata/README.md#1-build-and-prepare-the-shared-environment): `sortformer.nemo`,
 `sed.pth`, `speechbrain/` and `whisper.pt`, plus the TensorRT engines `silero.plan` and `sed.plan`; build those inside
 `curator-granary-indic`, because TensorRT engines only load under the TensorRT version that built them. It also needs
-`indic_transcribe/` (the prebuilt TensorRT-LLM engine) and `indic_parakeet/` (`model.nemo` and its TensorRT engine,
-built below). The Indic Transcribe checkpoint
+`indic_transcribe/` (the prebuilt TensorRT-LLM engine), `indic_parakeet/` (`model.nemo` and its TensorRT engine) and
+`indic_conformer/` (one TensorRT bundle per language), both built below, and the text stage's two language-ID models,
+downloaded below. The Indic Transcribe checkpoint
 the engine is converted from is published in
 [bodhan-ai/indic-transcribe-core](https://huggingface.co/bodhan-ai/indic-transcribe-core) (gated: accept its license
 first):
@@ -89,11 +91,14 @@ the encoder's numerical check passed, not full transcription parity; the checkpo
 decoder and joint network.
 
 The IndicConformer recovery loads one checkpoint per language
-(`ai4bharat/indicconformer_stt_<lang>_hybrid_ctc_rnnt_large`, 22 repositories of about 0.5 GB; setup downloads all 22
-even though Hindi recovers with Parakeet-Riva, and the Hindi checkpoint does not work for other languages). Those
-repositories need a Hugging Face login that accepted their terms. Cache them and the pinned text model once into the
-directory the run commands mount as `/cache` (they set `HF_HOME=/cache/huggingface`), then `export HF_HUB_OFFLINE=1`
-before running (the last line below); the run commands pass it into the containers, so no model downloads at run time:
+(`ai4bharat/indicconformer_stt_<lang>_hybrid_ctc_rnnt_large`, 22 repositories of about 0.5 GB) and runs its encoder on
+TensorRT, from one bundle per language in `indic_conformer/<lang>/` (`encoder.plan`, `metadata.json` and `model.nemo`).
+The stage checks all 22 bundles when it starts, even though Hindi recovers with Parakeet-Riva, and the Hindi
+checkpoint does not work for other languages. Those repositories need a Hugging Face login that accepted their terms.
+Download them and the pinned text model once into the directory the run commands mount as `/cache` (they set
+`HF_HOME=/cache/huggingface`) and build each bundle inside `curator-granary-indic` (its output directory must be
+absent or empty), then `export HF_HUB_OFFLINE=1` before running (the last line below); the run commands pass it into
+the containers, so no model downloads at run time:
 
 ```bash
 export HF_HOME="$PWD/.cache/granary/huggingface"
@@ -120,10 +125,29 @@ for pin in as=d9df41c03b3d1bb4feaecd30336b6e93d9fa6f92 \
     ta=8c31aa8d04964b8fc87e4eaaee7916f7d2c024da \
     te=4133836fef3b0687fdffaa32512f3496657c0b48 \
     ur=0b43717b228f8956d36a226ab0e84a26b1b0412f; do
-  hf download ai4bharat/indicconformer_stt_${pin%%=*}_hybrid_ctc_rnnt_large --revision ${pin#*=}
+  lang=${pin%%=*} repo=indicconformer_stt_${pin%%=*}_hybrid_ctc_rnnt_large
+  hf download ai4bharat/$repo --revision ${pin#*=}
+  checkpoint=$(readlink -f "$HF_HOME/hub/models--ai4bharat--$repo/snapshots/${pin#*=}"/*.nemo)
+  docker run --rm --gpus all --ipc=host \
+    --mount "type=bind,src=$checkpoint,dst=/checkpoints/model.nemo,readonly" \
+    --mount "type=bind,src=$MODELS,dst=/models" \
+    curator-granary-indic \
+    python -m nemo_curator.models.audio.build_indic_conformer_tensorrt_engine \
+    --model /checkpoints/model.nemo --output-dir "/models/indic_conformer/$lang"
 done
 hf download RedHatAI/gemma-4-31B-it-FP8-dynamic --revision 2563c2cd050cdba6957ac04da0f71c05766708f7
 export HF_HUB_OFFLINE=1
+```
+
+Each build prints `INDIC_CONFORMER_TENSORRT_ENCODER_PARITY_PASSED` when the encoder's numerical check passed.
+
+The text stage checks the language of 21 of the 22 languages with two CPU models, fastText `lid.176` and AI4Bharat
+IndicLID-FTN, which it reads from `model_dir`:
+
+```bash
+curl -L -o "$MODELS/lid.176.bin" https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin
+curl -L -o /tmp/indiclid-ftn.zip https://github.com/AI4Bharat/IndicLID/releases/download/v1.0/indiclid-ftn.zip
+unzip -d "$MODELS" /tmp/indiclid-ftn.zip  # indiclid-ftn/model_baseline_roman.bin
 ```
 
 ## 2. Download the sample clips
@@ -251,6 +275,8 @@ docker exec -it granary-text bash
 ```bash
 source /opt/venv/env.sh
 set -euo pipefail
+# The CPU language-ID models need fastText, which only the text_cpu extra installs.
+uv pip install fasttext==0.9.3
 export RAY_AUTH_MODE=token RAY_AUTH_TOKEN="$(cat /tmp/ray_auth_token)" RAY_ADDRESS="$(cat /tmp/ray_address)"
 STAGES=../../tutorials/audio/granary_v3_indic
 python -u nemo_curator/config/run.py --config-path "$STAGES/text_pipeline" --config-name pipeline \
@@ -284,8 +310,8 @@ assert actual.keys() == expected.keys()
 fields = (
     'best_prediction',
     'abbreviated_text',
-    'pnc_text', 'llm_language_prediction', 'tn_raw', 'captioning_text',
-    'code_switched_text', 'speech_qa_text', 'itn_raw', 'itn_clean',
+    'pnc_text', 'llm_language_prediction', 'tn_raw',
+    'code_switched_text', 'speech_qa_text',
 )
 flagged = 0
 for clip_id, row in actual.items():
@@ -323,44 +349,40 @@ need all three models to agree.
 **Selection.** As in the English and European pipelines, a clip still flagged after the re-check keeps the primary,
 and clears the flag, when the two transcripts agree to 80% or more (`min_agreement_pct: 80`).
 
-**Text.** Inverse text normalization uses the per-language examples in
-[itn_language_rules.yaml](text_pipeline/prompts/itn_language_rules.yaml) (one entry per Indic language), spliced into
-`prompts.itn_restoration_indic` by `source_lang`, without the generic ITN check.
+**Text.** PnC uses the Indic prompt, [pnc_restoration_indic.yaml](text_pipeline/prompts/pnc_restoration_indic.yaml),
+with each language's punctuation marks from [pnc_language_rules.yaml](text_pipeline/prompts/pnc_language_rules.yaml).
+Two CPU models check the language where they have a label for it: fastText `lid.176` for `bn hi kn mr pa ta te` and
+AI4Bharat IndicLID-FTN for `as brx doi gu kok ks mai ml mni ne or sa sat ur`; only Sindhi (`sd`) stays on the LLM.
+Text normalization is not run: `CopyPnCToTN` copies `pnc_text` to `tn_raw`, which code switching and speech QA read.
+Captioning, ITN and disfluency removal are not run either (see the text options below).
 
 The text model runs with 512 output tokens per reply and an 8192-token context, with `language_model_only` and
 `max_num_batched_tokens: 8192`. A reply that stops at the cap, or a request longer than the context, is handled as in
-the English and European pipelines. Because every later step reads a reply of at most 512 tokens, every request fits
-the context, including Manipuri ITN with its 6,607-token prompt. Dense scripts reach the cap soonest: Manipuri (Meetei
-Mayek) at a normal pace, Odia, Punjabi and Gujarati only when fast. A request that hits the serving frontend's
+the English and European pipelines. Because every later step reads a reply of at most 512 tokens, every request fits the
+context, including Manipuri ITN (when added) with its 6,607-token prompt. Dense scripts reach the cap soonest: Manipuri
+(Meetei Mayek) at a normal pace, Odia, Punjabi and Gujarati only when fast. A request that hits the serving frontend's
 detokenizer panic (some Kashmiri generations) keeps the row's input text (`isolate_failed_text_requests: true`).
 
-**ASR follow-ups.** The IndicConformer recovery runs on NeMo.
-[build_indic_conformer_tensorrt_engine.py](../../../nemo_curator/models/audio/build_indic_conformer_tensorrt_engine.py)
-builds a TensorRT encoder for one language, but `IndicConformerMonolingualASR` fills `{lang}` only into `model_id`, so
-using one engine per language also needs a per-language `tensorrt_engine_dir`.
+**Text options.** Pass these to the text stage.
 
-**Text options.** These opt-in switches are all off by default; pass them to the text stage.
-
-- `language_id_split` sends languages from the LLM language ID to CPU models: fastText `lid.176` (`fasttext`) and
-  AI4Bharat IndicLID-FTN (`indiclid`), each a `TextLanguageIDStage` listed after the LLM stage. Each stage checks only
-  its languages and passes the other rows through; a model with no languages is not loaded. For example,
-  `'language_id_split.fasttext=[bn,hi,kn,mr,pa,ta,te]'` and
-  `'language_id_split.indiclid=[as,brx,doi,gu,kok,ks,mai,ml,mni,ne,or,sa,sat,ur]'` leave only Sindhi on the LLM.
-  Each model writes `llm_language_prediction` and flags a wrong language as the LLM stage does. A row in a language the
-  chosen model has no label for stops the run: `lid.176` has none for `brx doi kok ks mni sat`, and IndicLID covers
-  only the Indic languages and English. The CPU models need the `fasttext` package, which only the `text_cpu` extra
-  installs (in the text container: `uv pip install fasttext==0.9.3`), and these models in `model_dir`:
-
-  ```bash
-  curl -L -o "$MODELS/lid.176.bin" https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin
-  curl -L -o /tmp/indiclid-ftn.zip https://github.com/AI4Bharat/IndicLID/releases/download/v1.0/indiclid-ftn.zip
-  unzip -d "$MODELS" /tmp/indiclid-ftn.zip  # indiclid-ftn/model_baseline_roman.bin
-  ```
-- `pnc_prompt=indic` uses the Indic PnC prompt,
-  [pnc_restoration_indic.yaml](text_pipeline/prompts/pnc_restoration_indic.yaml), with each language's punctuation
-  marks from [pnc_language_rules.yaml](text_pipeline/prompts/pnc_language_rules.yaml).
+- `language_id_split` lists the languages each CPU model checks in place of the LLM language ID: fastText `lid.176`
+  (`fasttext`) and AI4Bharat IndicLID-FTN (`indiclid`), each a `TextLanguageIDStage` listed after the LLM stage. Each
+  stage checks only its languages and passes the other rows through; a model with no languages is not loaded, so
+  `'language_id_split.fasttext=[]' 'language_id_split.indiclid=[]'` checks every language with the LLM and needs
+  neither the two models nor the `fasttext` package. Each model writes `llm_language_prediction` and flags a wrong
+  language as the LLM stage does. A row in a language the chosen model has no label for stops the run: `lid.176` has
+  none for `brx doi kok ks mni sat`, and IndicLID covers only the Indic languages and English.
+- `pnc_prompt=generic` uses the English and European PnC prompt.
 - `ignore_skip_me=true` makes every text stage, including the CPU language-ID models, process flagged rows too; the
   language check still keeps an existing flag.
+- Text normalization, captioning, ITN and disfluency removal stay defined in
+  [text_pipeline/common.yaml](text_pipeline/common.yaml) and are not in the YAML's `stages` list. To normalize with
+  the LLM, list `${shared.text_normalization}` in place of `${shared.copy_pnc_to_tn}`. To add captioning
+  (`captioning_text`), list `${shared.captioning}` after it. To add ITN and disfluency removal (`itn_raw`,
+  `itn_clean`), list `${shared.i_t_n_restoration_indic}` and `${shared.disfluency_removal}` after
+  `${shared.fused_text_l_l_m}`; ITN uses the per-language examples in
+  [itn_language_rules.yaml](text_pipeline/prompts/itn_language_rules.yaml) (one entry per Indic language), spliced
+  into `prompts.itn_restoration_indic` by `source_lang`, without the generic ITN check.
 
 ## Observed throughput
 

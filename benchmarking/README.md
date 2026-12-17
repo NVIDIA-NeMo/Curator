@@ -844,6 +844,8 @@ as `inference_server_startup_s`. The benchmarks have no entries or enablement ov
 The commands below run from the repository root on one node with eight H100 80 GB GPUs (the YAMLs' default allocation),
 inside `curator-granary-full` for the `granary_v2` YAMLs and the `granary_v3_indic` text YAML, and
 `curator-granary-indic` for the `granary_v3_indic` metadata and ASR YAMLs, each built as its tutorial README describes.
+Before the `granary_v3_indic` text YAML, run `uv pip install fasttext==0.9.3` in its container: its CPU
+language-ID models need fastText, which only the `text_cpu` extra installs.
 They use these mount points: `/models` holds the models prepared as in the [English and
 European](../tutorials/audio/granary_v2/metadata/README.md) or
 [Indic](../tutorials/audio/granary_v3_indic/README.md) README, `/datasets` the cohorts, `/results` the results and
