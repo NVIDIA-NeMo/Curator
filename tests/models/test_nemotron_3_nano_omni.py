@@ -228,3 +228,19 @@ class TestNemotron3NanoOmni:
             cfg = json.loads((existing / "config.json").read_text())
             assert cfg["architectures"] == ["NemotronH_Nano_VL_V2"]
             assert cfg["model_type"] == "NemotronH_Nano_VL_V2"
+
+
+def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    (home / "models" / _HF_MODEL_ID).mkdir(parents=True)
+    (home / "models" / _HF_MODEL_ID / "config.json").write_text('{"architectures": ["X"], "model_type": "X"}')
+    with patch("nemo_curator.models.nemotron_3_nano_omni.download_model_from_hf") as mock_download:
+        Nemotron3NanoOmni.download_weights_on_node("~/models")
+    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
+    assert Nemotron3NanoOmni(model_dir="~/models").weight_file.startswith(str(home / "models"))
+    assert not (cwd / "~").exists()

@@ -569,7 +569,7 @@ class TransNetV2(ModelInterface):
     def setup(self) -> None:
         """Set up the TransNetV2 model interface."""
         self._model = _TransNetV2()
-        model_dir = pathlib.Path(self.model_dir) / _TRANSNETV2_MODEL_ID
+        model_dir = pathlib.Path(self.model_dir).expanduser() / _TRANSNETV2_MODEL_ID
         model_file = model_dir / _TRANSNETV2_MODEL_WEIGHTS
         if not model_file.exists():
             error_msg = f"{model_file} not found!"
@@ -600,7 +600,7 @@ class TransNetV2(ModelInterface):
         """
 
         # Create the model directory if it doesn't exist
-        model_dir_path = pathlib.Path(model_dir) / _TRANSNETV2_MODEL_ID
+        model_dir_path = pathlib.Path(model_dir).expanduser() / _TRANSNETV2_MODEL_ID
         model_dir_path.mkdir(parents=True, exist_ok=True)
         model_file = model_dir_path / _TRANSNETV2_MODEL_WEIGHTS
         if model_file.exists():

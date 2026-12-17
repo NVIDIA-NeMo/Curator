@@ -57,7 +57,7 @@ class CLIPImageEmbeddings(ModelInterface):
 
     def setup(self) -> None:
         """Set up the CLIPImageEmbeddings model."""
-        weight_file = str(Path(self.model_dir) / self.model_id_names[0])
+        weight_file = str(Path(self.model_dir).expanduser() / self.model_id_names[0])
         self.clip = CLIPModel.from_pretrained(weight_file).to(self.device).eval()
         self.processor = CLIPProcessor.from_pretrained(weight_file)
 
@@ -127,7 +127,7 @@ class CLIPImageEmbeddings(ModelInterface):
     @classmethod
     def download_weights_on_node(cls, model_dir: str) -> None:
         """Download the weights for the CLIPImageEmbeddings model on the node."""
-        model_dir_path = Path(model_dir) / _CLIP_MODEL_ID
+        model_dir_path = Path(model_dir).expanduser() / _CLIP_MODEL_ID
         if model_dir_path.exists() and any(model_dir_path.glob("*.safetensors")):
             return
         model_dir_path.mkdir(parents=True, exist_ok=True)

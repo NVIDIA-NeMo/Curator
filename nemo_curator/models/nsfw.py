@@ -142,10 +142,10 @@ class NSFWScorer(ModelInterface):
         url = _URL_MAPPING[_NSFW_MODEL_ID]
         # The .pth file has the same base name as the .zip, but with .pth extension
         weights_filename = url.split("/")[-1].replace(".zip", ".pth")
-        weights_path = str(Path(model_dir) / _NSFW_MODEL_ID / weights_filename)
+        weights_path = str(Path(model_dir).expanduser() / _NSFW_MODEL_ID / weights_filename)
 
         if not os.path.exists(weights_path):
-            model_dir_path = Path(model_dir) / _NSFW_MODEL_ID
+            model_dir_path = Path(model_dir).expanduser() / _NSFW_MODEL_ID
             model_dir_path.mkdir(parents=True, exist_ok=True)
 
             response = requests.get(url, timeout=60)
@@ -164,7 +164,7 @@ class NSFWScorer(ModelInterface):
         """Set up the NSFW scoring model by loading weights."""
         url = _URL_MAPPING[_NSFW_MODEL_ID]
         weights_filename = url.split("/")[-1].replace(".zip", ".pth")
-        self.weights_path = str(Path(self.model_dir) / _NSFW_MODEL_ID / weights_filename)
+        self.weights_path = str(Path(self.model_dir).expanduser() / _NSFW_MODEL_ID / weights_filename)
 
         self.nsfw_model = NSFWModel()
         state_dict = torch.load(self.weights_path, map_location=torch.device("cpu"))

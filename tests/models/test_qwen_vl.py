@@ -498,3 +498,18 @@ class TestQwenVLDownloadWeightsOnNode:
             revision=_QWEN_REVISION_INFO["qwen2.5"],
         )
         assert "downloaded" in mock_logger.info.call_args[0][0]
+
+
+def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    with patch("nemo_curator.models.qwen_vl.download_model_from_hf") as mock_download:
+        QwenVL.download_weights_on_node("~/models", variant="qwen2.5")
+    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
+    qwen = QwenVL(model_dir="~/models", model_variant="qwen2.5", caption_batch_size=1)
+    assert qwen.weight_file.startswith(str(home / "models"))
+    assert not (cwd / "~").exists()

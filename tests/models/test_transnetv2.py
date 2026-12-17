@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 from unittest.mock import Mock, patch
 
 import pytest
@@ -504,3 +505,19 @@ class TestModelIntegration:
         assert model.color_hist_layer is not None
         assert model.cls_layer2 is not None
         assert model.dropout is not None
+
+
+def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    with patch("nemo_curator.models.transnetv2.download_model_from_hf") as mock_download:
+        TransNetV2.download_weights_on_node("~/models")
+    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
+    with pytest.raises(FileNotFoundError) as excinfo:
+        TransNetV2(model_dir="~/models").setup()
+    assert str(home / "models") in str(excinfo.value)
+    assert not (cwd / "~").exists()

@@ -105,7 +105,7 @@ class AestheticScorer(ModelInterface):
 
     def get_weights_path(self) -> str:
         """Get the path to the weights for the aesthetic scorer."""
-        return str(Path(self.model_dir) / _AESTHETICS_MODEL_ID / "model.safetensors")
+        return str(Path(self.model_dir).expanduser() / _AESTHETICS_MODEL_ID / "model.safetensors")
 
     @torch.no_grad()
     def __call__(self, embeddings: torch.Tensor | npt.NDArray[np.float32]) -> torch.Tensor:
@@ -125,7 +125,7 @@ class AestheticScorer(ModelInterface):
     @classmethod
     def download_weights_on_node(cls, model_dir: str) -> None:
         """Download the weights for the aesthetic scorer on the node."""
-        model_dir_path = Path(model_dir) / _AESTHETICS_MODEL_ID
+        model_dir_path = Path(model_dir).expanduser() / _AESTHETICS_MODEL_ID
         model_dir_path.mkdir(parents=True, exist_ok=True)
         model_file = model_dir_path / "model.safetensors"
         if model_file.exists():

@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
 
@@ -359,3 +360,19 @@ class TestCosmosEmbed1:
         # The model expects a valid model_dir to be provided
         with pytest.raises(TypeError):
             CosmosEmbed1(variant="336p", model_dir=None)
+
+
+def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    with patch("nemo_curator.models.cosmos_embed1.download_model_from_hf") as mock_download:
+        CosmosEmbed1.download_weights_on_node("~/models", "336p")
+        CosmosEmbed1.download_processor_config_on_node("~/models", "336p")
+    assert all(c.kwargs["local_dir"].is_relative_to(home / "models") for c in mock_download.call_args_list)
+    model = CosmosEmbed1(variant="336p", utils_only=True, model_dir="~/models")
+    assert model._weights_dir.startswith(str(home / "models"))
+    assert not (cwd / "~").exists()

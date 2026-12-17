@@ -68,7 +68,7 @@ class Nemotron3NanoOmni(ModelInterface):
         self.stage2_prompt = stage2_prompt_text or "Please refine this caption: "
         self.verbose = verbose
 
-        self.weight_file = str(Path(model_dir) / _HF_MODEL_ID)
+        self.weight_file = str(Path(model_dir).expanduser() / _HF_MODEL_ID)
 
     @property
     def model_id_names(self) -> list[str]:
@@ -175,7 +175,7 @@ class Nemotron3NanoOmni(ModelInterface):
     def download_weights_on_node(cls, model_dir: str) -> None:
         """Download Nemotron3NanoOmni weights."""
 
-        model_dir_path = Path(model_dir) / _HF_MODEL_ID
+        model_dir_path = Path(model_dir).expanduser() / _HF_MODEL_ID
         model_dir_path.mkdir(parents=True, exist_ok=True)
 
         if any(model_dir_path.glob("*.safetensors")):
