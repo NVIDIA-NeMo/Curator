@@ -41,9 +41,15 @@ class IndicConformerMonolingualASR:
             revisions: Hugging Face revision per language code, for example ``{"bn": "<commit>"}``; a language
                 without one uses its repository's default branch.
             **adapter_kwargs: Passed to every ``IndicConformerHybridASR`` (decode mode, RNNT precision, ...).
+                ``tensorrt_engine_dir`` is a ``{lang}`` template as well: one engine bundle per language.
         """
         if "{lang}" not in model_id:
             msg = f"IndicConformerMonolingualASR.model_id must contain '{{lang}}', got: {model_id!r}"
+            raise ValueError(msg)
+        engine_dir = adapter_kwargs.get("tensorrt_engine_dir")
+        # An engine holds one checkpoint's encoder, so one directory for every language would mistranscribe.
+        if engine_dir is not None and "{lang}" not in engine_dir:
+            msg = f"IndicConformerMonolingualASR.tensorrt_engine_dir must contain '{{lang}}', got: {engine_dir!r}"
             raise ValueError(msg)
         self.model_id = model_id
         self.revisions = dict(revisions or {})
@@ -54,8 +60,11 @@ class IndicConformerMonolingualASR:
         self._loaded: dict[str, IndicConformerHybridASR] = {}
 
     def _new_adapter(self, language: str) -> IndicConformerHybridASR:
+        kwargs = dict(self._adapter_kwargs)
+        if kwargs.get("tensorrt_engine_dir") is not None:
+            kwargs["tensorrt_engine_dir"] = kwargs["tensorrt_engine_dir"].format(lang=language)
         return IndicConformerHybridASR(
-            self.model_id.format(lang=language), revision=self.revisions.get(language), **self._adapter_kwargs
+            self.model_id.format(lang=language), revision=self.revisions.get(language), **kwargs
         )
 
     def download_weights_on_node(self) -> None:

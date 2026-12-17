@@ -116,6 +116,8 @@ stages:
     model_id: ai4bharat/indicconformer_stt_{lang}_hybrid_ctc_rnnt_large
     batch_size: 64
     adapter_kwargs:
+      # The encoder runs on TensorRT: one bundle per language, built from that language's checkpoint (../README.md).
+      tensorrt_engine_dir: ${model_dir}/indic_conformer/{lang}
       decode_mode: rnnt
       rnnt_precision: fp32
       revisions:
