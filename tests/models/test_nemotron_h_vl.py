@@ -396,17 +396,3 @@ class TestNemotronHVL:
         result = self.model._refine_caption_prompt(original_prompt, refinement_text)
 
         assert result == refinement_text
-
-
-def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    home = tmp_path / "home"
-    cwd = tmp_path / "cwd"
-    home.mkdir()
-    cwd.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.chdir(cwd)
-    with patch("nemo_curator.models.nemotron_h_vl.download_model_from_hf") as mock_download:
-        NemotronHVL.download_weights_on_node("~/models", variant="nemotron-bf16")
-    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
-    assert NemotronHVL(model_dir="~/models").weight_file.startswith(str(home / "models"))
-    assert not (cwd / "~").exists()

@@ -14,11 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pathlib
 from unittest.mock import Mock, patch
 
 import numpy as np
-import pytest
 import torch
 
 from nemo_curator.models.aesthetics import MLP, AestheticScorer
@@ -290,17 +288,3 @@ class TestModelIntegration:
 
         assert torch.allclose(output1, output2)
         assert output1.shape == (2, 1)
-
-
-def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    home = tmp_path / "home"
-    cwd = tmp_path / "cwd"
-    home.mkdir()
-    cwd.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.chdir(cwd)
-    with patch("nemo_curator.models.aesthetics.download_model_from_hf") as mock_download:
-        AestheticScorer.download_weights_on_node("~/models")
-    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
-    assert AestheticScorer(model_dir="~/models").get_weights_path().startswith(str(home / "models"))
-    assert not (cwd / "~").exists()

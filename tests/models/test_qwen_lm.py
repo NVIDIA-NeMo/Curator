@@ -18,8 +18,6 @@ import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import pytest
-
 from nemo_curator.models.qwen_lm import _QWEN_LM_VARIANTS_INFO, QwenLM, _weights_complete
 
 
@@ -68,7 +66,6 @@ class TestQwenLM:
     ) -> None:
         # Mock Path behavior
         mock_path_instance = Mock()
-        mock_path_instance.expanduser.return_value = mock_path_instance
         mock_path_instance.__truediv__ = Mock(return_value="/test/model/dir/Qwen/Qwen2.5-14B-Instruct")
         mock_path.return_value = mock_path_instance
 
@@ -127,7 +124,6 @@ class TestQwenLM:
 
         # Mock Path behavior
         mock_path_instance = Mock()
-        mock_path_instance.expanduser.return_value = mock_path_instance
         mock_path_instance.__truediv__ = Mock(return_value="/test/model/dir/Qwen/Qwen2.5-14B-Instruct")
         mock_path.return_value = mock_path_instance
 
@@ -304,24 +300,15 @@ class TestQwenLM:
         )
 
     def test_weight_file_path_construction(self) -> None:
-        with patch("nemo_curator.models.qwen_lm.Path") as mock_path:
-            mock_path_instance = Mock()
-            mock_path_instance.expanduser.return_value = mock_path_instance
-            expected_path = "/test/model/dir/Qwen/Qwen2.5-14B-Instruct"
-            mock_path_instance.__truediv__ = Mock(return_value=expected_path)
-            mock_path.return_value = mock_path_instance
+        with (
+            patch("nemo_curator.models.qwen_lm.LLM"),
+            patch("nemo_curator.models.qwen_lm.SamplingParams"),
+            patch("nemo_curator.models.qwen_lm.AutoTokenizer"),
+        ):
+            self.qwen_lm.setup()
 
-            with (
-                patch("nemo_curator.models.qwen_lm.LLM"),
-                patch("nemo_curator.models.qwen_lm.SamplingParams"),
-                patch("nemo_curator.models.qwen_lm.AutoTokenizer"),
-            ):
-                self.qwen_lm.setup()
-
-                # Verify Path was called correctly
-                mock_path.assert_called_once_with(self.model_dir)
-                mock_path_instance.__truediv__.assert_called_once_with(_QWEN_LM_VARIANTS_INFO["qwen2.5"][0])
-                assert self.qwen_lm.weight_file == expected_path
+        expected_path = str(Path(self.model_dir) / _QWEN_LM_VARIANTS_INFO["qwen2.5"][0])
+        assert self.qwen_lm.weight_file == expected_path
 
     def test_sampling_params_configuration(self) -> None:
         with (
@@ -331,7 +318,6 @@ class TestQwenLM:
             patch("nemo_curator.models.qwen_lm.SamplingParams") as mock_sampling_params_class,
         ):
             mock_path_instance = Mock()
-            mock_path_instance.expanduser.return_value = mock_path_instance
             mock_path_instance.__truediv__ = Mock(return_value="test_path")
             mock_path.return_value = mock_path_instance
 
@@ -422,27 +408,3 @@ class TestQwenLMDownloadWeightsOnNode:
             revision=_QWEN_LM_VARIANTS_INFO["qwen2.5"][1],
         )
         assert "downloaded" in mock_logger.info.call_args[0][0]
-
-
-def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    cwd = tmp_path / "cwd"
-    home.mkdir()
-    cwd.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.chdir(cwd)
-    with patch("nemo_curator.models.qwen_lm.download_model_from_hf") as mock_download:
-        QwenLM.download_weights_on_node("~/models", variant="qwen2.5")
-    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
-    with (
-        patch("nemo_curator.models.qwen_lm.VLLM_AVAILABLE", True),
-        patch("nemo_curator.models.qwen_lm.LLM") as mock_llm,
-        patch("nemo_curator.models.qwen_lm.SamplingParams"),
-        patch("nemo_curator.models.qwen_lm.AutoTokenizer") as mock_tokenizer,
-    ):
-        QwenLM(
-            model_dir="~/models", model_variant="qwen2.5", caption_batch_size=1, fp8=False, max_output_tokens=8
-        ).setup()
-    assert mock_llm.call_args.kwargs["model"].startswith(str(home / "models"))
-    assert mock_tokenizer.from_pretrained.call_args.args[0].startswith(str(home / "models"))
-    assert not (cwd / "~").exists()

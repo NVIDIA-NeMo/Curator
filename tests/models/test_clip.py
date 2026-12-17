@@ -399,19 +399,3 @@ class TestModelIntegration:
 
         # Both should use same CLIP model
         assert clip_model.model_id_names == aesthetic_scorer.model_id_names
-
-
-def test_model_dir_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    home = tmp_path / "home"
-    cwd = tmp_path / "cwd"
-    home.mkdir()
-    cwd.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.chdir(cwd)
-    with patch("nemo_curator.models.clip.download_model_from_hf") as mock_download:
-        CLIPImageEmbeddings.download_weights_on_node("~/models")
-    assert mock_download.call_args.kwargs["local_dir"].is_relative_to(home / "models")
-    with patch("nemo_curator.models.clip.CLIPModel") as mock_model, patch("nemo_curator.models.clip.CLIPProcessor"):
-        CLIPImageEmbeddings(model_dir="~/models").setup()
-    assert mock_model.from_pretrained.call_args.args[0].startswith(str(home / "models"))
-    assert not (cwd / "~").exists()

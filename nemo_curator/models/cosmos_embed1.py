@@ -58,7 +58,7 @@ class CosmosEmbed1(ModelInterface):
         super().__init__()
         self.variant = variant
         self._weights_name = _COSMOS_EMBED1_VARIANTS_INFO[variant]
-        self._weights_dir = str(Path(model_dir).expanduser() / self._weights_name)
+        self._weights_dir = str(self.weights_dir(model_dir, self._weights_name))
         self._utils_only = utils_only
         self._model: AutoModel | None = None
 
@@ -190,7 +190,7 @@ class CosmosEmbed1(ModelInterface):
     @classmethod
     def download_weights_on_node(cls, model_dir: str, variant: Literal["224p", "336p", "448p"] = "336p") -> None:
         """Download the weights for the CosmosEmbed1 model on the node."""
-        model_dir_path = Path(model_dir).expanduser() / _COSMOS_EMBED1_VARIANTS_INFO[variant]
+        model_dir_path = cls.weights_dir(model_dir, _COSMOS_EMBED1_VARIANTS_INFO[variant])
         model_dir_path.mkdir(parents=True, exist_ok=True)
         if model_dir_path.exists() and any(model_dir_path.glob("*.safetensors")):
             return
@@ -205,7 +205,7 @@ class CosmosEmbed1(ModelInterface):
         cls, model_dir: str, variant: Literal["224p", "336p", "448p"] = "336p"
     ) -> None:
         """Download the processor config for the CosmosEmbed1 model on the node."""
-        model_dir_path = Path(model_dir).expanduser() / _COSMOS_EMBED1_VARIANTS_INFO[variant]
+        model_dir_path = cls.weights_dir(model_dir, _COSMOS_EMBED1_VARIANTS_INFO[variant])
         model_dir_path.mkdir(parents=True, exist_ok=True)
 
         processor_config_file = model_dir_path / "processor_config.json"
