@@ -25,6 +25,40 @@ import run as benchmark_run
 from runner.session import Session
 
 
+@pytest.mark.parametrize("profile", [None, "4xGB200-64CPU.yaml"])
+@pytest.mark.parametrize(
+    ("pdfs", "input_pages", "expected_success"),
+    [
+        (1278, 5794, True),
+        (1277, 5794, False),
+        (1279, 5794, False),
+        (1278, 5793, False),
+        (1278, 5795, False),
+        (1278, None, False),
+    ],
+)
+def test_parse35_requires_full_input_coverage_without_rejecting_generation_errors(
+    profile: str | None, pdfs: int, input_pages: int | None, expected_success: bool
+) -> None:
+    config_dir = Path(__file__).resolve().parents[2] / "benchmarking"
+    config_paths = [config_dir / "benchmarks.yaml"]
+    if profile:
+        config_paths.append(config_dir / profile)
+    config = benchmark_run.merge_config_files(config_paths)
+    entry = benchmark_run.Entry.from_dict(
+        next(e for e in config["entries"] if e["name"] == "nemotron_parse_35_pdf_inference_server_dynamo")
+    )
+    metrics = {
+        "num_pdfs_processed": pdfs,
+        "num_pages_processed": 5746,
+        "task_nemotron_parse_inference_custom.num_error_pages_sum": 48,
+    }
+    if input_pages is not None:
+        metrics["task_nemotron_parse_inference_custom.num_input_pages_sum"] = input_pages
+    result = {"metrics": metrics}
+    assert benchmark_run.check_requirements_update_results(result, entry.requirements) is expected_success
+
+
 def test_run_entry_forwards_only_resolved_configured_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

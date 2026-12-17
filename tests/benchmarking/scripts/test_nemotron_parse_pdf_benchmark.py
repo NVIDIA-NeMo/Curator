@@ -186,7 +186,6 @@ def test_registered_parse35_benchmark_and_gb200_override_agree(module: ModuleTyp
     (override,) = [e for e in profile["entries"] if "nemotron_parse" in e["name"]]
     assert override["name"] == entry["name"]
     assert entry["enabled"] is True
-    assert "requirements" not in entry
     args = module.create_benchmark_argparser().parse_args(shlex.split(entry["args"]))
     model = "{dataset:nemotron_parse_35_model,files}"
     assert (args.parse_mode, args.inference_server_type) == ("single", "dynamo")

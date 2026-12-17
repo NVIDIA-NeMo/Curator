@@ -1674,6 +1674,12 @@ entries:
       --max-pdfs=1278
       --max-pages=10
     timeout_s: 1800
+    requirements:
+      - metric: num_pdfs_processed
+        exact_value: 1278
+      # Count attempted pages so model generation errors remain nonblocking.
+      - metric: task_nemotron_parse_inference_custom.num_input_pages_sum
+        exact_value: 5794
 
   # CPU-only; the 8-GPU runtime target does not apply.
   - name: alm_pipeline_xenna
