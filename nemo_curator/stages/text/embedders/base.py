@@ -31,7 +31,22 @@ from nemo_curator.tasks import DocumentBatch
 
 
 class EmbeddingModelStage(ModelStage):
-    """HuggingFace model stage that produces embeddings with pooling."""
+    """HuggingFace model stage that produces embeddings with pooling.
+
+    Args:
+        model_identifier: The identifier of the Hugging Face model.
+        cache_dir: The Hugging Face cache directory. Defaults to None.
+        embedding_field: The column name for output embeddings. Defaults to "embeddings".
+        pooling: Pooling strategy ("mean_pooling" or "last_token"). Defaults to "mean_pooling".
+        hf_token: Hugging Face token for downloading the model. Defaults to None.
+        model_inference_batch_size: Batch size for model inference. Defaults to 1024.
+        has_seq_order: Whether inputs are sorted by token length. Defaults to True.
+        padding_side: Tokenizer padding side ("left" or "right"). Defaults to "right".
+        autocast: Whether to run forward passes under CUDA autocast. Defaults to True.
+        transformers_init_kwargs: Extra keyword arguments forwarded to AutoModel. Defaults to None.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
+
+    """
 
     def __init__(  # noqa: PLR0913
         self,
@@ -45,6 +60,7 @@ class EmbeddingModelStage(ModelStage):
         padding_side: Literal["left", "right"] = "right",
         autocast: bool = True,
         transformers_init_kwargs: dict[str, Any] | None = None,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -55,6 +71,7 @@ class EmbeddingModelStage(ModelStage):
             padding_side=padding_side,
             unpack_inference_batch=True,
             autocast=autocast,
+            prefetch_batches=prefetch_batches,
         )
         self.embedding_field = embedding_field
         self.pooling = pooling
@@ -91,6 +108,8 @@ class EmbeddingModelStage(ModelStage):
             return self._get_last_token(outputs, model_input_batch[ATTENTION_MASK_FIELD]).cpu()
 
     def collect_outputs(self, processed_outputs: list[torch.Tensor]) -> list[list[float]]:
+        if not processed_outputs:
+            return []
         return torch.cat(processed_outputs, dim=0).numpy().tolist()
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:
@@ -118,6 +137,8 @@ class EmbeddingModelStage(ModelStage):
 
 
 class SentenceTransformerEmbeddingModelStage(EmbeddingModelStage):
+    """SentenceTransformer model stage for GPU-accelerated text embedding generation."""
+
     def __init__(  # noqa: PLR0913
         self,
         model_identifier: str,
@@ -129,6 +150,7 @@ class SentenceTransformerEmbeddingModelStage(EmbeddingModelStage):
         padding_side: Literal["left", "right"] = "right",
         autocast: bool = True,
         transformers_init_kwargs: dict[str, Any] | None = None,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -139,6 +161,7 @@ class SentenceTransformerEmbeddingModelStage(EmbeddingModelStage):
             padding_side=padding_side,
             autocast=autocast,
             transformers_init_kwargs=transformers_init_kwargs,
+            prefetch_batches=prefetch_batches,
         )
         # Override unpack_inference_batch to False as SentenceTransformer expects a dictionary input
         self.unpack_inference_batch = False
@@ -175,6 +198,11 @@ class SentenceTransformerEmbeddingModelStage(EmbeddingModelStage):
 
 @dataclass(kw_only=True)
 class EmbeddingCreatorStage(CompositeStage[DocumentBatch, DocumentBatch]):
+    """Composite stage that tokenizes text documents and generates embeddings on GPU.
+
+    Supports asynchronous H2D batch prefetching via ``prefetch_batches``.
+    """
+
     model_identifier: str = "sentence-transformers/all-MiniLM-L6-v2"
     use_sentence_transformer: bool = True
     text_field: str = "text"
@@ -189,6 +217,7 @@ class EmbeddingCreatorStage(CompositeStage[DocumentBatch, DocumentBatch]):
     sort_by_length: bool = True
     hf_token: str | None = None
     transformers_init_kwargs: dict[str, Any] = field(default_factory=dict)
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -225,6 +254,7 @@ class EmbeddingCreatorStage(CompositeStage[DocumentBatch, DocumentBatch]):
                 padding_side=self.padding_side,
                 autocast=self.autocast,
                 transformers_init_kwargs=self.transformers_init_kwargs,
+                prefetch_batches=self.prefetch_batches,
                 **model_additional_kwargs,
             ),
         ]
