@@ -23,6 +23,7 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse import NemotronParsePDFReader
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import DEFAULT_MAX_TOKENS, DEFAULT_MODEL_NAME
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import DEFAULT_MAX_PAGE_SIZE
 
 
 def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
@@ -55,6 +56,14 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--max-pdfs", type=int, default=None, help="Limit total PDFs (for testing)")
     parser.add_argument("--dpi", type=int, default=300, help="PDF rendering resolution")
     parser.add_argument("--max-pages", type=int, default=50, help="Max pages per PDF")
+    parser.add_argument(
+        "--max-page-size",
+        type=int,
+        nargs=2,
+        default=DEFAULT_MAX_PAGE_SIZE,
+        metavar=("WIDTH", "HEIGHT"),
+        help="Box each rendered page must fit in",
+    )
     parser.add_argument("--min-crop-size", type=int, default=10, help="Min pixel dimension for image crops")
 
     parser.add_argument(
@@ -92,6 +101,7 @@ def create_nemotron_parse_pdf_pipeline(args: argparse.Namespace) -> Pipeline:
             max_pdfs=args.max_pdfs,
             dpi=args.dpi,
             max_pages=args.max_pages,
+            max_page_size=tuple(args.max_page_size),
             inference_batch_size=args.inference_batch_size,
             max_tokens=args.max_tokens,
             min_crop_px=args.min_crop_size,

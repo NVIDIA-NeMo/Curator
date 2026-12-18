@@ -31,10 +31,12 @@ import pytest
 from PIL import Image
 
 from nemo_curator.backends.utils import RayStageSpecKeys
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.composite import NemotronParsePDFReader
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
-from nemo_curator.tasks import EmptyTask, InterleavedBatch
+from nemo_curator.tasks import EmptyTask, FileGroupTask, InterleavedBatch
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -185,8 +187,6 @@ class TestPDFPreprocessStage:
         (pdf_dir / "test.pdf").write_bytes(self._make_minimal_pdf())
 
         entry = json.dumps({"file_name": "test.pdf", "url": "http://test"})
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(
             dataset_name="test",
             data=[entry],
@@ -201,13 +201,20 @@ class TestPDFPreprocessStage:
         assert result_df["modality"].iloc[0] == "page_image"
         assert len(result_df["binary_content"].iloc[0]) > 0
 
+    def test_max_size_bounds_the_rendered_page(self, tmp_path: Path):
+        (tmp_path / "test.pdf").write_bytes(self._make_minimal_pdf())
+        task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "test.pdf"})])
+
+        result = PDFPreprocessStage(pdf_dir=str(tmp_path), max_size=(50, 80)).process(task)
+
+        page_png = result.to_pandas()["binary_content"].iloc[0]
+        assert Image.open(io.BytesIO(page_png)).size == (50, 50)
+
     def test_missing_pdf_returns_none(self, tmp_path: Path):
         pdf_dir = tmp_path / "empty"
         pdf_dir.mkdir()
 
         entry = json.dumps({"file_name": "missing.pdf"})
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(
             dataset_name="test",
             data=[entry],
@@ -226,8 +233,6 @@ class TestPDFPreprocessStage:
             zf.writestr("0001234.pdf", pdf_bytes)
 
         entry = json.dumps({"file_name": "0001234.pdf", "url": "http://test"})
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(dataset_name="test", data=[entry])
         stage = PDFPreprocessStage(zip_base_dir=str(tmp_path))
         result = stage.process(task)
@@ -247,8 +252,6 @@ class TestPDFPreprocessStage:
         entry = json.dumps(
             {"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "byte_offset": 0}
         )
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(dataset_name="test", data=[entry])
         stage = PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
         result = stage.process(task)
@@ -269,8 +272,6 @@ class TestPDFPreprocessStage:
 
         # No byte_offset → falls back to line_idx scan
         entry = json.dumps({"file_name": "test.pdf", "url": "http://test", "jsonl_file": "data.jsonl", "line_idx": 1})
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(dataset_name="test", data=[entry])
         stage = PDFPreprocessStage(jsonl_base_dir=str(jsonl_dir))
         result = stage.process(task)
@@ -279,8 +280,6 @@ class TestPDFPreprocessStage:
     def test_no_mode_raises_value_error(self):
         """When no source mode is configured, process() should raise ValueError."""
         entry = json.dumps({"file_name": "test.pdf"})
-        from nemo_curator.tasks import FileGroupTask
-
         task = FileGroupTask(dataset_name="test", data=[entry])
         stage = PDFPreprocessStage()
         with pytest.raises(ValueError, match="One of"):
@@ -321,10 +320,29 @@ class TestNemotronParsePostprocessStage:
         assert out_df["modality"].tolist() == ["metadata"]
 
 
+class TestNemotronParsePDFReader:
+    def test_stages_get_the_reader_settings(self) -> None:
+        reader = NemotronParsePDFReader(
+            manifest_path="manifest.jsonl",
+            pdf_dir="/pdfs",
+            inference_server_endpoint="http://localhost:8000/v1",
+            inference_server_client_num_workers=8,
+            max_page_size=(1024, 1024),
+        )
+
+        _, preprocess, inference, _ = reader.decompose()
+
+        assert preprocess.max_size == (1024, 1024)
+        assert inference.endpoint == "http://localhost:8000/v1"
+        assert inference.num_workers() == 8
+
+    def test_requires_an_endpoint(self) -> None:
+        with pytest.raises(ValueError, match="inference_server_endpoint"):
+            NemotronParsePDFReader(manifest_path="manifest.jsonl", pdf_dir="/pdfs")
+
+
 class TestNemotronParseHTTPClientStage:
     def test_sampling_params_override_defaults(self) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
-
         config = NemotronParseHTTPClientStage(
             endpoint="http://localhost:8000/v1",
             sampling_params={"temperature": 0.0, "repetition_detection": {"min_count": 200}},
@@ -334,10 +352,6 @@ class TestNemotronParseHTTPClientStage:
         assert config.extra_kwargs["extra_body"]["repetition_detection"] == {"min_count": 200}
 
     def test_rejects_non_positive_inference_batch_size(self) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
-            NemotronParseHTTPClientStage,
-        )
-
         with pytest.raises(ValueError, match="inference_batch_size must be at least 1"):
             NemotronParseHTTPClientStage(
                 endpoint="http://localhost:8000/v1",
@@ -346,10 +360,6 @@ class TestNemotronParseHTTPClientStage:
             )
 
     def test_query_pages_runs_up_to_inference_batch_size_concurrently(self) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
-            NemotronParseHTTPClientStage,
-        )
-
         active_requests = 0
         max_active_requests = 0
         two_requests_started = asyncio.Event()
@@ -389,10 +399,6 @@ class TestNemotronParseHTTPClientStage:
         assert [result.text for result in results] == ["page-0", "page-1", "page-2"]
 
     def test_terminal_request_failure_raises(self) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
-            NemotronParseHTTPClientStage,
-        )
-
         stage = NemotronParseHTTPClientStage(
             endpoint="http://localhost:8000/v1",
             model_name="nemotron-parse",
@@ -403,8 +409,6 @@ class TestNemotronParseHTTPClientStage:
             asyncio.run(stage._query_page(client, b"png-bytes", "image/png"))
 
     def test_process_records_usage_and_drops_incomplete_pages(self) -> None:
-        from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import NemotronParseHTTPClientStage
-
         pages = [
             {
                 "sample_id": "s1",

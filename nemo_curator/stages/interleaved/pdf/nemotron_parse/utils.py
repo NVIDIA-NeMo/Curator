@@ -32,6 +32,8 @@ from PIL import Image
 
 DEFAULT_MIN_CROP_PX = 10
 DEFAULT_MAX_PAGES = 50
+# (width, height) of the largest page image the model card allows.
+DEFAULT_MAX_PAGE_SIZE = (1664, 2048)
 _CV2_INSTALL_HINT = (
     "opencv-python-headless is required for Nemotron-Parse PDF processing. Install with: pip install nemo_curator[cv2]"
 )
@@ -110,7 +112,7 @@ def render_pdf_pages(
     pdf_bytes: bytes,
     dpi: int = 300,
     max_pages: int = DEFAULT_MAX_PAGES,
-    max_size: tuple[int, int] | None = (1664, 2048),
+    max_size: tuple[int, int] | None = DEFAULT_MAX_PAGE_SIZE,
 ) -> list[Image.Image]:
     """Render PDF pages to PIL images using pypdfium2.
 

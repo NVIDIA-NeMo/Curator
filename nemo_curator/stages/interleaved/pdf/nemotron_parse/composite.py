@@ -28,6 +28,7 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import DEFAULT_MAX_PAGE_SIZE
 from nemo_curator.tasks import EmptyTask, InterleavedBatch
 
 
@@ -60,6 +61,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         PDF rendering resolution.
     max_pages
         Maximum pages to render per PDF.
+    max_page_size
+        ``(width, height)`` box each rendered page must fit in.
     inference_batch_size
         Maximum concurrent page requests from each HTTP client worker; tune
         it on the target hardware and corpus.
@@ -95,6 +98,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     max_pdfs: int | None = None
     dpi: int = 300
     max_pages: int = 50
+    max_page_size: tuple[int, int] = DEFAULT_MAX_PAGE_SIZE
     inference_batch_size: int = 64
     max_tokens: int = DEFAULT_MAX_TOKENS
     min_crop_px: int = 10
@@ -132,6 +136,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             jsonl_base_dir=self.jsonl_base_dir,
             dpi=self.dpi,
             max_pages=self.max_pages,
+            max_size=self.max_page_size,
         )
         self._inference = NemotronParseHTTPClientStage(
             endpoint=self.inference_server_endpoint,

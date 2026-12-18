@@ -119,6 +119,7 @@ The tutorial does this when you pass `--model-path` in place of `--inference-ser
 | `pdfs_per_task` | int | `10` | Number of PDFs grouped into each task. |
 | `max_pdfs` | int \| None | `None` | Hard cap on total PDFs processed (debug aid). |
 | `dpi` | int | `300` | Render DPI for PDF pages. |
+| `max_page_size` | tuple[int, int] | `(1664, 2048)` | `(width, height)` box each rendered page must fit in. |
 | `max_pages` | int | `50` | Maximum pages rendered per PDF; longer PDFs are truncated. |
 | `min_crop_px` | int | `10` | Minimum dimension (pixels) for cropped image regions. |
 | `dataset_name` | str | `"pdf_dataset"` | Logical dataset label written to output rows. |
@@ -168,6 +169,7 @@ Opt-in settings, measured on 1,000 PDFs (11,788 pages) against four GPUs:
 
 | Setting | Effect | Cost |
 | --- | --- | --- |
+| `max_page_size=(1024, 1024)` | 3.6x fewer prompt tokens. | About one point of word recall against the PDFs' text layer (96.4% instead of 97.2% in one test). |
 | `inference_server_sampling_params={"repetition_detection": {"max_pattern_size": 128, "min_count": 200, "min_pattern_size": 8}}` | A vLLM server stops a page that is repeating itself instead of running to the token limit: 136 s instead of 146 s. | None measured: the same number of pages parsed. Needs a plain vLLM server that accepts the field; Dynamo rejects it. |
 
 ## Related Topics

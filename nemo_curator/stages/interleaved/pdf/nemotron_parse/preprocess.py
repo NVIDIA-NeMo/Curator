@@ -28,6 +28,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
+    DEFAULT_MAX_PAGE_SIZE,
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
     extract_pdfs_from_jsonl_batch,
@@ -72,6 +73,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         Resolution for PDF page rendering.
     max_pages
         Maximum number of pages to render per PDF.
+    max_size
+        ``(width, height)`` box each rendered page must fit in.
     """
 
     zip_base_dir: str | None = None
@@ -79,6 +82,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     jsonl_base_dir: str | None = None
     dpi: int = 300
     max_pages: int = 50
+    max_size: tuple[int, int] = DEFAULT_MAX_PAGE_SIZE
     name: str = "pdf_preprocess"
     resources: Resources = field(default_factory=lambda: Resources(cpus=2.0))
 
@@ -157,13 +161,14 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         """
         dpi = self.dpi
         max_pages = self.max_pages
+        max_size = self.max_size
 
         ctx = multiprocessing.get_context("fork")
         result_q: multiprocessing.Queue = ctx.Queue()
 
         def _worker() -> None:
             try:
-                pages = render_pdf_pages(pdf_bytes, dpi=dpi, max_pages=max_pages)
+                pages = render_pdf_pages(pdf_bytes, dpi=dpi, max_pages=max_pages, max_size=max_size)
                 # Encode before the pipe: PNG is ~10x smaller than raw RGB, and level 1
                 # takes under half of the default level's time for the same size on pages.
                 result_q.put([image_to_bytes(page, compress_level=1) for page in pages])
