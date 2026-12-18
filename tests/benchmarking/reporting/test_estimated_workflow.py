@@ -11,6 +11,7 @@ import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,79 @@ def add_history(source: dict, days: int, seconds: float = 100) -> dict:
 
 def result_at(source: dict, platform: int = 0, entry: int = 0) -> dict:
     return source["runs"][platform]["entries"][entry]["artifacts"]["results.json"]
+
+
+class ReportMarkup(HTMLParser):
+    def __init__(self, markup: str):
+        super().__init__()
+        self.elements = []
+        self.feed(markup)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.elements.append((tag, dict(attrs)))
+
+    def select(self, tag: str, css_class: str) -> list[dict]:
+        return [attrs for name, attrs in self.elements if name == tag and css_class in attrs.get("class", "").split()]
+
+
+class TestStackedPresentation:
+    def test_stacked_rows_controls_and_inline_assets_preserve_analysis(self):
+        result = calculate(fixture())
+        before = copy.deepcopy(result)
+        html = render(result)
+        markup = ReportMarkup(html)
+        assert result == before
+        assert len(markup.select("tbody", "stage-group")) == 9
+        assert len(markup.select("tr", "stage-row")) == 18
+        assert all(a["rowspan"] == "2" for a in markup.select("th", "shared-cell"))
+        assert len(markup.select("button", "detail-toggle")) == 8
+        ids = {attrs["id"] for _, attrs in markup.elements if "id" in attrs}
+        assert all(a["aria-controls"] in ids for a in markup.select("button", "detail-toggle"))
+        assert all("hidden" in a for a in markup.select("tr", "detail-row"))
+        assert "hidden" in markup.select("tbody", "stage-group")[0]
+        assert all("src" not in attrs for tag, attrs in markup.elements if tag == "script")
+        assert not any(tag == "link" for tag, _ in markup.elements)
+        for row in result["rows"]:
+            for record in row["platforms"].values():
+                assert record["formula"] in html
+        assert "Input → output" in html
+        assert "target input ÷ measured input" in html
+
+    @pytest.mark.parametrize("count", [1, 3])
+    def test_platform_controls_follow_input_without_sku_names(self, count: int):
+        source = fixture()
+        if count == 1:
+            source["runs"] = source["runs"][:1]
+            source["campaign"]["expected_platforms"] = ["platform-a"]
+        else:
+            other = copy.deepcopy(source["runs"][1])
+            other.update(platform_id="third-platform", platform_label="Third architecture", run_key="third-run")
+            source["runs"].append(other)
+            source["campaign"]["expected_platforms"].append("third-platform")
+        html = render(calculate(source))
+        markup = ReportMarkup(html)
+        toggles = [a for _, a in markup.elements if "data-toggle-platform" in a]
+        assert len(toggles) == count
+        assert len(markup.select("tr", "stage-row")) == 9 * count
+        assert all(a["rowspan"] == str(count) for a in markup.select("th", "shared-cell"))
+        assert "H100" not in html
+        assert "GB200" not in html
+
+    def test_missing_stage_never_displays_complete_total_or_share(self):
+        source = fixture()
+        source["runs"][0]["entries"].pop()
+        result = calculate(source)
+        html = render(result)
+        markup = ReportMarkup(html)
+        assert result["totals"]["platform-a"]["estimated_seconds"] is None
+        assert result["totals"]["platform-b"]["complete"]
+        assert "INCOMPLETE" in html
+        assert "Missing current entry" in html
+        assert "7/8 eligible measurements" in html
+        assert "insufficient_comparable_history" in html
+        shares = [a["data-curation-share"] for _, a in markup.elements if "data-curation-share" in a]
+        assert shares.count("Unavailable") == 11  # Eight curation stages, two acquisition rows and one total.
+        assert "no pure-gpu" in html.lower()
 
 
 class TestEstimatedWorkflow:
@@ -252,7 +326,8 @@ class TestEstimatedWorkflow:
             analysis = json.loads((path / "out/analysis.json").read_text())
             html = (path / "out/report.html").read_text()
             assert analysis["complete"]
-            assert "<script>" not in html
+            assert html.count("<script>") == 1
+            assert '<script>alert("label")</script>' not in html
             assert "<img" not in html
             assert "&lt;script&gt;" in html
             assert "SYNTHETIC-EXAMPLE-NOT-A-NIGHTLY" in html

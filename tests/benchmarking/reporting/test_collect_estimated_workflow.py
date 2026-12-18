@@ -151,7 +151,12 @@ def test_revision_is_optional_and_ci_completion_stays_with_caller(staged: Path):
 def test_copied_cli_collects_and_renders_without_checkout(staged: Path, tmp_path: Path):
     copied = tmp_path / "portable"
     copied.mkdir()
-    for name in ("collect_estimated_workflow.py", "estimated_workflow.py"):
+    for name in (
+        "collect_estimated_workflow.py",
+        "estimated_workflow.py",
+        "estimated_workflow.css",
+        "estimated_workflow.js",
+    ):
         shutil.copyfile(REPORTING / name, copied / name)
     output = tmp_path / "report"
     subprocess.run(  # noqa: S603

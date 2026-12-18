@@ -632,6 +632,156 @@ def relative(change: float | None) -> str:
     return "Not comparable" if change is None else f"{change:+.1%}"
 
 
+def estimated_duration(seconds: float | None) -> str:
+    return "Unavailable" if seconds is None else f"{seconds / 3600:,.1f} h"
+
+
+def volume(value: float | None, unit: str) -> str:
+    if not nonnegative(value):
+        return "Unavailable"
+    if unit == "bytes":
+        for divisor, label in ((1024**4, "TiB"), (1024**3, "GiB"), (1024**2, "MiB")):
+            if value >= divisor:
+                return f"{value / divisor:,.2f} {label} UTF-8 text"
+        return f"{value:,.0f} UTF-8 bytes"
+    return f"{value:,.0f} {unit}"
+
+
+def volumes(documents: float | None, text_bytes: float | None) -> str:
+    return f"<b>{esc(volume(documents, 'documents'))}</b><br><span>{esc(volume(text_bytes, 'bytes'))}</span>"
+
+
+def evidence_panel(record: dict, label: str, index: int) -> str:
+    metrics = record.get("metrics", {})
+    measurement_cost = (
+        f"<p>Post-run text measurement (excluded from processing runtime): "
+        f"{esc(duration(metrics['text_measurement_time_s']))}</p>"
+        if nonnegative(metrics.get("text_measurement_time_s"))
+        else ""
+    )
+    history = record["history"]
+    return (
+        f'<section data-platform="platform-{index}"><h3>{esc(label)} evidence and conversion</h3>'
+        f'<p class="formula">{esc(record.get("formula", "No valid current conversion"))}</p>'
+        f"<p>Measured processing runtime: {esc(duration(record.get('seconds')))}</p>{measurement_cost}"
+        f"<p>History: {esc(history['status'])}; comparable samples: {history['sample_count']}; "
+        f"{esc(history.get('reason', ''))}; median estimated step runtime: "
+        f"{esc(duration(history.get('median_seconds')))}; "
+        f"change: {esc(relative(history.get('relative_change')))}</p>"
+        f"<details><summary>Exact measurements, workload, provenance and resources</summary>"
+        f"<pre>{esc(json.dumps(record, indent=2, allow_nan=False))}</pre></details></section>"
+    )
+
+
+def stage_rows(row: dict, index: int, platforms: list[str], labels: dict, acquisition: bool = False) -> str:
+    rows, panels = [], []
+    count = len(platforms)
+    target = (
+        '<span class="io">IN</span>'
+        + (
+            "Raw archive volume unavailable"
+            if acquisition
+            else volumes(row["input_documents"], row["input_text_bytes"])
+        )
+        + '<div class="output"><span class="io">OUT</span>'
+        + volumes(row["output_documents"], row["output_text_bytes"])
+        + "</div>"
+    )
+    comparisons = "; ".join(
+        f"{labels.get(c['platform'], c['platform'])} vs {labels.get(c['reference'], c['reference'])}: "
+        + ("Not comparable: " + "; ".join(c["reasons"]) if c["reasons"] else relative(c["relative_change"]))
+        for c in row.get("comparisons", [])
+    )
+    for platform_index, platform in enumerate(platforms):
+        record = row["platforms"][platform]
+        metrics = record.get("metrics", {})
+        reasons = "; ".join(record.get("reasons", []) + record.get("warnings", []))
+        label = labels.get(platform, platform)
+        status = {"eligible": "All checks passed", "performance_warning": "Performance warning"}.get(
+            record["status"], "Not measured" if acquisition else "Unavailable measurement"
+        )
+        history = record["history"]
+        annotation = (
+            f"Regression: {relative(history['relative_change'])} vs prior estimated step runtime"
+            if history["status"] == "regression"
+            else (
+                "Within history policy"
+                if history["status"] == "within_policy"
+                else f"History unavailable ({history.get('sample_count', 0)} compatible samples)"
+            )
+        )
+        shared = ""
+        if platform_index == 0:
+            details = (
+                ""
+                if acquisition
+                else (
+                    f'<button class="detail-toggle" aria-expanded="false" aria-controls="detail-{index}">'
+                    'Details <span aria-hidden="true">+</span></button>'
+                )
+            )
+            shared = (
+                f'<th class="shared-cell" rowspan="{count}" scope="rowgroup"><span class="stage-number">'
+                f"{'1a' if acquisition else str(index + 1)}</span><strong>{esc(row['stage'])}</strong>{details}</th>"
+                f'<td class="shared-cell mapping" rowspan="{count}"><code>{esc(row["entry"])}</code>'
+                f"<small>{esc(comparisons)}</small></td>"
+            )
+        if acquisition:
+            observed = "Unavailable"
+        else:
+            docs = metrics.get("num_input_documents", metrics.get("num_documents_processed"))
+            output = (
+                f"<b>{esc(volume(metrics.get('num_duplicates'), 'duplicate IDs'))}</b>"
+                if row["scale_metric"] == "num_input_documents"
+                else volumes(metrics.get("num_output_documents"), metrics.get("output_text_bytes"))
+            )
+            observed = (
+                '<span class="io">IN</span>'
+                + volumes(docs, metrics.get("input_text_bytes"))
+                + '<div class="output"><span class="io">OUT</span>'
+                + output
+                + "</div>"
+            )
+        factor = f"{record['scale_factor']:,.2f}\u00d7" if record.get("scale_factor") is not None else "Unavailable"
+        basis = "documents" if row.get("scale_metric") == "num_input_documents" else "UTF-8 input bytes"
+        share = record.get("share")
+        share_text = f"{share:.1%}" if share is not None else "Unavailable"
+        width = f"{share * 100:.6f}%" if share is not None else "0%"
+        estimate = estimated_duration(record["estimated_seconds"])
+        runtime = f"{record['seconds']:,.3f} s" if record.get("seconds") is not None else "Unavailable"
+        badge = "measured" if record["status"] == "eligible" else "caution"
+        placeholder = (
+            '<td class="no-platform-placeholder" colspan="6" hidden>No platforms selected</td>'
+            if platform_index == 0
+            else ""
+        )
+        rows.append(
+            f'<tr class="stage-row platform-{platform_index}" data-platform="platform-{platform_index}">{shared}'
+            f'<td class="volumes"><span class="sku-label">{esc(label)}</span>{observed}</td>'
+            f'<td class="runtime"><b>{esc(runtime)}</b>'
+            f'<span class="tag {badge}">{esc(status)}</span><small>{esc(reasons)}</small></td>'
+            f'<td class="volumes target">{target}</td><td class="scaling"><b>{esc(factor)}</b>'
+            f"<small>{esc(basis)}</small><small>target input ÷ measured input</small></td>"
+            f'<td class="estimate"><strong>{esc(estimate)}</strong>'
+            f'<small class="history {"regression" if history["status"] == "regression" else ""}">{esc(annotation)}</small></td>'
+            f'<td class="contribution"><b data-curation-share="{esc(share_text)}">{esc(share_text)}</b>'
+            f'<div class="bar-track"><span data-curation-width="{width}" style="width:{width}"></span></div></td>'
+            f"{placeholder}</tr>"
+        )
+        if not acquisition:
+            panels.append(evidence_panel(record, label, platform_index))
+    if panels:
+        rows.append(
+            f'<tr class="detail-row" id="detail-{index}" hidden><td colspan="8"><div class="detail-grid">'
+            + "".join(panels)
+            + '</div><details class="panel"><summary>Target volumes and comparison gates</summary><pre>'
+            + esc(json.dumps({k: v for k, v in row.items() if k != "platforms"}, indent=2))
+            + "</pre></details></td></tr>"
+        )
+    boundary = ' data-boundary="acquisition" hidden' if acquisition else ""
+    return f'<tbody class="stage-group"{boundary}>' + "".join(rows) + "</tbody>"
+
+
 def render(result: dict) -> str:
     source = result["source"]
     campaign = source["campaign"]
@@ -639,86 +789,85 @@ def render(result: dict) -> str:
     labels = {
         r["platform_id"]: r.get("platform_label") or r["platform_id"] for r in source["runs"] if r["role"] == "current"
     }
-    headers = "".join(f"<th>{esc(labels.get(p, p))}</th>" for p in platforms)
-    table, panels = [], []
-    for index, row in enumerate(result["rows"]):
-        cells, evidence = [], []
-        for platform, record in row["platforms"].items():
-            share = f"; {record['share']:.1%} of total" if record.get("share") is not None else ""
-            reasons = "; ".join(record.get("reasons", []) + record.get("warnings", []))
-            history = record["history"]
-            annotation = (
-                f"Regression: {relative(history['relative_change'])} vs prior estimated step runtime"
-                if history["status"] == "regression"
-                else f"History: {history['status']}"
-            )
-            cells.append(
-                f"<td>{esc(duration(record['estimated_seconds']))}<small>{esc(record['status'] + share)} {esc(reasons)}</small><small>{esc(annotation)}</small></td>"
-            )
-            metrics = record.get("metrics", {})
-            measurement_cost = (
-                f"<p>Post-run text measurement (excluded from processing runtime): "
-                f"{esc(duration(metrics['text_measurement_time_s']))}</p>"
-                if nonnegative(metrics.get("text_measurement_time_s"))
-                else ""
-            )
-            volumes = {
-                key: metrics.get(key)
-                for key in (
-                    "num_input_documents",
-                    "num_documents_processed",
-                    "num_output_documents",
-                    "input_text_bytes",
-                    "output_text_bytes",
-                )
+    cards, controls, totals = [], [], []
+    for index, platform in enumerate(platforms):
+        total = result["totals"][platform]
+        label = esc(labels.get(platform, platform))
+        estimate = estimated_duration(total["estimated_seconds"]) if total["complete"] else "Incomplete"
+        coverage = f"{total['eligible_stages']}/{len(ENTRIES)} eligible measurements"
+        warnings = sum(r["platforms"][platform]["status"] == "performance_warning" for r in result["rows"])
+        description = f"Pre-extracted text → curated output · {coverage}; {warnings} performance warning(s)"
+        cards.append(
+            f'<div class="card platform-{index}" data-platform="platform-{index}"><div class="label">{label}</div>'
+            f'<div class="big" data-curation-total="{esc(estimate)}">{esc(estimate)}</div>'
+            f'<small class="boundary-description" data-curation-description="{esc(description)}">{esc(description)}</small></div>'
+        )
+        controls.append(f'<button data-toggle-platform="platform-{index}" aria-pressed="true">{label}</button>')
+        totals.append(
+            f'<tr class="platform-{index}" data-platform="platform-{index}"><th colspan="4" scope="row">{label}</th>'
+            f'<td colspan="3"><strong data-curation-total="{esc(estimate)}">{esc(estimate)}</strong>'
+            f"<small>{esc(coverage)}; curation partial sum: {esc(duration(total['partial_estimated_seconds']))}</small></td>"
+            f'<td><span class="total-share" data-curation-share="{"100%" if total["complete"] else "Unavailable"}">'
+            f"{'100%' if total['complete'] else 'Unavailable'}</span></td></tr>"
+        )
+    acquisition = {
+        "entry": "No matching measured entry",
+        "stage": "Download and extract",
+        "output_documents": result["rows"][0]["input_documents"],
+        "output_text_bytes": result["rows"][0]["input_text_bytes"],
+        "platforms": {
+            p: {
+                "status": "unmeasured",
+                "estimated_seconds": None,
+                "reasons": ["Download/extraction excluded from the eight-stage curation recipe"],
+                "history": {"status": "no_current_measurement"},
             }
-            evidence.append(
-                f"<h3>{esc(labels.get(platform, platform))}</h3><p>{esc(record.get('formula', 'No valid current conversion'))}</p>"
-                f"<p>Measured processing runtime: {esc(duration(record.get('seconds')))}</p>"
-                f"{measurement_cost}"
-                f"<pre>{esc(json.dumps(volumes, indent=2))}</pre>"
-                f"<p>History: {esc(record['history']['status'])}; comparable samples: {record['history']['sample_count']}; "
-                f"{esc(record['history'].get('reason', ''))}; "
-                f"median estimated step runtime: {esc(duration(record['history'].get('median_seconds')))}; "
-                f"change: {esc(relative(record['history'].get('relative_change')))}</p>"
-                f"<pre>{esc(json.dumps(record, indent=2, allow_nan=False))}</pre>"
-            )
-        deltas = "; ".join(
-            f"{c['platform']} vs {c['reference']}: {relative(c['relative_change'])}" for c in row["comparisons"]
-        )
-        table.append(
-            f"<tr><th><a href='#stage-{index}'>{esc(row['stage'])}</a></th>{''.join(cells)}<td>{esc(deltas)}</td></tr>"
-        )
-        panels.append(
-            f"<details id='stage-{index}'><summary>{esc(row['stage'])}: calculations and evidence</summary>"
-            f"<p>Target volumes and scale metric:</p><pre>{esc(json.dumps({k: v for k, v in row.items() if k not in ('platforms', 'comparisons')}, indent=2))}</pre>"
-            + "".join(evidence)
-            + f"<h3>Comparison gates</h3><pre>{esc(json.dumps(row['comparisons'], indent=2))}</pre></details>"
-        )
-    total_cells = "".join(
-        f"<td>{esc(duration(result['totals'][p]['estimated_seconds']))}<small>{result['totals'][p]['eligible_stages']}/{len(ENTRIES)} eligible stages; partial sum: {esc(duration(result['totals'][p]['partial_estimated_seconds']))}</small></td>"
-        for p in platforms
-    )
-    deltas = "; ".join(
-        f"{c['platform']} vs {c['reference']}: {relative(c['relative_change'])}" for c in result["comparisons"]
+            for p in platforms
+        },
+    }
+    table = stage_rows(acquisition, -1, platforms, labels, acquisition=True) + "".join(
+        stage_rows(row, index, platforms, labels) for index, row in enumerate(result["rows"])
     )
     status = (
         "Complete measurements"
         if result["complete"]
         else "INCOMPLETE measurements — complete totals may be unavailable"
     )
-    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Estimated Common Crawl curation workflow</title><style>
-body{{font:16px/1.5 system-ui;color:#22303b;background:#f4f6f7;margin:2rem auto;padding:0 1rem;max-width:1200px}}table{{border-collapse:collapse;width:100%;background:white}}th,td{{padding:1rem;text-align:left;border-bottom:1px solid #ccd}}small{{display:block}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40rem;overflow:auto}}.scroll{{overflow:auto}}.scope{{background:#fff2ce;padding:1rem}}details{{margin:1rem 0}}summary{{cursor:pointer;font-weight:bold}}
-</style></head><body><h1>Estimated Common Crawl curation workflow</h1>
-<p>{esc(campaign["id"])} · {esc(result["generated_at"])}</p><h2>{esc(status)}</h2>
-<p>Artifact collection: {esc(source["collection"]["status"])}; see retained collection diagnostics.</p>
-<p class="scope">Illustrative, unvalidated linear scaling of standalone benchmarks to CC-MAIN-2024-18. Curation only: download and extraction excluded. This is not an end-to-end CC measurement or calibrated planning prediction. Target yields are assumptions, not measured retention. Missing data is never zero or replaced with history.</p>
-<div class="scroll"><table><thead><tr><th>Stage</th>{headers}<th>Relative elapsed change</th></tr></thead><tbody>{"".join(table)}</tbody><tfoot><tr><th>Curation total</th>{total_cells}<td>{esc(deltas)}</td></tr></tfoot></table></div>
-<p>Changes are (platform - reference) / reference; negative means less estimated elapsed time. Comparisons describe whole CPU, memory, GPU and I/O platforms; no pure-GPU speedup or statistical significance is established. Exact-removal fixtures are small and startup/cache sensitive. Language confidence filtering does not select English. Quality-model policy and workload transfer to a connected CC cascade are unvalidated. Processing timers exclude queueing/bootstrap; exact-removal preparation and identification are excluded from removal timing. Identification scales by documents; other stages use UTF-8 payload bytes, not compressed file bytes or tokens.</p>
-<p>Historical medians use only compatible earlier per-platform cohorts; original performance warnings remain visible. Null history settings use the approved defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median estimated step runtime at the current scenario target volume, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided. Comparisons use saved operation/version contracts and declared dataset/configuration values, assuming stable paths. Cross-SKU comparisons match observed resource budgets but allow different hardware models; same-SKU history also matches CPU/GPU models. No source/content verification or worker-GPU suitability certification is performed. Volume scaling does not normalize workload difficulty. Package, image, cache and storage differences are not exclusion gates; equal effective counts do not imply equal cost or hardware.</p>
-{"".join(panels)}<details><summary>Exact scenario, policies, sources and collection diagnostics</summary><pre>{esc(json.dumps(source, indent=2, allow_nan=False))}</pre></details>
-</body></html>"""  # noqa: S608
+    deltas = "; ".join(
+        f"{labels.get(c['platform'], c['platform'])} vs {labels.get(c['reference'], c['reference'])}: {relative(c['relative_change'])}"
+        for c in result["comparisons"]
+    )
+    assets = Path(__file__).parent
+    css = (assets / "estimated_workflow.css").read_text()
+    javascript = (assets / "estimated_workflow.js").read_text()
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Estimated Common Crawl curation workflow</title><style>{css}</style></head><body><main>
+<header><div class="eyebrow">Curator · Workflow performance</div><h1>Preparing a Common Crawl snapshot</h1>
+<p class="subtitle">Measured benchmark work → scale conversion → estimated workflow runtime. Separate estimates use the same target recipe.</p>
+<p class="muted">{esc(campaign["id"])} · {esc(result["generated_at"])}</p></header>
+<div class="chips"><span class="chip primary">{esc(campaign["scenario"]["snapshot"])}</span><span class="chip">Scaling not calibrated</span></div>
+<div class="warning"><strong>Scenario estimates, not validated end-to-end performance claims</strong>
+<p>Illustrative linear scaling of eight standalone workloads. Target yields are assumptions, not measured retention. Missing data is never zero or replaced with history. Exact-removal fixtures are small and startup/cache sensitive.</p>
+<p>{esc(status)}. Artifact collection: {esc(source["collection"]["status"])}</p></div>
+<section class="cards" aria-label="Scenario summary">{"".join(cards)}</section>
+<section class="report" aria-labelledby="table-title"><div class="toolbar"><div><h2 id="table-title">From benchmark to workflow</h2>
+<p id="boundary-note">Sequential materialized stages · pre-extracted / staged text · share of each platform's complete curation total</p></div>
+<div class="controls"><div class="segmented" role="group" aria-label="Workflow boundary"><button id="full" aria-pressed="false">Full Workflow</button><button id="curation" aria-pressed="true">Curation Only</button></div>
+<div class="segmented" role="group" aria-label="Visible platforms">{"".join(controls)}</div><button class="quiet" id="expand">Expand all details</button></div></div>
+<noscript><p class="table-note">Controls require JavaScript. All curation platforms are shown; download/extraction is unmeasured and full-workflow totals are unavailable.</p></noscript>
+<p id="no-platforms" class="table-note" role="status" hidden>No platforms selected. Toggle a platform on to show its measurements and estimates.</p>
+<div class="table-scroll" role="region" aria-label="Workflow measurements and estimates" tabindex="0"><table>
+<colgroup><col class="stage"><col class="mapping"><col class="work"><col class="time"><col class="target"><col class="scale"><col class="estimate"><col class="share"></colgroup>
+<thead><tr class="groups"><th rowspan="2" scope="col">CC stage</th><th colspan="3" scope="colgroup">Measured benchmark · observed workload</th><th colspan="4" scope="colgroup" class="target-group">Target workflow · scenario assumptions + extrapolation</th></tr>
+<tr class="columns"><th scope="col">Suite entry</th><th scope="col">Input → output</th><th scope="col">Run time</th><th scope="col">Input → output</th><th scope="col">Scale factor</th><th scope="col">Estimated time</th><th scope="col">Share of total</th></tr></thead>
+{table}<tfoot>{"".join(totals)}</tfoot></table></div><p class="table-note">Complete curation totals: {esc(deltas)}. Negative change means less estimated elapsed time. Incomplete subtotals are not whole-workflow comparisons.</p></section>
+<div class="below"><details class="panel"><summary>How the workflow is composed</summary><p>Sequential materialized stages, not a connected Common Crawl run. Estimate = measured processing time &times; target input &divide; measured input. Identification scales by documents; other stages use UTF-8 payload bytes, not compressed file bytes or tokens. No CPU/GPU count scaling is applied. Identification emits IDs; removal changes the corpus. Download and extraction are unmeasured and excluded from curation totals. Full-workflow totals are unavailable.</p>
+<p>Language confidence filtering does not select English. Quality-model policy and workload transfer to a connected CC cascade are unvalidated. Processing timers exclude queueing/bootstrap; exact-removal preparation and identification are excluded from removal timing. Separately reported post-run counting costs are excluded from primary timers.</p></details>
+<details class="panel"><summary>Target workload and retention assumptions</summary><p>All downstream volumes and retention yields are illustrative, not measured CC yields. Document and byte retention are independent. Linear scaling does not normalize workload difficulty.</p><pre>{esc(json.dumps(campaign["scenario"], indent=2))}</pre></details>
+<details class="panel"><summary>Resource and comparison limits</summary><p>Comparisons use saved operation/version contracts and declared dataset/configuration values, assuming stable paths. Cross-SKU comparisons match observed resource budgets but allow different hardware models; same-SKU history also matches CPU/GPU models. Package, image, cache and storage differences are not exclusion gates. Equal effective counts do not imply equal cost or hardware. No pure-GPU speedup, statistical significance, source/content verification or worker-GPU suitability certification is established.</p><pre>{esc(json.dumps(result["comparisons"], indent=2))}</pre></details>
+<details class="panel"><summary>History policy and availability</summary><p>Historical medians use only compatible earlier per-platform cohorts. Null history settings use the agreed defaults: latest five compatible scheduled campaigns within 14 days, minimum three, median estimated step runtime at the current scenario target volume, strictly above 10% increase. This nonblocking screen does not attribute changes to a commit. Missing history never blocks current estimates. Null staleness policy remains undecided.</p></details></div>
+<details class="panel"><summary>Exact scenario, policies, sources and collection diagnostics</summary><pre>{esc(json.dumps(source, indent=2, allow_nan=False))}</pre></details>
+<script>{javascript}</script></main></body></html>"""  # noqa: S608
 
 
 def main() -> None:

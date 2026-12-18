@@ -13,6 +13,22 @@ job/attempt selection, transport, execution pins, retention and publishing belon
 to NeMo-CI. Arithmetic/presentation adapt the existing work-ops prototype;
 the original prototype and older measured artifacts remain unchanged.
 
+The stacked view groups platforms under each stage, showing observed input/output,
+primary runtime, target volumes, scale factor, estimated runtime and share of a
+complete platform total. Controls select platforms, expand evidence, and switch
+between **Curation Only** (default) and **Full Workflow**. Full Workflow exposes the
+unmeasured download/extraction stage; it never promotes the curation subtotal to a
+full-workflow total. Incomplete platforms have no complete total or stage shares.
+Original performance warnings and historical regression annotations stay visible;
+unavailable compatible history does not block publication.
+
+Keep `estimated_workflow.css` and `estimated_workflow.js` beside the renderer when
+copying these tools outside a checkout. Both are embedded into the generated HTML,
+so the published report is a standalone file with no CDN or asset requests.
+The CLI, input schema and `analysis.json` calculations are unchanged. Collection,
+campaign selection and publishing remain the caller's responsibility; this layout
+does not enable schedules, AI commentary or alerts.
+
 ## Collecting staged results
 
 ```sh
