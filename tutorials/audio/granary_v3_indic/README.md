@@ -57,8 +57,8 @@ supports CUDA 13.0 (R580 or newer).
 `sed.pth`, `speechbrain/` and `whisper.pt`, plus the TensorRT engines `silero.plan` and `sed.plan`; build those inside
 `curator-granary-indic`, because TensorRT engines only load under the TensorRT version that built them. It also needs
 `indic_transcribe/` (the prebuilt TensorRT-LLM engine), `indic_parakeet/` (`model.nemo` and its TensorRT engine) and
-`indic_conformer/` (one TensorRT bundle per language), both built below, and the text stage's two language-ID models,
-downloaded below. The Indic Transcribe checkpoint
+`indic_conformer/` (one TensorRT bundle per language except `ml` and `ta`), both built below, and the text stage's
+two language-ID models, downloaded below. The Indic Transcribe checkpoint
 the engine is converted from is published in
 [bodhan-ai/indic-transcribe-core](https://huggingface.co/bodhan-ai/indic-transcribe-core) (gated: accept its license
 first):
@@ -93,12 +93,14 @@ decoder and joint network.
 The IndicConformer recovery loads one checkpoint per language
 (`ai4bharat/indicconformer_stt_<lang>_hybrid_ctc_rnnt_large`, 22 repositories of about 0.5 GB) and runs its encoder on
 TensorRT, from one bundle per language in `indic_conformer/<lang>/` (`encoder.plan`, `metadata.json` and `model.nemo`).
-The stage checks all 22 bundles when it starts, even though Hindi recovers with Parakeet-Riva, and the Hindi
-checkpoint does not work for other languages. Those repositories need a Hugging Face login that accepted their terms.
-Download them and the pinned text model once into the directory the run commands mount as `/cache` (they set
-`HF_HOME=/cache/huggingface`) and build each bundle inside `curator-granary-indic` (its output directory must be
-absent or empty), then `export HF_HUB_OFFLINE=1` before running (the last line below); the run commands pass it into
-the containers, so no model downloads at run time:
+Malayalam and Tamil are the exception: on H100 their FP16 engines fail the builder's numerical check, so
+`pytorch_languages` in the ASR YAML keeps those two encoders on PyTorch and the loop below builds no bundle for them.
+The stage checks the other 20 bundles and those two checkpoints when it starts, even though Hindi recovers with
+Parakeet-Riva, and the Hindi checkpoint does not work for other languages. Those repositories need a Hugging Face login
+that accepted their terms. Download them and the pinned text model once into the directory the run commands mount as
+`/cache` (they set `HF_HOME=/cache/huggingface`) and build each bundle inside `curator-granary-indic` (its output
+directory must be absent or empty), then `export HF_HUB_OFFLINE=1` before running (the last line below); the run
+commands pass it into the containers, so no model downloads at run time:
 
 ```bash
 export HF_HOME="$PWD/.cache/granary/huggingface"
@@ -127,6 +129,7 @@ for pin in as=d9df41c03b3d1bb4feaecd30336b6e93d9fa6f92 \
     ur=0b43717b228f8956d36a226ab0e84a26b1b0412f; do
   lang=${pin%%=*} repo=indicconformer_stt_${pin%%=*}_hybrid_ctc_rnnt_large
   hf download ai4bharat/$repo --revision ${pin#*=}
+  case $lang in ml | ta) continue ;; esac  # pytorch_languages in the ASR YAML: these two need no bundle
   checkpoint=$(readlink -f "$HF_HOME/hub/models--ai4bharat--$repo/snapshots/${pin#*=}"/*.nemo)
   docker run --rm --gpus all --ipc=host \
     --mount "type=bind,src=$checkpoint,dst=/checkpoints/model.nemo,readonly" \

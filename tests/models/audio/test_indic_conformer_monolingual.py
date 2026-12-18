@@ -87,6 +87,17 @@ def test_each_language_gets_its_own_tensorrt_engine_dir() -> None:
         IndicConformerMonolingualASR(_TEMPLATE, tensorrt_engine_dir="/models/indic_conformer")
 
 
+def test_pytorch_languages_get_no_tensorrt_engine_dir() -> None:
+    adapter = IndicConformerMonolingualASR(
+        _TEMPLATE, tensorrt_engine_dir="/models/indic_conformer/{lang}", pytorch_languages=["ta"]
+    )
+    adapter.load_model(num_gpus=1)
+
+    adapter.transcribe_batch(_items(("a", "ta"), ("b", "bn")))
+
+    assert [a.kwargs["tensorrt_engine_dir"] for a in _FakeHybrid.created] == [None, "/models/indic_conformer/bn"]
+
+
 def test_rows_go_to_their_language_checkpoint_in_order() -> None:
     adapter = IndicConformerMonolingualASR(_TEMPLATE, decode_mode="rnnt")
     adapter.load_model(num_gpus=1)
