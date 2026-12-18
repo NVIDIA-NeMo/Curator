@@ -58,7 +58,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     Produces an :class:`InterleavedBatch` with one row per page, where
     ``binary_content`` holds the PNG-encoded page image and ``text_content``
-    is empty (to be filled by the GPU inference stage).
+    is empty (to be filled by the inference stage).
 
     Parameters
     ----------

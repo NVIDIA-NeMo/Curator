@@ -16,14 +16,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     DEFAULT_MAX_TOKENS,
-    DEFAULT_MODEL_PATH,
+    DEFAULT_MODEL_NAME,
     NemotronParseHTTPClientStage,
-    NemotronParseInferenceStage,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
@@ -39,8 +39,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
     1. :class:`PDFPartitioningStage` — read manifest, create FileGroupTasks
     2. :class:`PDFPreprocessStage` — extract PDFs, render pages to images
-    3. :class:`NemotronParseInferenceStage` or :class:`NemotronParseHTTPClientStage` — model inference
-    4. :class:`NemotronParsePostprocessStage` — parse output, align, crop
+    3. :class:`NemotronParseHTTPClientStage` — Nemotron-Parse 3.5 on an inference server
+    4. :class:`NemotronParsePostprocessStage` — parse output, crop pictures
 
     Parameters
     ----------
@@ -52,10 +52,6 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         Directory containing PDF files.
     jsonl_base_dir
         Root directory for JSONL-based PDF datasets (e.g. GitHub PDFs).
-    model_path
-        HuggingFace model ID or local path.
-    backend
-        Inference backend: ``"vllm"`` (recommended) or ``"hf"``.
     pdfs_per_task
         Number of PDFs per processing task.
     max_pdfs
@@ -65,13 +61,10 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     max_pages
         Maximum pages to render per PDF.
     inference_batch_size
-        Pages per GPU forward pass for HF, or maximum concurrent page requests
-        from each HTTP client worker for an inference server. Start with 32;
-        tune on the target hardware and corpus.
-    max_num_seqs
-        Maximum concurrent sequences (vLLM only).
-    text_in_pic
-        Whether to predict text inside pictures (v1.2+ prompt control).
+        Maximum concurrent page requests from each HTTP client worker; tune
+        it on the target hardware and corpus.
+    max_tokens
+        Maximum output tokens per page.
     min_crop_px
         Minimum pixel dimension for image crops.
     dataset_name
@@ -83,44 +76,46 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     url_field
         JSONL field containing the source URL.
     inference_server_endpoint
-        OpenAI-compatible inference server endpoint. A Dynamo-backed server is
-        the recommended production topology; when omitted, inference runs in
-        process.
+        OpenAI-compatible endpoint that serves Nemotron-Parse 3.5.
+    inference_server_model_name
+        Served model name used in requests.
     inference_server_client_num_workers
         Fixed number of concurrent HTTP client stage workers. Use four times
         the number of inference GPUs.
+    inference_server_sampling_params
+        Request fields that override the Nemotron-Parse defaults sent to the
+        inference server.
     """
 
     manifest_path: str | None = None
     zip_base_dir: str | None = None
     pdf_dir: str | None = None
     jsonl_base_dir: str | None = None
-    model_path: str = DEFAULT_MODEL_PATH
-    backend: str = "vllm"
     pdfs_per_task: int = 10
     max_pdfs: int | None = None
     dpi: int = 300
     max_pages: int = 50
-    inference_batch_size: int = 4
-    max_num_seqs: int = 64
+    inference_batch_size: int = 64
     max_tokens: int = DEFAULT_MAX_TOKENS
-    text_in_pic: bool = False
-    enforce_eager: bool = False
     min_crop_px: int = 10
     dataset_name: str = "pdf_dataset"
     file_name_field: str = "file_name"
     file_names_field: str = "cc_pdf_file_names"
     url_field: str = "url"
     inference_server_endpoint: str | None = None
-    inference_server_model_name: str | None = None
+    inference_server_model_name: str = DEFAULT_MODEL_NAME
     inference_server_client_num_workers: int = 4
     inference_server_request_timeout_s: float = 300.0
     inference_server_max_retries: int = 3
+    inference_server_sampling_params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         super().__init__()
-        if self.manifest_path is None:
-            msg = "manifest_path is required"
+        if self.manifest_path is None or self.inference_server_endpoint is None:
+            msg = "manifest_path and inference_server_endpoint are required"
+            raise ValueError(msg)
+        if self.inference_server_client_num_workers < 1:
+            msg = "inference_server_client_num_workers must be at least 1"
             raise ValueError(msg)
         self._partitioner = PDFPartitioningStage(
             manifest_path=self.manifest_path,
@@ -138,30 +133,15 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             dpi=self.dpi,
             max_pages=self.max_pages,
         )
-        if self.inference_server_endpoint is None:
-            self._inference = NemotronParseInferenceStage(
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                backend=self.backend,
-                inference_batch_size=self.inference_batch_size,
-                max_num_seqs=self.max_num_seqs,
-                max_tokens=self.max_tokens,
-                enforce_eager=self.enforce_eager,
-            )
-        else:
-            if self.inference_server_client_num_workers < 1:
-                msg = "inference_server_client_num_workers must be at least 1"
-                raise ValueError(msg)
-            self._inference = NemotronParseHTTPClientStage(
-                endpoint=self.inference_server_endpoint,
-                model_name=self.inference_server_model_name or self.model_path,
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                request_timeout_s=self.inference_server_request_timeout_s,
-                max_retries=self.inference_server_max_retries,
-                inference_batch_size=self.inference_batch_size,
-                max_tokens=self.max_tokens,
-            ).with_(num_workers=self.inference_server_client_num_workers)
+        self._inference = NemotronParseHTTPClientStage(
+            endpoint=self.inference_server_endpoint,
+            model_name=self.inference_server_model_name,
+            request_timeout_s=self.inference_server_request_timeout_s,
+            max_retries=self.inference_server_max_retries,
+            inference_batch_size=self.inference_batch_size,
+            max_tokens=self.max_tokens,
+            sampling_params=self.inference_server_sampling_params,
+        ).with_(num_workers=self.inference_server_client_num_workers)
         self._postprocessor = NemotronParsePostprocessStage(
             min_crop_px=self.min_crop_px,
         )

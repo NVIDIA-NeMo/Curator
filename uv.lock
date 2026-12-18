@@ -6019,10 +6019,8 @@ interleaved-cuda13 = [
     { name = "open-clip-torch" },
     { name = "pillow" },
     { name = "pypdfium2" },
-    { name = "quack-kernels", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "s3fs" },
     { name = "timm" },
-    { name = "vllm", version = "0.22.0", source = { registry = "https://wheels.vllm.ai/0.22.0/cu130" }, extra = ["otel", "runai"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 lance = [
     { name = "lance-ray" },
@@ -6324,7 +6322,6 @@ requires-dist = [
     { name = "nemo-curator", extras = ["video-cuda13"], marker = "extra == 'all'" },
     { name = "nemo-curator", extras = ["video-cuda13"], marker = "extra == 'video-media'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'inference-server'" },
-    { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'interleaved-cuda13'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'text-cuda13'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'video-cuda13'" },
     { name = "nemo-text-processing", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')" },

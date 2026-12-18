@@ -103,14 +103,14 @@ separate `InferenceServer` instances.
 
 ### `subprocess_env` examples already in this codebase
 
-A real example, from `tutorials/interleaved/nemotron_parse_pdf/README.md`,
+A real example, from `nemo_curator/stages/interleaved/pdf/nemotron_parse/server.py`,
 sets `DYN_TCP_REQUEST_TIMEOUT` — a runtime value the frontend/workers read
 at launch, not a package:
 
 ```python
 DynamoServerConfig(
     request_plane="tcp",
-    subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": "180"},
+    subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": "300"},
 )
 ```
 

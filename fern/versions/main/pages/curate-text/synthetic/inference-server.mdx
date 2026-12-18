@@ -448,18 +448,6 @@ with InferenceServer(models=[model]) as server:
 
 CPU-only pipelines can use any executor while the server is active.
 
-<Tip>
-For Nemotron-Parse PDF pipelines, use the Dynamo backend with
-`NemotronParseHTTPClientStage`. Start with one model replica per GPU, a fixed
-HTTP stage pool of `4 * num_gpus` workers, and 32 concurrent requests per HTTP
-worker. This starting point was validated on 8 H100 GPUs. Because request
-concurrency is hardware- and corpus-dependent, benchmark 64 on the target
-workload and keep it only if throughput improves without request failures or
-out-of-memory errors. The
-[Nemotron-Parse PDF guide](/curate-text/load-data/nemotron-parse-pdf) provides
-the exact install and run commands.
-</Tip>
-
 ## Migrate from `InferenceModelConfig`
 
 Before:
