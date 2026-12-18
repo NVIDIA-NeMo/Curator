@@ -47,6 +47,7 @@ from nemo_curator.stages.audio._agent._residency import (
 from nemo_curator.stages.audio.common import add_stage_metrics, read_in_threads, record_call_metrics
 from nemo_curator.stages.audio.inference.base import (
     _CANONICAL_AUDIO_FILEPATH_KEY,
+    _CHANNEL_FIRST_DIMENSIONS,
     AdapterInferenceStage,
     _inference_audio_read_specs,
 )
@@ -64,7 +65,6 @@ if TYPE_CHECKING:
     from nemo_curator.tasks import AudioTask
 
 _MONO_DIMENSIONS = 1
-_CHANNEL_FIRST_DIMENSIONS = 2
 
 
 # ISO code -> human-readable name; the adapter receives the resolved name.
@@ -272,9 +272,6 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 raise ValueError(msg)
         self.skip_me_key = self.skip_me_key.strip()
         self.notes_key = self.notes_key.strip()
-        if not self.skip_me_key or not self.notes_key:
-            msg = "ASRStage skip_me_key and notes_key must be non-empty"
-            raise ValueError(msg)
         if self.skip_me_key == self.notes_key:
             msg = "ASRStage skip_me_key and notes_key must be different"
             raise ValueError(msg)

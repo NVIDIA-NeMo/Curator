@@ -188,9 +188,6 @@ class ASRHallucinationStage(ProcessingStage[AudioTask, AudioTask]):
             return False
         return sum(self._length(w) for w in words) / duration > self.max_char_rate
 
-    def _is_scriptio_continua(self, task: AudioTask) -> bool:
-        return is_scriptio_continua(task.data.get(self.language_key))
-
     def process(self, task: AudioTask) -> AudioTask:
         current_flag = str(task.data.setdefault(self.skip_me_key, ""))
         if not self.overwrite and current_flag:
@@ -207,7 +204,7 @@ class ASRHallucinationStage(ProcessingStage[AudioTask, AudioTask]):
         is_agglutinative = lang in AGGLUTINATIVE_COMPOUNDING_LANGS
         long_word_thresh = self.agglutinative_long_word_threshold if is_agglutinative else self.long_word_threshold
         long_word_thresh = self.long_word_threshold_by_lang.get(lang, long_word_thresh)
-        word_checks_apply = not self._is_scriptio_continua(task)
+        word_checks_apply = not is_scriptio_continua(task.data.get(self.language_key))
         repeated = self._repeated_ngrams(words) if word_checks_apply else False
         long_w = (
             self._long_word(words, threshold=long_word_thresh, skip_relative=is_agglutinative)

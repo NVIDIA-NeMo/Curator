@@ -54,8 +54,8 @@ class CheckContext:
     available_gpus: float
     initial_tensor_keys: set[str] | None = None
     expected_outputs: list[str] = field(default_factory=list)  # roles the user asked for
-    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list (1A.1)
-    request_type: str | None = None  # goal/request kind, for request-type sanity (1A.1)
+    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list
+    request_type: str | None = None  # goal/request kind, for request-type sanity
     execution_target: str = "local"
 
 
@@ -674,7 +674,7 @@ def _check_output_completeness(ctx: CheckContext) -> CheckResult:
 
     Only active when the caller passes ``expected_outputs`` (semantic roles the
     user asked for). Catches the "asked for transcripts, no ASR stage" class.
-    Phase 2 compiles ``expected_outputs`` from ``GoalSpec.acceptance_criteria``.
+    ``expected_outputs`` is compiled from ``GoalSpec.acceptance_criteria``.
     """
     if not ctx.expected_outputs:
         return CheckResult()
@@ -745,7 +745,7 @@ def _check_acceptance_evaluability(ctx: CheckContext) -> CheckResult:
 
 @register("request_type_sanity")
 def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
-    """Acceptance-set sanity (1A.1): a request implying an output must carry the
+    """Acceptance-set sanity: a request implying an output must carry the
     matching criterion (filtering -> yield; transcription -> output_completeness).
 
     Output-completeness itself is enforced by the ``output_completeness`` check

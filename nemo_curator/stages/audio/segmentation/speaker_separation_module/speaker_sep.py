@@ -78,10 +78,6 @@ class SpeakerSeparator:
         self.adapter = adapter
         self.config = config or {}
 
-    def _get_param(self, param_name: str, default_value: object) -> object:
-        """Return ``config[param_name]``, or ``default_value`` when the key is absent."""
-        return self.config.get(param_name, default_value)
-
     def clean_cut_overlapping_segments(  # noqa: C901, PLR0912
         self, speaker_segments: dict[str, list[tuple[float, float]]]
     ) -> dict[str, list[tuple[float, float]]]:
@@ -146,7 +142,7 @@ class SpeakerSeparator:
             return {}
 
         if buffer_time is None:
-            buffer_time = self._get_param("speaker_buffer_time", 0.5)
+            buffer_time = self.config.get("speaker_buffer_time", 0.5)
 
         # Flatten all segments into a timeline with speaker information
         timeline = []
@@ -219,7 +215,7 @@ class SpeakerSeparator:
         Filter out segments that are shorter than the minimum duration.
         """
         if min_duration is None:
-            min_duration = self._get_param("speaker_min_duration", 2.0)
+            min_duration = self.config.get("speaker_min_duration", 2.0)
 
         result_segments = {spk: [] for spk in speaker_segments}
 
@@ -240,7 +236,7 @@ class SpeakerSeparator:
         Merge adjacent segments for the same speaker if they are close enough.
         """
         if gap_threshold is None:
-            gap_threshold = self._get_param("speaker_gap_threshold", 0.1)
+            gap_threshold = self.config.get("speaker_gap_threshold", 0.1)
 
         if not segments:
             return []
@@ -322,13 +318,13 @@ class SpeakerSeparator:
         """
         # Get parameters from config if not provided
         if gap_threshold is None:
-            gap_threshold = self._get_param("speaker_gap_threshold", 0.1)
+            gap_threshold = self.config.get("speaker_gap_threshold", 0.1)
         if exclude_overlaps is None:
-            exclude_overlaps = self._get_param("speaker_exclude_overlaps", False)
+            exclude_overlaps = self.config.get("speaker_exclude_overlaps", False)
         if min_duration is None:
-            min_duration = self._get_param("speaker_min_duration", 2.0)
+            min_duration = self.config.get("speaker_min_duration", 2.0)
         if buffer_time is None:
-            buffer_time = self._get_param("speaker_buffer_time", 0.5)
+            buffer_time = self.config.get("speaker_buffer_time", 0.5)
 
         try:
             # Run diarization
@@ -395,13 +391,13 @@ class SpeakerSeparator:
         Process an audio file or waveform and return AudioSegment objects for each speaker.
         """
         if gap_threshold is None:
-            gap_threshold = self._get_param("speaker_gap_threshold", 0.1)
+            gap_threshold = self.config.get("speaker_gap_threshold", 0.1)
         if exclude_overlaps is None:
-            exclude_overlaps = self._get_param("speaker_exclude_overlaps", False)
+            exclude_overlaps = self.config.get("speaker_exclude_overlaps", False)
         if min_duration is None:
-            min_duration = self._get_param("speaker_min_duration", 2.0)
+            min_duration = self.config.get("speaker_min_duration", 2.0)
         if buffer_time is None:
-            buffer_time = self._get_param("speaker_buffer_time", 0.5)
+            buffer_time = self.config.get("speaker_buffer_time", 0.5)
 
         if isinstance(audio_path_or_waveform, str):
             original_audio = AudioSegment.from_file(audio_path_or_waveform)

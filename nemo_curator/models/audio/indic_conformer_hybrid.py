@@ -677,7 +677,7 @@ class IndicConformerHybridASR:
         if not chunks:
             return [""] * len(waveforms), original_languages
         chunk_languages = [original_languages[owner] for owner in owners]
-        texts, _ = self._generate_chunks(chunks, chunk_sample_rates, chunk_languages, mode)
+        texts = self._generate_chunks(chunks, chunk_sample_rates, chunk_languages, mode)
 
         if requires_merge:
             return merge_chunk_texts(texts, owners, len(original_languages)), original_languages
@@ -692,7 +692,7 @@ class IndicConformerHybridASR:
         sample_rates: list[int],
         lang_codes: list[str],
         mode: str,
-    ) -> tuple[list[str], list[str]]:
+    ) -> list[str]:
         """Batch already bounded chunks by duration and restore chunk order."""
         import torch
 
@@ -726,7 +726,7 @@ class IndicConformerHybridASR:
             original_indices = [original_indices[index] for index in duration_order]
 
             if not prepared:
-                return texts, langs_out
+                return texts
             max_rows = len(prepared)
             if self._trt_encoder is not None:
                 max_rows = self._trt_encoder.max_input_shape("audio_signal")[0]
@@ -742,7 +742,7 @@ class IndicConformerHybridASR:
                 batch_texts = self._decode_encoded_batch(encoded, encoded_len, group_languages, mode)
                 for original_index, text in zip(group_indices, batch_texts, strict=True):
                     texts[original_index] = text
-        return texts, langs_out
+        return texts
 
     def _decode_encoded_batch(
         self,

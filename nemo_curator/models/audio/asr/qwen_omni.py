@@ -297,7 +297,7 @@ class QwenOmniASRAdapter:
             return self._resolve_prompt(self.en_prompt_text, language)
         return self._resolve_prompt(self.prompt_text, language)
 
-    def _build_audio_prompt_messages(
+    def _build_messages(
         self,
         waveform: np.ndarray,
         language: str | None = None,
@@ -316,13 +316,6 @@ class QwenOmniASRAdapter:
         )
         messages.append({"role": "user", "content": content})
         return messages
-
-    def _build_messages(
-        self,
-        waveform: np.ndarray,
-        language: str | None = None,
-    ) -> list[dict[str, Any]]:
-        return self._build_audio_prompt_messages(waveform, language)
 
     def _pack_vllm_inputs(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         """Render chat ``messages`` into a vLLM request dict."""
