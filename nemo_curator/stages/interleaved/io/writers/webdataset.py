@@ -138,9 +138,10 @@ def _write_sample(
         elif row.modality == "image":
             ext = _ext_from_content_type(row.content_type)
             member_name = f"{escaped}.{pos}.{ext}"
-            images[pos] = member_name
             raw = row.binary_content
             if not _is_null(raw):
+                # List only members that are written: the reader resolves an unknown name to another image.
+                images[pos] = member_name
                 img_bytes = bytes(raw)
                 info = tarfile.TarInfo(name=member_name)
                 info.size = len(img_bytes)
@@ -155,7 +156,8 @@ def _write_sample(
             if not _is_null(val):
                 passthrough[col] = val
 
-    image_rows = content_rows[content_rows["modality"] == "image"]
+    # Per-image lists must line up with the non-null `images` entries, so leave out images that were not written.
+    image_rows = content_rows[(content_rows["modality"] == "image") & content_rows["binary_content"].notna()]
     text_rows = content_rows[content_rows["modality"] == "text"]
     passthrough.update(
         _per_modality_passthrough(passthrough_cols, set(passthrough), image_rows, text_rows, content_rows)
