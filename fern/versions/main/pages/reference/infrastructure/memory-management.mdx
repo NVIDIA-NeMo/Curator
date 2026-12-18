@@ -42,7 +42,7 @@ The `Pipeline` class provides a high-level abstraction for composing data proces
 
 ```python
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.text.io import JsonlReader
+from nemo_curator.stages.text.io.reader import JsonlReader
 from nemo_curator.stages.text.io.writer import JsonlWriter
 
 pipeline = Pipeline(

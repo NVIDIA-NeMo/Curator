@@ -19,12 +19,12 @@ NeMo Curator includes a series of pipelines with default stages; however, they m
 
 Before you begin adding a new pipeline stage, make sure that you have:
 
-* Reviewed the [pipeline concepts and diagrams](/about/concepts/video).  
-* Downloaded the NeMo Curator container.  
-* Reviewed the [container environments](/reference/infra/container-environments) available.  
-* Optionally [created custom code](/curate-video/tutorials/pipeline-customization/add-cust-code) that defines your new requirements.  
-* Optionally [created a custom environment](/curate-video/tutorials/pipeline-customization/add-cust-env) to support your new custom code.  
-* Optionally [created a custom model](/curate-video/tutorials/pipeline-customization/add-cust-model).  
+* Reviewed the [pipeline concepts and diagrams](/about/concepts/video).
+* Downloaded the NeMo Curator container.
+* Reviewed the [container environments](/reference/infra/container-environments) available.
+* Optionally [created custom code](/curate-video/tutorials/pipeline-customization/add-cust-code) that defines your new requirements.
+* Optionally [created a custom environment](/curate-video/tutorials/pipeline-customization/add-cust-env) to support your new custom code.
+* Optionally [created a custom model](/curate-video/tutorials/pipeline-customization/add-cust-model).
 
 ## How to Add a Custom Pipeline Stage
 
@@ -103,6 +103,7 @@ Update the ClipWriterStage to handle your stage's output:
    ```py
    def _write_custom_output(self, clip: Clip) -> None:
        # writing implementation
+       ...
    ```
 
 2. Add to the main process:

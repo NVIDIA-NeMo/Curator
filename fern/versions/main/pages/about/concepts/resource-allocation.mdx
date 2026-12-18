@@ -19,8 +19,8 @@ This design improves performance on CPU-only stages in pipelines that also use G
 Every `ProcessingStage` can specify a `Resources` object that declares its CPU and GPU needs:
 
 ```python
-from nemo_curator.stages.core import ProcessingStage
-from nemo_curator.stages.function_definitions import processing_stage
+from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.function_decorators import processing_stage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import DocumentBatch
 
