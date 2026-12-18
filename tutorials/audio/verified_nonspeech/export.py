@@ -22,6 +22,7 @@ import hashlib
 import itertools
 import json
 import math
+import re
 import sqlite3
 import struct
 import tempfile
@@ -207,6 +208,9 @@ def export(  # noqa: PLR0913
     prompt: str = PROMPT,
 ) -> dict:
     """Pick equal counts per log bin, stopping after the first round meeting the hours target."""
+    if any(re.search(r"\.audio-agent-[0-9a-f]{32}-\d+\.tmp(?:\.|$)", path.name) for path in inputs):
+        msg = "Evidence has not been published; supply the final manifest paths"
+        raise ValueError(msg)
     if not inputs or not (0 < minimum < maximum < math.inf and bins > 0 and 0 < stride <= window < math.inf):
         msg = "Invalid input, duration bins, or verification geometry"
         raise ValueError(msg)

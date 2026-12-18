@@ -231,3 +231,11 @@ def test_transcribe_slot_can_fill_vllm_capacity(slot: str, index: int, other_ind
         other = cfg.stages[other_index]
         assert other.batch_size == 32
         assert other.max_audio_sec_per_actor == 480
+
+
+def test_export_rejects_unpublished_complete_looking_rows(tmp_path: Path) -> None:
+    staged = tmp_path / f"evidence.jsonl.audio-agent-{'0' * 32}-0.tmp"
+    write(staged, evidence(0, 10))
+    with pytest.raises(ValueError, match="not been published"):
+        export([staged], tmp_path / "release", bins=1)
+    assert not (tmp_path / "release").exists()

@@ -23,6 +23,70 @@ python "$recipe/run.py" manifest_path="$PWD/sources.jsonl" output_path="$PWD/evi
 
 The default Xenna streaming configuration needs four GPUs and at least 12 CPU cores visible to Ray so that all stages can run concurrently. For Xenna batch execution, pass `execution_mode=batch`. For Ray Data, pass `backend=ray_data` `'~execution_mode'`. The recipe requires two distinct ASR model repositories and pins each Hub model to an immutable commit in the YAML. The first run needs access to the Hugging Face weights. The bundled Silero adapter obtains its model from the versioned Python package. Other providers used by this tutorial driver must accept an explicit Hub model ID and immutable revision. Providers with different weight-loading APIs can use the reusable stages in a separate configuration. When substituting an adapter, verify that it raises on invalid provider outputs and returns an empty segment list only after successful inference. The driver fingerprints the resolved stages, model adapters and inference package versions. Use a separate evidence output path per independently scheduled partition. To verify predetermined crops, add a field containing a list of half-open native frame pairs to each input row and pass its name with `requested_intervals_key`.
 
+## Sparse requested intervals
+
+Run indexing, dependency installation and checkpoint downloads on CPU before requesting GPUs. The CPU planner accepts JSONL rows containing an indexed `audio_member` and, for example, `"requests": [[8000, 24000]]`. Each half-open pair is in native recording frames. Finish writing the input manifests before planning. Run this download once per shared cache with the resolved model presets, or populate each node-local cache from that copy before the allocation:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+from hydra import compose, initialize_config_dir
+from huggingface_hub import snapshot_download
+
+with initialize_config_dir(config_dir=str(Path("tutorials/audio/verified_nonspeech").resolve()), version_base=None):
+    cfg = compose(config_name="pipeline")
+for model in (cfg.first_asr, cfg.second_asr):
+    snapshot_download(model.model_id, revision=model.adapter_kwargs.revision,
+                      ignore_patterns=list(model.adapter_kwargs.get("exclude_files", [])))
+diar = cfg.stages[3].adapter_kwargs
+snapshot_download(diar.model_id, revision=diar.revision)
+PY
+python "$recipe/prepare_partitions.py" proposals/*.jsonl --requested-intervals-key requests \
+    --partitions 16 --output "$PWD/ready"
+```
+
+The planner streams the metadata, skips empty request lists and assigns each recording to the lightest partition by full recording duration × channel count. Both channel detectors read the whole recording. The planner preserves each row and its original intervals. It publishes a new directory after all inputs close successfully. Pass the entire ready directory to one finite pipeline so each worker can reuse its models across files. The reader uses one file per partition. When the ready directory contains no parts, skip the GPU submission. For intermittent proposals, accumulate another finite directory on CPU before requesting another allocation.
+
+```bash
+# Slurm example, from the repository root with the prepared worker environment active.
+if compgen -G "$PWD/ready/part-*.jsonl" >/dev/null; then
+    sbatch --nodes=1 --gpus-per-node=4 --cpus-per-task=16 --time=02:00:00 \
+        --wrap='exec python tutorials/audio/verified_nonspeech/run.py manifest_path="$PWD/ready" requested_intervals_key=requests output_path="$PWD/sparse-evidence.jsonl" execution_mode=batch'
+fi
+```
+
+Use a distinct evidence destination for each independently scheduled run. The driver probes a temporary sibling through the output filesystem before starting Ray. It writes to a run-specific staging file and publishes the final name only after verification and client shutdown succeed. A failed attempt can be retried with the same inputs and destination. Export from successfully completed runs using explicit final paths. The probe tests current write access. An actual quota or full-disk error during processing still fails the run. On an externally managed cluster, the allocation owner controls resource release.
+
+## Compare dense and sparse workloads
+
+Prepare the dense manifest directory with the same planner and source index, omitting `--requested-intervals-key`. Use identical recordings, model revisions, cache state, hardware and duration settings for both workloads. Run the four combinations of dense/sparse × Xenna streaming/batch on separate finite allocations. Keep dense evidence separate from requested-interval evidence. Use the same export bin settings for every run. Record allocation start, end and GPU count, including model startup and teardown.
+
+```bash
+# Example for one sparse/streaming cell. Use different paths for each cell.
+# Start this sampler on every allocated node, scoped to the allocated GPUs.
+export RAY_DEDUP_LOGS=0 NEMO_CURATOR_LOG_BATCH_STATS=1
+nvidia-smi --query-gpu=uuid,utilization.gpu --format=csv,noheader,nounits -l 1 > "gpu-$(hostname).csv" &
+sampler=$!
+trap 'kill "$sampler" 2>/dev/null || true' EXIT
+set -o pipefail
+python "$recipe/run.py" manifest_path="$PWD/ready" requested_intervals_key=requests \
+    execution_mode=streaming output_path="$PWD/sparse-stream.jsonl" 2>&1 | tee stages.log
+
+# After the GPU job exits, export on CPU.
+python "$recipe/export.py" sparse-stream.jsonl --output sparse-stream-release --bins 1
+```
+
+For the dense cells omit `requested_intervals_key`. For the batch cells set `execution_mode=batch`. Return the allocation as soon as `run.py` exits and perform the export on CPU. On a multi-node job capture each worker log once or collect the single Ray-forwarded driver log, and sample only GPU UUIDs assigned to that job. Stop sampling at allocation end. For a one-node allocation lasting 600 seconds with four GPUs, summarize the recorded samples with:
+
+```bash
+python "$recipe/summarize_profile.py" --log stages.log --gpu-csv gpu-*.csv \
+    --report sparse-stream-release/report.json --allocated-gpu-hours 0.6666667
+```
+
+The summary reports per-stage worker idle seconds between calls, processing seconds and mean items per observed batch. Compare observed ASR batch sizes with the configured stage caps. Duration budgets can split a stage batch again inside the adapter. Processing time for `webdataset_audio_reference` includes range reads and audio decoding. GPU idle fraction is the proportion of valid samples with exactly zero utilization for each UUID. Accepted hours per allocated GPU-hour is exported hours divided by the sum of allocated GPUs × elapsed allocation hours. Use a consistent sampling interval and flag missing samples or worker logs.
+
+If the ASR workers are waiting while reference decoding is busy, compare another run with more decoder CPU workers before increasing the ASR limits. Use bounded input partitions and cap the number staged ahead to what fits in host memory or node-local storage. Compare one versus two ready partitions ahead when staging shard data. If ASR receives full batches and GPU utilization is sustained, vary the ASR batch and padded-audio caps together. Retain native bounds, all channel checks, both ASR vetoes and policy IDs for every comparison.
+
 ## Choosing recognizers
 
 Each ASR slot selects a checkpoint, backend and pinned runtime versions from the `asr/` Hydra config group. The default is the original verification pair, `fourier` and `cohere`, using native vLLM GPU inference. To use a different pair in the same environment:

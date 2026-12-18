@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import os
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -116,9 +118,7 @@ class BaseStageAdapter:
         is_source_stage = getattr(self.stage, "is_source_stage", False)
         failed_tasks = [r for r in results if isinstance(r, FailedTask)]
         if failed_tasks and is_source_stage:
-            msg = (
-                f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
-            )
+            msg = f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
             raise ValueError(msg)
 
         # Record failed tasks for later inspection or retry bookkeeping.
@@ -150,6 +150,8 @@ class BaseStageAdapter:
         custom_metrics = self.stage._consume_custom_metrics()
         if custom_metrics:
             stage_perf_stats.custom_metrics.update(custom_metrics)
+        if os.environ.get("NEMO_CURATOR_LOG_BATCH_STATS") == "1":
+            logger.info("Curator batch stats {}", json.dumps(stage_perf_stats.to_dict()))
         for task in results:
             task.add_stage_perf(stage_perf_stats)
 

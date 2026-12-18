@@ -22,12 +22,20 @@ import json
 import re
 from importlib import metadata
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import hydra
+from fsspec.core import url_to_fs
+from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
+from nemo_curator.stages.audio.audio_agent import _verb_outputs
 from nemo_curator.stages.audio.segmentation import nonspeech
+from nemo_curator.tasks import EmptyTask
+
+if TYPE_CHECKING:
+    from nemo_curator.stages.audio.common.manifest_reader import ManifestReader
 
 
 def _check_checkpoints(cfg: DictConfig) -> None:
@@ -100,15 +108,73 @@ def bind_policy(cfg: DictConfig) -> str:
     return windows.policy_id
 
 
+def _has_work(reader: ManifestReader, requested_key: str | None) -> bool:
+    paths = [reader.manifest_path] if isinstance(reader.manifest_path, str) else reader.manifest_path
+    for manifest in paths:
+        fs, path = url_to_fs(manifest, **(reader.storage_options or {}))
+        if not all(fs.exists(match) for match in fs.expand_path(path)):
+            raise FileNotFoundError(manifest)
+    partitioner, _ = reader.decompose()
+    for group in partitioner.process(EmptyTask()):
+        for manifest in group.data:
+            fs, path = url_to_fs(manifest, **(reader.storage_options or {}))
+            with fs.open(path, encoding="utf-8", mode="rt") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if requested_key is None:
+                        return True
+                    intervals = row[requested_key]
+                    if not isinstance(intervals, list):
+                        msg = f"Expected a list of native intervals in {requested_key!r}"
+                        raise TypeError(msg)
+                    if intervals:
+                        return True
+    return False
+
+
+def run(cfg: DictConfig) -> None:
+    bind_policy(cfg)
+    pipeline = create_pipeline_from_yaml(cfg)
+    reader, writer = pipeline.stages[0], pipeline.stages[-1]
+    has_work = _has_work(reader, cfg.requested_intervals_key)
+    outputs = _verb_outputs._prepare_staged_file_outputs([writer])
+    try:
+        fs, path = url_to_fs(writer.output_path)
+        if fs.isdir(outputs[0].final_path):
+            raise IsADirectoryError(outputs[0].final_path)
+        parent = fs._parent(path)
+        if parent:
+            fs.makedirs(parent, exist_ok=True)
+        # Exercise write and close on the actual filesystem before starting Ray.
+        with fs.open(path, "wb") as probe:
+            probe.write(b"probe")
+        fs.rm(path)
+        writer.prepare_on_driver()
+        try:
+            if has_work:
+                executor = create_executor_from_yaml(cfg)
+                client = create_ray_client_from_yaml(cfg)
+                try:
+                    client.start()
+                    pipeline.run(executor=executor)
+                finally:
+                    client.stop()
+            else:
+                logger.info("No requested audio to verify; publishing empty evidence")
+            writer.finalize()
+        finally:
+            writer.abort_on_driver()
+        _verb_outputs._promote_staged_file_outputs(outputs)
+    finally:
+        _verb_outputs._discard_staged_file_outputs(outputs)
+        _verb_outputs._restore_staged_file_outputs(outputs)
+
+
 @hydra.main(version_base=None, config_path=".", config_name="pipeline")
 def main(cfg: DictConfig) -> None:
-    bind_policy(cfg)
-    client = create_ray_client_from_yaml(cfg)
-    client.start()
-    try:
-        create_pipeline_from_yaml(cfg).run(executor=create_executor_from_yaml(cfg))
-    finally:
-        client.stop()
+    run(cfg)
 
 
 if __name__ == "__main__":
