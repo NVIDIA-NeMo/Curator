@@ -97,10 +97,15 @@ ADDITIVE_STAGE_NAMES = (
 # every changed constructor default, parameter, and contract. A new digest records
 # an intentional compatibility change; it must never conceal an unexplained one.
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
-# the additive resampling/timestamp parameters, and optional required_fields
-# on the manifest reader and its inner stage, and optional ASR worker runtime_env (all default None).
+# the additive resampling/timestamp parameters shipped with those stages,
+# ManifestWriterStage's additive mode (default "overwrite"), and six additive
+# optional keys: read_error_key on ASRStage and ResampleAudioStage,
+# original_sampling_rate_key and original_channels_key on ResampleAudioStage,
+# and start_sec_key and end_sec_key on VADSegmentationStage.
+# The nonspeech recipe also adds optional required_fields on the manifest reader stages
+# and runtime_env on the ASR stage. All three default to None.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "0c72ee2093ab88f7d6c82202e4b94f8a3ee996c578b2e5fdcd76849bdf466d2d"  # pragma: allowlist secret
+    "63984e641ebbcf9687002ac36be927bb3071ce341d819e05cce2c3243959eaf9"  # pragma: allowlist secret
 )
 
 
@@ -227,6 +232,13 @@ def test_stage_defaults_and_static_contracts_are_backward_compatible() -> None:
         "constructor defaults and static contracts before updating this baseline. "
         f"Expected {EXPECTED_LEGACY_COMPATIBILITY_SHA256}, got {actual}."
     )
+
+
+def test_manifest_writer_mode_is_explicitly_additive() -> None:
+    cls = get_agent_ready_stage_class("ManifestWriterStage")
+
+    assert _constructor_defaults(cls)["mode"] == "overwrite"
+    assert [parameter.name for parameter in static_contract(cls).params] == ["output_path"]
 
 
 def test_document_batch_writer_is_explicitly_additive() -> None:

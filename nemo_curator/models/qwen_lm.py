@@ -89,7 +89,7 @@ class QwenLM(ModelInterface):
             raise ImportError(msg)
 
         model_id, _ = _QWEN_LM_VARIANTS_INFO[self.model_variant]
-        self.weight_file = str(Path(self.model_dir) / model_id)
+        self.weight_file = str(self.weights_dir(self.model_dir, model_id))
         self.llm = LLM(
             model=self.weight_file,
             quantization="fp8" if self.fp8 else None,
@@ -113,7 +113,7 @@ class QwenLM(ModelInterface):
     def download_weights_on_node(cls, model_dir: str, variant: str = "qwen2.5") -> None:
         """Download the weights for the QwenLM model on the node."""
         model_id, revision = _QWEN_LM_VARIANTS_INFO[variant]
-        model_dir_path = Path(model_dir) / model_id
+        model_dir_path = cls.weights_dir(model_dir, model_id)
         model_dir_path.mkdir(parents=True, exist_ok=True)
         if _weights_complete(model_dir_path):
             logger.info(f"QwenLM weights already present at: {model_dir_path}")

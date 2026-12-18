@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import abc
+from pathlib import Path
 
 
 class ModelInterface(abc.ABC):
@@ -40,3 +41,8 @@ class ModelInterface(abc.ABC):
     @abc.abstractmethod
     def setup(self) -> None:
         """Set up the model for use, such as loading weights and building computation graphs."""
+
+    @staticmethod
+    def weights_dir(model_dir: str | Path, model_id: str) -> Path:
+        """Directory under ``model_dir`` that holds the weights of ``model_id``, with ``~`` expanded."""
+        return Path(model_dir).expanduser() / model_id
