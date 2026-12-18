@@ -117,6 +117,31 @@ class TaskPerfUtils:
         }
 
     @staticmethod
+    def collect_worker_metadata(
+        tasks: list[Task] | WorkflowRunResult | Mapping[str, list[Task]] | None,
+        collection_id: str | None = None,
+    ) -> list[dict]:
+        """Export surviving structured samples separately from numeric aggregation."""
+        records = {}
+        for pipeline, outputs in TaskPerfUtils._normalize_pipeline_tasks(tasks).items():
+            for task in outputs or []:
+                for value in task._metadata.get("worker_metadata", []):
+                    if collection_id is not None and value["collection_id"] != collection_id:
+                        continue
+                    observation = value["observations"] or {}
+                    key = (
+                        value["collection_id"],
+                        pipeline,
+                        value["stage"],
+                        value["stage_class"],
+                        observation.get("hostname"),
+                        observation.get("pid"),
+                        value["worker_id"],
+                    )
+                    records[key] = dict(value, pipeline=pipeline)
+        return list(records.values())
+
+    @staticmethod
     def aggregate_task_metrics(
         tasks: list[Task] | WorkflowRunResult | Mapping[str, list[Task]] | None,
         prefix: str | None = None,

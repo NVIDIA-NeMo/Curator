@@ -25,12 +25,15 @@ from pathlib import Path
 from typing import Any
 
 import hydra
+from benchmark_metadata import capture_benchmark, measurement_contract
 from hydra import compose, initialize_config_dir
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
+from text_metrics import VOLUME_KEYS, measure_written_text
 from utils import load_dataset_files, setup_executor, write_benchmark_results
 
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.text.io.reader.base import BaseFileReader
 
 
 def load_hydra_yaml(config_path: Path, overrides: list[str] | None = None) -> DictConfig:
@@ -56,6 +59,17 @@ def create_pipeline_from_yaml(cfg: DictConfig, file_paths: list[str] | None = No
     return pipeline
 
 
+# Bump version for operation/metric/timer changes; review comparison_keys for new settings.
+# Maintenance guidance: benchmarking/AGENTS.md.
+MEASUREMENT_CONTRACT = measurement_contract(
+    "cc.heuristic-filter",
+    version=1,
+    timing="Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
+    comparison_keys=("executor_name", "yaml_config", "overrides"),
+)
+
+
+@capture_benchmark(MEASUREMENT_CONTRACT)
 def run_score_filter_benchmark(  # noqa: PLR0913
     input_path: Path,
     output_path: Path,
@@ -98,6 +112,7 @@ def run_score_filter_benchmark(  # noqa: PLR0913
 
     pipeline = create_pipeline_from_yaml(cfg, file_paths=file_paths)
 
+    run_time_taken = None
     run_start_time = time.perf_counter()
 
     try:
@@ -106,9 +121,15 @@ def run_score_filter_benchmark(  # noqa: PLR0913
         output_tasks = pipeline.run(executor)
         run_time_taken = time.perf_counter() - run_start_time
 
-        # _stage_perf[0] is the file partitioning stage, so _stage_perf[1] is the file reading stage
-        num_documents_processed = sum(task._stage_perf[1].num_items_processed for task in output_tasks)
-        num_kept_documents = sum(task._stage_perf[-1].num_items_processed for task in output_tasks)
+        text_metrics = measure_written_text(
+            output_tasks,
+            executor,
+            next(stage for stage in pipeline.stages if isinstance(stage, BaseFileReader)),
+            pipeline.stages[-1].file_extension,
+            text_field=cfg.get("text_field", "text"),
+        )
+        num_documents_processed = text_metrics["num_input_documents"]
+        num_kept_documents = text_metrics["num_output_documents"]
 
         logger.success(f"Benchmark completed in {run_time_taken:.2f}s")
         logger.success(f"Processed {num_documents_processed} rows (documents)")
@@ -120,9 +141,11 @@ def run_score_filter_benchmark(  # noqa: PLR0913
         logger.error(f"Benchmark failed: {e}")
         logger.debug(f"Full traceback:\n{error_traceback}")
         output_tasks = []
-        run_time_taken = time.perf_counter() - run_start_time
+        if run_time_taken is None:
+            run_time_taken = time.perf_counter() - run_start_time
         num_documents_processed = 0
         num_kept_documents = 0
+        text_metrics = dict.fromkeys(VOLUME_KEYS)
         success = False
 
     return {
@@ -131,12 +154,19 @@ def run_score_filter_benchmark(  # noqa: PLR0913
             "input_path": str(input_path),
             "output_path": str(output_path),
             "benchmark_results_path": str(benchmark_results_path),
+            "dataset_size_gb": dataset_size_gb,
+            "dataset_size_unit": "GiB file cap; not measured text bytes",
+            "resolved_pipeline": OmegaConf.to_container(cfg, resolve=True),
+            "timing_boundary": "Pipeline.run including read/filter/write; excludes post-run text measurement, construction, selection and result aggregation/serialization",
+            "measurement_semantics": "configured heuristic filter cascade",
         },
         "metrics": {
             "is_success": success,
             "time_taken_s": run_time_taken,
             "num_documents_processed": num_documents_processed,
             "num_kept_documents": num_kept_documents,
+            "num_rejected_documents": num_documents_processed - num_kept_documents if success else None,
+            **text_metrics,
             "num_output_tasks": len(output_tasks),
             "throughput_docs_per_sec": num_documents_processed / run_time_taken if run_time_taken > 0 else 0,
         },

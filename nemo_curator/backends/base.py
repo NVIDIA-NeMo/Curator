@@ -33,6 +33,7 @@ from nemo_curator.utils.resumability_client import (
     flush_resumability_deltas,
     is_resumability_actor_active,
 )
+from nemo_curator.utils.worker_metadata import WorkerMetadata
 
 if TYPE_CHECKING:
     from nemo_curator.stages.base import ProcessingStage
@@ -50,17 +51,6 @@ class NodeInfo:
     """
 
     node_id: str = ""
-
-
-@dataclass
-class WorkerMetadata:
-    """Generic worker metadata for setup_on_node calls across backends.
-    Simplified to match Xenna's structure. The allocation field can contain
-    backend-specific allocation information.
-    """
-
-    worker_id: str = ""
-    allocation: Any = None  # Backend-specific allocation info
 
 
 class BaseExecutor(ABC):
@@ -116,9 +106,7 @@ class BaseStageAdapter:
         is_source_stage = getattr(self.stage, "is_source_stage", False)
         failed_tasks = [r for r in results if isinstance(r, FailedTask)]
         if failed_tasks and is_source_stage:
-            msg = (
-                f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
-            )
+            msg = f"Source stage {self.stage.name} emitted FailedTask, which is not supported."
             raise ValueError(msg)
 
         # Record failed tasks for later inspection or retry bookkeeping.
@@ -144,6 +132,8 @@ class BaseStageAdapter:
         # Sentinels never propagate to the next stage.
         results = [r for r in results if not _is_sentinel(r)]
 
+        self._record_worker_metadata(results)
+
         # Log performance stats and add to result tasks
         _, stage_perf_stats = self._timer.log_stats()
         # Consume and attach any custom metrics recorded by the stage during this call
@@ -154,6 +144,14 @@ class BaseStageAdapter:
             task.add_stage_perf(stage_perf_stats)
 
         return results
+
+    def _record_worker_metadata(self, results: list[Task]) -> None:
+        if self.stage.worker_metadata_collection is None:
+            return
+        if not hasattr(self, "worker_metadata") or self.worker_metadata is None:
+            self.worker_metadata = WorkerMetadata()
+        node_id = getattr(getattr(self, "node_info", None), "node_id", "")
+        self.worker_metadata.record_outputs(self.stage, results, node_id)
 
     def _post_process_task_ids(self, input_tasks: list[Task], output_tasks: list[Task]) -> list[Task]:
         """Assign a deterministic ``task_id`` (parent id + own segment) to every
@@ -292,6 +290,9 @@ class BaseStageAdapter:
         """
         # Call the underlying stage's setup_on_node method
         # Some backends may provide node/worker info, others may not
+        self.node_info = node_info
+        if worker_metadata is not None:
+            self.worker_metadata = worker_metadata
         self.stage.setup_on_node(node_info, worker_metadata)
 
     def setup(self, worker_metadata: WorkerMetadata | None = None) -> None:
@@ -300,6 +301,8 @@ class BaseStageAdapter:
         Args:
             worker_metadata (WorkerMetadata, optional): Information about the worker
         """
+        if worker_metadata is not None:
+            self.worker_metadata = worker_metadata
         self.stage.setup(worker_metadata)
 
     def teardown(self) -> None:
