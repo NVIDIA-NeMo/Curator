@@ -182,17 +182,17 @@ python pipeline.py \
 
 ```bash
 # Default settings
-python run.py --config-name pipeline raw_data_dir=./dns_data
+python run.py --config-path . --config-name pipeline raw_data_dir=./dns_data
 
 # Process 1,000 samples
-python run.py --config-name pipeline raw_data_dir=./dns_data max_samples=1000
+python run.py --config-path . --config-name pipeline raw_data_dir=./dns_data max_samples=1000
 ```
 
 Override individual sub-stage parameters from the command line:
 
 ```bash
 # Looser MOS threshold; disable SIGMOS
-python run.py --config-name pipeline \
+python run.py --config-path . --config-name pipeline \
     raw_data_dir=./dns_data \
     utmos_mos_threshold=3.0 \
     enable_sigmos=false
