@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from pathlib import Path
 from typing import Any, Final, Literal
 
 from loguru import logger
@@ -112,7 +111,7 @@ class NemotronHVL(ModelInterface):
 
         # Set weight file path using HuggingFace model ID
         self._hf_model_id = _NEMOTRON_VARIANTS_INFO[self._normalized_variant]
-        self.weight_file = str(Path(model_dir) / self._hf_model_id)
+        self.weight_file = str(self.weights_dir(model_dir, self._hf_model_id))
 
     @property
     def model_id_names(self) -> list[str]:
@@ -256,7 +255,7 @@ class NemotronHVL(ModelInterface):
         hf_model_id = _NEMOTRON_VARIANTS_INFO[normalized_variant]
         revision = _NEMOTRON_REVISION_INFO.get(normalized_variant)
 
-        model_dir_path = Path(model_dir) / hf_model_id
+        model_dir_path = cls.weights_dir(model_dir, hf_model_id)
         model_dir_path.mkdir(parents=True, exist_ok=True)
 
         # Check if already downloaded

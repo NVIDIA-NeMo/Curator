@@ -300,23 +300,15 @@ class TestQwenLM:
         )
 
     def test_weight_file_path_construction(self) -> None:
-        with patch("nemo_curator.models.qwen_lm.Path") as mock_path:
-            mock_path_instance = Mock()
-            expected_path = "/test/model/dir/Qwen/Qwen2.5-14B-Instruct"
-            mock_path_instance.__truediv__ = Mock(return_value=expected_path)
-            mock_path.return_value = mock_path_instance
+        with (
+            patch("nemo_curator.models.qwen_lm.LLM"),
+            patch("nemo_curator.models.qwen_lm.SamplingParams"),
+            patch("nemo_curator.models.qwen_lm.AutoTokenizer"),
+        ):
+            self.qwen_lm.setup()
 
-            with (
-                patch("nemo_curator.models.qwen_lm.LLM"),
-                patch("nemo_curator.models.qwen_lm.SamplingParams"),
-                patch("nemo_curator.models.qwen_lm.AutoTokenizer"),
-            ):
-                self.qwen_lm.setup()
-
-                # Verify Path was called correctly
-                mock_path.assert_called_once_with(self.model_dir)
-                mock_path_instance.__truediv__.assert_called_once_with(_QWEN_LM_VARIANTS_INFO["qwen2.5"][0])
-                assert self.qwen_lm.weight_file == expected_path
+        expected_path = str(Path(self.model_dir) / _QWEN_LM_VARIANTS_INFO["qwen2.5"][0])
+        assert self.qwen_lm.weight_file == expected_path
 
     def test_sampling_params_configuration(self) -> None:
         with (
