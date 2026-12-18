@@ -52,7 +52,9 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--inference-server-model-name", default=DEFAULT_MODEL_NAME, help="Served model name")
     parser.add_argument(
-        "--client-num-workers", type=int, default=4, help="HTTP client workers; use four per serving GPU"
+        "--client-num-workers",
+        type=int,
+        help="HTTP client workers; use four per serving GPU (default: 4, or four per GPU with --model-path)",
     )
     parser.add_argument("--pdfs-per-task", type=int, default=10, help="PDFs per processing task")
     parser.add_argument("--max-pdfs", type=int, default=None, help="Limit total PDFs (for testing)")
@@ -113,7 +115,7 @@ def create_nemotron_parse_pdf_pipeline(args: argparse.Namespace) -> Pipeline:
             url_field=args.url_field,
             inference_server_endpoint=args.inference_server_endpoint,
             inference_server_model_name=args.inference_server_model_name,
-            inference_server_client_num_workers=args.client_num_workers,
+            inference_server_client_num_workers=args.client_num_workers or 4,
             inference_server_sampling_params=args.sampling_params,
         )
     )

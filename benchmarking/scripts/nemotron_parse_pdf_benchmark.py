@@ -318,6 +318,8 @@ def main() -> int:
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
     args = parser.parse_args()
+    if args.model_path is None:
+        parser.error("--model-path is required: the benchmark starts its own inference server")
     save_tasks = vars(args).pop("save_tasks")
 
     logger.info("=== Nemotron-Parse PDF Pipeline Benchmark Starting ===")

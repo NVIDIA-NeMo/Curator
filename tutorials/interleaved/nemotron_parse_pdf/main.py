@@ -40,7 +40,7 @@ def main() -> None:
     )
     with server:
         args.inference_server_endpoint = server.endpoint
-        args.client_num_workers = 4 * num_gpus
+        args.client_num_workers = args.client_num_workers or 4 * num_gpus
         create_nemotron_parse_pdf_pipeline(args).run(RayDataExecutor())
 
 
