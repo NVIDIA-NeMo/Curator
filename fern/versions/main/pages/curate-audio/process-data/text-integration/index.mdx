@@ -246,7 +246,7 @@ def filter_transcriptions(document_batch: DocumentBatch) -> DocumentBatch:
     df = document_batch.data
 
     # Example: Filter by transcription length
-    df = df[df['pred_text'].str.len() &gt; 10]  # Keep transcriptions &gt;10 chars
+    df = df[df['pred_text'].str.len() > 10]  # Keep transcriptions > 10 chars
 
     # Example: Filter by WER if available
     if 'wer_pct' in df.columns:

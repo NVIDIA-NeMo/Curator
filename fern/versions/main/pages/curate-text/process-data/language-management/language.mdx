@@ -98,7 +98,7 @@ def main():
 
     # Access language scores
     for i, batch in enumerate(results):
-        if batch.num_items &gt;0:
+        if batch.num_items > 0:
             df = batch.to_pandas()
             print(f"Batch {i} columns: {list(df.columns)}")
             # Language scores are now in the 'language' field

@@ -63,8 +63,8 @@ Before running a Nemotron-CC pipeline, prepare your input data as Parquet files 
 
 The `bucketed_results` field contains quality scores that determine which pipeline processes each document:
 
-- **High-quality documents** (`bucketed_results &gt;11`): Process with DiverseQA, Distill, ExtractKnowledge, or KnowledgeList tasks
-- **Low-quality documents** (`bucketed_results &lt;= 11`): Process with WikipediaParaphrasing to improve text quality
+- **High-quality documents** (`bucketed_results > 11`): Process with DiverseQA, Distill, ExtractKnowledge, or KnowledgeList tasks
+- **Low-quality documents** (`bucketed_results <= 11`): Process with WikipediaParaphrasing to improve text quality
 
 ### Generating Quality Scores
 
@@ -158,10 +158,10 @@ For documents with high quality scores, use tasks that leverage the existing qua
 ```python
 from nemo_curator.stages.text.filters import Filter
 
-# Filter for high-quality documents (score &gt;11)
+# Filter for high-quality documents (score > 11)
 pipeline.add_stage(
     Filter(
-        filter_fn=lambda x: int(x) &gt;11,
+        filter_fn=lambda x: int(x) > 11,
         filter_field="bucketed_results",
     ),
 )
@@ -172,10 +172,10 @@ pipeline.add_stage(
 For documents with lower quality scores, use Wikipedia Paraphrasing to improve text quality:
 
 ```python
-# Filter for low-quality documents (score &lt;= 11)
+# Filter for low-quality documents (score <= 11)
 pipeline.add_stage(
     Filter(
-        filter_fn=lambda x: int(x) &lt;= 11,
+        filter_fn=lambda x: int(x) <= 11,
         filter_field="bucketed_results",
     ),
 )

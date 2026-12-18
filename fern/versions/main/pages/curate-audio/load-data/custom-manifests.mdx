@@ -175,7 +175,7 @@ def create_custom_audio_pipeline(manifest_path: str, output_path: str) -> Pipeli
         duration_key="duration"
     ))
 
-    # Filter by quality (keep WER &lt;= 40%)
+    # Filter by quality (keep WER <= 40%)
     pipeline.add_stage(PreserveByValueStage(
         input_value_key="wer_pct",
         target_value=40.0,
