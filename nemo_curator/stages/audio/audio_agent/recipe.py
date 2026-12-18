@@ -237,7 +237,7 @@ class Recipe:
     stages: list[StageRef] = field(default_factory=list)
     inputs: dict[str, Any] = field(default_factory=dict)
     preset: str | None = None
-    # The confirmed success contract (1A.3). PORTABLE + HASHED: it is part of the
+    # The confirmed success contract. PORTABLE + HASHED: it is part of the
     # user-confirmed intent, so config_hash covers it -- a 'must' bar cannot be
     # silently relaxed after confirmation without changing the hash (integrity).
     acceptance_criteria: list[dict[str, Any]] = field(default_factory=list)
@@ -255,7 +255,7 @@ class Recipe:
     # than reusing stale, machine-/data-specific numbers.
     machine_plan: dict[str, Any] | None = None  # mode + per-stage resources (per machine)
     data_derived: dict[str, Any] | None = None  # data-derived values, e.g. relative thresholds (per dataset)
-    config_strategy: list[dict[str, Any]] | None = None  # how each param was chosen (1A.2 audit trail)
+    config_strategy: list[dict[str, Any]] | None = None  # how each param was chosen (audit trail)
     knowledge_version: str | None = None  # knowledge/cards version the plan was approved against
     parent_run_id: str | None = None  # provenance chain for incremental continuation
     # Host policy attestation, bound to config_hash but excluded from computation semantics.
@@ -406,7 +406,7 @@ class Recipe:
         return self
 
     def with_config_strategy(self, entries: list[dict[str, Any]]) -> Recipe:
-        """Attach the config-strategy audit trail (how each param was chosen, 1A.2).
+        """Attach the config-strategy audit trail (how each param was chosen).
 
         The *resolved values* already live in ``stages`` (and so are hashed); this
         is the explanation + provenance (source/kind/recompute_on) that rides

@@ -151,7 +151,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
         return stages
 
     def _build_vad_only_pipeline(self, cfg: dict) -> list[ProcessingStage]:
-        """Combo 2: VAD=on, Speaker=off.  VAD fans out, OutputNormalizer cleans up."""
+        """Combo 2: VAD=on, Speaker=off.  VAD fans out, the timestamp mapper cleans up."""
         stages: list[ProcessingStage] = [self._make_mono(cfg)]
 
         stages.append(self._make_vad(cfg, suffix="", nested=False))

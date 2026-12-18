@@ -264,7 +264,7 @@ class TestPerEntryRandomSeed:
 
 
 class TestPrepareModuleSegmentsReviewFixes:
-    """Regressions for the PR #2339 re-review safety fixes."""
+    """Regressions for renamed keys, rejected segments and the positional signature."""
 
     def test_renamed_alignment_key_is_read_and_wordless_rows_match_default_keys(self) -> None:
         # The renamed-key chain must produce exactly what the default-key chain produces:

@@ -497,7 +497,7 @@ class TestSkippingExistingOutput:
 
 
 class TestResampleReviewFixes:
-    """Regressions for the PR #2339 re-review safety fixes."""
+    """Regressions for residency and sample-rate validation and the public signature."""
 
     def test_constructor_rejects_unknown_residency(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="input_residency"):

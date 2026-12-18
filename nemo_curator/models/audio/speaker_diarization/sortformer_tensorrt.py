@@ -40,6 +40,7 @@ from nemo_curator.models.audio.speaker_diarization.base import (
 from nemo_curator.models.audio.speaker_diarization.sortformer import (
     _DEFAULT_MODEL_ID,
     _DEFAULT_SAMPLE_RATE,
+    _DEFAULT_STFT_BLOCK_SECONDS,
     _torch_module,
 )
 
@@ -52,7 +53,6 @@ if TYPE_CHECKING:
 
 _FEATURE_DIM = 128
 _DEFAULT_LONG_AUDIO_SECONDS = 60 * 60
-_DEFAULT_STFT_BLOCK_SECONDS = 60 * 60
 _NORMALIZATION_EPSILON = 1.0e-5
 _SUPPORTED_NORMALIZATION_MODES = frozenset({"none", "per_feature", "all_features"})
 _FEATURE_INPUT_RANK = 2

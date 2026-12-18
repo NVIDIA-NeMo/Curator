@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Card <-> stage conformance gate: keeps capability cards honest (2.1).
+"""Card <-> stage conformance gate: keeps capability cards honest.
 
 Mechanical facts in a card are checked against the real stage so a card cannot
 drift (the exact ``resample`` / ``audio_to_document`` failure class):
@@ -983,7 +983,7 @@ def check_card(  # noqa: C901, PLR0912, PLR0915 - one branch per card section
     # satisfy it was to invent something pin-shaped. ``verified.model_version: best_guess``
     # already carries that caveat honestly.
 
-    # metrics block (1A.2): the deterministic source of absolute targets. Validate its
+    # metrics block: the deterministic source of absolute targets. Validate its
     # shape so the config-strategy resolver can trust it (drift-proof anchors/presets).
     metrics = card.get("metrics") or {}
     if isinstance(metrics, dict):
