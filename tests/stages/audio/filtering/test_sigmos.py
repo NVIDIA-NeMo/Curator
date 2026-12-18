@@ -207,6 +207,15 @@ class TestSIGMOSFilterStage:
 
         request.assert_not_called()
 
+    def test_download_model_expands_user(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        with patch("nemo_curator.stages.audio.filtering.sigmos.requests.get") as request:
+            request.return_value.content = b"model"
+            weights_path = SIGMOSFilterStage._download_model("~/models")
+
+        assert weights_path == str(tmp_path / "models" / "model-sigmos_1697718653_41d092e8-epo-200.onnx")
+
     def test_setup_on_node_prefetches_only_default_model(self, tmp_path: Path) -> None:
         explicit = tmp_path / "explicit.onnx"
         explicit.write_bytes(b"model")

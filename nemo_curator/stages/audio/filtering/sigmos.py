@@ -348,10 +348,11 @@ class SIGMOSFilterStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
 
         Returns the path to the validated model file.
         """
-        weights_path = str(Path(model_dir) / _SIGMOS_MODEL_FILENAME)
+        target_dir = Path(model_dir).expanduser()
+        weights_path = str(target_dir / _SIGMOS_MODEL_FILENAME)
 
         if not os.path.exists(weights_path):
-            Path(model_dir).mkdir(parents=True, exist_ok=True)
+            target_dir.mkdir(parents=True, exist_ok=True)
 
             logger.info(f"Downloading SIGMOS model from {_SIGMOS_MODEL_URL}")
             response = requests.get(_SIGMOS_MODEL_URL, timeout=120)
