@@ -20,8 +20,8 @@ flowchart TD
 
 Run commands from this checkout's root. The default configuration needs **8 H100 80 GB GPUs**,
 128 logical CPUs, 500 GiB shared memory for Ray's object store and more host RAM (2 TiB
-recommended): the text model (Qwen3.6-27B-FP8) runs on eight NVIDIA Dynamo replicas of one GPU each, which hold
-all 8 GPUs while the text server is up. The three stages run one after another, each as its
+recommended): the text model (Qwen3.6-27B-FP8) runs on Ray Serve replicas of two GPUs each (tensor parallelism 2),
+which scale on request load up to four and then hold all 8 GPUs. The three stages run one after another, each as its
 own job, and the server starts only for the text stage, so the metadata and ASR stages can use the whole node. Most
 audio stages declare only the GPU memory each model needs (Qwen3-Omni takes two GPUs per actor); Ray Data scales their
 worker pools into the free GPUs. Docker and the NVIDIA Container Toolkit are required.
@@ -48,9 +48,8 @@ docker build -f docker/audio/Dockerfile.granary_full -t curator-granary-full .
 [docker/Dockerfile](../../../../docker/Dockerfile) (CUDA 13.0, Python 3.13, Torch 2.11, vLLM 0.22), built with the
 `audio_tensorrt` and `inference_server` extras. It adds the NeMo encoder the eight-speaker Sortformer checkpoint needs
 and Ubuntu's `ffmpeg` (libopus included), which torchcodec and the Opus clips need. It needs a host driver that
-supports CUDA 13.0 (R580 or newer). The base image also carries `etcd` and `nats-server`, which the Dynamo server
-needs. The text-model replicas run in isolated Ray environments (Dynamo's vLLM extra, and Transformers 5.8.0 from the
-YAML) and resolve their packages at startup, so the image does not freeze them.
+supports CUDA 13.0 (R580 or newer). The text-model replicas run in an isolated Ray environment that adds
+Transformers 5.8.0 (from the YAML) to the image's packages at startup, so the image does not freeze it.
 
 ### Build the model-preparation image
 

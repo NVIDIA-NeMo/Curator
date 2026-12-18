@@ -45,7 +45,10 @@ ray_client:
   num_cpus: 128
   object_store_memory: 536870912000
 
-# The text stage runs in the Granary v2 image (../README.md, section 3); Dynamo builds the replicas' vLLM environment.
+# One replica starts with the server, so the replicas' environment (below) is built before the first request.
+text_min_replicas: 1
+
+# The text stage runs in the Granary v2 image (../README.md, section 3), which carries vLLM.
 text_model:
   runtime_env:
     uv:
@@ -61,11 +64,12 @@ text_model:
       TORCHINDUCTOR_CACHE_DIR: ${cache_root}/torchinductor
       TRITON_CACHE_DIR: ${cache_root}/triton
   engine_kwargs:
-    # Two GPUs per replica and four replicas: one 8-GPU node.
+    # Two GPUs per replica and at most four replicas: one 8-GPU node.
     tensor_parallel_size: 2
     # Fits the longest request, Manipuri ITN: a 6,607-token prompt plus input and reply under 512 tokens each.
     max_model_len: 8192
-    gpu_memory_utilization: 0.95
+    # Leaves room for the few GiB other processes hold on a GPU when a replica starts.
+    gpu_memory_utilization: 0.85
     kv_cache_dtype: auto
     max_num_seqs: 256
     trust_remote_code: true
@@ -76,23 +80,26 @@ text_model:
     # language_model_only skips Gemma-4's vision and audio towers.
     language_model_only: true
 
-# The text model server (NVIDIA Dynamo); ../README.md starts it before the text stage and passes it its endpoint.
+# The text model server (Ray Serve, which replaces a replica whose engine stops); ../README.md starts it before the
+# text stage and passes it its endpoint.
 inference_server:
   _target_: nemo_curator.core.serve.InferenceServer
   _convert_: all
   name: audio_text_processing
   health_check_timeout_s: 1200
   models:
-    - _target_: nemo_curator.core.serve.DynamoVLLMModelConfig
-      _convert_: all
+    - _target_: nemo_curator.core.serve.RayServeModelConfig
       model_identifier: ${model_identifier}
       model_name: ${model_name}
-      # Fixed replicas: together they hold all eight GPUs from the server's start until it stops.
-      num_replicas: 4
+      # Serve scales on request load within these bounds; a replica starts only when two GPUs are free.
+      deployment_config:
+        autoscaling_config:
+          min_replicas: ${text_min_replicas}
+          max_replicas: 4
+          # Ray's LLM default is 1e9, which never scales up. Half of max_num_seqs keeps a queue short.
+          target_ongoing_requests: 128
       runtime_env: ${text_model.runtime_env}
       engine_kwargs: ${text_model.engine_kwargs}
-  backend:
-    _target_: nemo_curator.core.serve.DynamoServerConfig
 
 # Shared HTTP-client settings; each stage below supplies its own operation.
 text_stage: &text_stage
