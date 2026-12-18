@@ -176,7 +176,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
 
     try:
         num_replicas = args.num_replicas or _available_gpu_count()
-        inference_stage_parallelism = args.inference_server_client_workers_per_replica * num_replicas
+        inference_stage_parallelism = args.client_num_workers or 8 * num_replicas
         logger.info(
             f"Starting Dynamo inference server with {num_replicas} replicas; "
             f"PDF client stage workers={inference_stage_parallelism}"
@@ -266,7 +266,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "benchmark_results_path": str(args.benchmark_results_path),
             "model_path": args.model_path,
             "num_replicas": num_replicas,
-            "inference_server_client_workers_per_replica": args.inference_server_client_workers_per_replica,
+            "client_num_workers": inference_stage_parallelism,
             "pdfs_per_task": args.pdfs_per_task,
             "max_pdfs": args.max_pdfs,
             "dpi": args.dpi,
@@ -307,12 +307,6 @@ def main() -> int:
         type=int,
         default=None,
         help="Inference-server replicas; defaults to the GPU count reported by Ray",
-    )
-    parser.add_argument(
-        "--inference-server-client-workers-per-replica",
-        type=int,
-        default=4,
-        help="Parallel HTTP client stage workers per inference-server replica",
     )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"

@@ -84,7 +84,8 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         Served model name used in requests.
     inference_server_client_num_workers
         Fixed number of concurrent HTTP client stage workers. Use four times
-        the number of inference GPUs.
+        the number of inference GPUs, or eight times with the server from
+        ``create_nemotron_parse_inference_server``.
     inference_server_sampling_params
         Request fields that override the Nemotron-Parse defaults sent to the
         inference server.

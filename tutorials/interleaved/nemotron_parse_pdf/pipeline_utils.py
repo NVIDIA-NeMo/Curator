@@ -54,7 +54,7 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--client-num-workers",
         type=int,
-        help="HTTP client workers; use four per serving GPU (default: 4, or four per GPU with --model-path)",
+        help="HTTP client workers; use four per serving GPU (default: 4, or eight per GPU with --model-path)",
     )
     parser.add_argument("--pdfs-per-task", type=int, default=10, help="PDFs per processing task")
     parser.add_argument("--max-pdfs", type=int, default=None, help="Limit total PDFs (for testing)")

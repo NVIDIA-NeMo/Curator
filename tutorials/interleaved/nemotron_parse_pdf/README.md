@@ -30,7 +30,7 @@ The pipeline needs an OpenAI-compatible endpoint that serves the model. Pick one
   [`docker/common/install_etcd_nats.sh`](https://github.com/NVIDIA-NeMo/Curator/blob/main/docker/common/install_etcd_nats.sh),
   and pass `--model-path` with a local copy of the
   [model repository](https://huggingface.co/nvidia/Nemotron-3.5-Parse) at the revision the `nemotron_parse` extra pins,
-  which holds the `dflash2` draft model. The tutorial starts one Dynamo replica per GPU of the Ray cluster and four
+  which holds the `dflash2` draft model. The tutorial starts one Dynamo replica per GPU of the Ray cluster and eight
   HTTP client workers per replica.
 - **You serve it.** Start the model with vLLM in its own environment, following the model card. Its command serves the
   model as `nemotron-parse`, which is the name the pipeline requests by default. Run one server per GPU and put a load
