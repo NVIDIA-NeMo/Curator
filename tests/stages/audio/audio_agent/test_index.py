@@ -63,3 +63,9 @@ def test_card_gate_fails_on_loader_errors_even_when_inventory_is_empty(
     knowledge._blueprints = {}
     monkeypatch.setattr(index, "get_index", lambda: knowledge)
     assert card_conformance.main([]) == 1
+
+
+def test_role_declared_by_unresolved_stage_is_not_unproducible() -> None:
+    knowledge = index.KnowledgeIndex()
+    assert knowledge.unproducible(["pred_text", "duration"]) == []
+    assert knowledge.unproducible(["pred_text", "no_stage_writes_this_role"]) == ["no_stage_writes_this_role"]
