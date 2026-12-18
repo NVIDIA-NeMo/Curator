@@ -38,7 +38,9 @@ _CV2_INSTALL_HINT = (
     "opencv-python-headless is required for Nemotron-Parse PDF processing. Install with: pip install nemo_curator[cv2]"
 )
 _PARSE35_INSTALL_HINT = (
-    "Nemotron-Parse 3.5 output is decoded by the model's own package. Install it with: uv sync --extra nemotron_parse"
+    "Nemotron-Parse 3.5 output is decoded by the model's own package, which is not on PyPI. "
+    "From a source checkout: uv sync --extra nemotron_parse. Otherwise see "
+    "https://docs.nvidia.com/nemo/curator/latest/curate-text/load-data/nemotron-parse-pdf"
 )
 
 
