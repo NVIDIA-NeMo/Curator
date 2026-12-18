@@ -839,7 +839,7 @@ that output as its `--input-manifest`:
 source in the input shows up) until it has that many audio hours, writes them to `input/` under its results path, and
 runs on them. Without it, a run takes its whole input.
 
-The text benchmark starts the YAML's inference server (NVIDIA Dynamo) before its run and reports the start-up separately
+The text benchmark starts the YAML's inference server (Ray Serve) before its run and reports the start-up separately
 as `inference_server_startup_s`. The benchmarks have no entries or enablement overlay in the standard nightly matrix.
 The commands below run from the repository root on one node with eight H100 80 GB GPUs (the YAMLs' default allocation),
 inside `curator-granary-full` for the `granary_v2` YAMLs and the `granary_v3_indic` text YAML, and

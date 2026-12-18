@@ -16,7 +16,7 @@ The three stage YAMLs run in order, each as its own job with Curator's shared ru
    `indic_asr.jsonl`. [asr_pipeline/README.md](asr_pipeline/README.md) lists what each model gets per language and the
    stages in order.
 3. [text_pipeline/pipeline.yaml](text_pipeline/pipeline.yaml): PnC, language ID, code switching and speech QA on
-   the text model server (NVIDIA Dynamo, Gemma-4-31B-it-FP8) and two CPU language-ID models, from `indic_asr.jsonl`
+   the text model server (Ray Serve, Gemma-4-31B-it-FP8) and two CPU language-ID models, from `indic_asr.jsonl`
    to `indic.jsonl`.
 
 Each stage folder's `common.yaml` holds the stages and settings its YAML runs, so each stage YAML lists the stages
@@ -28,10 +28,10 @@ with their per-language rules; the other text prompts are
 ## 1. Set up the environment
 
 Run commands from this checkout's root. The default configuration needs **8 H100 80 GB GPUs**, 128 logical CPUs,
-500 GiB shared memory for Ray's object store and more host RAM (2 TiB recommended). The text model runs on four NVIDIA
-Dynamo replicas of two GPUs each (tensor parallelism 2), which hold all 8 GPUs while the text server is up. The three
-stages run one after another, each as its own job, and the server starts only for the text stage, so the metadata and
-ASR stages can use the whole node. Docker and the NVIDIA Container Toolkit are required.
+500 GiB shared memory for Ray's object store and more host RAM (2 TiB recommended). The text model runs on Ray Serve
+replicas of two GPUs each (tensor parallelism 2), from one to four on request load, which then hold all 8 GPUs. The
+three stages run one after another, each as its own job, and the server starts only for the text stage, so the
+metadata and ASR stages can use the whole node. Docker and the NVIDIA Container Toolkit are required.
 
 The throughput settings are tuned for this node: each stage's `batch_size`, `max_audio_sec_per_actor` and
 `gpu_memory_gb` (or `gpus`), the TensorRT-LLM stages' `kv_cache_free_gpu_memory_fraction`, and in
@@ -48,7 +48,7 @@ docker build -f docker/audio/Dockerfile.trt_llm --target granary_serve -t curato
 The `granary_serve` target of [docker/audio/Dockerfile.trt_llm](../../../docker/audio/Dockerfile.trt_llm) extends its
 `granary` image (Torch 2.9.1, TensorRT-LLM 1.2.1) with Ray 2.57; the Indic metadata and ASR stages run in it on
 TensorRT, TensorRT-LLM and NeMo. The text stage and its server run in `curator-granary-full`, the English and European
-pipelines' image (Torch 2.11, vLLM 0.22, NVIDIA Dynamo): build it as
+pipelines' image (Torch 2.11, vLLM 0.22): build it as
 [their README](../granary_v2/metadata/README.md#build-the-pipeline-image) describes. It needs a host driver that
 supports CUDA 13.0 (R580 or newer).
 
@@ -262,8 +262,9 @@ PY_SERVER
 ```
 
 Wait for `Ready:`. The snapshot download fixes the text model to the YAML's revision; `HF_HOME` keeps it in the mounted
-cache across runs. The replicas run in isolated Ray environments (Dynamo's vLLM extra, and Transformers 5.8.0 from the
-YAML) and resolve their packages at start-up.
+cache across runs. One replica starts with the server; Serve adds up to three more while the text stage runs, each on
+two free GPUs. The replicas run in an isolated Ray environment that adds Transformers 5.8.0 (from the YAML) to the
+image's packages at start-up.
 
 In a second terminal, enter the text container and run the text stage on the server's Ray cluster (`RAY_ADDRESS`) and
 endpoint:
@@ -417,9 +418,9 @@ python benchmarking/scripts/audio_text_llm_benchmark.py \
 Times are `time_taken_s`. Throughput (bold) is in input audio hours per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB
 GPUs: each stage's input audio hours divided by eight GPUs times `time_taken_s`. Metadata and ASR include model
 start-up; text excludes the text server's start-up (11.4 minutes on Ray Data, 11.7 on Xenna), and counting it gives 13.1
-and 13.7. The text runs used the YAML's earlier Ray Serve server block in that image, which started one replica (two
-GPUs) before the stage and added up to three while it ran. The YAML now starts four Dynamo replicas before the stage, in
-`curator-granary-full`; that setup has not been measured yet. The metadata output was below the ASR and text caps, so
+and 13.7. The text runs started one replica (two GPUs) before the stage and added up to three while it ran, in the
+Indic image; the text stage now runs in `curator-granary-full`, which has not been measured yet. The metadata output
+was below the ASR and text caps, so
 both stages ran on all of it. ASR flagged 18 clips. Language selection differed on a few clips between the executors, so
 Xenna's ASR and text stages received 66,280 rows. On Kathbath's short recordings (7.5 s on average), Ray Data's metadata
 and ASR rates are about a fifth and a third of Xenna's. Main's metadata benchmark measured 20.8 (Ray Data) and 59.0
@@ -430,8 +431,9 @@ languages.
 
 In an earlier run (2026-11-19), the IndicConformer recovery text agreed with the primary Indic Transcribe text at 0.97
 to 0.99 character similarity in each of nine languages. The sample clips of section 2 passed sections 2 to 4 on the
-same kind of node (2026-12-09). That run kept one Ray cluster and a Ray Serve text server up for the three stages;
-section 3 now runs one job per stage with the text server on NVIDIA Dynamo, which has not been run on a GPU node yet.
+same kind of node (2026-12-09). That run kept one Ray cluster and its Ray Serve text server up for the three stages;
+section 3 now runs one job per stage, the text stage in `curator-granary-full`, which has not been run on a GPU node
+yet.
 CPU tests build every stage YAML and check that each reads the manifest the previous one writes. Multi-node scaling
 and transcript quality remain unverified.
 
