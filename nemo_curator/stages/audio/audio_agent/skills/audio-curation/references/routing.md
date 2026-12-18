@@ -19,11 +19,33 @@ is the answer for those params; `static_params_and_hints` means it could not be 
 `contract_unresolved` names what to supply. An empty `reads`/`writes` under
 `static_params_and_hints` means **unknown**, never "requires nothing".
 
-**Close a key mismatch with the key param, not an extra stage.** When the producer writes a key
-under a different name than the consumer's default, point the consumer at it — set its `*_key`
-param to the name that was actually written, and confirm with `describe` plus those params. Use
-`producers <key>` to establish who wrote it. Adding a stage to copy, rename or re-derive a value
-that already exists spends compute and can invent data; redirecting the reader costs nothing.
+**Check each handoff before binding keys.** Start with the observed source fields.
+For each stage, check mandatory reads and one complete alternative per applicable
+group. Track the keys still usable after removals, invalidations, reconstruction
+and new writes. A catalog producer is only a candidate until its configured
+output survives every intervening stage.
+
+1. If only the name differs, point the consumer's `*_key` at a live producer
+   output with the same role and scope. Confirm both contracts with `describe`.
+   Renaming provenance cannot make it the audio of a derived item.
+2. After a split, a path written before the split still identifies the parent
+   until a producer replaces it. Never open that file as the clip. Prefer the
+   clip waveform when supported. Otherwise write each clip first and bind
+   file readers to the new path. Check clip durations against their intervals.
+   A writer that encodes resident samples can use a parent path for identity
+   and replace it with the clip path. For example, a compatible 16 kHz mono
+   route uses `ResampleAudioStage(keep_waveform_in_task=True,
+   resampled_audio_filepath_key="work_path")`, speech detection on the
+   resident samples with resident clip output, then
+   `AudioSegmentWriterStage(audio_filepath_key="work_path")`. This saves
+   intermediate recordings. Use `work_path` for the encoded clips only after
+   the writer succeeds. Keep the original recording path separate.
+3. If needed, consider a different stage order only when it preserves the
+   requested processing, units, timing and identity. Respect storage constraints,
+   disclose extra files and any change in meaning, and ask before changing the goal.
+
+For every revision, trace final output fields through the sink. Never relax
+acceptance, bypass validation or retry an equivalent rejected configuration.
 
 **A default is not the only option.** A resolved contract answers for one configuration. Read
 `contract_varies_with`: it names each enumerable param whose other settings would change the
@@ -33,11 +55,16 @@ shape — at `file` a stage reads `audio_filepath`, at `waveform` it reads `wave
 may simply be set the other way. Check this before inserting a conversion or dropping the stage.
 `reads_one_of` means "any one of these sets", not "all of them": satisfy one.
 
-**A composite hides its requirements in its own contract**, which is empty by design. `describe`
-returns `expands_to` for one: `requires_upstream` is what must exist before it starts, resolved
-through your params. Check that list against the keys your upstream stages actually write — a
-mismatch here is invisible to `validate` for stages after the composite, and otherwise surfaces
-only after the models have downloaded and the GPU work has run.
+**Inspect composite requirements through their configured expansion.**
+A composite's own contract may omit its children's reads and writes.
+Use `describe` with the intended parameters and inspect `expands_to`,
+`requires_upstream`, and `requires_one_of` when present.
+
+Trace these requirements against available upstream outputs.
+`validate` expands resolvable composites and checks their configured
+children. When expansion is incomplete, follow the validator's
+reported guidance. Resolve blocking errors before proceeding and
+use smoke testing to verify uncertain handoffs when permitted.
 
 **To find who produces a key, ask instead of reading source.** `producers <role-or-key>` matches
 on either a semantic role or a literal key name. `producers` are proven writers; `candidates` are
