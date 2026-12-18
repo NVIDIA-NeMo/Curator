@@ -20,15 +20,63 @@ and schema alignment (null-fill + reorder).
 
 from __future__ import annotations
 
+import json
+
 import pyarrow as pa
 from loguru import logger
 
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS, InterleavedBatch
+from nemo_curator.utils.storage_utils import FILE_REFERENCE_TYPE
 
 _LARGE_COMPAT: dict[tuple[pa.DataType, pa.DataType], pa.DataType] = {
     (pa.large_string(), pa.string()): pa.large_string(),
     (pa.large_binary(), pa.binary()): pa.large_binary(),
 }
+
+
+_LEGACY_KEYS = {"path", "member", "byte_offset", "byte_size", "frame_index", "page", "bbox"}
+
+
+def _parse_legacy_json(column: pa.ChunkedArray) -> list[dict[str, object]]:
+    refs = [json.loads(value) if value else {} for value in column.to_pylist()]
+    if not all(isinstance(ref, dict) for ref in refs):
+        msg = "legacy source_ref JSON must be an object"
+        raise ValueError(msg)
+    if unknown := set().union(*refs) - _LEGACY_KEYS:
+        msg = f"legacy source_ref JSON has keys with no column in the FILE layout: {sorted(unknown)}"
+        raise ValueError(msg)
+    return refs
+
+
+def _uint8_lists_as_binary(lists: pa.ListArray) -> pa.Array:
+    """Reinterpret ``list<uint8>`` as binary without copying: both are offsets over one byte buffer."""
+    validity, offsets = lists.buffers()[:2]
+    values = lists.values
+    data = values.buffers()[1].slice(values.offset)
+    return pa.Array.from_buffers(pa.binary(), len(lists), [validity, offsets, data], lists.null_count, lists.offset)
+
+
+def _as_file_reference(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Cast a struct column to ``FILE_REFERENCE_TYPE`` by field name; fields it lacks become null, others raise.
+
+    cuDF has no binary type and reads the ``inline`` child of a Parquet ``FILE`` group as ``list<uint8>``.
+    """
+    present = {f.name for f in column.type}
+    if unknown := present - {f.name for f in FILE_REFERENCE_TYPE}:
+        msg = f"source_ref struct has fields with no place in the FILE layout: {sorted(unknown)}"
+        raise ValueError(msg)
+    chunks = []
+    for chunk in column.chunks:
+        children = []
+        for target in FILE_REFERENCE_TYPE:
+            if target.name not in present:
+                children.append(pa.nulls(len(chunk), target.type))
+                continue
+            child = chunk.field(target.name)
+            is_bytes = pa.types.is_list(child.type) and child.type.value_type == pa.uint8()
+            children.append(_uint8_lists_as_binary(child) if is_bytes else child.cast(target.type))
+        chunks.append(pa.StructArray.from_arrays(children, fields=list(FILE_REFERENCE_TYPE), mask=chunk.is_null()))
+    return pa.chunked_array(chunks, type=FILE_REFERENCE_TYPE)
 
 
 def reconcile_schema(inferred: pa.Schema) -> pa.Schema:
@@ -116,7 +164,40 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
     With ``schema=None``, reserved interleaved columns are cast to the canonical
     types while passthrough columns are preserved. With an explicit schema, the
     table is padded, reordered, and cast exactly to that schema.
+
+    A ``source_ref`` column of JSON strings (the layout before the FILE struct) is
+    converted first; a locator that is not an object, has keys with no column, or has
+    a byte range that ``build_source_ref`` refuses raises ``ValueError``.
     """
+    source_ref_index = table.schema.get_field_index("source_ref")
+    source_ref = table.column(source_ref_index) if source_ref_index >= 0 else None
+    if source_ref is not None and source_ref.type in (pa.string(), pa.large_string()):
+        refs = _parse_legacy_json(source_ref)
+        file_refs = []
+        for ref in refs:
+            path, offset, size = (ref.get(key) for key in ("path", "byte_offset", "byte_size"))
+            if not all(value is None or type(value) is int for value in (offset, size)):
+                msg = f"legacy source_ref JSON has a byte range that is not made of integers: {ref}"
+                raise ValueError(msg)
+            file_refs.append(InterleavedBatch.build_source_ref(None if path is None else str(path), offset, size))
+        table = table.set_column(source_ref_index, "source_ref", pa.array(file_refs, type=FILE_REFERENCE_TYPE))
+        for name, key, dtype in (
+            ("source_member", "member", pa.string()),
+            ("source_frame_index", "frame_index", pa.int32()),
+            ("page_number", "page", pa.int64()),
+            ("source_bbox", "bbox", pa.list_(pa.float64())),
+        ):
+            values = pa.array((ref.get(key) for ref in refs), type=dtype)
+            index = table.schema.get_field_index(name)
+            if index < 0:
+                if values.null_count < len(values):
+                    table = table.append_column(name, values)
+            elif table.column(index).null_count == table.num_rows:
+                # Readers null-fill the reserved columns before aligning, so an all-null column is not real data.
+                table = table.set_column(index, name, values)
+    elif source_ref is not None and pa.types.is_struct(source_ref.type) and source_ref.type != FILE_REFERENCE_TYPE:
+        table = table.set_column(source_ref_index, "source_ref", _as_file_reference(source_ref))
     if schema is not None:
         return align_table(table, schema)
-    return table.cast(reconcile_schema(table.schema))
+    reconciled = reconcile_schema(table.schema)
+    return table if table.schema == reconciled else table.cast(reconciled)

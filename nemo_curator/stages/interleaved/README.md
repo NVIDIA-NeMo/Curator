@@ -47,7 +47,9 @@ These are set and managed by pipeline stages. Users should not write to them dir
 | `content_type` | string | Content | MIME type (e.g. `text/plain`, `image/jpeg`) |
 | `text_content` | string | Content | Text payload for text rows |
 | `binary_content` | large_binary | Content | Image bytes (populated by materialization) |
-| `source_ref` | string | Internal | JSON locator `{path, member, byte_offset, byte_size, frame_index}`. `path` alone = direct/remote read; + `member` = tar extract; + `byte_offset/size` = range read (fastest). `path` accepts local or remote (`s3://`) URIs. |
+| `source_ref` | FILE | Internal | Parquet FILE-compatible reference: `uri`, `offset`, `size`, `content_type`, `checksum`, `inline` |
+| `source_member` | string | Internal | Archive member metadata adjacent to FILE |
+| `source_frame_index` | int32 | Internal | Multi-frame index metadata adjacent to FILE |
 | `materialize_error` | string | Internal | Error message if materialization failed |
 
 ### User columns (passthrough)
@@ -73,41 +75,40 @@ Class attributes:
 - `REQUIRED_COLUMNS` -- frozenset of columns that must always be present (non-nullable schema fields)
 
 Key methods:
-- `build_source_ref(path, member, byte_offset, byte_size, frame_index)` -- build a JSON locator string
-- `parse_source_ref(value)` -- parse back with soft migration for older formats
+- `build_source_ref(uri, offset, size)` -- build a FILE-compatible external reference
 - `with_parsed_source_ref_columns(prefix)` -- expand source_ref into DataFrame columns
 - `to_pyarrow()` / `to_pandas()` -- conversion between formats
 
 ### source_ref
 
-A JSON string embedded in each row that tracks where the original content lives:
+`source_ref` is a struct with the six fields of the Parquet FILE logical type;
+Curator reads `uri`, `offset` and `size`. Archive member and TIFF frame index
+are in the adjacent `source_member` and `source_frame_index` columns.
 
-```json
-{
-  "path": "/data/shard-00000.tar",
-  "member": "abc123.jpg",
-  "byte_offset": 1024,
-  "byte_size": 45678,
-  "frame_index": null
-}
-```
+Files written by earlier versions, where `source_ref` is a JSON string, are
+converted to this layout when read. `InterleavedBatch.build_source_ref` now
+takes `(uri, offset, size)` and returns a struct; `parse_source_ref` is removed.
 
-- `path` + `member` -- tar archive path and member name
-- `path` alone (no member) -- direct file path
-- `byte_offset` + `byte_size` -- enables range reads without opening the tar
-- `frame_index` (optional) -- selects a single frame from a multi-frame TIFF during materialization
+By default the Parquet writer stores `source_ref` as a plain group with those
+fields, which every Parquet reader can open.
+`InterleavedParquetWriterStage(file_logical_type=True)` also marks the column
+as FILE in the Parquet footer. PyArrow (up to 26), and so pandas, cannot open such a
+file; `InterleavedParquetReader` opens files with and without the mark.
+
+Both stages run on the CPU with PyArrow by default (`utils/parquet_utils.py`
+adds and removes the footer mark around it). `backend="cudf"` on either stage
+writes or reads on a GPU; writing the mark then needs cuDF 27.02 or later.
 
 ### Materialization
 
-Binary content (images) can be loaded lazily. Three I/O strategies dispatch automatically based on `source_ref` content (`utils/materialization.py`):
+Binary content (images) can be loaded lazily. Two I/O strategies dispatch automatically based on `source_ref` content (`utils/materialization.py`):
 
 | Strategy | When | How |
 |----------|------|-----|
-| **Range read** | `byte_offset` + `byte_size` present | `fs.cat_ranges()` -- batched HTTP range requests per path |
-| **Tar extract** | `member` present, no byte range | Open tar once, `extractfile()` per member |
-| **Direct read** | No `member` | Read entire file via `fsspec.open()` |
+| **FILE read** | External FILE reference | Deduplicated `fs.cat_ranges()` calls, batched per filesystem |
+| **Tar extract** | `source_member` present, no byte range | Open tar once, `extractfile()` per member |
 
-When `frame_index` is set in the `source_ref`, materialization extracts a single frame from a multi-frame TIFF and returns it as a standalone TIFF. Non-TIFF content is returned unchanged regardless of `frame_index`.
+When `source_frame_index` is set, materialization extracts a single frame from a multi-frame TIFF and returns it as a standalone TIFF. Non-TIFF content is returned unchanged regardless of `source_frame_index`.
 
 Materialization can happen at read time (`materialize_on_read=True`) or write time (`materialize_on_write=True`).
 
@@ -152,6 +153,8 @@ stages/interleaved/
 │       └── webdataset.py           # InterleavedWebdatasetWriterStage
 └── utils/
     ├── constants.py                # Default file extensions
-    ├── materialization.py          # Three-strategy materialization dispatch
+    ├── materialization.py          # Two-strategy materialization dispatch
+    ├── parquet_utils.py            # Parquet read/write helpers: the FILE footer mark, the cuDF backend
+    ├── schema.py                   # Schema alignment, conversion of the old JSON source_ref
     └── validation_utils.py         # Field validation, storage options resolution
 ```

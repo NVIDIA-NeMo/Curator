@@ -17,7 +17,7 @@
 Factory helpers (non-fixture functions)
 ----------------------------------------
 make_row           -- Build a single interleaved row dict with sensible defaults.
-make_image_row     -- Build an image row dict with encoded source_ref.
+make_image_row     -- Build an image row dict with a FILE source_ref.
 make_image_task    -- Build an InterleavedBatch from a list of row dicts.
 make_interleaved_batch -- Build a standard metadata+text+image batch.
 write_tar          -- Write a tar archive from a ``{name: bytes}`` map.
@@ -81,9 +81,9 @@ def build_jpeg_in_tiff(n_frames: int = 2, width: int = 32, height: int = 32) -> 
     return buf.getvalue()
 
 
-def write_tar(tar_path: Path, members: dict[str, bytes]) -> str:
+def write_tar(tar_path: Path, members: dict[str, bytes], mode: str = "w") -> str:
     """Write a tar archive with the given ``{member_name: payload}`` map."""
-    with tarfile.open(tar_path, "w") as tf:
+    with tarfile.open(tar_path, mode) as tf:
         for name, payload in members.items():
             info = tarfile.TarInfo(name=name)
             info.size = len(payload)
@@ -123,7 +123,7 @@ def make_text_row(
     sample_id: str = "s1",
     position: int = 0,
     text_content: str | None = None,
-    source_ref: str | None = None,
+    source_ref: dict[str, object] | None = None,
 ) -> dict:
     """Build a ``text`` modality row dict.
 
@@ -139,7 +139,7 @@ def make_text_row(
 
 def make_metadata_row(
     sample_id: str = "s1",
-    source_ref: str | None = None,
+    source_ref: dict[str, object] | None = None,
 ) -> dict:
     """Build a ``metadata`` modality row dict (position is always -1).
 
@@ -188,7 +188,7 @@ def make_image_row(
     byte_size: int | None = None,
     content_type: str = "image/jpeg",
 ) -> dict:
-    """Build an image row dict with an encoded *source_ref*.
+    """Build an image row dict with a FILE *source_ref*.
 
     Defaults to ``sample_id="s1"``, ``position=0``, and
     ``content_type="image/jpeg"``.
@@ -206,14 +206,38 @@ def make_image_row(
         "content_type": content_type,
         "text_content": None,
         "binary_content": None,
-        "source_ref": InterleavedBatch.build_source_ref(
-            path=path,
-            member=member,
-            byte_offset=byte_offset,
-            byte_size=byte_size,
-        ),
+        "source_ref": InterleavedBatch.build_source_ref(path, byte_offset, byte_size),
+        "source_member": member,
         "materialize_error": None,
     }
+
+
+def file_reference_table() -> pa.Table:
+    """Rows with a byte-range reference, an inline one, a passthrough column and a fixed-size list column with null rows."""
+    payload = b"\x89PNG\xff\xfe\x00\x01"  # not valid UTF-8: cuDF carries binary columns as strings
+    rows = [
+        {"modality": "metadata", "position": -1, "content_type": "application/json", "text_content": "{}"},
+        {"modality": "text", "position": 0, "content_type": "text/plain", "text_content": "caption"},
+        {
+            "modality": "image",
+            "position": 1,
+            "content_type": "image/jpeg",
+            "source_ref": InterleavedBatch.build_source_ref("s3://bucket/shard.tar", offset=512, size=1024),
+            "source_member": "a.jpg",
+        },
+        {
+            "modality": "image",
+            "position": 2,
+            "content_type": "image/png",
+            "binary_content": payload,
+            "source_ref": {"inline": payload, "content_type": "image/png"},
+        },
+    ]
+    table = pa.Table.from_pylist([{"sample_id": "s1", **row} for row in rows], schema=INTERLEAVED_SCHEMA)
+    table = table.append_column("url", pa.array(["http://example.com"] * len(rows), pa.large_string()))
+    # Every null row of a fixed-size list spans child values: cuDF and PyArrow before 25 write the column as a list.
+    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
+    return table.append_column("vec", vectors)
 
 
 def make_image_task(rows: list[dict], metadata: dict | None = None) -> InterleavedBatch:
@@ -311,9 +335,8 @@ def single_row_table() -> pa.Table:
                 position=0,
                 modality="text",
                 text_content="hello",
-                source_ref=json.dumps(
-                    {"path": "/dataset/shard.tar", "member": "s1.json", "byte_offset": 10, "byte_size": 20}
-                ),
+                source_ref=InterleavedBatch.build_source_ref("/dataset/shard.tar", 10, 20),
+                source_member="s1.json",
             )
         ],
         schema=INTERLEAVED_SCHEMA,
