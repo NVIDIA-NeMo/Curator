@@ -74,6 +74,8 @@ def create_nemotron_parse_inference_server(  # noqa: PLR0913
     if request_timeout_s < 1:
         msg = f"request_timeout_s must be at least 1, got {request_timeout_s}"
         raise ValueError(msg)
+    # The workers load the model from their own working directories.
+    model_path = str(Path(model_path).absolute())
     draft_model = {"method": "dflash", "model": f"{model_path}/dflash2", "num_speculative_tokens": 16}
 
     model = DynamoVLLMModelConfig(

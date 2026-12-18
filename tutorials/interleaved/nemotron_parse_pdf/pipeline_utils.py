@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
@@ -46,6 +47,7 @@ def create_nemotron_parse_pdf_argparser() -> argparse.ArgumentParser:
     )
     server.add_argument(
         "--model-path",
+        type=os.path.abspath,
         help="Local copy of the model repository; Curator then serves it through Dynamo on this cluster's GPUs",
     )
     parser.add_argument("--inference-server-model-name", default=DEFAULT_MODEL_NAME, help="Served model name")

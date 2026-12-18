@@ -60,6 +60,14 @@ def test_chat_template_puts_the_image_before_the_prompt() -> None:
     assert template.render(messages=[{"role": "user", "content": content}]) == "<pad>\n" + PROMPT
 
 
+def test_relative_model_path_becomes_absolute() -> None:
+    server = create_nemotron_parse_inference_server(model_path="models/nemotron-parse")
+
+    expected = str(Path("models/nemotron-parse").absolute())
+    assert server.models[0].model_identifier == expected
+    assert server.models[0].engine_kwargs["speculative_config"]["model"] == f"{expected}/dflash2"
+
+
 @pytest.mark.parametrize("num_replicas", [0, -1])
 def test_rejects_non_positive_replica_count(num_replicas: int) -> None:
     with pytest.raises(ValueError, match="num_replicas must be >= 1"):
