@@ -216,13 +216,9 @@ def test_source_paths_must_match_the_configured_consumer(tmp_path: Path, columns
     assert any(issue["code"] == "source_schema_mismatch" for issue in result["issues"]) is ("recording" not in columns)
 
 
-@pytest.mark.parametrize("consumer", ["AudioSegmentWriterStage", "GetAudioDurationStage"])
-def test_invalidated_path_identifies_the_handoff(tmp_path: Path, consumer: str) -> None:
-    params = (
-        {"output_dir": str(tmp_path / "clips")}
-        if consumer == "AudioSegmentWriterStage"
-        else {"input_residency": "file"}
-    )
+def test_invalidated_path_identifies_the_handoff(tmp_path: Path) -> None:
+    consumer = "GetAudioDurationStage"
+    params = {"input_residency": "file"}
     recipe = _recipe(
         tmp_path,
         [
@@ -241,6 +237,81 @@ def test_invalidated_path_identifies_the_handoff(tmp_path: Path, consumer: str) 
     assert "waveform" in issue["message"]
     assert not issue.get("escalate_to")
     assert not any(i["code"] == "source_schema_mismatch" for i in verdict["issues"])
+
+
+def test_folder_path_loss_preserves_clip_scope(tmp_path: Path) -> None:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": "GetAudioDurationStage", "params": {"input_residency": "file"}},
+        ],
+        {},
+    )
+    recipe["stages"][0] = {"ref": "CreateInitialManifestAudioFolderStage", "params": {"data_dir": str(tmp_path)}}
+    verdict = aa.validate(recipe)
+    issue = next(i for i in verdict["issues"] if i["code"] == "key_removed_upstream")
+    assert "clip waveform" in issue["fix"]
+    assert not verdict["runnable"]
+
+
+def _clip_duration_recipe(tmp_path: Path, path: str, mode: str) -> dict:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {
+                "ref": "ResampleAudioStage",
+                "params": {
+                    "resampled_audio_dir": str(tmp_path / "pcm"),
+                    "keep_waveform_in_task": True,
+                    "resampled_audio_filepath_key": path,
+                },
+            },
+            {
+                "ref": "VADSegmentationStage",
+                "params": {
+                    "nested": False,
+                    "keep_segment_waveform_in_task": True,
+                    "input_residency": "waveform",
+                },
+            },
+            {"ref": "GetAudioDurationStage", "params": {"audio_filepath_key": path, "input_residency": mode}},
+            {"ref": "AudioToDocumentStage", "params": {"strict_json": True}},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    recipe["stages"][-1]["ref"] = "DocumentBatchJsonlWriterStage"
+    return recipe
+
+
+@pytest.mark.parametrize("path", ["resampled_audio_filepath", "work_path"])
+def test_parent_file_cannot_measure_clip_duration(tmp_path: Path, path: str) -> None:
+    recipe = _clip_duration_recipe(tmp_path, path, "file")
+    verdict = aa.validate(recipe)
+    assert not verdict["runnable"]
+    issue = next(i for i in verdict["issues"] if i["code"] == "upstream_path_unavailable")
+    assert issue["stage"] == "GetAudioDurationStage"
+    assert path in issue["message"]
+    assert "parent recording" in issue["message"]
+    assert "VADSegmentationStage" in issue["message"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "waveform"])
+def test_resident_clip_can_keep_parent_path(tmp_path: Path, mode: str) -> None:
+    recipe = _clip_duration_recipe(tmp_path, "work_path", mode)
+    assert aa.validate(recipe)["runnable"]
+
+
+def test_writer_can_replace_parent_path_before_file_read(tmp_path: Path) -> None:
+    recipe = _clip_duration_recipe(tmp_path, "work_path", "file")
+    recipe["stages"].insert(
+        3,
+        {
+            "ref": "AudioSegmentWriterStage",
+            "params": {"output_dir": str(tmp_path / "clips"), "audio_filepath_key": "work_path"},
+        },
+    )
+    assert aa.validate(recipe)["runnable"]
 
 
 def test_resident_alternative_after_path_invalidation(tmp_path: Path) -> None:

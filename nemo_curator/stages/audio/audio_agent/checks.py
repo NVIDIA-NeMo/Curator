@@ -144,6 +144,13 @@ def run_checks(ctx: CheckContext) -> CheckResult:
     return merged
 
 
+_HANDOFF_FIX = (
+    "Inspect configured writes, invalidations and read alternatives. Match the requested item and scope. "
+    "After a split, use the clip waveform or a file written for that clip. A surviving parent path can "
+    "identify the recording but cannot supply the clip audio. Only reorder stages if the result is equivalent."
+)
+
+
 def _fix_for(code: str) -> str | None:
     return {
         "unsatisfied_reads": "insert an upstream stage that produces the missing role (see find_producers)",
@@ -182,7 +189,7 @@ def _fix_for(code: str) -> str | None:
             "same schedule, in a shape the executor accepts. This is an error rather than a warning "
             "because it is a certainty, not a gap in what validation could see"
         ),
-        "key_removed_upstream": "reorder so the reader runs before the stage that removes the key, or re-produce the key",
+        "key_removed_upstream": _HANDOFF_FIX,
         "unsatisfied_reads_in_composite": (
             "a stage INSIDE a composite reads a key nothing upstream produces. The composite's own "
             "contract is silent about this, so it will validate and then fail once that inner stage "
@@ -208,6 +215,46 @@ def _escalate_for(code: str) -> str | None:
 # --------------------------------------------------------------------------- #
 # registered checks
 # --------------------------------------------------------------------------- #
+@dataclass
+class _AudioPathScope:
+    """Track disk outputs across fan-out without discarding recording identity keys."""
+
+    disk_paths: set[str] = field(default_factory=set)
+    parent_paths: dict[str, str] = field(default_factory=dict)
+
+    def stale_reads(self, contract: StageContract) -> set[str]:
+        # A path used only for identity is valid. Require an explicit file read,
+        # and leave consumers with a resident alternative to the normal checks.
+        stale = set(self.parent_paths)
+        required = stale.intersection(contract.reads.data_keys) if "file" in contract.reads.accepts else set()
+        alternatives = contract.reads_one_of
+        if alternatives and all(
+            "file" in spec.accepts and stale.intersection(spec.data_keys) for spec in alternatives
+        ):
+            for spec in alternatives:
+                required.update(stale.intersection(spec.data_keys))
+        return required
+
+    def advance(self, contract: StageContract, producer: str) -> None:
+        if not contract.preserves_upstream_keys:
+            self.disk_paths.clear()
+            self.parent_paths.clear()
+        displaced = set(contract.removes_keys) | set(contract.invalidates_keys) | set(contract.writes.data_keys)
+        if contract.invalidates_prior_writes:
+            displaced.update(contract.invalidates_prior_writes.data_keys)
+        self.disk_paths.difference_update(displaced)
+        for key in displaced:
+            self.parent_paths.pop(key, None)
+        if contract.cardinality == "1:N fan-out" and any(
+            contract.key_roles.get(key) == "audio_filepath" for key in contract.invalidates_keys
+        ):
+            self.parent_paths.update(dict.fromkeys(self.disk_paths, producer))
+        if "disk" in contract.writes.produces:
+            self.disk_paths.update(
+                key for key in contract.writes.data_keys if contract.key_roles.get(key) == "audio_filepath"
+            )
+
+
 @register("data_flow")
 def _check_data_flow(ctx: CheckContext) -> CheckResult:
     """Role/key composition, residency, and serializability (foundation).
@@ -240,13 +287,29 @@ def _check_data_flow(ctx: CheckContext) -> CheckResult:
     from nemo_curator.stages.audio._agent._composite import expand_composites
     from nemo_curator.stages.base import CompositeStage
 
+    scope = _AudioPathScope()
     for leaf in expand_composites(ctx.stages).stages:
         if isinstance(leaf.stage, CompositeStage):
+            scope = _AudioPathScope()
             continue
         try:
             contract = foundation.build_contract(leaf.stage)
-        except Exception:  # noqa: BLE001, S112 - already exposed by the foundation report
+        except Exception:  # noqa: BLE001 - already exposed by the foundation report
+            scope = _AudioPathScope()
             continue
+        for key in sorted(scope.stale_reads(contract)):
+            issues.append(
+                Issue(
+                    "upstream_path_unavailable",
+                    "error",
+                    f"{leaf.label} would open {key!r}, which still points to the parent recording "
+                    f"after {scope.parent_paths[key]} split it into clips.",
+                    stage_index=leaf.recipe_index,
+                    stage=leaf.label,
+                    fix=_HANDOFF_FIX,
+                )
+            )
+        scope.advance(contract, leaf.label)
         if not contract.wrappable:
             issues.append(
                 Issue(
@@ -882,12 +945,7 @@ def _check_source_schema(ctx: CheckContext) -> CheckResult:
                     + f". Keys still available before this stage include {sorted(gap.available)[:20]}.",
                     stage_index=gap.index,
                     stage=gap.consumer,
-                    fix=(
-                        "Inspect configured writes, invalidations and read alternatives across the handoff. "
-                        "A source identifier cannot supply a transformed item's audio. Prefer an accepted live "
-                        "representation. Otherwise check whether an existing producer can persist the required "
-                        "audio under a distinct key that reaches the consumer. Verify role, scope and output bindings."
-                    ),
+                    fix=_HANDOFF_FIX,
                 )
             ]
         )

@@ -28,11 +28,18 @@ output survives every intervening stage.
 1. If only the name differs, point the consumer's `*_key` at a live producer
    output with the same role and scope. Confirm both contracts with `describe`.
    Renaming provenance cannot make it the audio of a derived item.
-2. If a value was lost, check alternative reads and existing producers' output
-   modes. A consumer can require both resident data and a path. If supported,
-   have a producer retain the data and write a file under a separate path key.
-   Check that the key survives, bind the consumer to it, and verify what the
-   consumer actually reads and overwrites. Keep source identity separate.
+2. After a split, a path written before the split still identifies the parent
+   until a producer replaces it. Never open that file as the clip. Prefer the
+   clip waveform when supported. Otherwise write each clip first and bind
+   file readers to the new path. Check clip durations against their intervals.
+   A writer that encodes resident samples can use a parent path for identity
+   and replace it with the clip path. For example, a compatible 16 kHz mono
+   route uses `ResampleAudioStage(keep_waveform_in_task=True,
+   resampled_audio_filepath_key="work_path")`, speech detection on the
+   resident samples with resident clip output, then
+   `AudioSegmentWriterStage(audio_filepath_key="work_path")`. This saves
+   intermediate recordings. Use `work_path` for the encoded clips only after
+   the writer succeeds. Keep the original recording path separate.
 3. If needed, consider a different stage order only when it preserves the
    requested processing, units, timing and identity. Respect storage constraints,
    disclose extra files and any change in meaning, and ask before changing the goal.

@@ -316,8 +316,11 @@ locations) and trace each required read through the configured stages. Use the
 handoff checks in `references/routing.md`. A field present at ingestion can become
 unusable after a transformation.
 
-On a rejection, identify the first broken handoff. For `upstream_path_unavailable`
-or `key_role_conflict`, inspect the named stages with their actual parameters.
+On a rejection, identify the first broken handoff. For `upstream_path_unavailable`,
+`key_removed_upstream`, or `key_role_conflict`, inspect the named stages with
+their actual parameters. After a split, check that any file the next stage
+opens contains the clip. A surviving recording path can still point to the
+whole recording, even if validation and smoke succeed.
 For `source_schema_mismatch`, check the observed source fields and configured
 reader. Change a binding only when the role and scope match. If that cannot
 work, try a different supported representation or producer configuration before
