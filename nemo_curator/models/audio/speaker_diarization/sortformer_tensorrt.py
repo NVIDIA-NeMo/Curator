@@ -979,6 +979,13 @@ class TensorRTSortformerAdapter:
         if self._config is None:
             msg = "TensorRTSortformerAdapter is not initialized"
             raise RuntimeError(msg)
+        if (
+            probabilities.ndim != _FEATURE_INPUT_RANK
+            or not probabilities.numel()
+            or not probabilities.isfinite().all()
+        ):
+            msg = "Expected a nonempty finite [frames, speakers] Sortformer posterior tensor"
+            raise ValueError(msg)
         frame_step = float(self._config["output_step_ms"]) / 1000
         segments: list[DiarizationSegment] = []
         active_speakers = (probabilities > self.speech_threshold).any(dim=0).nonzero().flatten().tolist()

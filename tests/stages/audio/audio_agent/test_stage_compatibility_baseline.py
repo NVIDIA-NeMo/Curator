@@ -84,10 +84,13 @@ LEGACY_STAGE_NAMES = (
 
 ADDITIVE_STAGE_NAMES = (
     "ChannelCountStage",
+    "ChannelSpeechActivityStage",
     "DocumentBatchJsonlWriterStage",
     "ManifestCheckpointStage",
+    "NonspeechWindowsStage",
     "PreserveByValueConditionsStage",
     "SampleRateFilterStage",
+    "WebDatasetAudioReferenceStage",
 )
 
 # Update this digest only after comparing the complete stage payloads and reviewing
@@ -99,8 +102,10 @@ ADDITIVE_STAGE_NAMES = (
 # optional keys: read_error_key on ASRStage and ResampleAudioStage,
 # original_sampling_rate_key and original_channels_key on ResampleAudioStage,
 # and start_sec_key and end_sec_key on VADSegmentationStage.
+# The nonspeech recipe also adds optional required_fields on the manifest reader stages
+# and runtime_env on the ASR stage. All three default to None.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "2bb070e596df24aee071e2ca05444b6714adb5c5c023fa6f86a60fee57ed9e7e"  # pragma: allowlist secret
+    "63984e641ebbcf9687002ac36be927bb3071ce341d819e05cce2c3243959eaf9"  # pragma: allowlist secret
 )
 
 

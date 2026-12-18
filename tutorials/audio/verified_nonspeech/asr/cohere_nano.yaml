@@ -1,0 +1,10 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
+model_id: CohereLabs/cohere-transcribe-2.0-nano
+adapter_kwargs:
+  runtime_versions:
+    vllm: 0.35.0rc1.dev937+g562b8b37a
+  revision: 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8  # pragma: allowlist secret (public Hugging Face commit)
+  exclude_files: ["fp8_scales.safetensors"]

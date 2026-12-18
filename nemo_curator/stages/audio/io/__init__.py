@@ -21,6 +21,7 @@ _LAZY = {
     "NeMoSpeechDiscoveryStage": "nemo_curator.stages.audio.io.nemo_speech_reader",
     "NeMoSpeechReaderStage": "nemo_curator.stages.audio.io.nemo_speech_reader",
     "NeMoSpeechWriterStage": "nemo_curator.stages.audio.io.nemo_speech_writer",
+    "WebDatasetAudioReferenceStage": "nemo_curator.stages.audio.io.webdataset_reference",
     "derive_manifest_shard_key": "nemo_curator.stages.audio.io.shard_key",
     "finalize_nemo_speech_output": "nemo_curator.stages.audio.io.nemo_speech_writer",
 }
@@ -30,6 +31,7 @@ __all__ = [
     "NeMoSpeechDiscoveryStage",
     "NeMoSpeechReaderStage",
     "NeMoSpeechWriterStage",
+    "WebDatasetAudioReferenceStage",
     "derive_manifest_shard_key",
     "finalize_nemo_speech_output",
 ]

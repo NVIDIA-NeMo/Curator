@@ -189,6 +189,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     local_bucketing: bool = False
     num_workers_override: int | None = None
     read_error_key: str = "read_error"
+    runtime_env: dict[str, Any] | None = None
 
     BATCH_ONLY = True
     INTERNAL_KEY_FIELDS = frozenset(

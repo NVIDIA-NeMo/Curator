@@ -19,6 +19,7 @@
     "extras": ["audio_cuda13"],
     "paths": [
       "tests/stages/audio",
+      "tests/models/asr/test_accelerated.py",
       "tests/models/asr/test_nemo_asr.py",
       "tests/models/asr/test_faster_whisper_gpu.py",
       "tests/models/audio/sed/test_cnn14.py"

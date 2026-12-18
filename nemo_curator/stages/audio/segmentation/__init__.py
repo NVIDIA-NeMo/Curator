@@ -23,11 +23,13 @@ from __future__ import annotations
 from importlib import import_module
 
 _LAZY = {
+    "ChannelSpeechActivityStage": "nemo_curator.stages.audio.segmentation.channel_activity",
+    "NonspeechWindowsStage": "nemo_curator.stages.audio.segmentation.nonspeech_windows",
     "SpeakerSeparationStage": "nemo_curator.stages.audio.segmentation.speaker_separation",
     "VADSegmentationStage": "nemo_curator.stages.audio.segmentation.vad_segmentation",
 }
 
-__all__ = ["SpeakerSeparationStage", "VADSegmentationStage"]
+__all__ = ["ChannelSpeechActivityStage", "NonspeechWindowsStage", "SpeakerSeparationStage", "VADSegmentationStage"]
 
 
 def __getattr__(name: str) -> object:

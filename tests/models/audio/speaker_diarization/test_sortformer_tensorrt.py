@@ -704,3 +704,11 @@ def test_sortformer_stage_constructs_tensorrt_adapter(tmp_path: Path) -> None:
     )
 
     assert isinstance(stage._create_adapter(), TensorRTSortformerAdapter)
+
+
+@pytest.mark.parametrize("probabilities", [torch.empty(0, 4), torch.full((8, 4), float("nan"))])
+def test_unusable_posteriors_cannot_produce_empty_diarization(tmp_path: Path, probabilities: torch.Tensor) -> None:
+    adapter = _adapter(tmp_path)
+    adapter._config = _config()
+    with pytest.raises(ValueError, match="nonempty finite"):
+        adapter._segments(probabilities)

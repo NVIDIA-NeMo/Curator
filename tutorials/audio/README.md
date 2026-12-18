@@ -5,6 +5,7 @@ Hands-on tutorials for curating audio data with NeMo Curator.
 The [Granary v2 tutorials](granary_v2/README.md) hold the English and European
 end-to-end pipelines; [Granary v3 Indic](granary_v3_indic/README.md) holds the
 Indic end-to-end pipeline.
+The [verified nonspeech tutorial](verified_nonspeech/README.md) builds reference-only, empty-transcript training cuts from WebDataset recordings.
 
 **New to audio curation?** Start with the [Audio Getting Started Guide](https://docs.nvidia.com/nemo/curator/latest/get-started/audio.html) for setup and basic concepts.
 

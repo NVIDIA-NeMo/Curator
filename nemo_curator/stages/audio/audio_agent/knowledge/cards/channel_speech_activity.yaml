@@ -1,0 +1,21 @@
+stage_id: ChannelSpeechActivityStage
+category: segment
+summary: Run a VAD or diarization provider on overlapping windows of each channel and keep per-channel native-frame activity intervals.
+composition:
+  typical_upstream: [WebDatasetAudioReferenceStage]
+  typical_downstream: [NonspeechWindowsStage]
+params_of_note:
+  detector: Selects the adapter protocol, either vad or diarization.
+  channel_intervals_key: One list per input channel, with half-open pairs of native sample frames.
+notes:
+  - A completed empty channel and a failed model call have distinct outcomes. Failures raise.
+  - Configure the adapter's supported device using the stage resources.
+semantic_facts:
+  channel_frame_intervals:
+    meaning: Half-open speech intervals indexed separately for each input channel.
+    unit: Sample frames at the input waveform rate.
+    provenance: Successful VAD or diarization adapter inference on overlapping windows.
+    scope: The supplied waveform. Frame zero is crop-local when the stage runs after fan-out.
+    counterexamples: ["An empty list for a channel does not establish absence of speech outside this waveform."]
+verified: {semantic_facts: mechanical, params: mechanical, use_cases: best_guess}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2026-12-12"}

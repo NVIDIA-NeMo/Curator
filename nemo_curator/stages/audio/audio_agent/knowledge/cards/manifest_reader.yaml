@@ -18,6 +18,7 @@ composition:
   typical_upstream: []
   typical_downstream: [MonoConversionStage, ResampleAudioStage, GetAudioDurationStage]
 params_of_note:
+  required_fields: "Optional manifest fields to validate and declare as outputs; supports structured source references."
   manifest_path: "path or list of paths to JSONL manifests (local or cloud)"
   files_per_partition: "number of manifest files per partition (default 1)"
   blocksize: "target partition size (alternative to files_per_partition)"

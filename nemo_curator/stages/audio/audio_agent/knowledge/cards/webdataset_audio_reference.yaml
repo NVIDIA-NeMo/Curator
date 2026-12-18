@@ -1,0 +1,20 @@
+stage_id: WebDatasetAudioReferenceStage
+category: ingest
+summary: Decode one byte-indexed audio member from an uncompressed tar, preserving the native channels, sample rate, and original reference.
+composition:
+  typical_upstream: [ManifestReaderStage]
+  typical_downstream: [ChannelSpeechActivityStage]
+params_of_note:
+  audio_member_key: Field containing shard, member, start_byte, end_byte, sample_rate, num_frames and channels.
+notes:
+  - Invalid member names, padded byte extents, decoded geometry, and nonfinite samples raise errors.
+  - Storage credentials and protocol support are supplied by the caller's fsspec filesystem.
+semantic_facts:
+  waveform:
+    meaning: Channel-first decoded PCM samples in original channel order.
+    unit: Float32 amplitude at the original sample rate.
+    provenance: The indexed byte range of one encoded audio member, decoded with libsndfile.
+    scope: The whole source member.
+    counterexamples: ["The waveform may contain speech or may have more than one channel."]
+verified: {semantic_facts: mechanical, params: mechanical, use_cases: best_guess}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2026-12-12"}

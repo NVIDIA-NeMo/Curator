@@ -48,12 +48,14 @@ class ManifestReaderStage(AgentReady, ProcessingStage[FileGroupTask, AudioTask])
             run at a filtered copy, so the rows a partial run emits are the rows a full run
             would have emitted.
         include_files_key: Which row column holds that path.
+        required_fields: Optional manifest schema. Verify each emitted row has these fields and advertise them to the pipeline.
     """
 
     name: str = "manifest_reader_stage"
     _: KW_ONLY
     include_files: list[str] | None = None
     include_files_key: str = "audio_filepath"
+    required_fields: tuple[str, ...] | None = None
     # Declared statically as well as in describe(): a narrowable source has to be readable as
     # safe-to-narrow without constructing it, which is how the instance-free conformance sweep
     # sees it.
@@ -82,6 +84,11 @@ class ManifestReaderStage(AgentReady, ProcessingStage[FileGroupTask, AudioTask])
                         row = json.loads(line.strip())
                         if wanted is not None and not _row_names_file(row, self.include_files_key, wanted):
                             continue
+                        if self.required_fields is not None:
+                            missing = [key for key in self.required_fields if key not in row]
+                            if missing:
+                                msg = f"Missing required manifest fields {missing} in {manifest}"
+                                raise ValueError(msg)
                         results.append(
                             AudioTask(
                                 dataset_name=task.dataset_name,
@@ -111,7 +118,9 @@ class ManifestReaderStage(AgentReady, ProcessingStage[FileGroupTask, AudioTask])
             # rows do not carry whenever ``include_files_key`` is configured: a manifest of
             # ``recording_path`` validated clean against a default consumer, which then found
             # no path at runtime.
-            writes=IOSpec(data_keys=[self.include_files_key]),
+            writes=IOSpec(
+                data_keys=list(self.required_fields) if self.required_fields is not None else [self.include_files_key]
+            ),
             cardinality="1:N fan-out",
             gates=Gates(lifecycle_side_effects=True, per_row_independent=True),
         )
@@ -133,6 +142,7 @@ class ManifestReader(AgentReady, CompositeStage[EmptyTask, AudioTask]):
         storage_options: Storage options for cloud paths (S3, GCS credentials, endpoints).
         include_files: Read only the rows naming these audio files (see ``ManifestReaderStage``).
         include_files_key: Which row column holds the audio path.
+        required_fields: Optional required keys for structured manifests without an audio path column.
     """
 
     manifest_path: str | list[str]
@@ -144,6 +154,7 @@ class ManifestReader(AgentReady, CompositeStage[EmptyTask, AudioTask]):
     _: KW_ONLY
     include_files: list[str] | None = None
     include_files_key: str = "audio_filepath"
+    required_fields: tuple[str, ...] | None = None
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(gates=Gates(per_row_independent=True))
     KEY_ROLE_OVERRIDES: ClassVar[Mapping[str, Role]] = {"include_files_key": "audio_filepath"}
 
@@ -162,6 +173,7 @@ class ManifestReader(AgentReady, CompositeStage[EmptyTask, AudioTask]):
             ManifestReaderStage(
                 include_files=self.include_files,
                 include_files_key=self.include_files_key,
+                required_fields=self.required_fields,
             ),
         ]
 

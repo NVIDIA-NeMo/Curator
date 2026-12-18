@@ -1,0 +1,14 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
+model_id: nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
+batch_size: ${.adapter_kwargs.engine_kwargs.max_num_seqs}
+max_audio_sec_per_actor: 3840
+adapter_kwargs:
+  runtime_versions:
+    vllm: 0.35.0rc1.dev937+g562b8b37a
+  revision: c889ab03f31f12d73b74227bc56f3d3b22ac1fa6  # pragma: allowlist secret (public Hugging Face commit)
+  engine_kwargs:
+    max_model_len: 2048
+    max_num_seqs: 128

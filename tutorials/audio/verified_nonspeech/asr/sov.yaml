@@ -1,0 +1,13 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+adapter_target: nemo_curator.models.asr.accelerated.VLLMSpeechASR
+model_id: salesforce-sovereign-intelligence/SOV-Transcribe-1
+adapter_kwargs:
+  runtime_versions:
+    vllm: 0.32.0
+    sov-transcribe-vllm: 0.1.0
+  revision: 505d8fae243924c0d8acdc622f7f0abab344eba3  # pragma: allowlist secret (public Hugging Face commit)
+  engine_kwargs:
+    max_model_len: 4096
+    max_num_seqs: 8
