@@ -32,7 +32,13 @@ from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYB
 class IndicConformerMonolingualASR:
     """``ASRAdapter`` that routes each row to the IndicConformer checkpoint of its language."""
 
-    def __init__(self, model_id: str, revisions: dict[str, str] | None = None, **adapter_kwargs: Any):  # noqa: ANN401
+    def __init__(
+        self,
+        model_id: str,
+        revisions: dict[str, str] | None = None,
+        pytorch_languages: list[str] | None = None,
+        **adapter_kwargs: Any,  # noqa: ANN401
+    ):
         """Create the router.
 
         Args:
@@ -40,6 +46,8 @@ class IndicConformerMonolingualASR:
                 ``ai4bharat/indicconformer_stt_{lang}_hybrid_ctc_rnnt_large`` or a local ``.../{lang}.nemo`` path.
             revisions: Hugging Face revision per language code, for example ``{"bn": "<commit>"}``; a language
                 without one uses its repository's default branch.
+            pytorch_languages: Languages whose encoder stays on PyTorch when ``tensorrt_engine_dir`` is set, for
+                checkpoints whose TensorRT engine fails the builder's parity check.
             **adapter_kwargs: Passed to every ``IndicConformerHybridASR`` (decode mode, RNNT precision, ...).
                 ``tensorrt_engine_dir`` is a ``{lang}`` template as well: one engine bundle per language.
         """
@@ -53,6 +61,7 @@ class IndicConformerMonolingualASR:
             raise ValueError(msg)
         self.model_id = model_id
         self.revisions = dict(revisions or {})
+        self.pytorch_languages = frozenset(pytorch_languages or ())
         self._adapter_kwargs = adapter_kwargs
         self._num_gpus: int | None = None
         # shortcut: every checkpoint stays loaded (about 1 GB each, up to 22 per worker);
@@ -62,7 +71,9 @@ class IndicConformerMonolingualASR:
     def _new_adapter(self, language: str) -> IndicConformerHybridASR:
         kwargs = dict(self._adapter_kwargs)
         if kwargs.get("tensorrt_engine_dir") is not None:
-            kwargs["tensorrt_engine_dir"] = kwargs["tensorrt_engine_dir"].format(lang=language)
+            kwargs["tensorrt_engine_dir"] = (
+                None if language in self.pytorch_languages else kwargs["tensorrt_engine_dir"].format(lang=language)
+            )
         return IndicConformerHybridASR(
             self.model_id.format(lang=language), revision=self.revisions.get(language), **kwargs
         )

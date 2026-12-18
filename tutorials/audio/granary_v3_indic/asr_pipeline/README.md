@@ -30,7 +30,8 @@ No model in this stage takes a prompt.
 6. `ParakeetRiva_recovery` transcribes the Hindi clips into `fallback_model_prediction`; clips in other languages pass
    through it unchanged.
 7. `IndicConformer_recovery` transcribes the clips in the other 21 languages into `fallback_model_prediction`, one
-   checkpoint and TensorRT encoder per language on a whole GPU, then releases the clips' samples.
+   checkpoint and TensorRT encoder per language on a whole GPU (Malayalam and Tamil keep the PyTorch encoder), then
+   releases the clips' samples.
 8. `WhisperHallucination_asr` checks the recovery transcript the same way; a clean one clears the primary's
    hallucination flag (note `recovered:asr`).
 9. `SelectBestPredictionStage` writes `best_prediction`: the primary, or the recovery when it cleared the primary's flag

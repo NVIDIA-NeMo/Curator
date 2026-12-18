@@ -118,6 +118,8 @@ stages:
     adapter_kwargs:
       # The encoder runs on TensorRT: one bundle per language, built from that language's checkpoint (../README.md).
       tensorrt_engine_dir: ${model_dir}/indic_conformer/{lang}
+      # Their FP16 engines fail the builder's parity check on H100, so these two encoders stay on PyTorch.
+      pytorch_languages: [ml, ta]
       decode_mode: rnnt
       rnnt_precision: fp32
       revisions:
