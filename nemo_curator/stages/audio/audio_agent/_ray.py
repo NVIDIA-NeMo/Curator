@@ -581,10 +581,16 @@ def shutdown_cluster(address: str | None = None) -> bool:  # noqa: PLR0911 - one
     client = state.get("client")
     if client is None:
         return False
+    # ``ray start --block`` supervises the head: when a Ray process dies it writes which one
+    # and why into the capture file, then exits. Report that before the directory goes.
+    process = getattr(client, "ray_process", None)
+    died = process is not None and process.poll() is not None
     try:
         client.stop()
     except Exception:  # noqa: BLE001 - preserve ownership state for a safe retry
         return False
+    if died:
+        _report_start_log(os.path.join(temp_dir, "ray_start.log"))
 
     shutil.rmtree(temp_dir, ignore_errors=True)
     _restore_owned_environment(state)

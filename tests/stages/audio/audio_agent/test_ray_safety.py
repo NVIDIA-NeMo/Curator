@@ -368,6 +368,53 @@ def test_a_failed_start_reports_the_captured_ray_output_on_stderr(
     assert not temp_dir.exists()
 
 
+class _FakeProcess:
+    def __init__(self, returncode: int | None) -> None:
+        self.returncode = returncode
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+@pytest.mark.parametrize(
+    ("returncode", "reported"),
+    [(1, True), (None, False)],
+    ids=["head-died", "head-healthy"],
+)
+def test_shutdown_reports_the_captured_output_only_when_the_head_already_died(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    returncode: int | None,
+    reported: bool,
+) -> None:
+    """``ray start --block`` writes Ray's exit report into the capture file and then exits.
+
+    Shutdown removes that file with the session directory, so when the supervisor has
+    already exited its tail must reach stderr first. A head healthy at shutdown stays quiet.
+    """
+    temp_dir = tmp_path / "ray_audio_agent_died"
+    _mock_local_start(monkeypatch, temp_dir)
+    address = _ray.ensure_cluster()
+    client = _FakeRayClient.instances[-1]
+    cause = "Some Ray subprocesses exited unexpectedly: raylet [exit code=-9]"
+    with open(client.kwargs["ray_stdouterr_capture_file"], "w") as f:
+        f.write("x" * 100_000 + "\n" + cause + "\n")
+    client.ray_process = _FakeProcess(returncode)
+    capsys.readouterr()
+
+    assert _ray.shutdown_cluster(address) is True
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    if reported:
+        assert cause in captured.err
+        assert len(captured.err) < 10_000, "the tail is bounded"
+    else:
+        assert captured.err == ""
+    assert not temp_dir.exists()
+
+
 def test_shutdown_refuses_address_mismatch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
