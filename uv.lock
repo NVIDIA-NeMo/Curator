@@ -110,6 +110,11 @@ excludes = [
     { package = { name = "faster-whisper", version = "1.2.1" }, dependencies = ["onnxruntime"] },
 ]
 
+[[manifest.dependency-metadata]]
+name = "nemotron-parse"
+version = "3.5.0.post7"
+requires-dist = ["beautifulsoup4"]
+
 [[package]]
 name = "absl-py"
 version = "2.5.1"
@@ -6070,6 +6075,9 @@ math-cuda13 = [
     { name = "vllm", version = "0.22.0", source = { registry = "https://wheels.vllm.ai/0.22.0/cu130" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "warcio" },
 ]
+nemotron-parse = [
+    { name = "nemotron-parse" },
+]
 sdg-cpu = [
     { name = "data-designer" },
 ]
@@ -6321,6 +6329,7 @@ requires-dist = [
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'video-cuda13'" },
     { name = "nemo-text-processing", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')" },
     { name = "nemo-toolkit", extras = ["asr"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')", specifier = ">=2.7.2" },
+    { name = "nemotron-parse", marker = "extra == 'nemotron-parse'", git = "https://huggingface.co/nvidia/Nemotron-3.5-Parse?rev=c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423" },
     { name = "nixl-cu13", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'inference-server') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'inference-server')", specifier = ">=0.10.0", index = "https://pypi.org/simple" },
     { name = "nvidia-cublas-cu12", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-cuda13'", specifier = ">=12.8,<13" },
     { name = "nvidia-cudnn-cu13", marker = "extra == 'audio-cuda13'" },
@@ -6404,7 +6413,7 @@ requires-dist = [
     { name = "wget", marker = "extra == 'audio-common'" },
     { name = "whisperx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')", specifier = ">=3.8.4" },
 ]
-provides-extras = ["cuda13", "cv2", "vllm", "inference-server", "deduplication-cuda13", "audio-common", "audio-simulation", "audio-cpu", "audio-cuda13", "audio-tensorrt", "image-cpu", "image-cuda13", "translation-common", "translation-metrics", "translation-segmentation", "translation-aws", "translation-google", "translation-nmt", "translation-all", "text-cpu", "lance", "text-cuda13", "video-cpu", "video-cuda13", "video-media", "math-cpu", "math-cuda13", "interleaved-cpu", "interleaved-cuda13", "sdg-cpu", "sdg-cuda13", "all"]
+provides-extras = ["cuda13", "cv2", "vllm", "inference-server", "deduplication-cuda13", "audio-common", "audio-simulation", "audio-cpu", "audio-cuda13", "audio-tensorrt", "image-cpu", "image-cuda13", "translation-common", "translation-metrics", "translation-segmentation", "translation-aws", "translation-google", "translation-nmt", "translation-all", "text-cpu", "lance", "text-cuda13", "video-cpu", "video-cuda13", "video-media", "math-cpu", "math-cuda13", "interleaved-cpu", "interleaved-cuda13", "nemotron-parse", "sdg-cpu", "sdg-cuda13", "all"]
 
 [package.metadata.requires-dev]
 build = [
@@ -6515,6 +6524,14 @@ asr = [
     { name = "wandb" },
     { name = "webdataset" },
     { name = "whisper-normalizer" },
+]
+
+[[package]]
+name = "nemotron-parse"
+version = "3.5.0.post7"
+source = { git = "https://huggingface.co/nvidia/Nemotron-3.5-Parse?rev=c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423#c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423" }
+dependencies = [
+    { name = "beautifulsoup4" },
 ]
 
 [[package]]
