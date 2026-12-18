@@ -41,11 +41,14 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '20'
+          package-manager-cache: false
 
       - name: Install fixed Fern CLI
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/fern-cli" --ignore-scripts --no-audit --no-fund fern-api@5.149.0
+          mkdir -p "$RUNNER_TEMP/fern-cli"
+          cp .github/fern-cli/package.json .github/fern-cli/package-lock.json "$RUNNER_TEMP/fern-cli/"
+          npm ci --prefix "$RUNNER_TEMP/fern-cli" --ignore-scripts --no-audit --no-fund
           printf '%s\n' '{"organization":"nvidia","version":"5.149.0"}' > fern/fern.config.json
 
       - name: Generate library reference MDX (autodocs)
