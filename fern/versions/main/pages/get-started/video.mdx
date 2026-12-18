@@ -122,7 +122,7 @@ Complete these five steps to install Curator, verify FFmpeg, run the splitting e
    python tutorials/video/getting-started/video_split_clip_example.py \
      --video-dir "$DATA_DIR" \
      --model-dir "$MODEL_DIR" \
-     --output-clip-path "$OUT_DIR" \
+     --output-path "$OUT_DIR" \
      --splitting-algorithm fixed_stride \
      --fixed-stride-split-duration 10.0 \
      --embedding-algorithm cosmos-embed1-224p \
@@ -211,7 +211,7 @@ This quickstart uses **Cosmos-Embed1-224p**.
 
 Use local paths for local processing. The quickstart uses `DATA_DIR`, `OUT_DIR`, and `MODEL_DIR` for input, output, and model locations.
 
-For S3-compatible storage, configure credentials in `~/.aws/credentials` and use `s3://` paths for `--video-dir` and `--output-clip-path`. Apply these storage rules:
+For S3-compatible storage, configure credentials in `~/.aws/credentials` and use `s3://` paths for `--video-dir` and `--output-path`. Apply these storage rules:
 
 - Read input videos from S3 paths and write output clips to S3 paths.
 - Keep model files local for performance.
@@ -223,7 +223,7 @@ For complex configurations, store the command-line arguments in a file and pass 
 
 ```bash
 echo '--video-dir /data/videos
---output-clip-path /data/output
+--output-path /data/output
 --splitting-algorithm fixed_stride
 --fixed-stride-split-duration 10.0
 --embedding-algorithm cosmos-embed1-224p
