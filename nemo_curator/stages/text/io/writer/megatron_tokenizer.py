@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import secrets
 import struct
 import uuid
 from dataclasses import dataclass, field
@@ -34,7 +35,11 @@ _INDEX_HEADER = b"MMIDIDX\x00\x00"
 
 @dataclass
 class MegatronTokenizerWriter(BaseWriter):
-    """Writer that writes a DocumentBatch to Megatron ready tokenized files."""
+    """Write a Megatron binary and index, staging both before publishing the index last.
+
+    Rollback is best effort and assumes a single writer per prefix. Filesystem
+    moves are not an atomic two-file commit, particularly on object stores.
+    """
 
     model_identifier: str | None = None
     cache_dir: str | None = None
@@ -102,11 +107,6 @@ class MegatronTokenizerWriter(BaseWriter):
             filename = uuid.uuid4().hex
 
         file_prefix = self.fs.sep.join([self._fs_path, filename])
-        for file_extension in self.file_extension:
-            file_path = file_prefix + file_extension
-            if self.fs.exists(file_path):
-                logger.debug(f"File {file_path} already exists, overwriting it")
-
         token_size = (
             -1
             if self.tokenizer.vocab_size is None
@@ -129,8 +129,10 @@ class MegatronTokenizerWriter(BaseWriter):
 
         df = task.to_pandas()
 
+        suffix = f".{secrets.token_hex(12)}.tmp"
+        binary, index = file_prefix + ".bin", file_prefix + ".idx"
         try:
-            with self.fs.open(file_prefix + ".bin", "wb") as bin_file:
+            with self.fs.open(binary + suffix, "wb") as bin_file:
                 for batch in batched(df[self.text_field], self.tokenization_batch_size):
                     tokens_batch = self.tokenizer.batch_encode_plus(
                         batch,
@@ -141,13 +143,12 @@ class MegatronTokenizerWriter(BaseWriter):
                         return_attention_mask=False,
                     ).input_ids
                     self.write_data(bin_file, token_dtype, eod_token_id, tokens_batch, sequence_lengths)
-        except Exception as e:
-            logger.error(f"Error while writing tokens to {file_prefix}: {e}")
-            if self.fs.exists(file_prefix + ".bin"):
-                self.fs.remove(file_prefix + ".bin")
+            self.write_idx_data(file_prefix, token_size, token_dtype_code, sequence_lengths, suffix=suffix)
+            self._publish_pair(binary, index, suffix)
+        except Exception:
+            self._remove_if_present(binary + suffix)
+            self._remove_if_present(index + suffix)
             raise
-
-        self.write_idx_data(file_prefix, token_size, token_dtype_code, sequence_lengths)
 
         logger.debug(f"Written batch to {file_prefix} with {num_docs} documents ({sum(sequence_lengths)} tokens)")
 
@@ -164,6 +165,43 @@ class MegatronTokenizerWriter(BaseWriter):
             },
             _stage_perf=task._stage_perf,
         )
+
+    def _remove_if_present(self, path: str) -> None:
+        try:
+            if self.fs.exists(path):
+                self.fs.rm(path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not clean up {path}: {exc}")
+
+    def _publish_pair(self, binary: str, index: str, suffix: str) -> None:
+        backups = {}
+        attempted = []
+        try:
+            # Hide the old index before replacing the data it describes.
+            for path in (index, binary):
+                if self.fs.exists(path):
+                    backup = path + suffix + ".bak"
+                    self.fs.mv(path, backup)
+                    backups[path] = backup
+            for path in (binary, index):
+                # A remote move may create the destination before raising.
+                attempted.append(path)
+                self.fs.mv(path + suffix, path)
+        except Exception:
+            for path in reversed(attempted):
+                self._remove_if_present(path)
+            # Restore the binary first. Leave backups for recovery if restoration fails.
+            for path in (binary, index):
+                if path in backups:
+                    try:
+                        self.fs.mv(backups[path], path)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(f"Could not restore {path} from {backups[path]}: {exc}")
+                        break
+            raise
+
+        for backup in backups.values():
+            self._remove_if_present(backup)
 
     def write_data(
         self,
@@ -184,7 +222,13 @@ class MegatronTokenizerWriter(BaseWriter):
         bin_file.write(tokens_batch.tobytes(order="C"))
 
     def write_idx_data(
-        self, file_prefix: str, token_size: int, token_dtype_code: int, sequence_lengths: list[int]
+        self,
+        file_prefix: str,
+        token_size: int,
+        token_dtype_code: int,
+        sequence_lengths: list[int],
+        *,
+        suffix: str = "",
     ) -> None:
         """Write the .idx file data"""
 
@@ -203,7 +247,7 @@ class MegatronTokenizerWriter(BaseWriter):
         # So, if the .bin contains tokens from 35000 text sequences/documents, the .idx will have
         # 9+8+1+8+8+8+20*35000 = 700042 Bytes
         try:
-            with self.fs.open(file_prefix + ".idx", "wb") as idx_file:
+            with self.fs.open(file_prefix + ".idx" + suffix, "wb") as idx_file:
                 # Index Header
                 idx_file.write(_INDEX_HEADER)
                 # Version
@@ -230,10 +274,9 @@ class MegatronTokenizerWriter(BaseWriter):
 
                 # Sequence indices marking the end of each document
                 idx_file.write(document_indices.tobytes(order="C"))
-        except Exception as e:
-            logger.error(f"Error while writing idx data to {file_prefix}: {e}")
-            if self.fs.exists(file_prefix + ".idx"):
-                self.fs.remove(file_prefix + ".idx")
+        except Exception:
+            if not suffix:
+                self._remove_if_present(file_prefix + ".idx")
             raise
 
     @staticmethod
