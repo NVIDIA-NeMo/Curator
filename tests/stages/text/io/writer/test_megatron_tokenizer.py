@@ -16,7 +16,10 @@ import os
 import struct
 import time
 import uuid
-from typing import Any
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
+from typing import Any, BinaryIO
 from unittest import mock
 from unittest.mock import Mock, patch
 
@@ -429,3 +432,103 @@ class TestMegatronTokenizerWriter:
         assert os.path.getsize(result1.data[1]) == os.path.getsize(result2.data[1]), (
             f"File sizes should be equal, got {os.path.getsize(result1.data[1])} and {os.path.getsize(result2.data[1])}"
         )
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("failure", ["bin", "idx", "close_bin", "close_idx", "publish", "after_copy"])
+def test_failed_pair_write_and_retry(
+    tmp_path: Path, pandas_document_batch: DocumentBatch, overwrite: bool, failure: str
+):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    batch = pandas_document_batch
+    batch._metadata["source_files"] = ["input.jsonl"]
+    if overwrite:
+        writer.process(batch)
+    previous = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    batch.data.loc[0, "text"] = "a longer replacement document"
+    original_open, original_mv = writer.fs.open, writer.fs.mv
+    error = OSError("simulated storage failure")
+
+    @contextmanager
+    def fail_close(handle: BinaryIO) -> Iterator[BinaryIO]:
+        with handle:
+            yield handle
+        raise error
+
+    def fail_open(path: str, mode: str, **kwargs: Any) -> AbstractContextManager[BinaryIO]:  # noqa: ANN401
+        if mode == "wb" and f".{failure}" in Path(path).suffixes:
+            raise error
+        handle = original_open(path, mode, **kwargs)
+        if (
+            mode == "wb"
+            and failure.startswith("close_")
+            and "." + failure.removeprefix("close_") in Path(path).suffixes
+        ):
+            return fail_close(handle)
+        return handle
+
+    def fail_publish(src: str, dst: str) -> None:
+        if dst.endswith(".idx") and src.endswith(".tmp"):
+            if failure == "publish":
+                raise error
+            if failure == "after_copy":
+                writer.fs.cp_file(src, dst)
+                raise error
+        original_mv(src, dst)
+
+    with (
+        patch.object(writer.fs, "open", side_effect=fail_open),
+        patch.object(writer.fs, "mv", side_effect=fail_publish),
+        pytest.raises(OSError, match=str(error)) as exc,
+    ):
+        writer.process(batch)
+    assert exc.value is error
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+    result = writer.process(batch)
+    binary, index = map(Path, result.data)
+    assert set(tmp_path.iterdir()) == {binary, index}
+    lengths = np.frombuffer(index.read_bytes(), dtype="<i4", count=batch.num_items, offset=34)
+    assert lengths.tolist() == [4, 4, 3]
+    assert binary.stat().st_size == sum(lengths) * result._metadata["token_size"]
+
+
+def test_cleanup_failure_preserves_writer_error(tmp_path: Path, pandas_document_batch: DocumentBatch):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    error = OSError("token write failed")
+    with (
+        patch.object(writer, "write_data", side_effect=error),
+        patch.object(writer.fs, "rm", side_effect=OSError("cleanup failed")),
+        pytest.raises(OSError, match=str(error)) as exc,
+    ):
+        writer.process(pandas_document_batch)
+    assert exc.value is error
+
+
+@pytest.mark.parametrize("extension", [".bin", ".idx"])
+@pytest.mark.parametrize("source_removed", [False, True])
+def test_failed_backup_move_preserves_pair(
+    tmp_path: Path, pandas_document_batch: DocumentBatch, extension: str, source_removed: bool
+):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    pandas_document_batch._metadata["source_files"] = ["input.jsonl"]
+    writer.process(pandas_document_batch)
+    previous = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    original_mv = writer.fs.mv
+    error = OSError("backup failed")
+
+    def fail_backup(src: str, dst: str) -> None:
+        if src.endswith(extension) and dst.endswith(".bak"):
+            writer.fs.cp_file(src, dst)
+            if source_removed:
+                writer.fs.rm(src)
+            raise error
+        original_mv(src, dst)
+
+    with patch.object(writer.fs, "mv", side_effect=fail_backup), pytest.raises(OSError, match=str(error)) as exc:
+        writer.process(pandas_document_batch)
+    assert exc.value is error
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
