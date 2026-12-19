@@ -151,6 +151,82 @@ datasets:
     formats:
     - type: "files"
       path: "{datasets_path}/audio_sortformer_librispeech_450h_1800x15m_71cacbfb"
+  # Five-hour LibriSpeech train.clean.100 sample, the input of the YAML-pipeline entries.
+  - name: "qwen_omni_asr_librispeech_5h"
+    formats:
+    - type: "jsonl"
+      path: "{datasets_path}/qwen_omni_asr_librispeech_clean_5h_71cacbfb/manifest.jsonl"
+# Data staging run before the benchmark entries. Each setup stages the dataset
+# with the same name and runs only when a selected entry references that dataset,
+# so a single-entry job prepares (or reuses) just its own input. Setups sharing
+# datasets_path are serialized with a lock file, so concurrent jobs can share it.
+data_setups:
+  - name: librispeech_all_750h
+    enabled: true
+    script: prepare_librispeech_data.py
+    args: >-
+      --output-path {datasets_path}/librispeech_all_train_750h_71cacbfb
+      --cache-dir {datasets_path}/_hf_cache/librispeech
+      --hf-repo-id openslr/librispeech_asr
+      --hf-revision 71cacbfb7e2354c4226d01e70d77d5fca3d04ba1
+      --hf-config all
+      --hf-split train.clean.100+train.clean.360+train.other.500
+      --target-audio-hours 750.0
+
+  - name: qwen_omni_asr_librispeech_5h
+    enabled: true
+    script: prepare_librispeech_data.py
+    args: >-
+      --output-path {datasets_path}/qwen_omni_asr_librispeech_clean_5h_71cacbfb
+      --cache-dir {datasets_path}/_hf_cache/librispeech
+      --hf-repo-id openslr/librispeech_asr
+      --hf-revision 71cacbfb7e2354c4226d01e70d77d5fca3d04ba1
+      --hf-config all
+      --hf-split train.clean.100
+      --target-audio-hours 5.0
+
+  - name: audio_tagging_ami_sdm
+    enabled: true
+    script: prepare_audio_tagging_data.py
+    args: >-
+      --output-path {datasets_path}/audio_tagging_ami_sdm_8cdaae2_30h_max60m
+      --cache-dir {datasets_path}/_hf_cache/audio_tagging
+      --hf-repo-id diarizers-community/ami
+      --hf-revision 8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0
+      --min-audio-hours 30
+      --max-meeting-duration-minutes 60
+      --model-output-path {model_weights_path}/audio_tagging/pyannote-speaker-diarization-community-1_8a52737
+      --model-hf-repo-id pyannote-community/speaker-diarization-community-1
+      --model-hf-revision 8a527374977391da736e0daaef26855d949d9685
+
+  - name: alm_ami_sdm
+    enabled: true
+    script: prepare_alm_data.py
+    args: >-
+      --output-path {datasets_path}/alm_ami_sdm_8cdaae2
+      --cache-dir {datasets_path}/_hf_cache/alm_ami
+      --hf-repo-id diarizers-community/ami
+      --hf-config sdm
+      --hf-revision 8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0
+
+  - name: audio_sortformer_librispeech_450h
+    enabled: true
+    script: prepare_audio_sortformer_data.py
+    args: >-
+      --output-path {datasets_path}/audio_sortformer_librispeech_450h_1800x15m_71cacbfb
+      --cache-dir {datasets_path}/_hf_cache/audio_sortformer
+      --model-output-path {model_weights_path}/audio_sortformer/diar_streaming_sortformer_4spk-v2.1.nemo
+
+  - name: read_speech
+    enabled: true
+    script: prepare_readspeech_data.py
+    args: >-
+      --output-path {datasets_path}/read_speech
+      --num-parts 3
+      --expected-wav-count 43354
+      --expected-wav-bytes 20011661694
+      --expected-inventory-sha256 ac097a3d4187d8e0e82fab14c8d0a59c0ab6f9de47f8784f2638054580232c20
+
 # Timeout knobs used by the benchmark runner and by external benchmark job generators:
 #   max(entry.timeout_s (or default_timeout_s) + cleanup_timeout_s, min_timeout_s)
 # default_timeout_s: per-entry default; max_timeout_s: per-entry ceiling after config merging;
@@ -1058,6 +1134,9 @@ entries:
         min_value: 1.0
 
   # Shared 750-hour workload; the executor selects workers.
+  # --wer-threshold=1000 keeps every row: the filter sees raw WER (cased,
+  # punctuated predictions against upper-case references). The script reports
+  # normalized_corpus_wer_pct, computed after ComputeWERStage.clean_text (lower case, no punctuation).
   - name: audio_librispeech_xenna
     enabled: true
     script: audio_librispeech_benchmark.py
@@ -1074,6 +1153,7 @@ entries:
         additional_metrics:
           - throughput_tasks_per_sec
           - num_tasks_processed
+          - normalized_corpus_wer_pct
         ping_on_failure:
           - U03C41SNADV  # Aaftab V
     requirements:
@@ -1084,8 +1164,10 @@ entries:
         max_value: 750.02
       - metric: wer_output_coverage_ratio
         exact_value: 1.0
+      # TODO: add normalized_corpus_wer_pct max_value once a baseline is measured.
 
-  # Same real input as Xenna.
+  # Same real input as Xenna. Disabled without a recorded reason; re-enable only
+  # after a GPU run confirms it finishes within the 13740s timeout.
   - name: audio_librispeech_raydata
     enabled: false
     script: audio_librispeech_benchmark.py
@@ -1101,6 +1183,7 @@ entries:
         additional_metrics:
           - throughput_tasks_per_sec
           - num_tasks_processed
+          - normalized_corpus_wer_pct
         ping_on_failure:
           - U03C41SNADV  # Aaftab V
     requirements:
@@ -1111,6 +1194,7 @@ entries:
         max_value: 750.02
       - metric: wer_output_coverage_ratio
         exact_value: 1.0
+      # TODO: add normalized_corpus_wer_pct max_value once a baseline is measured.
 
   - name: audio_readspeech_xenna
     enabled: true
@@ -1140,6 +1224,10 @@ entries:
           - time_taken_s
         ping_on_failure:
           - U07EVDG9FBK  # Shubham Bhawsar
+    requirements:
+      - metric: num_output_segments
+        min_value: 1
+      # TODO: add a throughput_segments_per_sec min_value once a baseline is measured.
 
   - name: audio_readspeech_raydata
     enabled: true
@@ -1168,6 +1256,10 @@ entries:
           - time_taken_s
         ping_on_failure:
           - U07EVDG9FBK  # Shubham Bhawsar
+    requirements:
+      - metric: num_output_segments
+        min_value: 1
+      # TODO: add a throughput_segments_per_sec min_value once a baseline is measured.
 
   - name: arxiv_e2e_pipeline_raydata
     enabled: true
@@ -1584,6 +1676,197 @@ entries:
       - metric: throughput_audio_hours_per_hour
         min_value: 1.0
 
+  # Processor families with no dedicated script run their YAML through config/run.py.
+  # The text filter is CPU-only; it reads LibriSpeech reference text as the transcript.
+  # The entries below it are registered disabled until a first GPU run in an image
+  # with their models staged confirms them.
+  - name: audio_whisper_hallucination_raydata
+    enabled: true
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/benchmarking/audio_pipelines/whisper_hallucination.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=output_path={session_entry_dir}/output/manifest.jsonl
+      --set=common_hall_file={curator_repo_dir}/tutorials/audio/whisper_hallucination/phrases.txt
+    timeout_s: 1800
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  # Sortformer, Silero VAD and PANNs SED with PyTorch adapters; compare with the TensorRT entry.
+  - name: audio_model_stages_pytorch_xenna
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/benchmarking/audio_pipelines/model_stages.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=model_dir={model_weights_path}/granary_metadata
+      --set=output_dir={session_entry_dir}/output
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_model_stages_tensorrt_xenna
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/benchmarking/audio_pipelines/model_stages.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=model_dir={model_weights_path}/granary_metadata
+      --set=output_dir={session_entry_dir}/output
+      --set=sortformer_adapter=nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter
+      --set=sortformer_adapter_kwargs.engine_path={model_weights_path}/granary_metadata/sortformer_trt/sortformer.plan
+      --set=sortformer_adapter_kwargs.config_path={model_weights_path}/granary_metadata/sortformer_trt/sortformer.json
+      --set=sortformer_adapter_kwargs.runtime_module_path={model_weights_path}/granary_metadata/sortformer_trt/sortformer.sortformer_modules.py
+      --set=vad_adapter=nemo_curator.models.audio.vad.silero_tensorrt.TensorRTSileroVADAdapter
+      --set=vad_adapter_kwargs.engine_path={model_weights_path}/granary_metadata/silero.plan
+      --set=sed_adapter=nemo_curator.models.audio.sed.tensorrt.TensorRTPANNsSEDAdapter
+      --set=sed_adapter_kwargs.tensorrt_engine_path={model_weights_path}/granary_metadata/sed.plan
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_lid_whisperx_vad_xenna
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/benchmarking/audio_pipelines/lid_whisperx_vad.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=model_dir={model_weights_path}/granary_metadata
+      --set=output_dir={session_entry_dir}/output
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_faster_whisper_raydata
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/tutorials/audio/faster_whisper/pipeline.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=output_path={session_entry_dir}/output/manifest.jsonl
+      --set=workspace_dir={session_entry_dir}/scratch
+      --set=model_id={model_weights_path}/faster_whisper/large-v3
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_qwen3_asr_raydata
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/tutorials/audio/qwen_asr/pipeline.yaml
+      --output-manifest={session_entry_dir}/output/manifest.jsonl
+      --set=manifest_path={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=output_path={session_entry_dir}/output/manifest.jsonl
+      --set=workspace_dir={session_entry_dir}/scratch
+      --set=model_id={model_weights_path}/qwen_asr/Qwen3-ASR-0.6B
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_mfa_alignment_raydata
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/tutorials/audio/alignment/pipeline.yaml
+      --output-manifest={session_entry_dir}/output/result.jsonl
+      --set=input_manifest={dataset:qwen_omni_asr_librispeech_5h,jsonl}
+      --set=output_dir={session_entry_dir}/output
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
+  - name: audio_chatterbox_tts_raydata
+    enabled: false
+    script: audio_yaml_pipeline_benchmark.py
+    args: >-
+      --benchmark-results-path={session_entry_dir}
+      --pipeline-yaml={curator_repo_dir}/tutorials/audio/tts/pipeline.yaml
+      --output-manifest={session_entry_dir}/output/result.jsonl
+      --set=input_manifest={datasets_path}/chatterbox_tts/turns.jsonl
+      --set=reference_voices_dataset={datasets_path}/chatterbox_tts/reference_voices
+      --set=output_dir={session_entry_dir}/output
+    sink_data:
+      - name: slack
+        additional_metrics:
+          - num_output_rows
+          - throughput_rows_per_sec
+        ping_on_failure:
+          - U03C41SNADV  # Aaftab V
+    requirements:
+      - metric: num_output_rows
+        min_value: 1
+      # TODO: add a throughput_rows_per_sec min_value once a baseline is measured.
+
   - name: interleaved_filter_raydata_materialize
     enabled: true
     script: interleaved_filter_benchmark.py
@@ -1853,6 +2136,7 @@ entries:
         min_value: 1
       - metric: total_filtered_windows
         min_value: 1
+      # TODO: add a throughput_entries_per_sec min_value once a baseline is measured.
 
   - name: alm_pipeline_ray_data
     enabled: true
@@ -1887,6 +2171,7 @@ entries:
         min_value: 1
       - metric: total_filtered_windows
         min_value: 1
+      # TODO: add a throughput_entries_per_sec min_value once a baseline is measured.
 
   # Keep this executor comparison focused on the streaming-only pipeline:
   # ParquetReader -> MathExtractStage -> JsonlWriter.
