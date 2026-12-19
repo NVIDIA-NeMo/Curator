@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 import pyarrow as pa
@@ -69,6 +70,22 @@ def _make_file_group_task(files: list[str]) -> FileGroupTask:
         reader_config={},
         _metadata={"source_files": files},
     )
+
+
+def test_compatible_local_files_use_arrow_concat(sample_parquet_files: list[str]):
+    expected = pd.concat(
+        [pd.read_parquet(path, dtype_backend="pyarrow") for path in sample_parquet_files],
+        ignore_index=True,
+    )
+    with (
+        patch.object(pa, "concat_tables", wraps=pa.concat_tables) as concat_tables,
+        patch.object(pd, "read_parquet", wraps=pd.read_parquet) as read_parquet,
+    ):
+        result = ParquetReaderStage().read_data(sample_parquet_files)
+
+    concat_tables.assert_called_once()
+    read_parquet.assert_not_called()
+    pd.testing.assert_frame_equal(result, expected, check_exact=True)
 
 
 def test_parquet_reader_stage_pandas_reads_and_concatenates(sample_parquet_files: list[str]):
