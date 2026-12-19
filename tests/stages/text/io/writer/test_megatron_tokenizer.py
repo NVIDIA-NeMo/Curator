@@ -16,6 +16,8 @@ import os
 import struct
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
 from unittest import mock
@@ -433,7 +435,7 @@ class TestMegatronTokenizerWriter:
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
-@pytest.mark.parametrize("failure", ["bin", "idx", "publish", "after_copy"])
+@pytest.mark.parametrize("failure", ["bin", "idx", "close_bin", "close_idx", "publish", "after_copy"])
 def test_failed_pair_write_and_retry(
     tmp_path: Path, pandas_document_batch: DocumentBatch, overwrite: bool, failure: str
 ):
@@ -448,10 +450,23 @@ def test_failed_pair_write_and_retry(
     original_open, original_mv = writer.fs.open, writer.fs.mv
     error = OSError("simulated storage failure")
 
-    def fail_open(path: str, mode: str, **kwargs: Any) -> BinaryIO:  # noqa: ANN401
+    @contextmanager
+    def fail_close(handle: BinaryIO) -> Iterator[BinaryIO]:
+        with handle:
+            yield handle
+        raise error
+
+    def fail_open(path: str, mode: str, **kwargs: Any) -> AbstractContextManager[BinaryIO]:  # noqa: ANN401
         if mode == "wb" and f".{failure}" in Path(path).suffixes:
             raise error
-        return original_open(path, mode, **kwargs)
+        handle = original_open(path, mode, **kwargs)
+        if (
+            mode == "wb"
+            and failure.startswith("close_")
+            and "." + failure.removeprefix("close_") in Path(path).suffixes
+        ):
+            return fail_close(handle)
+        return handle
 
     def fail_publish(src: str, dst: str) -> None:
         if dst.endswith(".idx") and src.endswith(".tmp"):
@@ -490,3 +505,30 @@ def test_cleanup_failure_preserves_writer_error(tmp_path: Path, pandas_document_
     ):
         writer.process(pandas_document_batch)
     assert exc.value is error
+
+
+@pytest.mark.parametrize("extension", [".bin", ".idx"])
+@pytest.mark.parametrize("source_removed", [False, True])
+def test_failed_backup_move_preserves_pair(
+    tmp_path: Path, pandas_document_batch: DocumentBatch, extension: str, source_removed: bool
+):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    pandas_document_batch._metadata["source_files"] = ["input.jsonl"]
+    writer.process(pandas_document_batch)
+    previous = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    original_mv = writer.fs.mv
+    error = OSError("backup failed")
+
+    def fail_backup(src: str, dst: str) -> None:
+        if src.endswith(extension) and dst.endswith(".bak"):
+            writer.fs.cp_file(src, dst)
+            if source_removed:
+                writer.fs.rm(src)
+            raise error
+        original_mv(src, dst)
+
+    with patch.object(writer.fs, "mv", side_effect=fail_backup), pytest.raises(OSError, match=str(error)) as exc:
+        writer.process(pandas_document_batch)
+    assert exc.value is error
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous

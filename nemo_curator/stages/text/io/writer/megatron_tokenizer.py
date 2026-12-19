@@ -181,8 +181,9 @@ class MegatronTokenizerWriter(BaseWriter):
             for path in (index, binary):
                 if self.fs.exists(path):
                     backup = path + suffix + ".bak"
-                    self.fs.mv(path, backup)
+                    # A failed move can leave both the original and a backup copy.
                     backups[path] = backup
+                    self.fs.mv(path, backup)
             for path in (binary, index):
                 # A remote move may create the destination before raising.
                 attempted.append(path)
@@ -191,13 +192,16 @@ class MegatronTokenizerWriter(BaseWriter):
             for path in reversed(attempted):
                 self._remove_if_present(path)
             # Restore the binary first. Leave backups for recovery if restoration fails.
-            for path in (binary, index):
-                if path in backups:
-                    try:
-                        self.fs.mv(backups[path], path)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(f"Could not restore {path} from {backups[path]}: {exc}")
-                        break
+            for path, backup in reversed(backups.items()):
+                try:
+                    if not attempted and self.fs.exists(path):
+                        # Publication never started, so the original is still authoritative.
+                        self._remove_if_present(backup)
+                    else:
+                        self.fs.mv(backup, path)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"Could not restore {path} from {backup}: {exc}")
+                    break
             raise
 
         for backup in backups.values():
