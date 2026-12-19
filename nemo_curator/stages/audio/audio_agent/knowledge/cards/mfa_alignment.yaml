@@ -1,4 +1,4 @@
-stage_id: MFAAlignmentStage
+stage_id: ForcedAlignmentStage
 category: transcribe
 summary: "Force-align each row's known transcript to its audio with the Montreal Forced Aligner (mfa CLI); writes TextGrid, RTTM and CTM files under output_dir."
 tags: [batch_only, writes_disk]
@@ -19,7 +19,7 @@ use_cases:
     - "audio without a reliable transcript (use ASR with word timestamps instead)"
     - "languages without a matching MFA acoustic model and dictionary"
 composition:
-  typical_upstream: [ManifestReader, ChatterboxTTSStage]
+  typical_upstream: [ManifestReader, TextToSpeechStage]
   typical_downstream: [ManifestWriterStage]
 params_of_note:
   output_dir: "root for textgrids/, rttms/ and ctms/ (required)"

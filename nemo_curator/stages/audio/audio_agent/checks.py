@@ -54,8 +54,8 @@ class CheckContext:
     available_gpus: float
     initial_tensor_keys: set[str] | None = None
     expected_outputs: list[str] = field(default_factory=list)  # roles the user asked for
-    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list (1A.1)
-    request_type: str | None = None  # goal/request kind, for request-type sanity (1A.1)
+    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list
+    request_type: str | None = None  # goal/request kind, for request-type sanity
     execution_target: str = "local"
 
 
@@ -396,7 +396,7 @@ def _sample_rate_provenance(ctx: CheckContext, data_srs: set[int]) -> list[set[i
         def param(name: str, default: Any = None, stage: Any = s, obj: Any = stage_obj) -> Any:  # noqa: ANN401
             return stage.params.get(name, getattr(obj, name, default))
 
-        filepath_key = param("filepath_key", param("audio_filepath_key", "audio_filepath"))
+        filepath_key = param("audio_filepath_key", "audio_filepath")
         waveform_key = param("waveform_key", "waveform")
         sample_rate_key = param("sample_rate_key", "sample_rate")
         if waveform_key in resident_rates:
@@ -674,7 +674,7 @@ def _check_output_completeness(ctx: CheckContext) -> CheckResult:
 
     Only active when the caller passes ``expected_outputs`` (semantic roles the
     user asked for). Catches the "asked for transcripts, no ASR stage" class.
-    Phase 2 compiles ``expected_outputs`` from ``GoalSpec.acceptance_criteria``.
+    ``expected_outputs`` is compiled from ``GoalSpec.acceptance_criteria``.
     """
     if not ctx.expected_outputs:
         return CheckResult()
@@ -745,7 +745,7 @@ def _check_acceptance_evaluability(ctx: CheckContext) -> CheckResult:
 
 @register("request_type_sanity")
 def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
-    """Acceptance-set sanity (1A.1): a request implying an output must carry the
+    """Acceptance-set sanity: a request implying an output must carry the
     matching criterion (filtering -> yield; transcription -> output_completeness).
 
     Output-completeness itself is enforced by the ``output_completeness`` check
@@ -777,8 +777,8 @@ def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
 # on continuous audio, is fine. Roles come from card metadata so a new stage needs no code
 # change here -- diarizer = category 'diarize'; fragmenter = category 'segment' with a
 # 'fanout' tag, minus diarizers; re-joiners declare a tested configured card fact.
-_DIARIZERS = frozenset({"InferenceSortformerStage", "PyAnnoteDiarizationStage", "SpeakerSeparationStage"})
-_FRAGMENTERS = frozenset({"VADSegmentationStage", "WhisperXVADStage"})
+_DIARIZERS = frozenset({"InferenceDiarizationStage", "SpeakerSeparationStage"})
+_FRAGMENTERS = frozenset({"VADSegmentationStage"})
 
 
 def _is_diarizer(ref: str, idx: Any) -> bool:  # noqa: ANN401

@@ -274,7 +274,7 @@ The pipeline currently exposes two CLI thresholds:
 - **`--sigmos-noise-threshold`** (default: 4.0): Minimum noise score. 4.0 passes only clips with very low background noise.
 - **`--sigmos-ovrl-threshold`** (default: 3.5): Minimum overall quality. 3.5 passes clips with good overall quality.
 
-All 7 scores are written to the output manifest regardless of which thresholds are active, so you can post-filter on any dimension. The `SIGMOSFilterStage` also supports thresholds for all 7 dimensions programmatically (`sig_threshold`, `col_threshold`, `disc_threshold`, `loud_threshold`, `reverb_threshold`).
+All 7 scores are written to the output manifest regardless of which thresholds are active, so you can post-filter on any dimension. The `MOSDimensionsFilterStage` also supports thresholds for all 7 dimensions programmatically (`sig_threshold`, `col_threshold`, `disc_threshold`, `loud_threshold`, `reverb_threshold`).
 
 ### VAD Parameters
 
@@ -348,8 +348,8 @@ By default, all built-in filter scores are included:
 | `speaker_id` | SpeakerSeparation | included |
 | `num_speakers` | SpeakerSeparation | included |
 | `sample_rate` | MonoConversion | included |
-| `utmos_mos` | UTMOSFilter | included |
-| `sigmos_noise`, `sigmos_ovrl`, ... | SIGMOSFilter | included |
+| `utmos_mos` | MOSFilter | included |
+| `sigmos_noise`, `sigmos_ovrl`, ... | MOSDimensionsFilter | included |
 | `band_prediction` | BandFilter | included |
 
 To customize which fields appear in output, set `passthrough_keys` in the config:

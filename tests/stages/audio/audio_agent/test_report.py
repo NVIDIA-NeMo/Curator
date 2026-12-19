@@ -23,7 +23,7 @@ from nemo_curator.tasks import AudioTask
     "processing",
     [
         {"ref": "VADSegmentationStage", "params": {"nested": False}},
-        {"ref": "InferenceSortformerStage", "params": {"fanout": True}},
+        {"ref": "InferenceDiarizationStage", "params": {"fanout": True}},
         {"ref": "AudioToDocumentStage"},
     ],
 )

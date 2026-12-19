@@ -143,10 +143,10 @@ def test_segment_parser_omits_unknown_and_nonfinite_values() -> None:
     assert parse_sortformer_segments([42, "bad", "0 nan speaker_0"]) == []
 
 
-def test_existing_model_path_prefetches_without_hub_or_nemo_import(tmp_path: Path) -> None:
+def test_local_model_id_prefetches_without_hub_or_nemo_import(tmp_path: Path) -> None:
     model_path = tmp_path / "sortformer.nemo"
     model_path.touch()
-    adapter = NeMoSortformerAdapter(model_path=str(model_path))
+    adapter = NeMoSortformerAdapter(model_id=str(model_path))
 
     with (
         patch("nemo_curator.models.audio.speaker_diarization.sortformer._snapshot_download") as download,
@@ -158,13 +158,12 @@ def test_existing_model_path_prefetches_without_hub_or_nemo_import(tmp_path: Pat
     model_class.assert_not_called()
 
 
-def test_preloaded_model_prefetch_does_not_resolve_weights() -> None:
-    adapter = NeMoSortformerAdapter(preloaded_model=_mock_model())
+def test_local_model_id_directory_resolves_its_nemo_file(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "nested" / "sortformer.nemo"
+    checkpoint.parent.mkdir()
+    checkpoint.touch()
 
-    with patch.object(adapter, "_resolve_model_path") as resolve:
-        adapter.download_weights_on_node()
-
-    resolve.assert_not_called()
+    assert NeMoSortformerAdapter(model_id=str(tmp_path))._resolve_model_path() == checkpoint
 
 
 def test_hub_prefetch_resolves_nested_nemo_checkpoint(tmp_path: Path) -> None:
@@ -185,8 +184,24 @@ def test_hub_prefetch_resolves_nested_nemo_checkpoint(tmp_path: Path) -> None:
     download.assert_called_once_with("nvidia/example", "/cache")
 
 
-def test_missing_explicit_model_path_fails_before_provider_import(tmp_path: Path) -> None:
-    adapter = NeMoSortformerAdapter(model_path=str(tmp_path / "missing.nemo"))
+def test_catalog_name_resolves_through_nemo_from_pretrained() -> None:
+    adapter = NeMoSortformerAdapter(model_id="diar_sortformer_4spk-v1")
+    model_class = MagicMock()
+    model_class.from_pretrained.return_value = "/cache/diar_sortformer_4spk-v1.nemo"
+    with (
+        patch("nemo_curator.models.audio.speaker_diarization.sortformer._snapshot_download") as download,
+        patch(
+            "nemo_curator.models.audio.speaker_diarization.sortformer._sortformer_model_class",
+            return_value=model_class,
+        ),
+    ):
+        assert adapter._resolve_model_path() == Path("/cache/diar_sortformer_4spk-v1.nemo")
+    model_class.from_pretrained.assert_called_once_with("diar_sortformer_4spk-v1", return_model_file=True)
+    download.assert_not_called()
+
+
+def test_missing_local_model_id_fails_before_provider_import(tmp_path: Path) -> None:
+    adapter = NeMoSortformerAdapter(model_id=str(tmp_path / "missing.nemo"))
     with (
         patch("nemo_curator.models.audio.speaker_diarization.sortformer._snapshot_download") as download,
         pytest.raises(FileNotFoundError, match="checkpoint not found"),
@@ -200,7 +215,7 @@ def test_load_model_uses_stage_owned_cpu_count_and_is_idempotent(tmp_path: Path)
     model_path.touch()
     model = _mock_model()
     adapter = NeMoSortformerAdapter(
-        model_path=str(model_path),
+        model_id=str(model_path),
         bounded_stft=False,
         max_positional_encoding_length=None,
     )
@@ -215,69 +230,23 @@ def test_load_model_uses_stage_owned_cpu_count_and_is_idempotent(tmp_path: Path)
     model.eval.assert_called_once_with()
 
 
-def test_load_model_configures_injected_model_without_restoring_checkpoint() -> None:
+def test_unloaded_adapter_restores_the_checkpoint_again(tmp_path: Path) -> None:
+    model_path = tmp_path / "sortformer.nemo"
+    model_path.touch()
     model = _mock_model()
     adapter = NeMoSortformerAdapter(
-        preloaded_model=model,
+        model_id=str(model_path),
         bounded_stft=False,
         max_positional_encoding_length=None,
     )
 
-    with patch.object(adapter, "_restore_model") as restore:
+    with patch.object(adapter, "_restore_model", return_value=model) as restore:
+        adapter.load_model(num_gpus=0)
+        adapter.unload_model()
         adapter.load_model(num_gpus=0)
 
-    restore.assert_not_called()
-    assert adapter._model is model
-    assert adapter._device == torch.device("cpu")
-    model.to.assert_not_called()
-    model.eval.assert_called_once_with()
-
-
-def test_load_model_preserves_injected_model_cuda_placement() -> None:
-    model = _mock_model()
-    parameter = SimpleNamespace(device=torch.device("cuda:1"))
-    model.parameters.side_effect = lambda: iter([parameter])
-    adapter = NeMoSortformerAdapter(
-        preloaded_model=model,
-        precision="fp16",
-        bounded_stft=False,
-        max_positional_encoding_length=None,
-    )
-
-    adapter.load_model(num_gpus=0)
-
-    assert adapter._device == torch.device("cuda:1")
-    model.to.assert_not_called()
-
-
-@pytest.mark.parametrize("precision", ["fp16", "bf16"])
-def test_injected_cpu_model_rejects_reduced_precision(precision: str) -> None:
-    model = _mock_model()
-    adapter = NeMoSortformerAdapter(
-        preloaded_model=model,
-        precision=precision,  # type: ignore[arg-type]
-        bounded_stft=False,
-        max_positional_encoding_length=None,
-    )
-
-    with pytest.raises(ValueError, match="preloaded model to be on CUDA"):
-        adapter.load_model(num_gpus=1)
-
-    model.to.assert_not_called()
-
-
-def test_preloaded_model_can_be_reconfigured_after_unload() -> None:
-    model = _mock_model()
-    adapter = NeMoSortformerAdapter(
-        preloaded_model=model,
-        bounded_stft=False,
-        max_positional_encoding_length=None,
-    )
-
-    adapter.load_model(num_gpus=0)
-    adapter.unload_model()
-    adapter.load_model(num_gpus=0)
-
+    assert restore.call_count == 2
+    assert restore.call_args.args[0] == model_path.resolve()
     assert adapter._model is model
     assert model.eval.call_count == 2
 

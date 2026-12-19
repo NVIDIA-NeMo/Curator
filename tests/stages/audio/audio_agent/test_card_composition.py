@@ -216,14 +216,14 @@ class TestBlueprintConformance:
         stage calls 'mos_threshold') and nothing caught it -- the gate covered cards only."""
         violations = _blueprint_violations(
             "bp",
-            {"stages": [{"ref": "UTMOSFilterStage"}], "presets": {"tts": {"utmos_mos_threshold": 4.0}}},
+            {"stages": [{"ref": "MOSFilterStage"}], "presets": {"tts": {"utmos_mos_threshold": 4.0}}},
         )
         assert any("utmos_mos_threshold" in v for v in violations)
 
     def test_a_real_parameter_passes(self) -> None:
         assert (
             _blueprint_violations(
-                "bp", {"stages": [{"ref": "UTMOSFilterStage"}], "presets": {"tts": {"mos_threshold": 4.0}}}
+                "bp", {"stages": [{"ref": "MOSFilterStage"}], "presets": {"tts": {"mos_threshold": 4.0}}}
             )
             == []
         )

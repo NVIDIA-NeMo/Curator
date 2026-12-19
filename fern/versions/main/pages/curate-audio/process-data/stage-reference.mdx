@@ -125,61 +125,101 @@ stage = ManifestGroupExportStage(output_dir="/data/by_speaker", group_by="speake
 
 ## ASR Inference
 
-These stages subclass `ASRStage` and fix the adapter for one model family. Refer to [ASR Inference](/curate-audio/process-data/asr-inference) for the general adapter-based stage. All three read an in-memory waveform from `waveform_key` (default `waveform`) at the sample rate in `sample_rate_key` (default `sampling_rate`), write the transcript to `pred_text_key` (default `asr_prediction`), and record notes under `additional_notes`. They remove the waveform after transcription unless `keep_waveform=True` (default `False`), so set it on every ASR stage except the last when several run in sequence. They request one GPU by default.
-
-### InferenceParakeetStage
-
-Transcribes Parakeet-supported languages with `nvidia/parakeet-tdt-0.6b-v3` by default, without writing temporary WAV files.
+These entries configure `ASRStage` with the adapter for one model family. Refer to [ASR Inference](/curate-audio/process-data/asr-inference) for the general adapter-based stage. With the shared settings below, all three read an in-memory waveform from `waveform_key` (default `waveform`) at the sample rate in `sample_rate_key` (default `sampling_rate`), write the transcript to `asr_prediction`, and record notes under `additional_notes`. They remove the waveform after transcription unless `keep_waveform=True` (default `False`), so set it on every ASR stage except the last when several run in sequence. `ASRStage` requests one GPU by default.
 
 ```python
-from nemo_curator.stages.audio.inference.parakeet import InferenceParakeetStage
+from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 
-stage = InferenceParakeetStage(model_id="nvidia/parakeet-tdt-0.6b-v3")
+in_memory = {
+    "input_residency": "waveform",
+    "audio_filepath_key": "",
+    "pred_text_key": "asr_prediction",
+    "language_key": "asr_language",
+    "fail_on_audio_error": True,
+    "max_audio_sec_per_actor": 2400.0,
+}
 ```
 
-| Parameter | Default | Description |
+### ASRStage with Parakeet
+
+Transcribes Parakeet-supported languages with `nvidia/parakeet-tdt-0.6b-v3`, without writing temporary WAV files.
+
+```python
+from nemo_curator.models.audio.asr.nemo_asr import PARAKEET_TDT_0_6B_V3_LANGS
+
+stage = ASRStage(
+    name="Parakeet_inference",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
+    model_id="nvidia/parakeet-tdt-0.6b-v3",
+    adapter_kwargs={"empty_audio_marks_skip": False, "use_cuda_graph_decoder": False},
+    supported_language_codes=sorted(PARAKEET_TDT_0_6B_V3_LANGS),
+    missing_language_is_unsupported=True,
+    unsupported_language_marks_skip=False,
+    batch_size=16,
+    **in_memory,
+)
+```
+
+| Setting | Value | Description |
 |---|---|---|
 | `model_id` | `nvidia/parakeet-tdt-0.6b-v3` | NeMo checkpoint |
-| `supported_langs` | `None` | Restrict to these `source_lang` values |
-| `backend` | `"nemo"` | `"tensorrt"` runs a prebuilt engine from `tensorrt_engine_dir` |
-| `chunking_mode` | `"engine"` | `"none"` disables long-audio chunking |
+| `supported_language_codes` | Parakeet v3 languages | Restrict to these `source_lang` values |
+| `adapter_target` | `NeMoASRAdapter` | `nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter` runs a prebuilt engine: `model_id` is then the engine directory and `adapter_kwargs` is `{"chunking_mode": "engine", "empty_audio_marks_skip": False}` |
+| `adapter_kwargs.chunking_mode` | `"engine"` | TensorRT adapter only; `"none"` disables long-audio chunking |
 | `batch_size` | `16` | Tasks per batch |
 
-### InferenceIndicConformerHybridStage
+### ASRStage with IndicConformer
 
-Transcribes Indic languages with an IndicConformer hybrid CTC/RNNT checkpoint (default `ai4bharat/indicconformer_stt_hi_hybrid_ctc_rnnt_large`). Rows whose `source_lang` is not an IndicConformer language are not transcribed.
+Transcribes Indic languages with an IndicConformer hybrid CTC/RNNT checkpoint (for example `ai4bharat/indicconformer_stt_hi_hybrid_ctc_rnnt_large`). Rows whose `source_lang` is not an IndicConformer language are not transcribed.
 
 ```python
-from nemo_curator.stages.audio.inference.indic_conformer_hybrid import InferenceIndicConformerHybridStage
+from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS
 
-stage = InferenceIndicConformerHybridStage(decode_mode="rnnt")
+stage = ASRStage(
+    name="IndicConformerHybrid_inference",
+    adapter_target="nemo_curator.models.audio.indic_conformer_hybrid.IndicConformerHybridASR",
+    model_id="ai4bharat/indicconformer_stt_hi_hybrid_ctc_rnnt_large",
+    adapter_kwargs={"decode_mode": "rnnt", "rnnt_precision": "fp32", "empty_audio_marks_skip": False},
+    supported_language_codes=sorted(INDIC_CONFORMER_HYBRID_LANGS),
+    missing_language_is_unsupported=True,
+    unsupported_language_marks_skip=False,
+    batch_size=128,
+    **in_memory,
+)
 ```
 
-| Parameter | Default | Description |
+| `adapter_kwargs` key | Default | Description |
 |---|---|---|
 | `decode_mode` | `"rnnt"` | `"ctc"` or `"rnnt"` |
-| `backend` | `"nemo"` | `"tensorrt"` replaces only the Conformer encoder with an FP16 engine from `tensorrt_engine_dir` |
+| `tensorrt_engine_dir` | `None` | Replaces only the Conformer encoder with an FP16 engine from this directory |
 | `rnnt_precision` | `"fp32"` | `fp32`, `fp16`, or `bf16` |
 
-### InferenceIndicTranscribeStage
+### ASRStage with Indic Transcribe
 
 Transcribes Indic audio with an existing Indic Transcribe TensorRT-LLM engine. It needs the [Indic Transcribe TensorRT-LLM image](/reference/infra/container-environments#indic-transcribe-tensorrt-llm-image) built from `docker/audio/Dockerfile.trt_llm`, not the standard audio environment. Unsupported languages are marked with `_skipme`.
 
 ```python
-from nemo_curator.stages.audio.inference.indic_transcribe import InferenceIndicTranscribeStage
-
-stage = InferenceIndicTranscribeStage(engine_dir="/engines/indic_transcribe", num_beams=4)
+stage = ASRStage(
+    name="IndicTranscribe_inference",
+    adapter_target="nemo_curator.models.audio.asr.indic_transcribe.IndicTranscribeTRTLLMASR",
+    model_id="/engines/indic_transcribe",
+    adapter_kwargs={"num_beams": 4},
+    unsupported_language_skip_reason="lang_not_supported:{stage_name}",
+    preserve_existing_skip=True,
+    batch_size=64,
+    **in_memory,
+)
 ```
 
-| Parameter | Default | Description |
+| Setting | Default | Description |
 |---|---|---|
-| `engine_dir` | `""` | Directory containing the prebuilt engine. Required: the empty default fails when the worker starts |
-| `num_beams` | `4` | Beam width |
-| `max_new_tokens` | `374` | Decoding limit |
-| `pnc` | `False` | Request punctuation and capitalization |
-| `min_duration_sec`, `max_duration_sec` | `0.5`, `40.0` | Accepted clip duration range |
+| `model_id` | required | Directory containing the prebuilt engine |
+| `adapter_kwargs.num_beams` | `4` | Beam width |
+| `adapter_kwargs.max_new_tokens` | `374` | Decoding limit |
+| `adapter_kwargs.pnc` | `False` | Request punctuation and capitalization |
+| `adapter_kwargs.min_duration_sec`, `adapter_kwargs.max_duration_sec` | `0.5`, `40.0` | Accepted clip duration range |
 
-The [Granary v3 Indic tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v3_indic) uses this stage as its primary ASR model.
+The [Granary v3 Indic tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/granary_v3_indic) uses this configuration as its primary ASR model.
 
 ### PrepareIndicASRInputStage
 
@@ -282,38 +322,15 @@ stage = ChineseConversionStage(text_key="text", convert_type="t2s")
 
 ## Diarization and Voice Activity Detection
 
-### PyAnnoteDiarizationStage
+### InferenceDiarizationStage with PyAnnote
 
-Runs PyAnnote speaker diarization and overlap detection (default `pyannote/speaker-diarization-3.1`). It writes speaker turns to `segments` and overlapping speech to `overlap_segments`, and optionally writes an RTTM file. With `fanout=True`, it emits one child task per turn instead.
-
-```python
-from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import PyAnnoteDiarizationStage
-
-stage = PyAnnoteDiarizationStage(hf_token="hf_...", min_length=0.5, max_length=40.0)
-```
-
-| Parameter | Default | Description |
-|---|---|---|
-| `hf_token` | `None` | Hugging Face token; not needed for a local pipeline directory in `model_name` |
-| `audio_filepath_key` | `resampled_audio_filepath` | Input audio path |
-| `input_residency` | `"file"` | `"waveform"` reads `waveform_key`; `"auto"` prefers the waveform and falls back to the file |
-| `min_length`, `max_length` | `0.5`, `40.0` | Segment length bounds in seconds |
-| `num_speakers_key` | `None` | Also write the distinct-speaker count to this key |
-| `fanout` | `False` | Emit one task per segment |
+`InferenceDiarizationStage` runs PyAnnote speaker diarization and overlap detection through `PyAnnoteDiarizationAdapter` (default `pyannote/speaker-diarization-3.1`). It writes speaker turns under `diar_segments_key` and overlapping speech under `overlap_segments_key`, and optionally writes an RTTM file. With `fanout=True`, it emits one child task per turn instead. Refer to [Speaker Separation](/curate-audio/process-data/quality-filtering/speaker-separation#pyannote-diarization) for the configuration and parameters.
 
 For NVIDIA Streaming Sortformer diarization, refer to the [Sortformer tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/sortformer).
 
-### WhisperXVADStage
+### VADSegmentationStage with WhisperX
 
-Runs WhisperX voice activity detection and writes speech segments to `vad_segments`. Entries shorter than `min_length` are kept with `vad_segments=[]`. With `fanout=True`, it emits one child task per segment and the children omit the parent transcript; entries shorter than `min_length` produce no child tasks.
-
-```python
-from nemo_curator.stages.audio.inference.vad.whisperx_vad import WhisperXVADStage
-
-stage = WhisperXVADStage(min_length=0.5, max_length=40.0, vad_onset=0.5, vad_offset=0.363)
-```
-
-For the Silero-based segmentation stage, refer to [VAD Segmentation](/curate-audio/process-data/quality-filtering/vad).
+`VADSegmentationStage` runs WhisperX voice activity detection through `WhisperXVADAdapter` and writes speech segments to `vad_segments`. Refer to [VAD Segmentation](/curate-audio/process-data/quality-filtering/vad#whisperx-vad) for the configuration, and for the Silero-based default.
 
 ## Tagging Pipeline
 
@@ -321,13 +338,13 @@ These stages are used by the [audio tagging tutorial](https://github.com/NVIDIA-
 
 ### SplitASRAlignJoinStage
 
-Composite stage that always runs three stages together: `SplitLongAudioStage` splits audio longer than `suggested_max_len`, `NeMoASRAlignerStage` transcribes and aligns each chunk, and `JoinSplitAudioMetadataStage` merges the transcripts and alignments back into the original entry.
+Composite stage that always runs three stages together: `SplitLongAudioStage` splits audio longer than `suggested_max_len`, `ASRStage` with `NeMoASRAdapter` transcribes and aligns each chunk, and `JoinSplitAudioMetadataStage` merges the transcripts and alignments back into the original entry.
 
 ```python
 from nemo_curator.stages.audio.tagging.split import SplitASRAlignJoinStage
 
 stage = SplitASRAlignJoinStage(
-    model_name="nvidia/parakeet-tdt_ctc-1.1b",
+    model_id="nvidia/parakeet-tdt_ctc-1.1b",
     suggested_max_len=3600.0,
     output_dir="/data/split_chunks",
 )
@@ -337,9 +354,8 @@ stage = SplitASRAlignJoinStage(
 |---|---|---|
 | `suggested_max_len` | `3600.0` | Target maximum chunk length in seconds |
 | `min_len` | `1.0` | Minimum chunk length |
-| `model_name` / `model_path` | `nvidia/parakeet-tdt_ctc-1.1b` / `None` | NeMo ASR model; `model_path` wins when set |
-| `decoder_type` | `"rnnt"` | `"ctc"` or `"rnnt"` |
-| `compute_timestamps` | `True` | Compute word-level timestamps |
+| `model_id` | `nvidia/parakeet-tdt_ctc-1.1b` | NeMo ASR model name or a local `.nemo` path |
+| `adapter_kwargs` | `{"enable_local_attention": True, "decoder_type": "rnnt", "timestamps": True}` | Adapter options; `decoder_type` is `"ctc"` or `"rnnt"`. An override replaces the whole mapping, so keep `timestamps` in it |
 | `output_dir` | `None` | Where to write chunks (next to the source audio when unset) |
 
 ### SplitLongAudioStage
@@ -392,26 +408,26 @@ stage = BandwidthEstimationStage(n_fft=512, frequency_threshold=-50.0)
 
 `input_residency` selects the input: `"file"` (default) reads `audio_filepath`, `"waveform"` reads `waveform_key`, and `"auto"` prefers a complete waveform and sample-rate pair and falls back to the file. To filter by a full-band or narrow-band classifier instead, use [Band Filter](/curate-audio/process-data/quality-filtering/band-filter).
 
-### TorchSquimQualityMetricsStage
+### SpeechQualityMetricsStage
 
 Computes TorchAudio SQUIM objective metrics (PESQ, STOI, and SI-SDR) for each entry in `segments` on the GPU and writes them under `metrics`. It reads `resampled_audio_filepath` by default and supports the same `input_residency` options as `BandwidthEstimationStage`.
 
 ```python
-from nemo_curator.stages.audio.metrics.squim import TorchSquimQualityMetricsStage
+from nemo_curator.stages.audio.metrics.squim import SpeechQualityMetricsStage
 
-stage = TorchSquimQualityMetricsStage(target_sr=16000, compute_batch_size=32)
+stage = SpeechQualityMetricsStage(target_sr=16000, compute_batch_size=32)
 ```
 
 ## Alignment
 
-### MFAAlignmentStage
+### ForcedAlignmentStage
 
 Runs batch forced alignment with the [Montreal Forced Aligner](https://montreal-forced-aligner.readthedocs.io/). It writes TextGrid, RTTM, and CTM files under `output_dir` (in `textgrids/`, `rttms/`, and `ctms/`). The stage works only through `process_batch()`; use `.with_(batch_size=N)` to set how many tasks go into each `mfa align` call. The `mfa` binary and its models must be installed separately.
 
 ```python
-from nemo_curator.stages.audio.alignment.mfa_alignment import MFAAlignmentStage
+from nemo_curator.stages.audio.alignment.mfa_alignment import ForcedAlignmentStage
 
-stage = MFAAlignmentStage(output_dir="/data/mfa", acoustic_model="english_us_arpa", dictionary="english_us_arpa", num_jobs=8)
+stage = ForcedAlignmentStage(output_dir="/data/mfa", acoustic_model="english_us_arpa", dictionary="english_us_arpa", num_jobs=8)
 ```
 
 | Parameter | Default | Description |
@@ -426,24 +442,24 @@ Refer to the [MFA alignment tutorial](https://github.com/NVIDIA-NeMo/Curator/tre
 
 ## Synthetic Conversations
 
-### ChatterboxTTSStage
+### TextToSpeechStage
 
 Generates audio for conversation turns with Chatterbox TTS, using reference voices from the `reference_voices_dataset` directory (a `wavs/<dialog>/<speaker>.wav` layout with optional `rttms/`, or the MLS layout). Each input task is one turn with `utterance` (or `text`), `speaker`, and `conversation_id`; the stage adds `audio_filepath` and `duration`. Voices are assigned by a hash of `(conversation_id, speaker)`, so a speaker keeps the same voice across workers and nodes. With `language=None` the English model is used; otherwise the multilingual model is loaded.
 
 ```python
-from nemo_curator.stages.audio.tts.chatterbox_tts import ChatterboxTTSStage
+from nemo_curator.stages.audio.tts.chatterbox_tts import TextToSpeechStage
 
-stage = ChatterboxTTSStage(output_audio_dir="/data/tts", reference_voices_dataset="/data/reference_voices")
+stage = TextToSpeechStage(output_audio_dir="/data/tts", reference_voices_dataset="/data/reference_voices")
 ```
 
-### MergeConversationSDPStage
+### MergeConversationStage
 
 Merges the turns of one conversation into `mixed.wav`, `multichannel.wav`, `all.rttm`, an optional `all.ctm`, and `segments.seglst.json` under `output_conversations_dir/<conversation_id>`. Each input task must hold one complete conversation: a `conversation_id` and a `turns` list in which every turn has `audio_filepath`, `speaker`, and a unique integer `turn_index`. Long pauses are shortened to `max_pause_duration`, and a turn's `overlap` value overlaps or separates it from the previous turn.
 
 ```python
-from nemo_curator.stages.audio.merging.merge_conversation import MergeConversationSDPStage
+from nemo_curator.stages.audio.merging.merge_conversation import MergeConversationStage
 
-stage = MergeConversationSDPStage(output_conversations_dir="/data/conversations", max_pause_duration=2.0)
+stage = MergeConversationStage(output_conversations_dir="/data/conversations", max_pause_duration=2.0)
 ```
 
 Refer to the [Chatterbox TTS tutorial](https://github.com/NVIDIA-NeMo/Curator/tree/main/tutorials/audio/tts).

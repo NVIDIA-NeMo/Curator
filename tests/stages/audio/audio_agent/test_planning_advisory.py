@@ -75,17 +75,17 @@ def test_additional_declared_filter_gets_advice_only_with_a_conformant_card(
     from nemo_curator.stages import base
     from nemo_curator.stages.audio import agent
     from nemo_curator.stages.audio.audio_agent.index import get_index
-    from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+    from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 
     agent.list_agent_ready_stages()
     monkeypatch.setattr(base, "_STAGE_REGISTRY", dict(base._STAGE_REGISTRY))
 
-    class AdditionalQualityFilterStage(UTMOSFilterStage):
+    class AdditionalQualityFilterStage(MOSFilterStage):
         def describe(self):  # noqa: ANN202 - inherits the concrete stage contract
             return super().describe()
 
     ref = AdditionalQualityFilterStage.__name__
-    card = deepcopy(get_index().card("UTMOSFilterStage"))
+    card = deepcopy(get_index().card("MOSFilterStage"))
     card["stage_id"] = ref
     if not verified:
         card["verified"]["decision"] = "best_guess"
@@ -107,7 +107,7 @@ def test_additional_declared_filter_gets_advice_only_with_a_conformant_card(
     ("stage_ref", "params", "selector_ref"),
     [
         (
-            "UTMOSFilterStage",
+            "MOSFilterStage",
             {
                 "action": "filter",
                 "mode": "task",
@@ -118,7 +118,7 @@ def test_additional_declared_filter_gets_advice_only_with_a_conformant_card(
             "PreserveByValueStage",
         ),
         (
-            "SIGMOSFilterStage",
+            "MOSDimensionsFilterStage",
             {
                 "action": "filter",
                 "mode": "task",
@@ -175,7 +175,7 @@ def test_provable_auto_scope_is_advised_as_explicit_without_becoming_an_issue(
         _recipe(
             tmp_path,
             {
-                "ref": "UTMOSFilterStage",
+                "ref": "MOSFilterStage",
                 "params": {
                     "action": "filter",
                     "mode": "auto",
@@ -204,7 +204,7 @@ def test_exact_task_and_segment_annotation_selector_forms_need_no_advice(
         _recipe(
             tmp_path,
             {
-                "ref": "UTMOSFilterStage",
+                "ref": "MOSFilterStage",
                 "params": {
                     "action": "annotate",
                     "mode": "task",
@@ -227,7 +227,7 @@ def test_exact_task_and_segment_annotation_selector_forms_need_no_advice(
     segment_recipe = _recipe(
         tmp_path,
         {
-            "ref": "UTMOSFilterStage",
+            "ref": "MOSFilterStage",
             "params": {
                 "action": "annotate",
                 "mode": "segments",
@@ -281,7 +281,7 @@ def test_absent_or_fast_first_preference_emits_no_preference_advice(
         _recipe(
             tmp_path,
             {
-                "ref": "SIGMOSFilterStage",
+                "ref": "MOSDimensionsFilterStage",
                 "params": {
                     "action": "filter",
                     "mode": "task",
@@ -326,7 +326,7 @@ def test_ambiguous_auto_scope_does_not_invent_nested_equivalence(
         _recipe(
             tmp_path,
             {
-                "ref": "UTMOSFilterStage",
+                "ref": "MOSFilterStage",
                 "params": {
                     "action": "filter",
                     "mode": "auto",
@@ -347,7 +347,7 @@ def test_live_unpersisted_waveform_does_not_invent_a_file_equivalent_shape(
     recipe = _recipe(
         tmp_path,
         {
-            "ref": "UTMOSFilterStage",
+            "ref": "MOSFilterStage",
             "params": {
                 "action": "filter",
                 "mode": "task",
@@ -387,7 +387,7 @@ def test_existing_persisted_transform_can_prove_a_file_backed_boundary(
     recipe = _recipe(
         tmp_path,
         {
-            "ref": "UTMOSFilterStage",
+            "ref": "MOSFilterStage",
             "params": {
                 "action": "filter",
                 "mode": "task",
@@ -445,7 +445,7 @@ def _split_recipe(tmp_path: Path, *, output_dir: str | None, preference: dict | 
     )
     split: dict = {
         "ref": "SplitASRAlignJoinStage",
-        "params": {"segments_key": "diar_segments", "decoder_type": "rnnt"},
+        "params": {"segments_key": "diar_segments", "adapter_kwargs": {"decoder_type": "rnnt"}},
     }
     if output_dir is not None:
         split["params"]["output_dir"] = output_dir

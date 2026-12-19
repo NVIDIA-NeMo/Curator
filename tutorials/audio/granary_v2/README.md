@@ -55,7 +55,7 @@ Each rate is the stage's input audio hours divided by eight GPUs times its `time
 text server's start-up. Where a group has a text cap, the text stage ran on that sample of the ASR output.
 
 Each ASR group's sample clips passed the download, run and check steps on the same kind of node (2026-12-09). Those
-runs kept one Ray cluster and a Ray Serve text server up for the three stages; the tutorials now run one job per stage
-with the text server on NVIDIA Dynamo, which has not been run on a GPU node yet. CPU tests build every stage YAML and
+runs kept one Ray cluster and its Ray Serve text server up for the three stages; the tutorials now run one job per
+stage, the text stage on the Ray Serve server block the stage benchmarks ran. CPU tests build every stage YAML and
 check that each reads the manifest the previous one writes. Multi-node scaling and transcript quality remain
 unverified.

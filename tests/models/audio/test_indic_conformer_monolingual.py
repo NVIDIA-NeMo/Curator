@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nemo_curator.models.asr.base import ASRAdapter, ASRResult
+from nemo_curator.models.audio.asr.base import ASRAdapter, ASRResult
 from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS
 from nemo_curator.models.audio.indic_conformer_monolingual import IndicConformerMonolingualASR
 
@@ -71,6 +71,31 @@ def test_is_an_asr_adapter() -> None:
 def test_model_id_needs_a_language_placeholder(model_id: str) -> None:
     with pytest.raises(ValueError, match=r"\{lang\}"):
         IndicConformerMonolingualASR(model_id)
+
+
+def test_each_language_gets_its_own_tensorrt_engine_dir() -> None:
+    adapter = IndicConformerMonolingualASR(_TEMPLATE, tensorrt_engine_dir="/models/indic_conformer/{lang}")
+    adapter.load_model(num_gpus=1)
+
+    adapter.transcribe_batch(_items(("a", "ta"), ("b", "bn")))
+
+    assert [a.kwargs["tensorrt_engine_dir"] for a in _FakeHybrid.created] == [
+        "/models/indic_conformer/ta",
+        "/models/indic_conformer/bn",
+    ]
+    with pytest.raises(ValueError, match=r"tensorrt_engine_dir must contain '\{lang\}'"):
+        IndicConformerMonolingualASR(_TEMPLATE, tensorrt_engine_dir="/models/indic_conformer")
+
+
+def test_pytorch_languages_get_no_tensorrt_engine_dir() -> None:
+    adapter = IndicConformerMonolingualASR(
+        _TEMPLATE, tensorrt_engine_dir="/models/indic_conformer/{lang}", pytorch_languages=["ta"]
+    )
+    adapter.load_model(num_gpus=1)
+
+    adapter.transcribe_batch(_items(("a", "ta"), ("b", "bn")))
+
+    assert [a.kwargs["tensorrt_engine_dir"] for a in _FakeHybrid.created] == [None, "/models/indic_conformer/bn"]
 
 
 def test_rows_go_to_their_language_checkpoint_in_order() -> None:

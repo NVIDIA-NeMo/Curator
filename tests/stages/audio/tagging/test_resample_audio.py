@@ -449,9 +449,8 @@ def _fake_ffmpeg_convert(cmd: list[str], **_: Any) -> SimpleNamespace:  # noqa: 
 class TestSkippingExistingOutput:
     """Re-running is idempotent on disk, but an in-memory run must never wrongly skip.
 
-    Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-    ResampleAudioStage, and counts ffmpeg invocations -- a property the naming tests above
-    do not cover, since they count output FILES rather than conversions.
+    Counts ffmpeg invocations -- a property the naming tests above do not cover, since
+    they count output FILES rather than conversions.
     """
 
     def test_disk_output_is_converted_once_but_memory_output_every_time(
@@ -498,7 +497,7 @@ class TestSkippingExistingOutput:
 
 
 class TestResampleReviewFixes:
-    """Regressions for the PR #2339 re-review safety fixes."""
+    """Regressions for residency and sample-rate validation and the public signature."""
 
     def test_constructor_rejects_unknown_residency(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="input_residency"):
@@ -572,7 +571,7 @@ class TestResampleReviewFixes:
             ["audio_filepath", "audio_item_id", "resampled_audio_filepath", "duration"],
         )
 
-    def test_legacy_positional_signature_still_binds(self) -> None:
+    def test_positional_signature_binds(self) -> None:
         stage = ResampleAudioStage(
             "dir",
             "flac",
@@ -583,7 +582,7 @@ class TestResampleReviewFixes:
             "resampled_key",
             "dur_key",
             "item_key",
-            "LegacyName",
+            "CustomName",
         )
         assert stage.resampled_audio_dir == "dir"
         assert stage.input_format == "flac"
@@ -594,7 +593,7 @@ class TestResampleReviewFixes:
         assert stage.resampled_audio_filepath_key == "resampled_key"
         assert stage.duration_key == "dur_key"
         assert stage.audio_item_id_key == "item_key"
-        assert stage.name == "LegacyName"
+        assert stage.name == "CustomName"
 
 
 class TestExistingOutputIsVerifiedBeforeReuse:

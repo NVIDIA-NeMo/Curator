@@ -83,7 +83,7 @@ def test_merge_runs_fresh_for_files_named_inside_turns(tmp_path: Path) -> None:
     recipe = Recipe(
         stages=[
             StageRef("ManifestReader", {"manifest_path": str(tmp_path / "turns.jsonl")}),
-            StageRef("MergeConversationSDPStage", {"output_conversations_dir": str(tmp_path / "merged")}),
+            StageRef("MergeConversationStage", {"output_conversations_dir": str(tmp_path / "merged")}),
             StageRef("ManifestWriterStage", {"output_path": str(tmp_path / "final.jsonl")}),
         ]
     )

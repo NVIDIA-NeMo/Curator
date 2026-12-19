@@ -24,7 +24,7 @@ Follow the tutorials in order: each reads the manifest the one before it wrote. 
 
 **Metadata extraction** resamples recordings to mono 16 kHz and runs Sortformer diarization, Silero voice activity detection, and CNN14 sound event detection. It then identifies the language with SpeechBrain and Whisper (`AudioLIDInferenceStage` and `SelectAudioLanguageStage`; the Indic pipeline adds Indic Transcribe) and writes one Opus clip per speech segment with `AudioSegmentWriterStage`. It does not transcribe.
 
-**ASR** keeps one language group's clips and transcribes each with a primary and a recovery model through `ASRStage` (Qwen3-Omni, Qwen3-ASR, Parakeet-v3, or Whisper, depending on the group). `WhisperHallucinationStage` checks both transcripts, `SelectBestPredictionStage` picks the final text, and `RegexSubstitutionStage` and `AbbreviationConcatStage` clean it. The Indic pipeline transcribes with `InferenceIndicTranscribeStage` and recovers with Parakeet or IndicConformer.
+**ASR** keeps one language group's clips and transcribes each with a primary and a recovery model through `ASRStage` (Qwen3-Omni, Qwen3-ASR, Parakeet-v3, or Whisper, depending on the group). `ASRHallucinationStage` checks both transcripts, `SelectBestPredictionStage` picks the final text, and `RegexSubstitutionStage` and `AbbreviationConcatStage` clean it. The Indic pipeline transcribes with `ASRStage` and the Indic Transcribe adapter and recovers with Parakeet or IndicConformer.
 
 **Text pipeline** reads no audio. `AudioTextLLMStage` instances send transcripts to a shared inference server to restore punctuation, verify the language, normalize text, write captions, code-switched text and question-answer pairs, and remove disfluencies.
 
