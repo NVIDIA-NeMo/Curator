@@ -266,10 +266,10 @@ def _data_filter_inputs(params: dict[str, Any]) -> dict[str, str]:
 def _mfa_model_inputs(params: dict[str, Any]) -> dict[str, str]:
     """Bind the acoustic model, dictionary and G2P files MFA resolves from names or paths."""
     try:
-        from nemo_curator.stages.audio.alignment.mfa_alignment import MFAAlignmentStage
+        from nemo_curator.stages.audio.alignment.mfa_alignment import ForcedAlignmentStage
         from nemo_curator.stages.audio.audio_agent.recipe import EXECUTION_KNOB_PARAMS
 
-        stage = MFAAlignmentStage(**{k: v for k, v in params.items() if k not in EXECUTION_KNOB_PARAMS})
+        stage = ForcedAlignmentStage(**{k: v for k, v in params.items() if k not in EXECUTION_KNOB_PARAMS})
         root = Path(stage._effective_mfa_root)
         resolved = {
             key: stage._resolve_model(root, category, model, extension) if model else None
@@ -323,7 +323,7 @@ def model_version(params: dict[str, Any], *, stage_ref: str | None = None) -> st
         local_inputs.update(_sortformer_bundle_inputs(params.get("adapter_kwargs")))
     if stage_ref == "AudioDataFilterStage":
         local_inputs.update(_data_filter_inputs(params))
-    if stage_ref == "MFAAlignmentStage":
+    if stage_ref == "ForcedAlignmentStage":
         local_inputs.update(_mfa_model_inputs(params))
     local_inputs.update(
         {

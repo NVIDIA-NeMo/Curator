@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nemo_curator.models.asr.base import ASRAdapter, ASRResult
+from nemo_curator.models.audio.asr.base import ASRAdapter, ASRResult
 from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS
 from nemo_curator.models.audio.indic_conformer_monolingual import IndicConformerMonolingualASR
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from nemo_curator.models.asr.base import ASRResult
+from nemo_curator.models.audio.asr.base import ASRResult
 from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS, IndicConformerHybridASR
 
 

@@ -83,7 +83,7 @@ def _quality_recipe(folder: str, out: str, *, mos: float = 3.0) -> Recipe:
             "stages": [
                 {"ref": "CreateInitialManifestAudioFolderStage", "params": {"data_dir": folder}},
                 {"ref": "VADSegmentationStage", "params": {"min_duration_sec": 2.0, "max_duration_sec": 30.0}},
-                {"ref": "UTMOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}},
+                {"ref": "MOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}},
                 {
                     "ref": "ResampleAudioStage",
                     "params": {
@@ -111,7 +111,7 @@ def _long_recipe(folder: str, out: str, *, mos: float = 3.0) -> Recipe:
                     "ref": "VADSegmentationStage",
                     "params": {"min_duration_sec": 2.0, "max_duration_sec": 30.0, "threshold": 0.5},
                 },
-                {"ref": "UTMOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}},
+                {"ref": "MOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}},
                 {
                     "ref": "ResampleAudioStage",
                     "params": {
@@ -186,7 +186,7 @@ class TestPipelineSummaryIsDurable:
         recipe = _quality_recipe("/data", "/out.jsonl", mos=3.0)
         summary = _reuse_summary.summarize_pipeline(recipe)
 
-        assert "UTMOSFilterStage" in summary
+        assert "MOSFilterStage" in summary
         assert "mos_threshold=3.0" in summary or "mos_threshold=3" in summary
         assert "VADSegmentationStage" in summary
         assert " -> " in summary
@@ -196,7 +196,7 @@ class TestPipelineSummaryIsDurable:
         """Nothing is clipped: a summary that drops a threshold makes two runs look alike."""
         summary = _reuse_summary.summarize_pipeline(_long_recipe("/data", "/out.jsonl", mos=3.0))
 
-        for ref in ("VADSegmentationStage", "UTMOSFilterStage", "ResampleAudioStage", "ManifestWriterStage"):
+        for ref in ("VADSegmentationStage", "MOSFilterStage", "ResampleAudioStage", "ManifestWriterStage"):
             assert ref in summary
         assert "mos_threshold=3.0" in summary
         assert "target_sample_rate=16000" in summary
@@ -279,7 +279,7 @@ class TestPipelineSummaryIsDurable:
         overview = _verb_reuse.runs(run_id=run_id)["overview"]
 
         assert overview["pipeline_summary"]
-        assert "UTMOSFilterStage" in overview["pipeline_summary"]
+        assert "MOSFilterStage" in overview["pipeline_summary"]
         assert overview["prompt"] == "quality_filter"
 
 
@@ -315,8 +315,8 @@ class TestCurrentPromptRanksPriorsByPromptAndSummary:
         assert "filter" in matched or "quality" in matched
         by_id = {c["run_id"]: c for c in listing["runs"]}
         assert convert_id in by_id
-        assert "UTMOSFilterStage" in by_id[quality_id]["pipeline_summary"]
-        assert "UTMOSFilterStage" not in by_id[convert_id]["pipeline_summary"]
+        assert "MOSFilterStage" in by_id[quality_id]["pipeline_summary"]
+        assert "MOSFilterStage" not in by_id[convert_id]["pipeline_summary"]
         assert "host_directive" in listing
 
     def test_equal_matches_prefer_the_prior_that_covered_more_of_the_folder(self, store: Path) -> None:

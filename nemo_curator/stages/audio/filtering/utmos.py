@@ -23,138 +23,57 @@ Audio is resampled to 16 kHz internally for UTMOS inference.
 
 Example:
     from nemo_curator.pipeline import Pipeline
-    from nemo_curator.stages.audio.filtering import UTMOSFilterStage
+    from nemo_curator.stages.audio.filtering import MOSFilterStage
     from nemo_curator.stages.resources import Resources
 
     pipeline = Pipeline(name="quality_pipeline")
     pipeline.add_stage(
-        UTMOSFilterStage(mos_threshold=3.5)
+        MOSFilterStage(mos_threshold=3.5)
         .with_(resources=Resources(cpus=1.0, gpus=0.5))
     )
 """
 
-import errno
-import fcntl
 import math
 from dataclasses import KW_ONLY, dataclass, field
-from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-import torch
-import torchaudio
 from loguru import logger
 
-from nemo_curator.backends.base import NodeInfo, WorkerMetadata
+from nemo_curator.models.audio.utmos import UTMOSAdapter
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, Gates, IOSpec, StageContract, StaticHints
 from nemo_curator.stages.audio._agent._residency import (
-    normalize_audio_waveform,
-    resolve_audio,
     scoped_audio_conditional_writes,
     scoped_audio_io_specs,
     scoped_file_audio_hydration_writes,
-    validate_audio_key_configuration,
-    validate_input_residency,
 )
-from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.audio.filtering.base import AudioQualityFilterStage, MonoAudio
+from nemo_curator.stages.audio.inference.base import InferenceAdapter
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
-_UTMOS_REPO = "tarepan/SpeechMOS:v1.2.0"
-_UTMOS_ENTRYPOINT = "utmos22_strong"
-_UTMOS_TARGET_SR = 16000
-_VALID_MODES = {"task", "segments", "auto"}
-_VALID_ACTIONS = {"filter", "annotate"}
-
-
-def _load_utmos_predictor() -> torch.nn.Module:
-    hub_dir = Path(torch.hub.get_dir())
-    hub_dir.mkdir(parents=True, exist_ok=True)
-    repo, ref = _UTMOS_REPO.rsplit(":", 1)
-    cached_repo = hub_dir / f"{repo.replace('/', '_')}_{ref.replace('/', '_')}"
-    # Different stages and workers share Torch Hub's non-atomic extraction directory.
-    try:
-        lock_file = (hub_dir / ".utmos.lock").open("a")
-    except OSError as exc:
-        if exc.errno not in {errno.EROFS, errno.EACCES}:
-            raise
-        # Use pre-staged code directly; GitHub loading can try to update the cache.
-        logger.warning(f"UTMOS cache is not writable; loading pre-staged local model at {cached_repo}")
-        return torch.hub.load(
-            str(cached_repo), _UTMOS_ENTRYPOINT, trust_repo=True, source="local", skip_validation=True
-        )
-    with lock_file as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            return torch.hub.load(
-                _UTMOS_REPO, _UTMOS_ENTRYPOINT, trust_repo=True, force_reload=False, skip_validation=True
-            )
-        except Exception:  # noqa: BLE001
-            logger.opt(exception=True).warning(f"UTMOS initial load failed; trying local cache at {cached_repo}")
-            return torch.hub.load(
-                str(cached_repo), _UTMOS_ENTRYPOINT, trust_repo=True, source="local", skip_validation=True
-            )
-
-
-def _load_waveform_tensor(  # noqa: PLR0913 (complexity accepted: keyword-only residency/key knobs mirror the stage fields)
-    item: dict[str, Any],
-    task_id: str,
-    *,
-    input_residency: Literal["file", "waveform", "auto"] = "auto",
-    audio_filepath_key: str = "audio_filepath",
-    waveform_key: str = "waveform",
-    sample_rate_key: str = "sample_rate",
-) -> tuple[torch.Tensor, int] | None:
-    """
-    Extract a mono waveform tensor (1, N) and sample_rate from an item.
-
-    Supports waveform (Tensor/ndarray) + sample_rate or audio_filepath.
-    Returns None if unavailable.
-    """
-    try:
-        resolved = resolve_audio(
-            item,
-            residency=input_residency,
-            audio_filepath_key=audio_filepath_key,
-            waveform_key=waveform_key,
-            sample_rate_key=sample_rate_key,
-            mono=True,
-            file_audio_hydration="auto_partial",
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"[{task_id}] Failed to load audio file: {e}")
-        return None
-
-    if resolved is None:
-        if input_residency == "waveform":
-            logger.warning(f"[{task_id}] No {waveform_key}+{sample_rate_key} found")
-        else:
-            logger.warning(f"[{task_id}] No {waveform_key}+{sample_rate_key} or valid {audio_filepath_key} found")
-        return None
-
-    try:
-        waveform, sample_rate = resolved
-        if torch.is_tensor(waveform) and not waveform.is_floating_point():
-            waveform = waveform.to(dtype=torch.float32)
-        return normalize_audio_waveform(waveform, stage_name="UTMOSFilterStage", mono=True), int(sample_rate)
-    except (RuntimeError, TypeError, ValueError) as e:
-        logger.error(f"[{task_id}] Failed to normalize resident audio: {e}")
-        return None
+# Imported, not named only as a string, so the stage registers only where its default adapter imports.
+_DEFAULT_ADAPTER_TARGET = f"{UTMOSAdapter.__module__}.{UTMOSAdapter.__qualname__}"
 
 
 @dataclass
-class UTMOSFilterStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
+class MOSFilterStage(AgentReady, AudioQualityFilterStage):
     """
     UTMOS quality assessment filter stage.
 
     Filters audio segments based on the UTMOS predicted MOS score.
-    The model (utmos22_strong) is loaded via torch.hub from tarepan/SpeechMOS.
-    Audio is resampled to 16 kHz for inference.
+    Model loading and inference live in the adapter that ``adapter_target`` names; the
+    default ``nemo_curator.models.audio.utmos.UTMOSAdapter`` runs utmos22_strong via
+    torch.hub from tarepan/SpeechMOS on CUDA when it is available, else on CPU.
 
     Args:
         mos_threshold: Minimum MOS score to pass (None to disable)
-        sample_rate: Target sample rate for UTMOS inference (default 16000)
+        adapter_target: Import path of the MOS adapter class.
+        adapter_kwargs: Adapter constructor options. ``UTMOSAdapter`` takes ``sample_rate``,
+            the rate audio is resampled to for inference (default 16000).
         input_residency: Which input to use — "waveform" (in-memory only), "file"
             (audio_filepath only), or "auto" (waveform first, file fallback; default).
+        audio_read_threads: Threads that read a task's segment audio in segments mode;
+            the default 1 reads each segment in turn.
         mode: Where to score — "task" (top-level audio), "segments" (nested segments list),
             or "auto" (segments when segments_key is present, else task; default). Setting
             "task" or "segments" overrides the auto-detection.
@@ -181,14 +100,16 @@ class UTMOSFilterStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     }
 
     mos_threshold: float | None = 3.5
-    sample_rate: int = _UTMOS_TARGET_SR
 
-    name: str = "UTMOSFilter"
+    name: str = "MOSFilter"
     batch_size: int = 1
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0, gpus=0.5))
 
     _: KW_ONLY
+    adapter_target: str = _DEFAULT_ADAPTER_TARGET
+    adapter_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)
     input_residency: Literal["file", "waveform", "auto"] = "auto"
+    audio_read_threads: int = 1
     mode: Literal["task", "segments", "auto"] = "auto"
     action: Literal["filter", "annotate"] = "filter"
     audio_filepath_key: str = "audio_filepath"
@@ -197,32 +118,15 @@ class UTMOSFilterStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     segments_key: str = "segments"
     score_key: str = "utmos_mos"
 
+    _adapter: InferenceAdapter | None = field(default=None, init=False, repr=False)
+
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(requires_internet_first_run=True, per_row_independent=True)
     )
 
     def __post_init__(self):
         super().__init__()
-        if self.mode not in _VALID_MODES:
-            msg = f"mode must be one of {_VALID_MODES!r}, got {self.mode!r}"
-            raise ValueError(msg)
-        if self.action not in _VALID_ACTIONS:
-            msg = f"action must be one of {_VALID_ACTIONS!r}, got {self.action!r}"
-            raise ValueError(msg)
-        validate_input_residency(self.input_residency, stage_name=self.name)
-        validate_audio_key_configuration(
-            self.name,
-            input_keys={
-                "audio_filepath_key": self.audio_filepath_key,
-                "waveform_key": self.waveform_key,
-                "sample_rate_key": self.sample_rate_key,
-                "segments_key": self.segments_key,
-            },
-            output_keys={"score_key": self.score_key},
-        )
-        self._model = None
-        self._model_failed = False
-        self._resamplers: dict[int, Any] = {}
+        self._validate_quality_filter_config(output_keys={"score_key": self.score_key})
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], []
@@ -281,118 +185,21 @@ class UTMOSFilterStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             ),
         )
 
-    def setup_on_node(
-        self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
-    ) -> None:
-        try:
-            _load_utmos_predictor()
-        except Exception:  # noqa: BLE001
-            logger.opt(exception=True).warning("UTMOS repo pre-download in setup_on_node failed.")
-
-    def setup(self, _: WorkerMetadata | None = None) -> None:
-        self._ensure_model()
-        if self._model is None:
-            msg = "UTMOS model failed to load. Check network connectivity and torch.hub cache."
-            raise RuntimeError(msg)
-
-    def teardown(self) -> None:
-        self._model = None
-        self._model_failed = False
-        self._resamplers.clear()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-    def _ensure_model(self) -> None:
-        if self._model is not None:
-            return
-        if self._model_failed:
-            return
-
-        device = torch.device(f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cpu")
-
-        try:
-            predictor = _load_utmos_predictor()
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"UTMOS model unavailable (download and cache both failed): {e}")
-            self._model_failed = True
-            return
-
-        predictor = predictor.to(device)
-        predictor.eval()
-
-        dummy = torch.randn(1, self.sample_rate, device=device)
-        with torch.no_grad():
-            _ = predictor(dummy, self.sample_rate)
-
-        self._model = predictor
-        logger.info(f"UTMOS model loaded on {device}")
-
-    def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
-        """Process a single AudioTask and filter or annotate by UTMOS MOS score.
-
-        Segment mode applies when ``mode="segments"``, or when ``mode="auto"``
-        (default) and ``task.data`` contains the ``segments_key``; each segment is
-        then evaluated individually. With ``action="filter"`` only survivors are
-        kept; with ``action="annotate"`` every item is kept — including items that
-        fail mos_threshold or cannot be scored — and only the score is written.
-        """
-        use_segments = self.mode == "segments" or (self.mode == "auto" and self.segments_key in task.data)
-        if use_segments:
-            segments = task.data.get(self.segments_key)
-            if segments is None:
-                segments = []
-            elif not isinstance(segments, list):
-                logger.error(f"Expected {self.segments_key!r} to be a list, got {type(segments).__name__}")
-                return task if self.action == "annotate" else []
-            survivors = []
-            for seg in segments:
-                if not isinstance(seg, dict):
-                    logger.error(f"Expected each {self.segments_key!r} item to be a mapping")
-                    if self.action == "annotate":
-                        survivors.append(seg)
-                    continue
-                temp = AudioTask(data=seg)
-                result = self._process_single(temp)
-                if result is not None or self.action == "annotate":
-                    survivors.append(temp.data)
-            task.data[self.segments_key] = survivors
-            return task if survivors or self.action == "annotate" else []
-        return self._process_single(task) or (task if self.action == "annotate" else [])
-
-    def _process_single(self, task: AudioTask) -> AudioTask | None:
+    def _process_single(self, task: AudioTask, audio_result: MonoAudio | None) -> AudioTask | None:
         """Run UTMOS scoring on a single (non-nested) task."""
         # This stage owns ``score_key``. Clear a prior annotation before
         # inference so an unscorable rerun cannot leave a stale finite value
         # that a downstream missing=drop selector would incorrectly retain.
         task.data.pop(self.score_key, None)
-        audio_result = _load_waveform_tensor(
-            task.data,
-            task.task_id,
-            input_residency=self.input_residency,
-            audio_filepath_key=self.audio_filepath_key,
-            waveform_key=self.waveform_key,
-            sample_rate_key=self.sample_rate_key,
-        )
         if audio_result is None:
             return None
         waveform, sr = audio_result
 
-        if self._model is None:
+        if self._adapter is None:
             return None
 
         try:
-            device = next(self._model.parameters()).device
-            waveform = waveform.to(device)
-
-            if sr != self.sample_rate:
-                if sr not in self._resamplers:
-                    self._resamplers[sr] = torchaudio.transforms.Resample(sr, self.sample_rate).to(device)
-                waveform = self._resamplers[sr](waveform)
-
-            with torch.no_grad():
-                score = self._model(waveform, sr=self.sample_rate)
-
-            mos = float(score.item() if torch.is_tensor(score) else score)
+            mos = self._adapter.score(waveform, sr)
         except Exception as e:  # noqa: BLE001
             logger.exception(f"[{task.task_id}] UTMOS prediction error: {e}")
             return None

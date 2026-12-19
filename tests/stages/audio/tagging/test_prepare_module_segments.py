@@ -327,7 +327,7 @@ class TestPrepareModuleSegmentsReviewFixes:
         assert len(seeds_used) == 2
         assert seeds_used[0] != seeds_used[1], "distinct renamed identity values must seed differently"
 
-    def test_legacy_positional_signature_still_binds(self) -> None:
+    def test_positional_signature_binds(self) -> None:
         stage = PrepareModuleSegmentsStage("asr", 3.0, 25.0, 1.5, "t", "w", ".", 0.5, True, "MyName")
         assert stage.module == "asr"
         assert stage.min_duration == 3.0

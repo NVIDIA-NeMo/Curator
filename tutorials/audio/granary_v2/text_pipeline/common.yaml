@@ -78,6 +78,12 @@ inference_server:
       num_replicas: 4
       runtime_env: ${text_model.runtime_env}
       engine_kwargs: ${text_model.engine_kwargs}
+      # Dynamo's frontend cannot parse the `generation` tags in the model's own chat template and then never lists
+      # the model. chat_template.jinja is that template, at the revision above, without the two tag lines (its
+      # last tag also trims the file's final newline); it renders the same prompts. The path is relative to the
+      # checkout root.
+      dynamo_kwargs:
+        custom_jinja_template: tutorials/audio/granary_v2/text_pipeline/chat_template.jinja
   backend:
     _target_: nemo_curator.core.serve.DynamoServerConfig
 

@@ -87,7 +87,7 @@ def mid_workflow_component_replacement_scenario() -> dict[str, object]:
             "checkpoint_topology": "candidate",
         },
         "branch_change": {
-            "quality_stage": "UTMOSFilterStage",
+            "quality_stage": "MOSFilterStage",
             "acceptance_metric": "utmos_mos",
             "checkpoint_topology": "new candidate set",
         },
@@ -224,7 +224,7 @@ def test_component_replacement_mid_chat_requires_the_full_ordered_reset(
     normalized = normalized_reset.lower()
     scenario_text = repr(mid_workflow_component_replacement_scenario)
     assert "BandFilter" in scenario_text
-    assert "UTMOSFilterStage" in scenario_text
+    assert "MOSFilterStage" in scenario_text
     for evidence in mid_workflow_component_replacement_scenario["must_invalidate"]:
         assert str(evidence) in normalized
     for inherited in ("same-chat", "dataset profile", "`planning_preference`"):
