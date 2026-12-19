@@ -20,11 +20,11 @@ from importlib import import_module
 
 _LAZY = {
     "BandFilterStage": "nemo_curator.stages.audio.filtering.band",
-    "SIGMOSFilterStage": "nemo_curator.stages.audio.filtering.sigmos",
-    "UTMOSFilterStage": "nemo_curator.stages.audio.filtering.utmos",
+    "MOSDimensionsFilterStage": "nemo_curator.stages.audio.filtering.sigmos",
+    "MOSFilterStage": "nemo_curator.stages.audio.filtering.utmos",
 }
 
-__all__ = ["BandFilterStage", "SIGMOSFilterStage", "UTMOSFilterStage"]
+__all__ = ["BandFilterStage", "MOSDimensionsFilterStage", "MOSFilterStage"]
 
 
 def __getattr__(name: str) -> object:

@@ -14,6 +14,6 @@
 
 """Speaker-diarization inference stages."""
 
-from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 
-__all__ = ["InferenceSortformerStage"]
+__all__ = ["InferenceDiarizationStage"]

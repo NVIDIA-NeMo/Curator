@@ -27,7 +27,7 @@ use_cases:
     - "doing both at once -- selecting and converting are separate actions, and passing the other action's parameters is refused at construction rather than ignored"
 composition:
   typical_upstream: [ManifestReader, SampleRateFilterStage, ResampleAudioStage, CreateInitialManifestReadSpeechStage]
-  typical_downstream: [VADSegmentationStage, BandFilterStage, UTMOSFilterStage, SIGMOSFilterStage]
+  typical_downstream: [VADSegmentationStage, BandFilterStage, MOSFilterStage, MOSDimensionsFilterStage]
 params_of_note:
   action: "'annotate' (default) records num_channels without count constraints; rows with no usable count are dropped. 'filter' additionally drops disallowed counts. 'convert' rewrites audio to target_channels. Parameters belonging to another action raise at construction."
   allowed_channels: "counts to keep, e.g. [1] for mono only (action='filter'). None (default) = no constraint from this parameter."

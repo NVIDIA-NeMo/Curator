@@ -24,12 +24,12 @@ from typing import Any
 
 from loguru import logger
 
+from nemo_curator.models.audio.speaker_diarization.base import add_non_speaker_segments
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, ConditionalWrite, Gates, IOSpec, StageContract
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask
 
 from .merge_alignment_diarization import MergeAlignmentDiarizationStage
-from .utils import add_non_speaker_segments
 
 
 @dataclass
@@ -57,7 +57,7 @@ class PrepareModuleSegmentsStage(AgentReady, ProcessingStage[AudioTask, AudioTas
         The same data as in the input manifest, but with the new segments added to the metadata.
     """
 
-    # Legacy positional slots (pre-agent order preserved).
+    # Positional fields.
     module: str = "tts"
     min_duration: float = 5.0
     max_duration: float = 20.0
@@ -70,14 +70,14 @@ class PrepareModuleSegmentsStage(AgentReady, ProcessingStage[AudioTask, AudioTas
 
     name: str = "PrepareModuleSegments"
 
-    # Agent-added knobs are keyword-only (KW_ONLY sentinel) so the legacy positional slots
-    # above keep their historical order and meaning.
+    # Key and agent knobs are keyword-only (KW_ONLY sentinel) so they never shift the
+    # positional fields above.
     _: KW_ONLY
     segments_key: str = "segments"
     duration_key: str = "duration"
     metrics_key: str = "metrics"
-    # Previously hard-coded literals inside process/describe -- now configurable so a renamed
-    # alignment / overlap / identity key is honored instead of silently missed.
+    # Configurable so a renamed alignment / overlap / identity key is honored instead of
+    # silently missed.
     alignment_key: str = "alignment"
     overlap_segments_key: str = "overlap_segments"
     audio_filepath_key: str = "audio_filepath"
@@ -120,14 +120,13 @@ class PrepareModuleSegmentsStage(AgentReady, ProcessingStage[AudioTask, AudioTas
             ],
             # The ``asr`` module draws its per-segment length limit from ``self._rng``, which
             # ``process`` reseeds from a hash of the row's own id before touching it. So the draws
-            # a row gets depend on that row alone, unlike PyAnnoteDiarizationStage's unseeded
-            # generator, whose sequence position is decided by how many rows preceded it.
+            # a row gets depend on that row alone, not on how many rows preceded it.
             gates=Gates(per_row_independent=True),
         )
 
     def __post_init__(self):
-        # The fixed legacy metrics key could already alias a legacy text/words key. Only the
-        # new remapping option introduces a new collision that must be rejected here.
+        # text_key or words_key may be "metrics" while metrics_key keeps its default; only a
+        # remapped metrics_key that collides with either is rejected.
         if self.metrics_key != "metrics" and self.metrics_key in {self.text_key, self.words_key}:
             msg = "Remapped metrics_key must be distinct from text_key and words_key"
             raise ValueError(msg)
@@ -390,7 +389,7 @@ class PrepareModuleSegmentsStage(AgentReady, ProcessingStage[AudioTask, AudioTas
 
         The prepared list always REPLACES the input list, including when it is empty: rows
         whose segments were all rejected (too long for ``max_duration``, no punctuation split,
-        no aligned words) must leave with ``[]`` exactly as before the agent-ready conversion.
+        no aligned words) leave with ``[]``.
         Keeping the raw diarization turns instead would hand un-split, un-scored segments --
         including the synthetic ``no-speaker`` turn -- downstream as if they were training-ready.
         Renamed-key rows are protected by reading ``alignment_key``/``overlap_segments_key`` in

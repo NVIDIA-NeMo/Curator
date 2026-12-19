@@ -48,7 +48,7 @@ LEGACY_STAGE_NAMES = (
     "GetAudioDurationStage",
     "GetPairwiseWerStage",
     "ASRStage",
-    "InferenceSortformerStage",
+    "InferenceDiarizationStage",
     "InverseTextNormalizationStage",
     "JoinSplitAudioMetadataStage",
     "ManifestGroupExportStage",
@@ -57,15 +57,13 @@ LEGACY_STAGE_NAMES = (
     "ManifestWriterStage",
     "MergeAlignmentDiarizationStage",
     "MonoConversionStage",
-    "NeMoASRAlignerStage",
     "OverlapFilterStage",
     "PrepareModuleSegmentsStage",
     "PreserveByValueStage",
     "PretrainMetricsAggregatorStage",
-    "PyAnnoteDiarizationStage",
     "ReadLongFormManifestStage",
     "ResampleAudioStage",
-    "SIGMOSFilterStage",
+    "MOSDimensionsFilterStage",
     "SegmentConcatenationStage",
     "SegmentExtractionStage",
     "SnippetCutPlannerStage",
@@ -76,10 +74,9 @@ LEGACY_STAGE_NAMES = (
     "SplitASRAlignJoinStage",
     "SplitLongAudioStage",
     "TimestampMapperStage",
-    "TorchSquimQualityMetricsStage",
-    "UTMOSFilterStage",
+    "SpeechQualityMetricsStage",
+    "MOSFilterStage",
     "VADSegmentationStage",
-    "WhisperXVADStage",
 )
 
 ADDITIVE_STAGE_NAMES = (
@@ -100,7 +97,7 @@ ADDITIVE_STAGE_NAMES = (
 # original_sampling_rate_key and original_channels_key on ResampleAudioStage,
 # and start_sec_key and end_sec_key on VADSegmentationStage.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "2bb070e596df24aee071e2ca05444b6714adb5c5c023fa6f86a60fee57ed9e7e"  # pragma: allowlist secret
+    "0c020146cf4d0280e3c4b71c29a67ec9ddde3a47ceb51a4d4218c83f9a5e2567"  # pragma: allowlist secret
 )
 
 
@@ -154,7 +151,7 @@ def _constructor_defaults(cls: type) -> dict[str, Any]:
 def _compatibility_payload() -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     # Additive opt-in stages must not force the legacy compatibility hash to
-    # move. The payload intentionally remains scoped to the original 46.
+    # move, so the payload covers only ``LEGACY_STAGE_NAMES``.
     for name in LEGACY_STAGE_NAMES:
         cls = get_agent_ready_stage_class(name)
         contract = static_contract(cls).to_dict()
@@ -223,7 +220,7 @@ def test_stage_defaults_and_static_contracts_are_backward_compatible() -> None:
     )
     actual = hashlib.sha256(blob.encode("utf-8")).hexdigest()
     assert actual == EXPECTED_LEGACY_COMPATIBILITY_SHA256, (
-        "The legacy 46-stage compatibility surface changed. If intentional, inspect "
+        "The legacy 43-stage compatibility surface changed. If intentional, inspect "
         "constructor defaults and static contracts before updating this baseline. "
         f"Expected {EXPECTED_LEGACY_COMPATIBILITY_SHA256}, got {actual}."
     )
@@ -314,7 +311,7 @@ def test_the_static_view_no_longer_calls_a_fan_out_stage_1_to_1() -> None:
 
 def test_a_param_dependent_cardinality_is_offered_as_options_not_guessed() -> None:
     """UTMOS is 1:1 when annotating and a filter when filtering; neither is THE answer."""
-    contract = static_contract(get_agent_ready_stage_class("UTMOSFilterStage"))
+    contract = static_contract(get_agent_ready_stage_class("MOSFilterStage"))
 
     assert contract.cardinality == "1:1"
     assert contract.cardinality_options == ["1:1", "filter"]
@@ -327,7 +324,7 @@ def test_the_cardinality_derivation_is_one_sided() -> None:
     cls = get_agent_ready_stage_class("SnippetExtractionStage")
     assert _derived_cardinality("N:1", [], cls) == ("N:1", [])
     # nor does it displace hints that already describe the variation
-    assert _derived_cardinality("1:1", ["fan_out"], get_agent_ready_stage_class("UTMOSFilterStage")) == (
+    assert _derived_cardinality("1:1", ["fan_out"], get_agent_ready_stage_class("MOSFilterStage")) == (
         "1:1",
         ["fan_out"],
     )
@@ -383,6 +380,6 @@ def test_a_cardinality_this_cannot_read_is_left_alone() -> None:
     """Computed some other way means unknown, and unknown must not become a guess."""
     from nemo_curator.stages.audio._agent._agent_registry import _describe_cardinalities
 
-    # WhisperXVADStage builds its cardinality through a non-literal expression.
-    assert _describe_cardinalities(get_agent_ready_stage_class("WhisperXVADStage")) is None
-    assert static_contract(get_agent_ready_stage_class("WhisperXVADStage")).cardinality == "1:1"
+    # InferenceDiarizationStage builds its cardinality through a nested conditional expression.
+    assert _describe_cardinalities(get_agent_ready_stage_class("InferenceDiarizationStage")) is None
+    assert static_contract(get_agent_ready_stage_class("InferenceDiarizationStage")).cardinality == "1:1"

@@ -611,12 +611,12 @@ def test_chatterbox_tts_tutorial_yaml_matches_reference_runner_config():
     assert reader.__class__.__name__ == "ManifestReader"
     assert reader.manifest_path == "tests/fixtures/audio/tts/sample_turns.jsonl"
 
-    assert stage.__class__.__name__ == "ChatterboxTTSStage"
+    assert stage.__class__.__name__ == "TextToSpeechStage"
     assert stage.output_audio_dir == "/data/tts_output/audio"
     assert stage.reference_voices_dataset == "/data/reference_voices"
     assert stage.language is None
-    assert stage.device == "cuda"
-    assert stage.cache_dir is None
+    assert stage.adapter_target == "nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter"
+    assert stage.adapter_kwargs == {"device": "cuda", "cache_dir": None}
     assert stage.sample_rate == 24000
     assert stage.cfg_weight == 0.3
     assert stage.exaggeration == 0.5
@@ -715,7 +715,7 @@ def test_faster_whisper_tutorial_yaml_matches_reference_contract():
 
     assert stage.__class__.__name__ == "ASRStage"
     assert stage.name == "FasterWhisper_inference"
-    assert stage.adapter_target == "nemo_curator.models.asr.faster_whisper.FasterWhisperASR"
+    assert stage.adapter_target == "nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR"
     assert stage.model_id == "large-v3"
     assert stage.audio_filepath_key == "resampled_audio_filepath"
     assert stage.inputs()[1] == ["resampled_audio_filepath"]
@@ -883,7 +883,7 @@ def test_nemo_fastconformer_tutorial_yaml_uses_shared_adapter_contract():
         "audio_resampled",
     )
     assert stage.__class__.__name__ == "ASRStage"
-    assert stage.adapter_target == "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter"
+    assert stage.adapter_target == "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter"
     assert stage.model_id == "nvidia/stt_en_fastconformer_ctc_large"
     assert stage.audio_filepath_key == "resampled_audio_filepath"
     assert stage.target_sample_rate == 16000
@@ -940,7 +940,7 @@ def test_run_cli_defaults_to_pipeline_config_for_fastconformer() -> None:
         text=True,
     )
 
-    assert "adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter" in result.stdout
+    assert "adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter" in result.stdout
 
 
 SHIPPED_TEXT_CONFIG_DIR = Path(__file__).parents[2] / "nemo_curator" / "config" / "text"
@@ -1074,7 +1074,7 @@ def test_mfa_alignment_tutorial_yaml_matches_reference_runner_config(backend: st
     assert reader.__class__.__name__ == "ManifestReader"
     assert reader.manifest_path == "tests/fixtures/audio/alignment/sample_manifest.jsonl"
 
-    assert stage.__class__.__name__ == "MFAAlignmentStage"
+    assert stage.__class__.__name__ == "ForcedAlignmentStage"
     assert stage.output_dir == "/data/aligned"
     assert stage.mfa_command == "mfa"
     assert stage.acoustic_model == "english_us_arpa"

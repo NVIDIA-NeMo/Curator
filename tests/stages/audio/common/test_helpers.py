@@ -16,15 +16,21 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 
+from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.stages.audio.common import (
+    add_stage_metrics,
     ensure_mono,
     ensure_waveform_2d,
     load_audio_file,
+    record_call_metrics,
     resolve_model_path,
     resolve_waveform_from_item,
 )
+from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.tasks import AudioTask
 
 
 def test_ensure_waveform_2d_from_tensor() -> None:
@@ -80,3 +86,37 @@ def test_resolve_model_path(tmp_path: Path) -> None:
     (module_dir / "model.bin").write_bytes(b"\x00")
     result = resolve_model_path("model.bin", str(tmp_path / "ref.py"), "sub")
     assert result == str(module_dir / "model.bin")
+
+
+class _DroppingStage(ProcessingStage[AudioTask, AudioTask]):
+    name = "dropping"
+
+    @record_call_metrics
+    def process(self, task: AudioTask) -> AudioTask | list[AudioTask]:
+        add_stage_metrics(self, {"audio_duration": 2.0})
+        return [] if task.data.get("drop") else task
+
+
+def test_metrics_of_a_call_that_returns_nothing_go_to_the_next_call_that_returns_a_task() -> None:
+    stage = _DroppingStage()
+
+    assert stage.process(AudioTask(data={"drop": True})) == []
+    assert stage._consume_custom_metrics() == {}  # the backend would have had no task to attach them to
+
+    stage.process(AudioTask(data={}))
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 4.0}
+
+
+@pytest.mark.parametrize("drops", [(False, True), (True, False)])
+def test_a_batch_that_keeps_one_row_reports_the_totals_of_all_its_rows(drops: tuple[bool, bool]) -> None:
+    stage = _DroppingStage()
+
+    # The backend collects the stage's metrics once, after the per-row calls of the batch.
+    (kept,) = BaseStageAdapter(stage).process_batch([AudioTask(data={"drop": drop}) for drop in drops])
+
+    metrics = dict(kept._stage_perf[-1].custom_metrics)
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 2.0, "audio_duration": 4.0}
+    assert "_held_metrics" not in vars(stage)

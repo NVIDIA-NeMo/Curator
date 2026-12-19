@@ -26,6 +26,8 @@ import soundfile as sf
 import torch
 from pydub import AudioSegment
 
+from nemo_curator.models.audio.speaker_diarization.base import DiarizationResult
+from nemo_curator.models.audio.speaker_diarization.sortformer import NeMoSortformerAdapter
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.common import ManifestWriterStage
@@ -56,8 +58,7 @@ class TestSpeakerSeparationStage:
 
         assert stage.ray_stage_spec()["is_fanout_stage"] is True
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_process_returns_per_speaker_tasks(self, mock_init: MagicMock) -> None:
+    def test_process_returns_per_speaker_tasks(self) -> None:
         stage = SpeakerSeparationStage(min_duration=0.5)
 
         separator = MagicMock()
@@ -78,9 +79,11 @@ class TestSpeakerSeparationStage:
             assert "num_speakers" in r.data
             assert r.data["num_speakers"] == 2
             assert "duration" in r.data
+        metrics = stage._consume_custom_metrics()
+        assert metrics.pop("process_time") >= 0
+        assert metrics == {"entries_processed": 1.0, "audio_duration": 10.0, "speakers_detected": 2.0}
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_process_output_keys(self, mock_init: MagicMock) -> None:
+    def test_process_output_keys(self) -> None:
         stage = SpeakerSeparationStage(min_duration=0.5)
 
         separator = MagicMock()
@@ -108,8 +111,7 @@ class TestSpeakerSeparationStage:
         assert contract.gates.writes_to_disk is False
         assert "audio_filepath" not in contract.writes.data_keys
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_write_to_disk_persists_and_sets_path(self, mock_init: MagicMock, tmp_path) -> None:  # noqa: ANN001
+    def test_write_to_disk_persists_and_sets_path(self, tmp_path) -> None:  # noqa: ANN001
         stage = SpeakerSeparationStage(min_duration=0.5, write_to_disk=True, separated_audio_dir=str(tmp_path / "sep"))
         separator = MagicMock()
         separator.get_speaker_audio_data.return_value = {
@@ -122,8 +124,7 @@ class TestSpeakerSeparationStage:
         assert "audio_filepath" in item
         assert os.path.exists(item["audio_filepath"])
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_write_to_disk_only_drops_waveform(self, mock_init: MagicMock, tmp_path) -> None:  # noqa: ANN001
+    def test_write_to_disk_only_drops_waveform(self, tmp_path) -> None:  # noqa: ANN001
         stage = SpeakerSeparationStage(
             min_duration=0.5,
             write_to_disk=True,
@@ -147,8 +148,7 @@ class TestSpeakerSeparationStage:
         with pytest.raises(ValueError, match="keep_waveform_in_task or write_to_disk"):
             SpeakerSeparationStage(keep_waveform_in_task=False)
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_min_duration_filters_short_speakers(self, mock_init: MagicMock) -> None:
+    def test_min_duration_filters_short_speakers(self) -> None:
         stage = SpeakerSeparationStage(min_duration=2.0)
 
         separator = MagicMock()
@@ -163,8 +163,7 @@ class TestSpeakerSeparationStage:
         assert len(result) == 1
         assert result[0].data["speaker_id"] == "speaker_0"
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_no_speakers_returns_empty(self, mock_init: MagicMock) -> None:
+    def test_no_speakers_returns_empty(self) -> None:
         stage = SpeakerSeparationStage()
 
         separator = MagicMock()
@@ -176,8 +175,7 @@ class TestSpeakerSeparationStage:
         assert isinstance(result, list)
         assert len(result) == 0
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_no_audio_no_filepath_skipped(self, mock_init: MagicMock) -> None:
+    def test_no_audio_no_filepath_skipped(self) -> None:
         stage = SpeakerSeparationStage()
         stage._separator = MagicMock()
 
@@ -194,11 +192,10 @@ class TestSpeakerSeparationStage:
         stage = SpeakerSeparationStage()
         stage._separator = None
 
-        with patch.object(stage, "_initialize_separator"):
-            try:
-                result = stage.process(_make_task())
-            except RuntimeError:
-                result = "raised"
+        try:
+            result = stage.process(_make_task())
+        except RuntimeError:
+            result = "raised"
 
         assert result == "raised"
 
@@ -210,8 +207,7 @@ class TestSpeakerSeparationStage:
         assert restored.exclude_overlaps is False
         assert restored._separator is None
 
-    @patch("nemo_curator.stages.audio.segmentation.speaker_separation.SpeakerSeparationStage._initialize_separator")
-    def test_separator_exception_skips_task(self, mock_init: MagicMock) -> None:
+    def test_separator_exception_skips_task(self) -> None:
         stage = SpeakerSeparationStage(min_duration=0.5)
 
         separator = MagicMock()
@@ -225,12 +221,146 @@ class TestSpeakerSeparationStage:
 
 
 def _make_separator() -> SpeakerSeparator:
-    """Create a SpeakerSeparator with mocked model loading."""
-    with patch.object(SpeakerSeparator, "_load_model"):
-        return SpeakerSeparator(
-            model_name="mock",
-            config={"speaker_gap_threshold": 0.1, "speaker_min_duration": 0.5, "speaker_buffer_time": 0.5},
-        )
+    """Create a SpeakerSeparator around a fake diarization adapter."""
+    return SpeakerSeparator(
+        MagicMock(),
+        config={"speaker_gap_threshold": 0.1, "speaker_min_duration": 0.5, "speaker_buffer_time": 0.5},
+    )
+
+
+def test_separator_diarizes_mono_temp_wav_through_adapter() -> None:
+    adapter = MagicMock()
+    seen: dict[str, Any] = {}
+
+    def diarize_batch(items: list[dict[str, Any]]) -> list[DiarizationResult]:
+        audio, rate = sf.read(items[0]["audio_filepath"], dtype="float32")
+        seen.update(shape=audio.shape, rate=rate)
+        return [
+            DiarizationResult(
+                segments=[
+                    {"start": 0.0, "end": 1.0, "speaker": "speaker_0"},
+                    {"start": 1.5, "end": 2.0, "speaker": "speaker_1"},
+                    {"start": 2.0, "end": 3.0, "speaker": "speaker_0"},
+                ]
+            )
+        ]
+
+    adapter.diarize_batch.side_effect = diarize_batch
+    separator = SpeakerSeparator(adapter)
+
+    segments = separator.diarize_audio(torch.stack([torch.zeros(800), torch.ones(800)]), sample_rate=8000)
+
+    assert seen == {"shape": (800,), "rate": 8000}
+    assert separator.get_speaker_segments(segments) == {
+        "speaker_0": [(0.0, 1.0), (2.0, 3.0)],
+        "speaker_1": [(1.5, 2.0)],
+    }
+
+
+@pytest.mark.parametrize("with_turns", [True, False])
+def test_separator_keeps_turns_an_adapter_marks_as_overlapped(with_turns: bool) -> None:
+    # An adapter with its own overlap detection moves those turns out of
+    # ``segments``; the separator still needs them to cut or drop the overlap.
+    whole = [
+        {"start": 0.0, "end": 3.0, "speaker": "speaker_0"},
+        {"start": 2.0, "end": 5.0, "speaker": "speaker_1"},
+    ]
+    adapter = MagicMock()
+    adapter.diarize_batch.return_value = [
+        DiarizationResult(segments=[], overlap_segments=whole, turns=whole if with_turns else None)
+    ]
+    separator = SpeakerSeparator(adapter, config={"speaker_min_duration": 0.5, "speaker_buffer_time": 0.5})
+    waveform = torch.zeros(1, 800)
+
+    assert separator.diarize_audio(waveform, sample_rate=8000) == whole
+    assert separator.process_audio(waveform, sample_rate=8000, exclude_overlaps=True) == {
+        "speaker_0": [(0.0, 1.5)],
+        "speaker_1": [(3.5, 5.0)],
+    }
+
+
+def test_stage_runs_offline_sortformer_through_adapter() -> None:
+    stage = SpeakerSeparationStage(resources=Resources(gpus=0.0))
+    adapter = stage._create_adapter()
+
+    assert isinstance(adapter, NeMoSortformerAdapter)
+    assert adapter.model_id == "nvidia/diar_sortformer_4spk-v1"
+    assert adapter.strict is True
+    assert adapter.bounded_stft is False
+    assert adapter.max_positional_encoding_length is None
+    assert {
+        adapter.chunk_len,
+        adapter.chunk_left_context,
+        adapter.chunk_right_context,
+        adapter.fifo_len,
+        adapter.spkcache_update_period,
+        adapter.spkcache_len,
+    } == {None}
+
+    with (
+        patch.object(NeMoSortformerAdapter, "load_model") as load,
+        patch.object(NeMoSortformerAdapter, "unload_model") as unload,
+    ):
+        stage.setup()
+        load.assert_called_once_with(num_gpus=0)
+        assert isinstance(stage._adapter, NeMoSortformerAdapter)
+        assert stage._separator.adapter is stage._adapter
+        stage.teardown()
+    unload.assert_called_once()
+    assert stage._adapter is None
+    assert stage._separator is None
+
+
+def test_stage_builds_the_configured_adapter() -> None:
+    target = f"{__name__}._FakeDiarizationAdapter"
+    stage = SpeakerSeparationStage(
+        adapter_target=target, adapter_kwargs={"model_id": "/models/diar.nemo"}, resources=Resources(gpus=0.0)
+    )
+
+    stage.setup()
+    adapter = stage._adapter
+    assert isinstance(adapter, _FakeDiarizationAdapter)
+    assert adapter.kwargs == {"model_id": "/models/diar.nemo"}
+    assert adapter.loaded_with == 0
+    stage.teardown()
+    assert adapter.unloaded
+    assert stage._adapter is None
+
+
+def test_failed_adapter_load_releases_the_adapter() -> None:
+    stage = SpeakerSeparationStage(
+        adapter_target=f"{__name__}._FakeDiarizationAdapter",
+        adapter_kwargs={"fail_load": True},
+        resources=Resources(gpus=0.0),
+    )
+
+    with pytest.raises(RuntimeError, match="load failed"):
+        stage.setup()
+    assert stage._adapter is None
+    assert stage._separator is None
+
+
+class _FakeDiarizationAdapter:
+    def __init__(self, *, fail_load: bool = False, **kwargs: Any) -> None:  # noqa: ANN401
+        self.kwargs = kwargs
+        self.fail_load = fail_load
+        self.loaded_with: int | None = None
+        self.unloaded = False
+
+    def download_weights_on_node(self) -> None:
+        return None
+
+    def load_model(self, *, num_gpus: int) -> None:
+        if self.fail_load:
+            msg = "load failed"
+            raise RuntimeError(msg)
+        self.loaded_with = num_gpus
+
+    def unload_model(self) -> None:
+        self.unloaded = True
+
+    def diarize_batch(self, items: list[dict[str, Any]]) -> list[DiarizationResult]:
+        return [DiarizationResult(segments=[]) for _ in items]
 
 
 class TestMergeAdjacentSegments:
@@ -391,8 +521,6 @@ class _TinyAudioSegment:
         return [0, 500, -500, 0] * 100
 
 
-# Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-# SpeakerSeparationStage, and was the sole coverage of fan-out metadata isolation.
 def test_agent_fanout_children_have_isolated_metadata() -> None:
     """Fan-out children must own independent _metadata / _stage_perf copies.
 
@@ -444,16 +572,15 @@ def _stubbed_speaker_stage(**kwargs: object) -> SpeakerSeparationStage:
     return stage
 
 
-def test_legacy_positional_constructor_order_is_preserved() -> None:
+def test_leading_fields_keep_their_positional_order() -> None:
     resources = Resources(cpus=2.0, gpus=0.0)
-    stage = SpeakerSeparationStage("legacy-model", False, 1.2, 0.2, 0.3, "legacy-name", 4, resources)
+    stage = SpeakerSeparationStage(False, 1.2, 0.2, 0.3, "custom-name", 4, resources)
 
-    assert stage.model_path == "legacy-model"
     assert stage.exclude_overlaps is False
     assert stage.min_duration == 1.2
     assert stage.gap_threshold == 0.2
     assert stage.buffer_time == 0.3
-    assert stage.name == "legacy-name"
+    assert stage.name == "custom-name"
     assert stage.batch_size == 4
     assert stage.resources is resources
     assert stage.audio_filepath_key == "audio_filepath"
@@ -474,7 +601,7 @@ def test_invalid_residency_and_destructive_key_collisions_are_rejected(kwargs: d
         SpeakerSeparationStage(**kwargs)
 
 
-def test_default_children_retain_legacy_path_and_falsey_provenance() -> None:
+def test_default_children_retain_parent_path_and_falsey_provenance() -> None:
     stage = _stubbed_speaker_stage(input_residency="waveform")
     task = _make_task(duration_sec=0.1, sample_rate=16000)
     task.data.update({"audio_filepath": "/parent.wav", "original_file": ""})
@@ -485,7 +612,7 @@ def test_default_children_retain_legacy_path_and_falsey_provenance() -> None:
     assert child["original_file"] == ""
 
 
-def test_default_packaging_failure_retains_legacy_skip_policy() -> None:
+def test_default_packaging_failure_skips_the_task() -> None:
     stage = SpeakerSeparationStage(min_duration=0.1, resources=Resources(gpus=0.0))
     stage._separator = SimpleNamespace(
         get_speaker_audio_data=lambda *_args, **_kwargs: {
@@ -665,7 +792,7 @@ def test_disk_only_remapped_waveform_does_not_leak_into_provenance(tmp_path: Pat
 
 
 @pytest.mark.parametrize("path_key", ["audio", "waveform", "sample_rate", "duration", "num_samples"])
-def test_memory_children_preserve_source_path_when_it_reuses_a_legacy_key(path_key: str) -> None:
+def test_memory_children_preserve_source_path_when_it_reuses_a_dropped_key(path_key: str) -> None:
     stage = _stubbed_speaker_stage(
         input_residency="waveform",
         waveform_key="samples",

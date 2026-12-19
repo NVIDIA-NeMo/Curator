@@ -1,4 +1,4 @@
-stage_id: TorchSquimQualityMetricsStage
+stage_id: SpeechQualityMetricsStage
 category: quality
 summary: "Estimate reference-free PESQ / STOI / SI-SDR with the torchaudio SQUIM model; write to metrics (annotate-only)."
 tags: [produces_score, needs_internet_first_run, batch_only]
@@ -26,6 +26,7 @@ params_of_note:
   target_sr: "sample rate fed to SQUIM (default 16000). Input of ANY rate is loaded at native rate and resampled to target_sr internally -- no upstream ResampleAudioStage needed. Keep 16000 (SQUIM_OBJECTIVE only supports 16 kHz)."
   compute_batch_size: "waveforms per inference call (default 32); padding depends on the longest member, so changing batch composition can change scores"
   segments_key: "per-segment scoring key (default segments); segments with speaker=='no-speaker' or empty text are skipped"
+  adapter_target: "speech-quality adapter class path (default nemo_curator.models.audio.squim.TorchSquimAdapter, which takes no adapter_kwargs)"
 param_dependencies:
   input_residency: "'waveform' requires a complete waveform/rate pair; 'file' requires audio_filepath_key; 'auto' accepts a complete resident pair or file fallback, rejecting a partial resident pair."
 metrics:

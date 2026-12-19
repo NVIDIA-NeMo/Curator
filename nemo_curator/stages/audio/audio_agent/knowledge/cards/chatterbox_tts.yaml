@@ -1,4 +1,4 @@
-stage_id: ChatterboxTTSStage
+stage_id: TextToSpeechStage
 category: ingest
 summary: "Synthesize a WAV and its duration for each conversation turn or manifest utterance using Chatterbox TTS."
 tags: [needs_gpu, needs_internet_first_run, writes_disk]
@@ -21,13 +21,14 @@ use_cases:
     - "clusters without network access on first run: the weights download and the Ray runtime_env pip-installs chatterbox"
 composition:
   typical_upstream: [ManifestReader]
-  typical_downstream: [MFAAlignmentStage, ManifestWriterStage]
+  typical_downstream: [ForcedAlignmentStage, ManifestWriterStage]
 params_of_note:
   output_audio_dir: "directory for the generated WAV files (required)"
   reference_voices_dataset: "Root of the reference voices for conversation turns, using wavs/<dialog>/<speaker>.wav or an MLS layout."
   reference_audio_key: "For independent utterances, read each prompt WAV from this manifest field. Choose this mode or reference_voices_dataset."
   utterance_id_key: "Manifest utterance ID used to seed exaggeration."
   language: "None for the English model, or an ISO 639-1 code for the multilingual model"
+  adapter_kwargs: "ChatterboxTTSAdapter options: device (default cuda) and cache_dir (HuggingFace cache for the weights)"
   utterance_key: "turn transcript (default utterance; text_key is read when it is empty)"
   speaker_key: "speaker label; with the conversation id it picks the voice"
   conversation_id_key: "conversation id; turns that share it keep their voices"

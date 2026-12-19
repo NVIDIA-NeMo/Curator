@@ -76,7 +76,7 @@ docker run --rm --gpus all --ipc=host \
   --mount "type=bind,src=$PARAKEET_CHECKPOINT,dst=/checkpoints/parakeet.nemo,readonly" \
   --mount "type=bind,src=$MODELS,dst=/models" \
   curator-granary-indic \
-  python nemo_curator/stages/audio/inference/scripts/build_indic_parakeet_rnnt_tensorrt_engine.py \
+  python -m nemo_curator.models.audio.asr.build_indic_parakeet_rnnt_tensorrt_engine \
   --model /checkpoints/parakeet.nemo \
   --output-dir /models/indic_parakeet \
   --min-batch 1 --opt-batch 8 --max-batch 16 \
@@ -335,7 +335,7 @@ Mayek) at a normal pace, Odia, Punjabi and Gujarati only when fast. A request th
 detokenizer panic (some Kashmiri generations) keeps the row's input text (`isolate_failed_text_requests: true`).
 
 **ASR follow-ups.** The IndicConformer recovery runs on NeMo.
-[build_indic_conformer_tensorrt_engine.py](../../../nemo_curator/stages/audio/inference/scripts/build_indic_conformer_tensorrt_engine.py)
+[build_indic_conformer_tensorrt_engine.py](../../../nemo_curator/models/audio/build_indic_conformer_tensorrt_engine.py)
 builds a TensorRT encoder for one language, but `IndicConformerMonolingualASR` fills `{lang}` only into `model_id`, so
 using one engine per language also needs a per-language `tensorrt_engine_dir`.
 

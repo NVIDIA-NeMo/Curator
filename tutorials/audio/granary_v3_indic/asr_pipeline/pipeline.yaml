@@ -54,17 +54,27 @@ stages:
     missing_value_policy: drop
   - ${shared.resample_clip}
 
-  - _target_: nemo_curator.stages.audio.inference.indic_transcribe.InferenceIndicTranscribeStage
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     keep_waveform: true
     name: IndicTranscribe_primary
-    engine_dir: ${model_dir}/indic_transcribe
-    num_beams: 4
-    max_new_tokens: 347
-    pnc: false
-    kv_cache_free_gpu_memory_fraction: 0.1
-    cross_kv_cache_fraction: 0.1
+    adapter_target: nemo_curator.models.audio.asr.indic_transcribe.IndicTranscribeTRTLLMASR
+    model_id: ${model_dir}/indic_transcribe
+    adapter_kwargs:
+      num_beams: 4
+      max_new_tokens: 347
+      pnc: false
+      kv_cache_free_gpu_memory_fraction: 0.1
+      cross_kv_cache_fraction: 0.1
+    input_residency: waveform
+    audio_filepath_key: ""
     sample_rate_key: sample_rate
     pred_text_key: primary_model_prediction
+    language_key: asr_language
+    unsupported_language_skip_reason: "lang_not_supported:{stage_name}"
+    preserve_existing_skip: true
+    fail_on_audio_error: true
+    max_audio_sec_per_actor: 2400.0
+    batch_size: 64
     # A whole GPU: the KV cache takes the memory still free at start-up, which a shared GPU can leave at zero.
     resources:
       gpus: 1
@@ -76,16 +86,15 @@ stages:
     keep_waveform: true
     name: ParakeetRiva_recovery
     skip_if_output_exists: true
-    adapter_target: nemo_curator.models.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter
+    adapter_target: nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter
     supported_language_codes: [hi]
     unsupported_language_marks_skip: false
     preserve_existing_skip: true
     max_audio_sec_per_actor: 2400.0
     pred_text_key: fallback_model_prediction
-    model_id: ${model_dir}/indic_parakeet/model.nemo
+    model_id: ${model_dir}/indic_parakeet
     batch_size: 64
     adapter_kwargs:
-      engine_dir: ${model_dir}/indic_parakeet
       chunking_mode: engine
       empty_audio_marks_skip: false
     resources:

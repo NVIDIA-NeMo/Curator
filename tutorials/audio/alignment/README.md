@@ -6,7 +6,7 @@ Forced alignment of audio with transcripts using the [Montreal Forced Aligner (M
 
 This tutorial takes a JSONL audio manifest (audio files + transcripts), runs MFA batch alignment, and produces word-level TextGrid files with optional RTTM (speech activity) and CTM (word timing) outputs.
 
-Montreal Forced Aligner is a tool that aligns orthographic transcriptions to audio recordings, producing **word-level** and **phone-level** time boundaries stored in Praat TextGrid files. The `MFAAlignmentStage` wraps MFA as a NeMo Curator processing stage, enabling:
+Montreal Forced Aligner is a tool that aligns orthographic transcriptions to audio recordings, producing **word-level** and **phone-level** time boundaries stored in Praat TextGrid files. The `ForcedAlignmentStage` wraps MFA as a NeMo Curator processing stage, enabling:
 
 - **Batch alignment** -- groups of audio files are aligned in a single `mfa align` call for efficiency
 - **TextGrid output** -- the native MFA alignment format
@@ -21,11 +21,11 @@ executor and passes it to `Pipeline.run()`.
 ### Pipeline flow
 
 ```
-┌──────────────┐    ┌───────────────────┐    ┌────────────────┐
-│ManifestReader│───▶│ MFAAlignmentStage │───▶│ ManifestWriter │
-│ (turn JSONL) │    │ (align + convert) │    │ (result.jsonl) │
-└──────────────┘    └───────────────────┘    └────────────────┘
-  manifest input      TextGrid/RTTM/CTM        enriched output
+┌──────────────┐    ┌──────────────────────┐    ┌────────────────┐
+│ManifestReader│───▶│ ForcedAlignmentStage │───▶│ ManifestWriter │
+│ (turn JSONL) │    │  (align + convert)   │    │ (result.jsonl) │
+└──────────────┘    └──────────────────────┘    └────────────────┘
+  manifest input       TextGrid/RTTM/CTM          enriched output
 ```
 
 ## Prerequisites
@@ -129,7 +129,7 @@ Results are written to `/data/aligned/result.jsonl`.
 | `input_manifest` | *(required)* | Path to input JSONL manifest |
 | `output_dir` | *(required)* | Root output directory; result manifest is `${output_dir}/result.jsonl` |
 | `backend` | `ray_data` | Execution backend: `xenna` or `ray_data` |
-| `batch_size` | `256` | Files aligned per `mfa align` invocation (`MFAAlignmentStage.batch_size`) |
+| `batch_size` | `256` | Files aligned per `mfa align` invocation (`ForcedAlignmentStage.batch_size`) |
 | `acoustic_model` | `english_us_arpa` | MFA acoustic model name or path |
 | `dictionary` | `english_us_arpa` | MFA dictionary name or path |
 | `g2p_model` | `english_us_arpa` | MFA G2P model (empty string to disable) |
@@ -148,7 +148,7 @@ Override any setting on the command line, e.g. `num_jobs=8`. The YAML reserves t
 
 | Backend | Description | When to use |
 |---|---|---|
-| `ray_data` | Default for this tutorial. `MFAAlignmentStage` fixes the Ray actor pool to one worker cluster-wide so MFA/Kaldi never runs concurrently against a shared model directory. | **Recommended.** |
+| `ray_data` | Default for this tutorial. `ForcedAlignmentStage` fixes the Ray actor pool to one worker cluster-wide so MFA/Kaldi never runs concurrently against a shared model directory. | **Recommended.** |
 | `xenna` | Cosmos-Xenna streaming engine. `xenna_stage_spec()` requests exactly one MFA worker per node instead. | Multi-node runs where Xenna's per-node scheduling is preferred. |
 
 ```bash
@@ -169,7 +169,7 @@ python nemo_curator/config/run.py \
 
 Reads the JSONL manifest line-by-line and emits one `AudioTask` per entry (no Pandas; ~1x file-size memory).
 
-### Stage 2: `MFAAlignmentStage`
+### Stage 2: `ForcedAlignmentStage`
 
 - Prepares a temporary MFA corpus (symlinked WAVs + `.txt` transcript files) per batch
 - Runs a single `mfa align` subprocess per batch, bounded by `align_timeout_seconds`
@@ -247,7 +247,7 @@ Fields: `<file-id> <channel> <start> <duration> <word>`
 
 ## Multi-Node / Distributed Execution
 
-When running on multiple nodes (e.g., via Xenna or Ray cluster), `MFAAlignmentStage` handles distributed MFA gracefully:
+When running on multiple nodes (e.g., via Xenna or Ray cluster), `ForcedAlignmentStage` handles distributed MFA gracefully:
 
 - **`setup_on_node()`** copies MFA pretrained models from shared storage (NFS/Lustre) to each node's local storage (e.g., `/tmp`), namespaced by a digest of the resolved source root, requested model identities, and source file sizes and modification times. Setup requires nonempty acoustic and dictionary models before publishing the cache marker. Added or updated source files select a fresh cache, and missing or truncated cached files trigger rebuilding. This avoids file-locking issues that Kaldi (used internally by MFA) has with network filesystems.
 - **`num_workers()`** limits Ray Data, Ray Actor Pool, and Xenna to one MFA worker cluster-wide. MFA's internal parallelism is controlled via `num_jobs` (MFA `-j`).
@@ -306,6 +306,6 @@ You can filter these entries downstream or audit them separately.
 
 ## License
 
-This tutorial and the `MFAAlignmentStage` are licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+This tutorial and the `ForcedAlignmentStage` are licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 MFA itself is licensed under the [MIT License](https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner/blob/main/LICENSE).

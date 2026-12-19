@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 from loguru import logger
 
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, Gates, StageContract, StaticHints
-from nemo_curator.stages.audio.filtering import BandFilterStage, SIGMOSFilterStage, UTMOSFilterStage
+from nemo_curator.stages.audio.filtering import BandFilterStage, MOSDimensionsFilterStage, MOSFilterStage
 from nemo_curator.stages.audio.postprocessing import TimestampMapperStage
 from nemo_curator.stages.audio.preprocessing import MonoConversionStage, SegmentConcatenationStage
 from nemo_curator.stages.audio.segmentation import SpeakerSeparationStage, VADSegmentationStage
@@ -82,8 +82,8 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
         name: Name for this composite stage instance.
     """
 
-    # A configurable VAD adapter may depend on other rows; only an instance can resolve this.
-    AGENT_STATIC = StaticHints(gates=Gates(per_row_independent=False))
+    # Every delegate, VAD included, computes each row on its own.
+    AGENT_STATIC = StaticHints(gates=Gates(per_row_independent=True))
 
     config_path: str | Path | None = None
     config: dict[str, Any] | None = None
@@ -97,20 +97,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
         _validate(self._cfg)
 
     def describe(self) -> StageContract:
-        per_row_independent = True
-        if self._cfg.get("vad", {}).get("enable", True):
-            vad = self._make_vad(
-                self._cfg,
-                suffix="",
-                nested=self._cfg.get("speaker_separation", {}).get("enable", True),
-            )
-            per_row_independent = vad.describe().gates.per_row_independent
-        return StageContract(
-            wrappable=False,
-            # The other delegates are row-local and in-memory. Both VAD passes use the same
-            # adapter configuration, so its declaration also covers the per-speaker pass.
-            gates=Gates(per_row_independent=per_row_independent),
-        )
+        return StageContract(wrappable=False, gates=Gates(per_row_independent=True))
 
     def decompose(self) -> list[ProcessingStage]:
         """Build a self-consistent pipeline topology based on enabled features."""
@@ -140,7 +127,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
     # ------------------------------------------------------------------
 
     def _build_full_pipeline(self, cfg: dict) -> list[ProcessingStage]:
-        """Combo 4: VAD=on, Speaker=on.  Identical to the original design."""
+        """Combo 4: VAD=on, Speaker=on."""
         stages: list[ProcessingStage] = [self._make_mono(cfg)]
 
         stages.append(self._make_vad(cfg, suffix="", nested=True))
@@ -288,7 +275,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
 
         if utmos.get("enable", True):
             stages.append(
-                UTMOSFilterStage(
+                MOSFilterStage(
                     mos_threshold=utmos.get("mos_threshold", 3.5),
                     name=f"UTMOS{suffix}",
                     resources=Resources(
@@ -300,7 +287,7 @@ class AudioDataFilterStage(AgentReady, CompositeStage[AudioTask, AudioTask]):
 
         if sigmos.get("enable", True):
             stages.append(
-                SIGMOSFilterStage(
+                MOSDimensionsFilterStage(
                     noise_threshold=sigmos.get("noise_threshold", 4.0),
                     ovrl_threshold=sigmos.get("ovrl_threshold", 3.5),
                     sig_threshold=sigmos.get("sig_threshold"),

@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from nemo_curator.config.run import create_pipeline_from_yaml
-from nemo_curator.models.asr.base import OUTPUT_TRUNCATED_SKIP_REASON
+from nemo_curator.models.audio.asr.base import OUTPUT_TRUNCATED_SKIP_REASON
 from nemo_curator.tasks import AudioTask
 
 AUDIO_DIR = Path(__file__).resolve().parents[3] / "tutorials/audio"

@@ -355,7 +355,7 @@ def plan(  # noqa: C901, PLR0912, PLR0913, PLR0915
 
     def _calib_for(st: Any) -> dict[str, Any] | None:  # noqa: ANN401
         # Match by class name (manual calibration dicts) OR stage.name (what a smoke's
-        # per_stage_metrics / from_smoke key by, e.g. "UTMOSFilter" vs "UTMOSFilterStage").
+        # per_stage_metrics / from_smoke key by, e.g. "MOSFilter" vs "MOSFilterStage").
         stage_name = type(st).__name__
         runtime_name = getattr(st, "name", "") or "\0"
         raw = calibration_entries.get(stage_name) or calibration_entries.get(runtime_name)
