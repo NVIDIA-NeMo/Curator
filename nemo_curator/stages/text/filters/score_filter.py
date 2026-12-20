@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import types
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import pandas as pd
 from loguru import logger
@@ -24,11 +25,34 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.text.filters.doc_filter import DocumentFilter
 from nemo_curator.tasks import DocumentBatch
 
+_SCORE_RETURN_DTYPES: dict[Any, str] = {
+    str: "str",
+    "str": "str",
+    int: "int64",
+    "int": "int64",
+    bool: "bool",
+    "bool": "bool",
+}
 
-def _ensure_empty_score_columns(df: pd.DataFrame, score_fields: list[str | None]) -> None:
-    for score_field in score_fields:
+
+def _infer_score_dtype(scorer: DocumentFilter | Callable) -> str:
+    fn = scorer.score_document if isinstance(scorer, DocumentFilter) else scorer
+    try:
+        ann = get_type_hints(fn).get("return")
+    except Exception:  # noqa: BLE001
+        ann = getattr(fn, "__annotations__", {}).get("return")
+    if get_origin(ann) in (Union, types.UnionType):
+        non_none = [arg for arg in get_args(ann) if arg is not types.NoneType]
+        ann = non_none[0] if len(non_none) == 1 else None
+    return _SCORE_RETURN_DTYPES.get(ann, "float64")
+
+
+def _ensure_empty_score_columns(
+    df: pd.DataFrame, score_fields: list[str | None], scorers: list[DocumentFilter | Callable]
+) -> None:
+    for score_field, scorer in zip(score_fields, scorers, strict=True):
         if score_field is not None and score_field not in df.columns:
-            df[score_field] = pd.Series(dtype="float64", index=df.index)
+            df[score_field] = pd.Series(dtype=_infer_score_dtype(scorer), index=df.index)
 
 
 def _with_dataframe(batch: DocumentBatch, df: pd.DataFrame) -> DocumentBatch:
@@ -114,7 +138,7 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         if df.empty:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            _ensure_empty_score_columns(df, self.score_field)
+            _ensure_empty_score_columns(df, self.score_field, self.score_fn)
             return _with_dataframe(batch, df.reset_index(drop=True))
 
         for score_fn_i, text_field_i, score_field_i in zip(
@@ -355,7 +379,7 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
             logger.info(f"Empty dataset for batch {batch.task_id}")
             if self.drop_empty_batches:
                 return None
-            _ensure_empty_score_columns(df, self.score_field)
+            _ensure_empty_score_columns(df, self.score_field, self.filter_obj)
             return _with_dataframe(batch, df.reset_index(drop=True))
 
         input_count = len(df)
@@ -363,7 +387,7 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
             zip(self.filter_obj, self.text_field, self.score_field, self.invert, strict=True)
         ):
             if df.empty:
-                _ensure_empty_score_columns(df, self.score_field[idx:])
+                _ensure_empty_score_columns(df, self.score_field[idx:], self.filter_obj[idx:])
                 break
             bool_mask = self.compute_filter_mask(df, filter_obj_i, text_field_i, score_field_i, invert_i)
             df = df.loc[bool_mask]

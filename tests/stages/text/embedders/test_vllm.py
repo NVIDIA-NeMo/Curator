@@ -21,11 +21,12 @@ import pytest
 with suppress(ImportError):
     from sentence_transformers import SentenceTransformer
 
+    from nemo_curator.stages.text.embedders.vllm import VLLMEmbeddingModelStage
+
 import numpy as np
 import pyarrow as pa
 import torch
 
-from nemo_curator.stages.text.embedders.vllm import VLLMEmbeddingModelStage
 from nemo_curator.tasks import DocumentBatch
 
 # Test model that works with both VLLM and SentenceTransformer
@@ -271,7 +272,8 @@ class TestVLLMEmbeddingModelStage:
 
 @pytest.mark.parametrize("batch_size", [None, 4])
 def test_vllm_embedder_empty_batch(batch_size: int | None) -> None:
-    stage = VLLMEmbeddingModelStage(
+    vllm_mod = pytest.importorskip("nemo_curator.stages.text.embedders.vllm")
+    stage = vllm_mod.VLLMEmbeddingModelStage(
         model_identifier=TEST_MODEL,
         embedding_output_dtype="float32",
         metadata_fields=["id"],

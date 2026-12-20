@@ -257,6 +257,7 @@ class TestFineMathClassifier:
 
         # Check model stage
         model_stage = classifier.stages[2]
+        assert model_stage.temp_text_field == _CENTER_CROPPED_TEXT_FIELD
         assert isinstance(model_stage, FineMathModelStage)
         assert model_stage.model_identifier == FINEMATH_MODEL_ID
         assert model_stage.float_score_column == "finemath_scores"
@@ -337,6 +338,17 @@ class TestFineMathClassifier:
 
         zero_crop = CenterCropTextStage(center_crop_chars=0, output_field="out").process(DocumentBatch("d", in_df))
         assert zero_crop.to_pandas()["out"].tolist() == [long_text, "short"]
+
+        with pytest.raises(ValueError, match="already exists"):
+            CenterCropTextStage(center_crop_chars=5, output_field="out").process(zero_crop)
+        with pytest.raises(ValueError, match="reserved column"):
+            FineMathClassifier(text_field=_CENTER_CROPPED_TEXT_FIELD)
+
+        standalone = FineMathModelStage(model_identifier=FINEMATH_MODEL_ID, has_seq_order=False)
+        standalone_df = standalone.create_output_dataframe(
+            tokenized.to_pandas(), {"finemath_scores": np.array([3.5, 1.0]), "finemath_int_scores": np.array([4, 1])}
+        )
+        assert _CENTER_CROPPED_TEXT_FIELD in standalone_df.columns
 
         empty_out = model.process(tok.process(crop.process(DocumentBatch("d", in_df.iloc[:0])))).to_pandas()
         assert empty_out.empty

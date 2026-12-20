@@ -67,7 +67,11 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return s[b:e]
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
-        df = batch.to_pandas().copy(deep=False)
+        df = batch.to_pandas()
+        if self.output_field != self.text_field and self.output_field in df.columns:
+            msg = f"Output column {self.output_field!r} already exists in input DataFrame"
+            raise ValueError(msg)
+        df = df.copy(deep=False)
         if self.text_field in df.columns:
             if self.center_crop_chars > 0:
                 df[self.output_field] = (
@@ -91,6 +95,9 @@ class FineMathModelStage(ModelStage):
     Outputs columns:
     - finemath_scores (float list)
     - finemath_int_scores (int list)
+
+    Args:
+        temp_text_field: Optional intermediate text column to drop in create_output_dataframe(). Defaults to None.
     """
 
     def __init__(  # noqa: PLR0913
@@ -102,6 +109,7 @@ class FineMathModelStage(ModelStage):
         model_inference_batch_size: int = 256,
         has_seq_order: bool = True,
         autocast: bool = True,
+        temp_text_field: str | None = None,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -114,6 +122,7 @@ class FineMathModelStage(ModelStage):
         self.float_score_column = float_score_column
         self.int_score_column = int_score_column
         self.autocast = autocast
+        self.temp_text_field = temp_text_field
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return (
@@ -154,9 +163,10 @@ class FineMathModelStage(ModelStage):
         }
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
-        df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD]).drop(
-            columns=[_CENTER_CROPPED_TEXT_FIELD], errors="ignore"
-        )
+        drop_cols = [INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
+        if self.temp_text_field is not None:
+            drop_cols.append(self.temp_text_field)
+        df_cpu = df_cpu.drop(columns=drop_cols)
         if df_cpu.empty:
             return self._assign_empty_columns(
                 df_cpu, {self.float_score_column: "float64", self.int_score_column: "int64"}
@@ -188,8 +198,13 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         stages: list[ProcessingStage] = []
 
         tokenizer_text_field = self.text_field
+        temp_text_field: str | None = None
         if self.center_crop_chars is not None and self.center_crop_chars > 0:
+            if self.text_field == _CENTER_CROPPED_TEXT_FIELD:
+                msg = f"text_field cannot be reserved column {_CENTER_CROPPED_TEXT_FIELD!r} when center_crop_chars > 0"
+                raise ValueError(msg)
             tokenizer_text_field = _CENTER_CROPPED_TEXT_FIELD
+            temp_text_field = _CENTER_CROPPED_TEXT_FIELD
             stages.append(
                 CenterCropTextStage(
                     text_field=self.text_field,
@@ -217,6 +232,7 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
                     model_inference_batch_size=self.model_inference_batch_size,
                     has_seq_order=self.sort_by_length,
                     autocast=self.autocast,
+                    temp_text_field=temp_text_field,
                 ),
             ]
         )

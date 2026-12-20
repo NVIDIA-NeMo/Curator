@@ -482,20 +482,37 @@ class TestFilterModule:
         assert list(partial.to_pandas().index) == [0]
 
         chained = ScoreFilter(
-            [LetterCountFilter(letter="a", min_count=8), LetterCountFilter(letter="e", min_count=2)],
+            [LetterCountFilter(letter="a", min_count=8), NonAlphaNumericFilter()],
             text_field="documents",
-            score_field=["a_score", "e_score"],
+            score_field=["a_score", "na_score"],
         ).process(data)
         assert chained is not None
         chained_df = chained.to_pandas()
         assert chained_df.empty
-        assert chained_df.columns.tolist() == ["documents", "a_count", "e_count", "a_score", "e_score"]
-        assert pd.api.types.is_numeric_dtype(chained_df["a_score"].dtype)
-        assert pd.api.types.is_float_dtype(chained_df["e_score"].dtype)
+        assert chained_df.columns.tolist() == ["documents", "a_count", "e_count", "a_score", "na_score"]
+        assert pd.api.types.is_integer_dtype(chained_df["a_score"].dtype)
+        assert pd.api.types.is_float_dtype(chained_df["na_score"].dtype)
 
-        scored_empty = Score(LetterCountFilter(), text_field="documents", score_field="s").process(empty)
+        def str_score(text: str) -> str | None:
+            return text
+
+        def bool_score(text: str) -> bool:
+            return bool(text)
+
+        def list_score(_text: str) -> list[str]:
+            return []
+
+        scored_empty = Score(
+            [LetterCountFilter(), str_score, bool_score, list_score],
+            text_field="documents",
+            score_field=["s", "lang", "flag", "items"],
+        ).process(empty)
         assert scored_empty is not None
-        assert pd.api.types.is_float_dtype(scored_empty.to_pandas()["s"].dtype)
+        scored_df = scored_empty.to_pandas()
+        assert pd.api.types.is_integer_dtype(scored_df["s"].dtype)
+        assert pd.api.types.is_string_dtype(scored_df["lang"].dtype)
+        assert pd.api.types.is_bool_dtype(scored_df["flag"].dtype)
+        assert pd.api.types.is_float_dtype(scored_df["items"].dtype)
 
         task = DocumentBatch("test_1", pd.DataFrame({"documents": ["short"]}))
         task._set_task_id("", "src_0")
