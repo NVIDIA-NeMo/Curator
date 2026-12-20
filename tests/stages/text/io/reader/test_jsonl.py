@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gzip
 import json
 from pathlib import Path
 
@@ -174,6 +175,23 @@ class TestJsonlReaderWithoutIdGenerator:
 
         with pytest.raises(pa.ArrowInvalid, match="changed from"):
             JsonlReaderStage(read_kwargs={"engine": "pyarrow_direct"}).process(task)
+
+    @pytest.mark.parametrize("suffix", [".gz", ".GZ", ".Gz", ".gZ"])
+    def test_pyarrow_direct_infers_gzip_case_insensitively(self, tmp_path: Path, suffix: str) -> None:
+        file_path = tmp_path / f"data.jsonl{suffix}"
+        rows = [{"text": "compressed"}]
+        file_path.write_bytes(gzip.compress(json.dumps(rows[0]).encode() + b"\n"))
+        task = FileGroupTask(dataset_name="ds", data=[str(file_path)], _metadata={})
+
+        assert JsonlReaderStage().process(task).data.to_pylist() == rows
+
+    def test_pyarrow_direct_can_disable_gzip_inference(self, tmp_path: Path) -> None:
+        file_path = tmp_path / "plain.jsonl.GZ"
+        file_path.write_text('{"text":"plain"}\n', encoding="utf-8")
+        task = FileGroupTask(dataset_name="ds", data=[str(file_path)], _metadata={})
+
+        result = JsonlReaderStage(read_kwargs={"compression": None}).process(task)
+        assert result.data.to_pylist() == [{"text": "plain"}]
 
     def test_pyarrow_direct_grows_block_for_large_record(self, tmp_path: Path) -> None:
         """A record larger than the initial parse block should be retried with a larger block."""
