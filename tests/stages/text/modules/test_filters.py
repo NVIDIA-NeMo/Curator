@@ -532,6 +532,7 @@ class TestHeuristicFilters:
     def test_urls(self) -> None:
         dataset = list_to_dataset(
             [
+                "",
                 "https://www.nvidia.com/en-us/",
                 "no urls here!",
                 "$!@$@!$!@",
@@ -608,6 +609,17 @@ class TestHeuristicFilters:
 
         # The constructor stores the same compiled object, not a re-compile.
         assert urls_filter._url_regex is compiled
+
+    @pytest.mark.parametrize("url_regex", [r"(https?)://\S+", re.compile(r"(https?)://(\S+)")])
+    def test_urls_filter_counts_full_matches_with_capturing_groups(self, url_regex: str | re.Pattern) -> None:
+        urls = ["https://example.org/path", "http://example.com"]
+        text = " and ".join(urls)
+        urls_filter = UrlsFilter(url_regex=url_regex)
+
+        score = urls_filter.score_document(text)
+
+        assert score == sum(len(url) for url in urls) / len(text)
+        assert not urls_filter.keep_document(score)
 
     def test_bullets(self) -> None:
         dataset = list_to_dataset(
