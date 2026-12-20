@@ -314,6 +314,25 @@ def test_multifile_matches_pandas_reference(tmp_path: Path, case: str):
     pd.testing.assert_frame_equal(ParquetReaderStage().read_data(paths), expected)
 
 
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("text", b"bytes"),
+        ({"a": 1}, {"b": 2}),
+    ],
+)
+def test_arrow_promotion_preserves_pandas_values(tmp_path: Path, left: object, right: object):
+    paths = [str(tmp_path / f"{i}.parquet") for i in range(2)]
+    for path, value in zip(paths, (left, right), strict=True):
+        pd.DataFrame({"value": [value]}).to_parquet(path, index=False)
+
+    expected = pd.concat(
+        [pd.read_parquet(path, engine="pyarrow", dtype_backend="pyarrow") for path in paths],
+        ignore_index=True,
+    )
+    pd.testing.assert_frame_equal(ParquetReaderStage().read_data(paths), expected, check_exact=True)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_stored_index_is_data_in_another_file(tmp_path: Path, reverse: bool):
     paths = [str(tmp_path / f"{i}.parquet") for i in range(2)]

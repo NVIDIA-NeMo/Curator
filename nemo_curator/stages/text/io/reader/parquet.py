@@ -69,23 +69,16 @@ class ParquetReaderStage(BaseFileReader):
             and set(read_kwargs) <= {"engine", "dtype_backend", "columns"}
         ):
             tables = [pq.read_table(path, columns=read_kwargs.get("columns")) for path in paths]
-            # Arrow keeps the first table's metadata. A stored index in one file
-            # can be a regular data column in another.
-            indexes = [(t.schema.pandas_metadata or {}).get("index_columns", []) for t in tables]
-            if any(index != indexes[0] for index in indexes[1:]):
-                return pd.concat(
-                    (t.to_pandas(types_mapper=pd.ArrowDtype) for t in tables),
-                    ignore_index=True,
-                )
-            try:
-                table = pa.concat_tables(tables, promote_options="permissive")
-            except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError):
-                # Pandas can concatenate some schemas that Arrow cannot unify.
-                return pd.concat(
-                    (table.to_pandas(types_mapper=pd.ArrowDtype) for table in tables),
-                    ignore_index=True,
-                )
-            return table.to_pandas(types_mapper=pd.ArrowDtype).reset_index(drop=True)
+            # Arrow promotion can turn strings into bytes or add missing struct keys.
+            # Metadata also matters: a stored index can be data in another file.
+            schema = tables[0].schema
+            if all(schema.equals(t.schema, check_metadata=True) for t in tables[1:]):
+                table = pa.concat_tables(tables)
+                return table.to_pandas(types_mapper=pd.ArrowDtype).reset_index(drop=True)
+            return pd.concat(
+                (t.to_pandas(types_mapper=pd.ArrowDtype) for t in tables),
+                ignore_index=True,
+            )
         return pd.concat(
             (pd.read_parquet(path, **read_kwargs) for path in paths),
             ignore_index=True,
