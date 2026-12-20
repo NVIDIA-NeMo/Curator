@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
 import numpy as np
+from fsspec.implementations.local import LocalFileSystem
 from loguru import logger
 from transformers import AutoTokenizer
 
@@ -169,9 +170,18 @@ class MegatronTokenizerWriter(BaseWriter):
     def _remove_if_present(self, path: str) -> None:
         try:
             if self.fs.exists(path):
-                self.fs.rm(path)
+                self.fs.rm_file(path)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"Could not clean up {path}: {exc}")
+
+    def _move_file(self, src: str, dst: str) -> None:
+        # Generic fsspec mv expands globs. Keep literal names like part[1]
+        # while preserving native renames on the local filesystem.
+        if not isinstance(self.fs, LocalFileSystem) and any(char in src for char in "*?["):
+            self.fs.cp_file(src, dst)
+            self.fs.rm_file(src)
+        else:
+            self.fs.mv(src, dst)
 
     def _publish_pair(self, binary: str, index: str, suffix: str) -> None:
         backups = {}
@@ -183,11 +193,11 @@ class MegatronTokenizerWriter(BaseWriter):
                     backup = path + suffix + ".bak"
                     # A failed move can leave both the original and a backup copy.
                     backups[path] = backup
-                    self.fs.mv(path, backup)
+                    self._move_file(path, backup)
             for path in (binary, index):
                 # A remote move may create the destination before raising.
                 attempted.append(path)
-                self.fs.mv(path + suffix, path)
+                self._move_file(path + suffix, path)
         except Exception:
             for path in reversed(attempted):
                 self._remove_if_present(path)
@@ -198,7 +208,7 @@ class MegatronTokenizerWriter(BaseWriter):
                         # Publication never started, so the original is still authoritative.
                         self._remove_if_present(backup)
                     else:
-                        self.fs.mv(backup, path)
+                        self._move_file(backup, path)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"Could not restore {path} from {backup}: {exc}")
                     break

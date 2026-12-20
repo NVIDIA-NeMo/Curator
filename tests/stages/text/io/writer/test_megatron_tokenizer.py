@@ -500,7 +500,7 @@ def test_cleanup_failure_preserves_writer_error(tmp_path: Path, pandas_document_
     error = OSError("token write failed")
     with (
         patch.object(writer, "write_data", side_effect=error),
-        patch.object(writer.fs, "rm", side_effect=OSError("cleanup failed")),
+        patch.object(writer.fs, "rm_file", side_effect=OSError("cleanup failed")),
         pytest.raises(OSError, match=str(error)) as exc,
     ):
         writer.process(pandas_document_batch)
@@ -532,3 +532,36 @@ def test_failed_backup_move_preserves_pair(
         writer.process(pandas_document_batch)
     assert exc.value is error
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+
+def test_literal_output_directory_on_memory_filesystem(pandas_document_batch: DocumentBatch):
+    root = f"/{uuid.uuid4().hex}"
+    writer = MegatronTokenizerWriter(path=f"memory://{root}/part[1]", model_identifier="test/model")
+    writer.setup()
+    pandas_document_batch._metadata["source_files"] = ["input.jsonl"]
+    fs = writer.fs
+    original_copy = fs.cp_file
+    error = OSError("index copy failed")
+
+    def fail_index_copy(src: str, dst: str, **kwargs: Any) -> None:  # noqa: ANN401
+        original_copy(src, dst, **kwargs)
+        if src.endswith(".tmp") and dst.endswith(".idx"):
+            raise error
+
+    try:
+        binary, index = writer.process(pandas_document_batch).data
+        previous = {path: fs.cat_file(path) for path in (binary, index)}
+        pandas_document_batch.data.loc[0, "text"] = "a longer replacement document"
+        with (
+            patch.object(fs, "cp_file", side_effect=fail_index_copy),
+            pytest.raises(OSError, match="index copy failed"),
+        ):
+            writer.process(pandas_document_batch)
+        assert {path: fs.cat_file(path) for path in fs.find(root)} == previous
+
+        writer.process(pandas_document_batch)
+        assert set(fs.find(root)) == {binary, index}
+        assert fs.cat_file(binary) != previous[binary]
+        assert fs.cat_file(index) != previous[index]
+    finally:
+        fs.rm(root, recursive=True)
