@@ -19,6 +19,7 @@ from typing import Any, Literal
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
 import numpy as np
+import pandas as pd
 import torch
 from huggingface_hub import snapshot_download
 from transformers import AutoConfig, AutoTokenizer
@@ -156,12 +157,25 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
 
+        if df.empty:
+            empty_cols = {INPUT_ID_FIELD: object, ATTENTION_MASK_FIELD: object}
+            if self.sort_by_length:
+                empty_cols[SEQ_ORDER_FIELD] = np.int64
+            output = df.assign(**{col: pd.Series(dtype=dt, index=df.index) for col, dt in empty_cols.items()})
+            return DocumentBatch(
+                dataset_name=batch.dataset_name,
+                data=output,
+                _metadata=batch._metadata,
+                _stage_perf=batch._stage_perf,
+            )
+
+        texts = df[self.text_field]
         if self.max_chars is not None and self.max_chars > 0:
-            df[self.text_field] = df[self.text_field].str.slice(0, self.max_chars)
+            texts = texts.str.slice(0, self.max_chars)
 
         with torch.no_grad():
             tokens = self.tokenizer.batch_encode_plus(
-                df[self.text_field].tolist(),
+                texts.tolist(),
                 max_length=self.max_seq_length,
                 padding="max_length",
                 return_tensors="np",
@@ -170,7 +184,7 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
                 return_token_type_ids=False,
             )
 
-        output = df.copy()
+        output = df.copy(deep=False)
         output[INPUT_ID_FIELD] = tokens.input_ids.tolist()
         output[ATTENTION_MASK_FIELD] = tokens.attention_mask.tolist()
 

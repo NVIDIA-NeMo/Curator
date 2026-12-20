@@ -46,7 +46,7 @@ class ParquetWriter(BaseWriter):
             df = df[self.fields]
         # Build kwargs for to_parquet with explicit options
         write_kwargs = {
-            "index": None,
+            "index": False,
         }
 
         # Add any additional kwargs, allowing them to override defaults

@@ -271,6 +271,14 @@ class VLLMEmbeddingModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         self, text_column: pa.ChunkedArray, num_rows: int
     ) -> tuple[pa.ChunkedArray, dict[str, float]]:
         """Embed bounded chunks and assemble one ordered Arrow array."""
+        if num_rows == 0:
+            value_type = pa.from_numpy_dtype(np.dtype(self.embedding_output_dtype))
+            return pa.chunked_array([], type=pa.list_(value_type)), {
+                "tokenization_time": 0.0,
+                "vllm_embedding_time": 0.0,
+                "input_tokens": 0,
+            }
+
         embedding_chunks: list[pa.Array] = []
         tokenization_time = 0.0
         vllm_embedding_time = 0.0

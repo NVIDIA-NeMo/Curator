@@ -91,10 +91,14 @@ class EmbeddingModelStage(ModelStage):
             return self._get_last_token(outputs, model_input_batch[ATTENTION_MASK_FIELD]).cpu()
 
     def collect_outputs(self, processed_outputs: list[torch.Tensor]) -> list[list[float]]:
+        if not processed_outputs:
+            return []
         return torch.cat(processed_outputs, dim=0).numpy().tolist()
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:
         """Create output dataframe with embeddings."""
+        if df_cpu.empty:
+            return self._assign_empty_columns(df_cpu, {self.embedding_field: object})
         return df_cpu.assign(**{self.embedding_field: collected_output})
 
     def _mean_pooling(self, model_output: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:

@@ -27,7 +27,7 @@ with suppress(ImportError):
     from nemo_curator.stages.text.embedders.base import EmbeddingCreatorStage, EmbeddingModelStage
 
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -394,3 +394,22 @@ class TestEmbeddingCreatorStage:
             embs.append(normed_emb)
 
         return np.array(embs)
+
+
+@pytest.mark.parametrize("has_seq_order", [False, True])
+def test_embedding_model_stage_empty_batch(has_seq_order: bool) -> None:
+    if "EmbeddingModelStage" not in globals():
+        pytest.skip("sentence_transformers not installed")
+    cols: dict[str, pd.Series] = {
+        "text": pd.Series(dtype="str"),
+        INPUT_ID_FIELD: pd.Series(dtype=object),
+        ATTENTION_MASK_FIELD: pd.Series(dtype=object),
+    }
+    if has_seq_order:
+        cols[SEQ_ORDER_FIELD] = pd.Series(dtype="int64")
+    stage = EmbeddingModelStage(model_identifier="test-model", has_seq_order=has_seq_order, autocast=False)
+    stage.model = Mock(side_effect=AssertionError("model should not run on empty batch"))
+    out = stage.process(DocumentBatch("test", pd.DataFrame(cols))).to_pandas()
+    assert out.empty
+    assert out.columns.tolist() == ["text", INPUT_ID_FIELD, ATTENTION_MASK_FIELD, "embeddings"]
+    assert out["embeddings"].dtype == object

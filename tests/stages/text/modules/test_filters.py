@@ -14,10 +14,12 @@
 
 import os
 import re
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
+from nemo_curator.backends.base import BaseStageAdapter
 from nemo_curator.stages.text.filters import DocumentFilter, Filter, Score, ScoreFilter
 from nemo_curator.stages.text.filters.heuristic import (
     BoilerPlateStringFilter,
@@ -443,14 +445,68 @@ class TestFilterModule:
 
         filtered_data = filters.process(letter_count_data)
 
-        # Empty DataFrame
-        expected_df = pd.DataFrame()
+        expected_df = pd.DataFrame({"documents": pd.Series(dtype="str")})
 
         expected_data = DocumentBatch(
             data=expected_df,
             dataset_name="test_1",
         )
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
+        assert ScoreFilter(LetterCountFilter(), text_field="documents").validate_input(filtered_data)
+
+    def test_filter_all_rows_chain_and_drop_empty_batches(self, letter_count_data: DocumentBatch) -> None:
+        data = DocumentBatch(
+            "test_1",
+            pd.DataFrame({"documents": ["Two aa", "aaaSeven aaaa"], "a_count": [2, 7], "e_count": [0, 2]}),
+        )
+        filters = Filter(
+            [LetterCountFilter(letter="a", min_count=8), LetterCountFilter(letter="e", min_count=2)],
+            filter_field=["a_count", "e_count"],
+        )
+        filtered = filters.process(data)
+        assert all_equal(DocumentBatch("test_1", data.to_pandas().iloc[:0]), filtered)
+
+        empty = DocumentBatch(
+            "test_1",
+            pd.DataFrame({"documents": pd.Series(dtype="str"), "a_count": pd.Series(dtype="int64")}),
+        )
+        sf = ScoreFilter(LetterCountFilter(letter="a", min_count=8), text_field="documents", drop_empty_batches=True)
+        flt = Filter(LetterCountFilter(letter="a", min_count=8), filter_field="a_count", drop_empty_batches=True)
+        assert sf.process(letter_count_data) is None
+        assert sf.process(empty) is None
+        assert flt.process(data) is None
+        assert flt.process(empty) is None
+
+        partial = ScoreFilter(LetterCountFilter(letter="a", min_count=5), text_field="documents").process(data)
+        assert partial is not None
+        assert list(partial.to_pandas().index) == [0]
+
+        chained = ScoreFilter(
+            [LetterCountFilter(letter="a", min_count=8), LetterCountFilter(letter="e", min_count=2)],
+            text_field="documents",
+            score_field=["a_score", "e_score"],
+        ).process(data)
+        assert chained is not None
+        chained_df = chained.to_pandas()
+        assert chained_df.empty
+        assert chained_df.columns.tolist() == ["documents", "a_count", "e_count", "a_score", "e_score"]
+        assert pd.api.types.is_numeric_dtype(chained_df["a_score"].dtype)
+        assert pd.api.types.is_float_dtype(chained_df["e_score"].dtype)
+
+        scored_empty = Score(LetterCountFilter(), text_field="documents", score_field="s").process(empty)
+        assert scored_empty is not None
+        assert pd.api.types.is_float_dtype(scored_empty.to_pandas()["s"].dtype)
+
+        task = DocumentBatch("test_1", pd.DataFrame({"documents": ["short"]}))
+        task._set_task_id("", "src_0")
+        task._source_id = "src_0"
+        deltas: list[tuple[str, str, int]] = []
+        with (
+            patch("nemo_curator.backends.base.is_resumability_actor_active", return_value=True),
+            patch("nemo_curator.backends.base.flush_resumability_deltas", side_effect=deltas.extend),
+        ):
+            assert BaseStageAdapter(sf).process_batch([task]) == []
+        assert deltas == [("src_0_0", "src_0", -1)]
 
     def test_ray_stage_spec(self) -> None:
         # Does not have load_model or load_tokenizer

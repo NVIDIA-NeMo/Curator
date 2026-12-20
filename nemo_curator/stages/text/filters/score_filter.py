@@ -25,6 +25,18 @@ from nemo_curator.stages.text.filters.doc_filter import DocumentFilter
 from nemo_curator.tasks import DocumentBatch
 
 
+def _ensure_empty_score_columns(df: pd.DataFrame, score_fields: list[str | None]) -> None:
+    for score_field in score_fields:
+        if score_field is not None and score_field not in df.columns:
+            df[score_field] = pd.Series(dtype="float64", index=df.index)
+
+
+def _with_dataframe(batch: DocumentBatch, df: pd.DataFrame) -> DocumentBatch:
+    return DocumentBatch(
+        dataset_name=batch.dataset_name, data=df, _metadata=batch._metadata, _stage_perf=batch._stage_perf
+    )
+
+
 @dataclass
 class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
     """
@@ -98,11 +110,12 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
             DocumentBatch: A batch with the new score
 
         """
-        df = batch.to_pandas()
+        df = batch.to_pandas().copy(deep=False)
 
         if df.empty:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            _ensure_empty_score_columns(df, self.score_field)
+            return _with_dataframe(batch, df.reset_index(drop=True))
 
         for score_fn_i, text_field_i, score_field_i in zip(
             self.score_fn, self.text_field, self.score_field, strict=True
@@ -138,6 +151,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
         filter_field (str | list[str]): The field (or list of fields) to be passed into the filter function.
         invert (bool | list[bool]): Whether to invert the filter condition.
         verbose (bool): Log input and retained row counts for each non-empty batch.
+        drop_empty_batches (bool): If True, return None instead of an empty DocumentBatch when no rows remain.
 
     """
 
@@ -146,6 +160,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
     invert: bool | list[bool] = False
     name: str = "filter_fn"
     verbose: bool = False
+    drop_empty_batches: bool = False
 
     def __post_init__(self):
         self.name, self.filter_fn, self.filter_field, self.invert, _ = _validate_and_normalize_filters(
@@ -192,30 +207,34 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
             batch (DocumentBatch): The batch to apply the module to
 
         Returns:
-            DocumentBatch: A batch with entries removed according to the filter
+            DocumentBatch | None: Filtered batch, or None when empty and drop_empty_batches is True.
 
         """
         df = batch.to_pandas()
 
         if df.empty:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            return None if self.drop_empty_batches else batch
 
         input_count = len(df)
         for filter_fn_i, filter_field_i, invert_i in zip(self.filter_fn, self.filter_field, self.invert, strict=True):
+            if df.empty:
+                break
             bool_mask = self.compute_filter_mask(df, filter_fn_i, filter_field_i, invert_i)
-            df = df[bool_mask]
+            df = df.loc[bool_mask]
 
         if self.verbose:
             logger.info("{} batch {} retained {}/{} rows", self.name, batch.task_id, len(df), input_count)
 
-        if len(df) == 0:
+        if df.empty:
             logger.info(f"All documents filtered out for batch {batch.task_id}")
+            if self.drop_empty_batches:
+                return None
 
         # Create output batch
         return DocumentBatch(
             dataset_name=batch.dataset_name,
-            data=df,
+            data=df.reset_index(drop=True),
             _metadata=batch._metadata,
             _stage_perf=batch._stage_perf,
         )
@@ -242,6 +261,7 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
         score_field (str | list[str] | None): The field (or list of fields) to which the scores will be written. If None, scores will be immediately discarded after use.
         invert (bool | list[bool]): If True, will keep all documents that are normally discarded.
         verbose (bool): Log input and retained row counts for each non-empty batch.
+        drop_empty_batches (bool): If True, return None instead of an empty DocumentBatch when no rows remain.
 
     """
 
@@ -251,6 +271,7 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
     invert: bool | list[bool] = False
     name: str = "score_filter"
     verbose: bool = False
+    drop_empty_batches: bool = False
 
     def __post_init__(self):
         self.name, self.filter_obj, self.text_field, self.invert, self.score_field = _validate_and_normalize_filters(
@@ -325,32 +346,40 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
             batch (DocumentBatch): The batch to apply the module to
 
         Returns:
-            DocumentBatch: A batch with the score and filter applied
+            DocumentBatch | None: Scored and filtered batch, or None when empty and drop_empty_batches is True.
 
         """
-        df = batch.to_pandas()
+        df = batch.to_pandas().copy(deep=False)
 
         if df.empty:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            if self.drop_empty_batches:
+                return None
+            _ensure_empty_score_columns(df, self.score_field)
+            return _with_dataframe(batch, df.reset_index(drop=True))
 
         input_count = len(df)
-        for filter_obj_i, text_field_i, score_field_i, invert_i in zip(
-            self.filter_obj, self.text_field, self.score_field, self.invert, strict=True
+        for idx, (filter_obj_i, text_field_i, score_field_i, invert_i) in enumerate(
+            zip(self.filter_obj, self.text_field, self.score_field, self.invert, strict=True)
         ):
+            if df.empty:
+                _ensure_empty_score_columns(df, self.score_field[idx:])
+                break
             bool_mask = self.compute_filter_mask(df, filter_obj_i, text_field_i, score_field_i, invert_i)
-            df = df[bool_mask]
+            df = df.loc[bool_mask]
 
         if self.verbose:
             logger.info("{} batch {} retained {}/{} rows", self.name, batch.task_id, len(df), input_count)
 
-        if len(df) == 0:
+        if df.empty:
             logger.info(f"All documents filtered out for batch {batch.task_id}")
+            if self.drop_empty_batches:
+                return None
 
         # Create output batch
         return DocumentBatch(
             dataset_name=batch.dataset_name,
-            data=df,
+            data=df.reset_index(drop=True),
             _metadata=batch._metadata,
             _stage_perf=batch._stage_perf,
         )

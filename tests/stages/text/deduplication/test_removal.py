@@ -86,6 +86,7 @@ class TestTextDuplicatesRemovalStage:
         result_df = result.to_pandas()
         # Should have 3 documents remaining (IDs 1, 3, 5)
         assert len(result_df) == 3
+        assert list(result_df.index) == [0, 1, 2]
         assert sorted(result_df[CURATOR_DEDUP_ID_STR].tolist()) == [1, 3, 5]
         assert result._metadata["num_removed"] == 2
 
@@ -186,3 +187,22 @@ class TestTextDuplicatesRemovalStage:
         assert all(
             stage._custom_metrics[k] > 0 for k in ["input_df_min_max_time", "read_dupes_time", "id_removal_time"]
         )
+
+    def test_process_empty_and_dropped_batches(self, removal_parquet_file: str):
+        empty_batch = DocumentBatch(
+            "test", pd.DataFrame({"text": pd.Series(dtype="str"), CURATOR_DEDUP_ID_STR: pd.Series(dtype="int64")})
+        )
+        with patch("pandas.read_parquet") as mock_read_parquet:
+            result = TextDuplicatesRemovalStage(ids_to_remove_path="unused.parquet", drop_id_field=True).process(
+                empty_batch
+            )
+            mock_read_parquet.assert_not_called()
+        assert result is not None
+        assert result.to_pandas().empty
+        assert result.to_pandas().columns.tolist() == ["text"]
+        assert result._metadata["num_removed"] == 0
+
+        dropping = TextDuplicatesRemovalStage(ids_to_remove_path=removal_parquet_file, drop_empty_batches=True)
+        assert dropping.process(empty_batch) is None
+        all_dups = DocumentBatch("test", pd.DataFrame({"text": ["a", "b"], CURATOR_DEDUP_ID_STR: [2, 4]}))
+        assert dropping.process(all_dups) is None

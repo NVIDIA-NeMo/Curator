@@ -15,7 +15,7 @@
 import gc
 import os
 from collections.abc import Generator
-from typing import Literal
+from typing import Any, Literal
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
@@ -145,10 +145,16 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         raise NotImplementedError(msg)
 
     def collect_outputs(self, processed_outputs: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+        if not processed_outputs:
+            return {}
         result = {}
         for key in processed_outputs[0]:
             result[key] = np.concatenate([out[key] for out in processed_outputs], axis=0)
         return result
+
+    @staticmethod
+    def _assign_empty_columns(df: pd.DataFrame, dtypes: dict[str, Any]) -> pd.DataFrame:
+        return df.assign(**{col: pd.Series(dtype=dtype, index=df.index) for col, dtype in dtypes.items()})
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
         msg = "Subclasses must implement this method"
@@ -161,9 +167,9 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             return self.model(model_input_batch)
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
-        df_cpu = batch.to_pandas()
+        df_cpu = batch.to_pandas().copy(deep=False)
 
-        if self.max_seq_length is not None:
+        if self.max_seq_length is not None and not df_cpu.empty:
             # Slice each row to the maximum sequence length
             if self.padding_side == "right":
                 df_cpu[INPUT_ID_FIELD] = df_cpu[INPUT_ID_FIELD].apply(lambda x: x[: self.max_seq_length])
