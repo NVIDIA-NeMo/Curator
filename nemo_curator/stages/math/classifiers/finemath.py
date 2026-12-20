@@ -164,10 +164,10 @@ class FineMathModelStage(ModelStage):
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
         drop_cols = [INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
-        if self.temp_text_field is not None:
+        if self.temp_text_field is not None and self.temp_text_field in df_cpu.columns:
             drop_cols.append(self.temp_text_field)
         df_cpu = df_cpu.drop(columns=drop_cols)
-        if df_cpu.empty:
+        if len(df_cpu) == 0:
             return self._assign_empty_columns(
                 df_cpu, {self.float_score_column: "float64", self.int_score_column: "int64"}
             )
@@ -197,19 +197,17 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         super().__init__()
         stages: list[ProcessingStage] = []
 
-        tokenizer_text_field = self.text_field
-        temp_text_field: str | None = None
+        crop_field: str | None = None
         if self.center_crop_chars is not None and self.center_crop_chars > 0:
             if self.text_field == _CENTER_CROPPED_TEXT_FIELD:
                 msg = f"text_field cannot be reserved column {_CENTER_CROPPED_TEXT_FIELD!r} when center_crop_chars > 0"
                 raise ValueError(msg)
-            tokenizer_text_field = _CENTER_CROPPED_TEXT_FIELD
-            temp_text_field = _CENTER_CROPPED_TEXT_FIELD
+            crop_field = _CENTER_CROPPED_TEXT_FIELD
             stages.append(
                 CenterCropTextStage(
                     text_field=self.text_field,
                     center_crop_chars=self.center_crop_chars,
-                    output_field=tokenizer_text_field,
+                    output_field=crop_field,
                 )
             )
 
@@ -218,7 +216,7 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
                 TokenizerStage(
                     model_identifier=FINEMATH_MODEL_ID,
                     cache_dir=self.cache_dir,
-                    text_field=tokenizer_text_field,
+                    text_field=crop_field or self.text_field,
                     max_chars=self.max_chars,
                     max_seq_length=self.max_seq_length,
                     padding_side=DEBERTA_TOKENIZER_PADDING_SIDE,
@@ -232,7 +230,7 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
                     model_inference_batch_size=self.model_inference_batch_size,
                     has_seq_order=self.sort_by_length,
                     autocast=self.autocast,
-                    temp_text_field=temp_text_field,
+                    temp_text_field=crop_field,
                 ),
             ]
         )

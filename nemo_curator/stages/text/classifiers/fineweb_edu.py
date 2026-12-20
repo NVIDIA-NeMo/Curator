@@ -127,7 +127,7 @@ class FineWebModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
-        if df_cpu.empty:
+        if len(df_cpu) == 0:
             return self._assign_empty_columns(
                 df_cpu,
                 {self.float_score_field: "float64", self.int_score_field: "int64", self.label_field: "str"},

@@ -169,7 +169,7 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df_cpu = batch.to_pandas().copy(deep=False)
 
-        if self.max_seq_length is not None and not df_cpu.empty:
+        if self.max_seq_length is not None and len(df_cpu) > 0:
             # Slice each row to the maximum sequence length
             if self.padding_side == "right":
                 df_cpu[INPUT_ID_FIELD] = df_cpu[INPUT_ID_FIELD].apply(lambda x: x[: self.max_seq_length])

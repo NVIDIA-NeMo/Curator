@@ -343,6 +343,10 @@ class TestFineMathClassifier:
             CenterCropTextStage(center_crop_chars=5, output_field="out").process(zero_crop)
         with pytest.raises(ValueError, match="reserved column"):
             FineMathClassifier(text_field=_CENTER_CROPPED_TEXT_FIELD)
+        for disabled in (0, None):
+            stages = FineMathClassifier(center_crop_chars=disabled).decompose()
+            assert len(stages) == 2
+            assert stages[1].temp_text_field is None
 
         standalone = FineMathModelStage(model_identifier=FINEMATH_MODEL_ID, has_seq_order=False)
         standalone_df = standalone.create_output_dataframe(
@@ -350,11 +354,21 @@ class TestFineMathClassifier:
         )
         assert _CENTER_CROPPED_TEXT_FIELD in standalone_df.columns
 
+        token_only = tokenized.to_pandas()[["input_ids", "attention_mask"]]
+        token_only_out = standalone.create_output_dataframe(
+            token_only, {"finemath_scores": np.array([3.5, 1.0]), "finemath_int_scores": np.array([4, 1])}
+        )
+        assert token_only_out["finemath_scores"].tolist() == [3.5, 1.0]
+
         empty_out = model.process(tok.process(crop.process(DocumentBatch("d", in_df.iloc[:0])))).to_pandas()
         assert empty_out.empty
         assert empty_out.columns.tolist() == ["text", "finemath_scores", "finemath_int_scores"]
         assert pd.api.types.is_float_dtype(empty_out["finemath_scores"].dtype)
         assert pd.api.types.is_integer_dtype(empty_out["finemath_int_scores"].dtype)
+
+        missing_text = DocumentBatch("d", pd.DataFrame({"other": pd.Series(dtype="int64")}))
+        missing_out = model.process(tok.process(crop.process(missing_text))).to_pandas()
+        assert missing_out.columns.tolist() == ["other", "finemath_scores", "finemath_int_scores"]
 
     def test_score_clamping_edge_cases(self) -> None:
         """Test score processing with edge case values."""

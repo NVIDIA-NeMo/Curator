@@ -463,8 +463,7 @@ class TestFilterModule:
             [LetterCountFilter(letter="a", min_count=8), LetterCountFilter(letter="e", min_count=2)],
             filter_field=["a_count", "e_count"],
         )
-        filtered = filters.process(data)
-        assert all_equal(DocumentBatch("test_1", data.to_pandas().iloc[:0]), filtered)
+        assert all_equal(DocumentBatch("test_1", data.to_pandas().iloc[:0]), filters.process(data))
 
         empty = DocumentBatch(
             "test_1",
@@ -472,11 +471,28 @@ class TestFilterModule:
         )
         sf = ScoreFilter(LetterCountFilter(letter="a", min_count=8), text_field="documents", drop_empty_batches=True)
         flt = Filter(LetterCountFilter(letter="a", min_count=8), filter_field="a_count", drop_empty_batches=True)
+        assert sf.outputs() == (["data"], ["documents"])
         assert sf.process(letter_count_data) is None
         assert sf.process(empty) is None
         assert flt.process(data) is None
         assert flt.process(empty) is None
 
+        task = DocumentBatch("test_1", pd.DataFrame({"documents": ["short"]}))
+        task._set_task_id("", "src_0")
+        task._source_id = "src_0"
+        deltas: list[tuple[str, str, int]] = []
+        with (
+            patch("nemo_curator.backends.base.is_resumability_actor_active", return_value=True),
+            patch("nemo_curator.backends.base.flush_resumability_deltas", side_effect=deltas.extend),
+        ):
+            assert BaseStageAdapter(sf).process_batch([task]) == []
+        assert deltas == [("src_0_0", "src_0", -1)]
+
+    def test_empty_score_column_types_and_index_reset(self) -> None:
+        data = DocumentBatch(
+            "test_1",
+            pd.DataFrame({"documents": ["Two aa", "aaaSeven aaaa"], "a_count": [2, 7], "e_count": [0, 2]}),
+        )
         partial = ScoreFilter(LetterCountFilter(letter="a", min_count=5), text_field="documents").process(data)
         assert partial is not None
         assert list(partial.to_pandas().index) == [0]
@@ -493,6 +509,11 @@ class TestFilterModule:
         assert pd.api.types.is_integer_dtype(chained_df["a_score"].dtype)
         assert pd.api.types.is_float_dtype(chained_df["na_score"].dtype)
 
+        empty = DocumentBatch(
+            "test_1",
+            pd.DataFrame({"documents": pd.Series(dtype="str"), "a_count": pd.Series(dtype="int64")}),
+        )
+
         def str_score(text: str) -> str | None:
             return text
 
@@ -503,27 +524,42 @@ class TestFilterModule:
             return []
 
         scored_empty = Score(
-            [LetterCountFilter(), str_score, bool_score, list_score],
+            [LetterCountFilter(), str_score, bool_score, list_score, lambda x: x],
             text_field="documents",
-            score_field=["s", "lang", "flag", "items"],
+            score_field=["s", "lang", "flag", "items", "explicit_str"],
+            score_type=[None, None, None, None, str],
         ).process(empty)
-        assert scored_empty is not None
         scored_df = scored_empty.to_pandas()
         assert pd.api.types.is_integer_dtype(scored_df["s"].dtype)
         assert pd.api.types.is_string_dtype(scored_df["lang"].dtype)
         assert pd.api.types.is_bool_dtype(scored_df["flag"].dtype)
-        assert pd.api.types.is_float_dtype(scored_df["items"].dtype)
+        assert scored_df["items"].dtype == object
+        assert pd.api.types.is_string_dtype(scored_df["explicit_str"].dtype)
 
-        task = DocumentBatch("test_1", pd.DataFrame({"documents": ["short"]}))
-        task._set_task_id("", "src_0")
-        task._source_id = "src_0"
-        deltas: list[tuple[str, str, int]] = []
-        with (
-            patch("nemo_curator.backends.base.is_resumability_actor_active", return_value=True),
-            patch("nemo_curator.backends.base.flush_resumability_deltas", side_effect=deltas.extend),
-        ):
-            assert BaseStageAdapter(sf).process_batch([task]) == []
-        assert deltas == [("src_0_0", "src_0", -1)]
+        overwritten = Score(str_score, text_field="documents", score_field="a_count").process(empty)
+        assert pd.api.types.is_string_dtype(overwritten.to_pandas()["a_count"].dtype)
+
+        class DeclaredStringFilter(DocumentFilter):
+            score_type = "str"
+
+            def score_document(self, text: str) -> object:
+                return text
+
+            def keep_document(self, score: object) -> bool:
+                return bool(score)
+
+        declared_empty = ScoreFilter(DeclaredStringFilter(), text_field="documents", score_field="lbl").process(empty)
+        assert declared_empty is not None
+        assert pd.api.types.is_string_dtype(declared_empty.to_pandas()["lbl"].dtype)
+
+        bad_filter = DeclaredStringFilter()
+        bad_filter.score_type = ["not_a_dtype"]  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="score_type"):
+            Score(str_score, text_field="documents", score_field="lang", score_type=["str", "int64"])
+        with pytest.raises(TypeError, match="not understood"):
+            Score(str_score, text_field="documents", score_field="lang", score_type="not_a_dtype")
+        with pytest.raises(TypeError):
+            ScoreFilter(bad_filter, text_field="documents", score_field="lbl")
 
     def test_ray_stage_spec(self) -> None:
         # Does not have load_model or load_tokenizer

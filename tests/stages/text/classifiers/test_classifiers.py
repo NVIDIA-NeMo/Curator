@@ -519,8 +519,9 @@ def test_classifier_model_stages_empty_batch(
         assert _DTYPE_CHECKS[kind](out[col].dtype), f"unexpected dtype {out[col].dtype} for {col}"
 
 
-def test_aegis_postprocess_sparse_index_alignment() -> None:
-    stage = PostProcessAegisResponsesStage(keep_raw_output=True)
+@pytest.mark.parametrize("keep_aegis_prompt_field", [False, True])
+def test_aegis_postprocess_sparse_index_alignment(keep_aegis_prompt_field: bool) -> None:
+    stage = PostProcessAegisResponsesStage(keep_raw_output=True, keep_aegis_prompt_field=keep_aegis_prompt_field)
     stage.tokenizer = Mock(batch_decode=Mock(return_value=["PROMPT_Asafe", "PROMPT_Bunsafe\nO1"]))
     sparse_df = pd.DataFrame(
         {"_aegis_raw_pred": [[1], [2]], "_curator_hidden_text": ["PROMPT_A", "PROMPT_B"]}, index=[1, 3]
@@ -528,21 +529,31 @@ def test_aegis_postprocess_sparse_index_alignment() -> None:
     out = stage.process(DocumentBatch("d", sparse_df)).to_pandas()
     assert out["aegis_pred"].tolist() == ["safe", "O1"]
     assert out["_aegis_raw_pred"].tolist() == ["safe", "unsafe\nO1"]
+    assert ("_curator_hidden_text" in out.columns) is keep_aegis_prompt_field
     assert "_curator_hidden_text" in sparse_df.columns
+    assert "aegis_pred" not in sparse_df.columns
 
 
 @pytest.mark.parametrize("keep_raw_output", [False, True])
-def test_aegis_prompt_and_postprocess_empty_batch(keep_raw_output: bool) -> None:
+@pytest.mark.parametrize("keep_aegis_prompt_field", [False, True])
+def test_aegis_prompt_and_postprocess_empty_batch(keep_raw_output: bool, keep_aegis_prompt_field: bool) -> None:
     empty_text = DocumentBatch("d", pd.DataFrame({"text": pd.Series(dtype="str")}))
     prompted = FormatAegisPromptStage(text_field="text", max_chars=100).process(empty_text).to_pandas()
     assert prompted.empty
     assert pd.api.types.is_string_dtype(prompted["_curator_hidden_text"].dtype)
 
     prompted["_aegis_raw_pred"] = pd.Series(dtype=object)
-    stage = PostProcessAegisResponsesStage(keep_raw_output=keep_raw_output)
+    stage = PostProcessAegisResponsesStage(
+        keep_raw_output=keep_raw_output, keep_aegis_prompt_field=keep_aegis_prompt_field
+    )
     stage.tokenizer = Mock(batch_decode=Mock(side_effect=AssertionError("batch_decode should not run on empty batch")))
     out = stage.process(DocumentBatch("d", prompted)).to_pandas()
-    expected_cols = ["text", "_aegis_raw_pred", "aegis_pred"] if keep_raw_output else ["text", "aegis_pred"]
+    expected_cols = (
+        ["text"]
+        + (["_curator_hidden_text"] if keep_aegis_prompt_field else [])
+        + (["_aegis_raw_pred"] if keep_raw_output else [])
+        + ["aegis_pred"]
+    )
     assert out.empty
     assert out.columns.tolist() == expected_cols
     assert all(pd.api.types.is_string_dtype(out[col].dtype) for col in expected_cols[1:])

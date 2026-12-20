@@ -97,7 +97,7 @@ class EmbeddingModelStage(ModelStage):
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:
         """Create output dataframe with embeddings."""
-        if df_cpu.empty:
+        if len(df_cpu) == 0:
             return self._assign_empty_columns(df_cpu, {self.embedding_field: object})
         return df_cpu.assign(**{self.embedding_field: collected_output})
 

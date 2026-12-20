@@ -272,7 +272,7 @@ class PromptTaskComplexityModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
-        if df_cpu.empty:
+        if len(df_cpu) == 0:
             string_fields = {"task_type_1", "task_type_2"}
             return self._assign_empty_columns(
                 df_cpu, {col: ("str" if col in string_fields else "float64") for col in OUTPUT_FIELDS}
