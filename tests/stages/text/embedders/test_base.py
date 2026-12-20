@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -409,7 +410,9 @@ def test_embedding_model_stage_empty_batch(has_seq_order: bool) -> None:
         cols[SEQ_ORDER_FIELD] = pd.Series(dtype="int64")
     stage = EmbeddingModelStage(model_identifier="test-model", has_seq_order=has_seq_order, autocast=False)
     stage.model = Mock(side_effect=AssertionError("model should not run on empty batch"))
-    out = stage.process(DocumentBatch("test", pd.DataFrame(cols))).to_pandas()
+    out_batch = stage.process(DocumentBatch("test", pd.DataFrame(cols)))
+    assert out_batch.to_pyarrow().schema.field("embeddings").type == pa.list_(pa.float64())
+    out = out_batch.to_pandas()
     assert out.empty
     assert out.columns.tolist() == ["text", INPUT_ID_FIELD, ATTENTION_MASK_FIELD, "embeddings"]
     assert out["embeddings"].dtype == object
