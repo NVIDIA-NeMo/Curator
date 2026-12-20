@@ -145,7 +145,7 @@ gen = CaptionGenerationStage(
 | `fp8` | bool | `False` | Quantize Qwen weights to FP8. Select `nemotron-fp8` for the Nemotron FP8 checkpoint. |
 | `max_output_tokens` | int | 512 | Maximum tokens generated for each caption. |
 | `disable_mmcache` | bool | `False` | Disable the vLLM multimodal cache for Qwen. The example CLI disables it unless `--captioning-use-vllm-mmcache` is set. |
-| `vllm_kwargs` | dict | `{}` | Additional keyword arguments forwarded only to the Qwen vLLM constructor; Nemotron variants do not use this field. |
+| `vllm_kwargs` | dict | `{}` | Additional keyword arguments forwarded to the Qwen and `nemotron-3-nano-omni` vLLM constructors. For `nemotron-3-nano-omni` they override the model's vLLM defaults (for example `max_num_seqs`, default 256); other Nemotron variants do not use this field. |
 | `generate_stage2_caption` | bool | `False` | Run the same VLM a second time to refine its initial caption. |
 | `stage2_prompt_text` | str \| None | `None` | Custom prefix forwarded to Nemotron variants for same-VLM refinement. `CaptionGenerationStage` does not forward this field to Qwen variants, which always use `Please refine this caption:`. |
 | `verbose` | bool | `False` | Emit additional generation logs. |

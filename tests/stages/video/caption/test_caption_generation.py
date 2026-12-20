@@ -114,6 +114,28 @@ class TestCaptionGenerationStage:
         assert stage.model == mock_model
 
     @patch("nemo_curator.stages.video.caption.caption_generation.Nemotron3NanoOmni")
+    def test_setup_nemotron_3_nano_omni_forwards_vllm_kwargs(self, mock_nemotron_omni: Mock):
+        """vllm_kwargs are forwarded to Nemotron3NanoOmni for the omni variant."""
+        stage = CaptionGenerationStage(
+            model_dir="/aot/checkpoints/nemotron_3_nano_omni",
+            model_variant="nemotron-3-nano-omni",
+            caption_batch_size=8,
+            max_output_tokens=512,
+            vllm_kwargs={"max_num_seqs": 64, "max_model_len": 32768},
+        )
+        stage.setup()
+
+        mock_nemotron_omni.assert_called_once_with(
+            model_dir="/aot/checkpoints/nemotron_3_nano_omni",
+            caption_batch_size=8,
+            max_output_tokens=512,
+            stage2_prompt_text=None,
+            verbose=False,
+            max_num_seqs=64,
+            max_model_len=32768,
+        )
+
+    @patch("nemo_curator.stages.video.caption.caption_generation.Nemotron3NanoOmni")
     def test_setup_on_node_nemotron_3_nano_omni_calls_download(self, mock_nemotron_omni: Mock):
         """setup_on_node calls Nemotron3NanoOmni.download_weights_on_node for the omni variant."""
         mock_model = Mock()

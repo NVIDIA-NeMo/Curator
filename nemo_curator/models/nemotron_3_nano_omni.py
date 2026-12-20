@@ -61,12 +61,14 @@ class Nemotron3NanoOmni(ModelInterface):
         max_output_tokens: int = 512,
         stage2_prompt_text: str | None = None,
         verbose: bool = False,
+        **vllm_kwargs,
     ):
         self.model_dir = model_dir
         self.caption_batch_size = caption_batch_size
         self.max_output_tokens = max_output_tokens
         self.stage2_prompt = stage2_prompt_text or "Please refine this caption: "
         self.verbose = verbose
+        self.vllm_kwargs = vllm_kwargs
 
         self.weight_file = str(self.weights_dir(model_dir, _HF_MODEL_ID))
 
@@ -86,19 +88,23 @@ class Nemotron3NanoOmni(ModelInterface):
         if multiprocessing.get_start_method(allow_none=True) != "spawn":
             multiprocessing.set_start_method("spawn", force=True)
 
-        self.model = LLM(
-            model=self.weight_file,
-            trust_remote_code=True,
-            tensor_parallel_size=1,
-            gpu_memory_utilization=0.9,
-            max_model_len=131072,
-            limit_mm_per_prompt={"video": 1},
-            video_pruning_rate=0,
+        llm_kwargs = {
+            "model": self.weight_file,
+            "trust_remote_code": True,
+            "tensor_parallel_size": 1,
+            "gpu_memory_utilization": 0.9,
+            "max_model_len": 131072,
+            # vLLM's 1024 default on GPUs >= 70 GiB exceeds the Mamba cache blocks left on 80 GB GPUs
+            "max_num_seqs": 256,
+            "limit_mm_per_prompt": {"video": 1},
+            "video_pruning_rate": 0,
             # vLLM 0.15.1 doesn't auto-resolve mamba_ssm_cache_dtype for NemotronH_Nano_VL_V2
             # (only for NemotronHForCausalLM). Without this, SSM state uses bfloat16 instead
             # of float32, causing numerical instability. Can safely remove once bump vLLM to 0.20
-            mamba_ssm_cache_dtype="float32",
-        )
+            "mamba_ssm_cache_dtype": "float32",
+            **self.vllm_kwargs,
+        }
+        self.model = LLM(**llm_kwargs)
 
         # Omni uses <|im_end|> as the turn terminator; thinking is disabled so no </think>
         self.sampling_params = SamplingParams(
@@ -108,7 +114,11 @@ class Nemotron3NanoOmni(ModelInterface):
             stop=["<|im_end|>"],
         )
 
-        logger.info("Nemotron3NanoOmni initialized: TP=1, GPU_util=0.9, max_len=131072")
+        logger.info(
+            f"Nemotron3NanoOmni initialized: TP={llm_kwargs['tensor_parallel_size']}, "
+            f"GPU_util={llm_kwargs['gpu_memory_utilization']}, max_len={llm_kwargs['max_model_len']}, "
+            f"max_num_seqs={llm_kwargs['max_num_seqs']}"
+        )
 
     def _refine_caption_prompt(self, original_prompt: str, refinement_text: str) -> str:
         if "<video>" not in original_prompt:
