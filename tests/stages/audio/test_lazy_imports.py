@@ -18,13 +18,14 @@ import subprocess
 import sys
 from collections.abc import Callable
 
+import numpy as np
 import pytest
 
-from nemo_curator.stages.audio.filtering.sigmos_filter_module.third_party.sigmos.sigmos import SigMOS, _audio_module
-from nemo_curator.stages.audio.inference.speaker_diarization.pyannote import _load_pyannote_pipeline
-from nemo_curator.stages.audio.inference.vad.whisperx_vad import WhisperXVADModel
+from nemo_curator.models.audio.asr.nemo_asr import NeMoASRAdapter
+from nemo_curator.models.audio.speaker_diarization.pyannote import PyAnnoteDiarizationAdapter
+from nemo_curator.models.audio.third_party.sigmos.sigmos import SigMOS, _audio_module
+from nemo_curator.models.audio.vad.whisperx import load_whisperx_vad_model, whisperx_vad_segments
 from nemo_curator.stages.audio.metrics.wer import ComputeWERStage, word_error_rate_detail
-from nemo_curator.stages.audio.tagging.inference.nemo_asr_align import NeMoASRAlignerStage
 
 # "pyannote" rather than "pyannote.audio": the diarization module must import with the whole namespace absent.
 HEAVY = ("whisperx", "pyannote", "nemo.collections.asr", "nemo_text_processing", "onnxruntime", "librosa")
@@ -35,10 +36,13 @@ HEAVY = ("whisperx", "pyannote", "nemo.collections.asr", "nemo_text_processing",
     [
         "nemo_curator.stages.audio.filtering",
         "nemo_curator.stages.audio.filtering.sigmos",
-        "nemo_curator.stages.audio.inference.vad.whisperx_vad",
-        "nemo_curator.stages.audio.inference.speaker_diarization.pyannote",
+        "nemo_curator.models.audio.vad.whisperx",
+        "nemo_curator.stages.audio.segmentation.vad_segmentation",
+        "nemo_curator.models.audio.speaker_diarization.pyannote",
+        "nemo_curator.stages.audio.inference.speaker_diarization.stage",
         "nemo_curator.stages.audio.metrics.wer",
-        "nemo_curator.stages.audio.tagging.inference.nemo_asr_align",
+        "nemo_curator.models.audio.asr.nemo_asr",
+        "nemo_curator.stages.audio.inference.asr.stage",
         "nemo_curator.stages.audio.tagging.split",
     ],
 )
@@ -51,11 +55,18 @@ def test_stage_module_import_is_light(module: str) -> None:
 @pytest.mark.parametrize(
     ("blocked", "call", "extra"),
     [
-        ("whisperx", lambda: WhisperXVADModel(device="cpu"), "--extra audio_common"),
-        ("pyannote", lambda: _load_pyannote_pipeline("m", None), "--extra audio_common"),
+        ("whisperx", lambda: load_whisperx_vad_model("cpu", vad_onset=0.5, vad_offset=0.363), "--extra audio_common"),
+        (
+            "whisperx",
+            lambda: whisperx_vad_segments(
+                None, np.zeros((1, 16000), dtype=np.float32), 16000, merge_max_length=30.0, vad_onset=0.5
+            ),
+            "--extra audio_common",
+        ),
+        ("pyannote", lambda: PyAnnoteDiarizationAdapter(model_id="m")._load_pipeline(), "--extra audio_common"),
         ("nemo", lambda: word_error_rate_detail(["a"], ["a"]), "--extra audio_common"),
         ("nemo_text_processing", lambda: ComputeWERStage().setup(), "--extra audio_common"),
-        ("nemo", lambda: NeMoASRAlignerStage().load_model(), "--extra audio_common"),
+        ("nemo", lambda: NeMoASRAdapter().download_weights_on_node(), "--extra audio_common"),
         ("onnxruntime", lambda: _audio_module("onnxruntime"), "--extra audio_cpu"),
         ("librosa", lambda: SigMOS(model_dir="."), "--extra audio_cpu"),
     ],

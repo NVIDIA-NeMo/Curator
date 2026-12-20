@@ -839,11 +839,13 @@ that output as its `--input-manifest`:
 source in the input shows up) until it has that many audio hours, writes them to `input/` under its results path, and
 runs on them. Without it, a run takes its whole input.
 
-The text benchmark starts the YAML's inference server (NVIDIA Dynamo) before its run and reports the start-up separately
+The text benchmark starts the YAML's inference server (Ray Serve) before its run and reports the start-up separately
 as `inference_server_startup_s`. The benchmarks have no entries or enablement overlay in the standard nightly matrix.
 The commands below run from the repository root on one node with eight H100 80 GB GPUs (the YAMLs' default allocation),
 inside `curator-granary-full` for the `granary_v2` YAMLs and the `granary_v3_indic` text YAML, and
 `curator-granary-indic` for the `granary_v3_indic` metadata and ASR YAMLs, each built as its tutorial README describes.
+Before the `granary_v3_indic` text YAML, run `uv pip install fasttext==0.9.3` in its container: its CPU
+language-ID models need fastText, which only the `text_cpu` extra installs.
 They use these mount points: `/models` holds the models prepared as in the [English and
 European](../tutorials/audio/granary_v2/metadata/README.md) or
 [Indic](../tutorials/audio/granary_v3_indic/README.md) README, `/datasets` the cohorts, `/results` the results and
@@ -908,8 +910,8 @@ python benchmarking/data_prep/prepare_audio_granary_data.py \
 ```
 
 Each `--max-input-hours` below caps that stage's input; every group's metadata output came out below its ASR cap, so
-each ASR stage ran on all of it. On 8 H100s (2026-12-09) these commands took 8 to 212 minutes per metadata run, 11 to
-77 per ASR run and 27 to 110 per text run (without the text server's start-up); each tutorial README's
+each ASR stage ran on all of it. On 8 H100s (2026-12-19) these commands took 9 to 210 minutes per metadata run, 11 to
+75 per ASR run and 23 to 101 per text run (without the text server's start-up); each tutorial README's
 observed-throughput section has its runs.
 
 | ASR group | Cohort (licences) | Metadata | ASR | Text |

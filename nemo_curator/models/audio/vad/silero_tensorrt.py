@@ -187,7 +187,7 @@ class TensorRTSileroVADAdapter:
             self._max_batch_size = self._validate_session(self._session)
             return
 
-        from nemo_curator.stages.audio.inference.tensorrt_encoder import TensorRTEncoderSession
+        from nemo_curator.models.audio.tensorrt_encoder import TensorRTEncoderSession
 
         session = TensorRTEncoderSession(self.engine_path)
         try:
@@ -324,5 +324,5 @@ class TensorRTSileroVADAdapter:
             except (MemoryError, torch.cuda.OutOfMemoryError):
                 raise
             except Exception as exc:  # noqa: BLE001
-                results.append(VADResult(segments=[], error=f"{type(exc).__name__}: {exc}"))
+                results.append(VADResult(segments=[], error=f"{type(exc).__name__}: {exc}", exception=exc))
         return results

@@ -102,10 +102,10 @@ Use the audio transcript stages for cleanup and screening before you convert rec
 | --- | --- |
 | `RegexSubstitutionStage` | Applies ordered regular-expression rules from a YAML list, then collapses whitespace. It writes an empty-result skip reason only when nonempty input becomes empty. |
 | `AbbreviationConcatStage` | Joins matched ASR-spelled letter sequences, such as `N V I D I A` to `NVIDIA`, in the selected language. |
-| `WhisperHallucinationStage` | Flags repeated words, long words, maintained corpus phrases, or a high character rate. It writes a `Hallucination:` value to `_skipme` and the matching checks to `additional_notes`. |
+| `ASRHallucinationStage` | Flags repeated words, long words, maintained corpus phrases, or a high character rate. It writes a `Hallucination:` value to `_skipme` and the matching checks to `additional_notes`. |
 | `SelectBestPredictionStage` | Reads `primary_model_prediction` by default; set `primary_text_key="pred_text"` to use the standard ASR output field. It writes the selected text to `best_prediction` and the route to `best_prediction_source`. Selection does not measure transcription accuracy or make model output ground truth. |
 
-`WhisperHallucinationStage` is a lexical heuristic. A flag identifies a transcript for review or filtering. It does not prove that the transcript is factually wrong, and the stage does not drop the record. Existing non-hallucination skip reasons remain unchanged. With `overwrite=True`, a later clean transcript can clear an existing hallucination flag and write a recovery note. This re-check does not invoke ASR. Use a reference transcript or a second model when your workflow needs recovery.
+`ASRHallucinationStage` is a lexical heuristic. A flag identifies a transcript for review or filtering. It does not prove that the transcript is factually wrong, and the stage does not drop the record. Existing non-hallucination skip reasons remain unchanged. With `overwrite=True`, a later clean transcript can clear an existing hallucination flag and write a recovery note. This re-check does not invoke ASR. Use a reference transcript or a second model when your workflow needs recovery.
 
 For this example, each manifest record includes `pred_text`, `duration`, `_skipme`, and `language`. `language` selects the language-aware long-word rule: agglutinative and compounding languages use a 35-character threshold without the relative-length check. For languages written without word-separating spaces, the repeated-word and long-word checks are disabled; phrase matching and character-rate checks remain active. Set the correct language field so the stage can apply these rules. A missing language is treated as empty and does not activate the no-space-script handling. `AbbreviationConcatStage` defaults to `source_lang` and English. Set `source_lang_key="language"` to share the manifest language field. Refer to the maintained [hallucination pipeline configuration](https://github.com/NVIDIA-NeMo/Curator/blob/main/tutorials/audio/whisper_hallucination/pipeline.yaml) and [phrase corpus](https://github.com/NVIDIA-NeMo/Curator/blob/main/tutorials/audio/whisper_hallucination/phrases.txt) for the complete inputs.
 
@@ -119,7 +119,7 @@ Add transcript stages to an existing pipeline as follows. Use absolute paths for
 from nemo_curator.stages.audio.text_filtering import (
     AbbreviationConcatStage,
     RegexSubstitutionStage,
-    WhisperHallucinationStage,
+    ASRHallucinationStage,
 )
 
 pipeline.add_stage(
@@ -137,7 +137,7 @@ pipeline.add_stage(
     )
 )
 pipeline.add_stage(
-    WhisperHallucinationStage(
+    ASRHallucinationStage(
         common_hall_file="/data/config/whisper_hallucination/phrases.txt",
         language_key="language",
     )
@@ -189,7 +189,7 @@ pipeline.add_stage(CreateInitialManifestFleursStage(
 
 # 2. Run ASR inference
 pipeline.add_stage(ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_en_fastconformer_hybrid_large_pc",
     max_audio_sec_per_actor=240.0,
     max_inference_duration_s=120.0,

@@ -95,6 +95,7 @@ python nemo_curator/config/run.py \
   --config-name pipeline \
   manifest_path=/data/input.jsonl \
   output_path=/tmp/qwen_asr_output.jsonl \
+  default_language=en \
   backend=xenna \
   execution_mode=streaming
 ```
@@ -108,6 +109,7 @@ python nemo_curator/config/run.py \
   --config-name pipeline \
   manifest_path=/data/input.jsonl \
   output_path=/tmp/qwen_asr_output.jsonl \
+  default_language=en \
   backend=xenna \
   execution_mode=batch
 ```
@@ -158,5 +160,5 @@ The default language allowlist matches the
 
 This is a functional manifest-to-transcript example. It does not perform word
 alignment, diarization, WER calculation, hallucination recovery, or benchmark
-reporting. The audio tagging pipeline continues to use
-`NeMoASRAlignerStage` where word timestamps are required.
+reporting. The audio tagging pipeline uses `ASRStage` with
+`NeMoASRAdapter(timestamps=True)` where word timestamps are required.

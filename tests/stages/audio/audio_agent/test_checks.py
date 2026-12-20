@@ -63,7 +63,7 @@ def test_unknown_rewrite_forgets_only_its_own_rate_evidence(
                 },
             ),
             StageRef("FutureResidentRewrite", {"waveform_key": waveform_key}),
-            StageRef("UTMOSFilterStage", {"input_residency": "waveform", "waveform_key": waveform_key}),
+            StageRef("MOSFilterStage", {"input_residency": "waveform", "waveform_key": waveform_key}),
         ]
     )
     built, errors = build_stages(recipe)
@@ -115,7 +115,7 @@ def test_card_declared_rejoiner_requires_the_configured_mode(monkeypatch: pytest
         stages=[
             StageRef("VADSegmentationStage"),
             StageRef("FutureTimelineRestore"),
-            StageRef("InferenceSortformerStage"),
+            StageRef("InferenceDiarizationStage"),
         ]
     )
     ctx = CheckContext(recipe, [], None, None, set(), set(), 0)

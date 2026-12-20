@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
-
 import sys
 from collections.abc import Callable
 from pathlib import Path

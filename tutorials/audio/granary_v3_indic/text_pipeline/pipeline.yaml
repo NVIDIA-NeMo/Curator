@@ -17,9 +17,9 @@ hydra:
     - file://tutorials/audio/granary_v2/text_pipeline
 
 documentation: |
-  Enrich the Indic ASR transcripts with eight text operations on the managed text model
-  (inference_server, Gemma-4-31B-it-FP8): PnC, language ID, text normalization, captioning, code
-  switching, speech QA, ITN and disfluency removal.
+  Enrich the Indic ASR transcripts on the managed text model (inference_server, Gemma-4-31B-it-FP8):
+  PnC, language ID (CPU models for 21 languages), code switching and speech QA. tn_raw is a copy of
+  pnc_text; text normalization, captioning, ITN and disfluency removal are not run.
 
 # The ASR stage's output, and the enriched output.
 manifest_path: ${output_dir}/indic_asr.jsonl
@@ -31,8 +31,6 @@ stages:
   - ${shared.language_id}
   - ${shared.fast_text_language_id}
   - ${shared.indic_l_i_d_language_id}
-  - ${shared.text_normalization}
+  - ${shared.copy_pnc_to_tn}
   - ${shared.fused_text_l_l_m}
-  - ${shared.i_t_n_restoration_indic}
-  - ${shared.disfluency_removal}
   - ${shared.manifest_writer_stage}

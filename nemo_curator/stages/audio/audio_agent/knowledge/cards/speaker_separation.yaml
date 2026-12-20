@@ -3,7 +3,7 @@ category: diarize
 summary: "Separate audio by speaker with NeMo Sortformer diarization -> one per-speaker AudioTask (in-memory waveform by default; optionally also written to disk)."
 tags: [needs_gpu, needs_internet_first_run, fanout]
 model_id: "nvidia/diar_sortformer_4spk-v1 (offline / non-streaming Sortformer)"
-model_version: "nvidia/diar_sortformer_4spk-v1"   # stage default model_path
+model_version: "nvidia/diar_sortformer_4spk-v1"   # default adapter_kwargs.model_id
 domain: {language: en, style: conversational}
 constraints:
   max_speakers: 4   # Sortformer 4-speaker model
@@ -21,18 +21,19 @@ use_cases:
     - "persisting per-speaker tracks to disk (write_to_disk + separated_audio_dir) so file-based stages (ASR, SQUIM, GetAudioDuration, ManifestWriter) can consume them"
   avoid_for:
     - ">4 speakers"
-    - "when you only need who-spoke-when labels -- use InferenceSortformerStage (no per-speaker audio)"
+    - "when you only need who-spoke-when labels -- use InferenceDiarizationStage (no per-speaker audio)"
     - "non-English audio (Sortformer is English-primary)"
 composition:
   typical_upstream: [MonoConversionStage, ResampleAudioStage]
-  typical_downstream: [GetAudioDurationStage, UTMOSFilterStage, SIGMOSFilterStage, TorchSquimQualityMetricsStage, AudioToDocumentStage]
+  typical_downstream: [GetAudioDurationStage, MOSFilterStage, MOSDimensionsFilterStage, SpeechQualityMetricsStage, AudioToDocumentStage]
 params_of_note:
-  model_path: "pretrained NeMo model id passed to from_pretrained (default nvidia/diar_sortformer_4spk-v1); this stage has no local .nemo restore route"
+  adapter_target: "diarization adapter import path (default NeMoSortformerAdapter)"
+  adapter_kwargs: "adapter constructor settings; the default runs NeMoSortformerAdapter offline with model_id nvidia/diar_sortformer_4spk-v1 and no streaming overrides. A value replaces the whole dict, so keep the offline settings (chunk_len, chunk_left_context, chunk_right_context, fifo_len, spkcache_update_period, spkcache_len and max_positional_encoding_length None, bounded_stft False, strict True) when only changing model_id (a Hugging Face repo id, NeMo catalog name, local .nemo file, or directory holding one)"
   exclude_overlaps: "drop overlapping-speaker regions (default True); False uses clean-cut overlap splitting"
   min_duration: "minimum per-speaker segment duration in s (default 0.8)"
   gap_threshold: "merge gap threshold in s (default 0.1)"
   buffer_time: "context buffer around segments in s (default 0.5)"
-  keep_waveform_in_task: "keep each per-speaker waveform in the task (default True, today's behavior). Set False for on-disk-only output (requires write_to_disk)."
+  keep_waveform_in_task: "keep each per-speaker waveform in the task (default True). Set False for on-disk-only output (requires write_to_disk)."
   write_to_disk: "also write each per-speaker track to separated_audio_dir and set audio_filepath_key to it (default False). Enables file-based downstream stages."
   separated_audio_dir: "directory for per-speaker WAVs (REQUIRED when write_to_disk=True)."
   num_speakers_key: "field carrying the original clip's detected-speaker count; see semantic_facts before filtering it on child tasks"
@@ -52,16 +53,16 @@ comparison:
   language_support: "English (Sortformer training domain). (external: NVIDIA model card)"
   accuracy_hint: "up to 4 speakers; produces separated per-speaker audio (vs labels-only diarizers)"
   config_complexity: "medium"
-  choose_when: "you need per-speaker AUDIO (e.g. to build single-speaker TTS data). For who-spoke-when labels only use InferenceSortformerStage; for >4 speakers or overlap detection use PyAnnoteDiarizationStage."
+  choose_when: "you need per-speaker AUDIO (e.g. to build single-speaker TTS data). For who-spoke-when labels only use InferenceDiarizationStage; for >4 speakers or overlap detection use it with adapter_target=PyAnnoteDiarizationAdapter."
   known_limitations: "4-speaker cap; 16 kHz mono; English-conversational; CPU execution is supported but slower"
-conflicts_with: [InferenceSortformerStage, PyAnnoteDiarizationStage]   # related diarizers
+conflicts_with: [InferenceDiarizationStage]   # related diarizer
 notes:
   - "Each child carries waveform + original_file by default. A retained parent audio_filepath is provenance, not the child's audio carrier. With write_to_disk=True, audio_filepath points to the child WAV; keep_waveform_in_task=False makes it disk-only."
   - "A speaker track preserves the source timeline: selected regions are overlaid at original positions on a full-length silent track, not concatenated. duration is the sum of selected speaker-region lengths, not waveform playback length. This selects diarized regions; it does not disentangle simultaneous voices."
   - "When ResampleAudioStage is upstream, route its output explicitly: read resampled_audio_filepath, consume a retained resident waveform, or configure the resampler to update audio_filepath. The resampler's default leaves audio_filepath unchanged."
   - "PrepareModuleSegmentsStage is not a direct consumer: separation emits per-speaker audio plus diar_segments, while preparation expects a configured segments list, top-level duration, and usable word/alignment data."
-  - "Uses the OFFLINE non-streaming checkpoint nvidia/diar_sortformer_4spk-v1 (loaded via from_pretrained), distinct from InferenceSortformerStage's streaming v2.1."
+  - "Uses the OFFLINE non-streaming checkpoint nvidia/diar_sortformer_4spk-v1 (run through NeMoSortformerAdapter with no streaming overrides), distinct from InferenceDiarizationStage's streaming v2.1."
   - "The default resources request a GPU. Resources(gpus=0) selects the supported CPU path; downloads the NeMo model from HuggingFace Hub on first run."
   - "(external) Sortformer end-to-end diarizer (arXiv 2409.06656): 4-speaker cap, 16 kHz mono, English-primary."
 verified: {params: mechanical, semantic_facts: mechanical, tags: best_guess, model_version: mechanical, resource: measured, constraints: best_guess, domain: best_guess, use_cases: best_guess, comparison: best_guess}
-provenance: {model_card_url: "https://huggingface.co/nvidia/diar_sortformer_4spk-v1", card_version: 6, last_validated: "2026-10-19"}
+provenance: {model_card_url: "https://huggingface.co/nvidia/diar_sortformer_4spk-v1", card_version: 7, last_validated: "2026-10-19"}

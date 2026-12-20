@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from nemo_curator.config.run import create_pipeline_from_yaml
-from nemo_curator.models.asr.base import OUTPUT_TRUNCATED_SKIP_REASON
+from nemo_curator.models.audio.asr.base import OUTPUT_TRUNCATED_SKIP_REASON
 from nemo_curator.tasks import AudioTask
 
 AUDIO_DIR = Path(__file__).resolve().parents[3] / "tutorials/audio"
@@ -37,6 +37,12 @@ ASR_GROUPS = [
     (V2, "asr_pipeline/ms_tl_whisper_qwen_asr/pipeline"),
     (V3, "asr_pipeline/pipeline"),
 ]
+# The stages the Indic text YAML defines without listing: LLM text normalization, captioning, ITN, disfluency removal.
+INDIC_OPTIONAL_TEXT = (
+    "stages=[${shared.manifest_reader},${shared.pn_c_restoration_indic},${shared.text_normalization},"
+    "${shared.captioning},${shared.i_t_n_restoration_indic},${shared.disfluency_removal},"
+    "${shared.manifest_writer_stage}]"
+)
 
 
 @pytest.fixture(scope="session")
@@ -74,9 +80,10 @@ def _stages(config: str, *overrides: str) -> list:
     ("tree", "asr", "overrides"),
     [
         *((tree, asr, ()) for tree, asr in ASR_GROUPS),
-        (V3, ASR_GROUPS[-1][1], ("pnc_prompt=indic",)),
-        (V3, ASR_GROUPS[-1][1], ("language_id_split.fasttext=[hi]", "language_id_split.indiclid=[mni]")),
+        (V3, ASR_GROUPS[-1][1], ("pnc_prompt=generic",)),
+        (V3, ASR_GROUPS[-1][1], ("language_id_split.fasttext=[]", "language_id_split.indiclid=[]")),
         (V3, ASR_GROUPS[-1][1], ("ignore_skip_me=true",)),
+        (V3, ASR_GROUPS[-1][1], (INDIC_OPTIONAL_TEXT,)),
     ],
 )
 def test_each_asr_group_chains_metadata_asr_and_text(tree: str, asr: str, overrides: tuple[str, ...]) -> None:

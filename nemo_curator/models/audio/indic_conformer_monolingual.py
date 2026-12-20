@@ -25,14 +25,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from nemo_curator.models.asr.base import ASRResult
+from nemo_curator.models.audio.asr.base import ASRResult
 from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS, IndicConformerHybridASR
 
 
 class IndicConformerMonolingualASR:
     """``ASRAdapter`` that routes each row to the IndicConformer checkpoint of its language."""
 
-    def __init__(self, model_id: str, revisions: dict[str, str] | None = None, **adapter_kwargs: Any):  # noqa: ANN401
+    def __init__(
+        self,
+        model_id: str,
+        revisions: dict[str, str] | None = None,
+        pytorch_languages: list[str] | None = None,
+        **adapter_kwargs: Any,  # noqa: ANN401
+    ):
         """Create the router.
 
         Args:
@@ -40,13 +46,22 @@ class IndicConformerMonolingualASR:
                 ``ai4bharat/indicconformer_stt_{lang}_hybrid_ctc_rnnt_large`` or a local ``.../{lang}.nemo`` path.
             revisions: Hugging Face revision per language code, for example ``{"bn": "<commit>"}``; a language
                 without one uses its repository's default branch.
+            pytorch_languages: Languages whose encoder stays on PyTorch when ``tensorrt_engine_dir`` is set, for
+                checkpoints whose TensorRT engine fails the builder's parity check.
             **adapter_kwargs: Passed to every ``IndicConformerHybridASR`` (decode mode, RNNT precision, ...).
+                ``tensorrt_engine_dir`` is a ``{lang}`` template as well: one engine bundle per language.
         """
         if "{lang}" not in model_id:
             msg = f"IndicConformerMonolingualASR.model_id must contain '{{lang}}', got: {model_id!r}"
             raise ValueError(msg)
+        engine_dir = adapter_kwargs.get("tensorrt_engine_dir")
+        # An engine holds one checkpoint's encoder, so one directory for every language would mistranscribe.
+        if engine_dir is not None and "{lang}" not in engine_dir:
+            msg = f"IndicConformerMonolingualASR.tensorrt_engine_dir must contain '{{lang}}', got: {engine_dir!r}"
+            raise ValueError(msg)
         self.model_id = model_id
         self.revisions = dict(revisions or {})
+        self.pytorch_languages = frozenset(pytorch_languages or ())
         self._adapter_kwargs = adapter_kwargs
         self._num_gpus: int | None = None
         # shortcut: every checkpoint stays loaded (about 1 GB each, up to 22 per worker);
@@ -54,8 +69,13 @@ class IndicConformerMonolingualASR:
         self._loaded: dict[str, IndicConformerHybridASR] = {}
 
     def _new_adapter(self, language: str) -> IndicConformerHybridASR:
+        kwargs = dict(self._adapter_kwargs)
+        if kwargs.get("tensorrt_engine_dir") is not None:
+            kwargs["tensorrt_engine_dir"] = (
+                None if language in self.pytorch_languages else kwargs["tensorrt_engine_dir"].format(lang=language)
+            )
         return IndicConformerHybridASR(
-            self.model_id.format(lang=language), revision=self.revisions.get(language), **self._adapter_kwargs
+            self.model_id.format(lang=language), revision=self.revisions.get(language), **kwargs
         )
 
     def download_weights_on_node(self) -> None:

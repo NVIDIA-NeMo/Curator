@@ -255,7 +255,7 @@ def test_load_model_reuses_shared_session_and_loads_learned_silence(tmp_path: Pa
     with (
         patch("torch.cuda.is_available", return_value=True),
         patch(
-            "nemo_curator.stages.audio.inference.tensorrt_encoder.TensorRTEncoderSession",
+            "nemo_curator.models.audio.tensorrt_encoder.TensorRTEncoderSession",
             return_value=session,
         ) as session_cls,
         patch(
@@ -286,7 +286,7 @@ def test_invalid_engine_contract_closes_partial_session(tmp_path: Path) -> None:
     with (
         patch("torch.cuda.is_available", return_value=True),
         patch(
-            "nemo_curator.stages.audio.inference.tensorrt_encoder.TensorRTEncoderSession",
+            "nemo_curator.models.audio.tensorrt_encoder.TensorRTEncoderSession",
             return_value=session,
         ),
         pytest.raises(ValueError, match="engine inputs"),
@@ -696,9 +696,9 @@ def test_public_package_resolves_tensorrt_adapter_lazily() -> None:
 
 
 def test_sortformer_stage_constructs_tensorrt_adapter(tmp_path: Path) -> None:
-    from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+    from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 
-    stage = InferenceSortformerStage(
+    stage = InferenceDiarizationStage(
         adapter_target=("nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter"),
         adapter_kwargs={**_bundle(tmp_path), "inference_batch_size": 1},
     )

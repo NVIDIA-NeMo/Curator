@@ -34,6 +34,7 @@ from nemo_curator.config.run import (
 )
 from nemo_curator.stages.audio.common import ManifestReaderStage
 from nemo_curator.stages.audio.text_filtering import AudioTextLLMStage, TextLanguageIDStage
+from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask, FileGroupTask
 
 _ID_KEY = "audio_item_id"
@@ -142,12 +143,23 @@ def _validate_preserved_inputs(
                 raise RuntimeError(msg)
 
 
-def _validate_workload_inputs(tasks: list[AudioTask], operations: list[AudioTextLLMStage]) -> None:
+def _validate_workload_inputs(tasks: list[AudioTask], stages: list[ProcessingStage]) -> None:
+    # The pipeline's stages in order, a fused LLM stage as its operations.
+    steps = [
+        step
+        for stage in stages
+        for step in (stage.operation_stages() if isinstance(stage, AudioTextLLMStage) else [stage])
+    ]
+    operations = [step for step in steps if isinstance(step, AudioTextLLMStage)]
     if not operations or len({stage.name for stage in operations}) != len(operations):
         msg = "Audio text benchmark requires operations with unique names"
         raise ValueError(msg)
     produced = set()
-    for stage in operations:
+    for stage in steps:
+        if not isinstance(stage, AudioTextLLMStage):
+            # A stage between the LLM operations, such as a field copy, also writes what a later one reads.
+            produced.update(stage.outputs()[1])
+            continue
         if _ID_KEY in {stage.output_text_key, stage.notes_key, stage.skip_me_key}:
             msg = "The benchmark identity key must not be overwritten by the configured stages"
             raise ValueError(msg)
@@ -217,7 +229,7 @@ def run_audio_text_llm_benchmark(  # noqa: PLR0913
             for operation in stage.operation_stages()
         ]
         language_id_models = [s for s in pipeline.stages if isinstance(s, TextLanguageIDStage) and s.languages]
-        _validate_workload_inputs(tasks, operations)
+        _validate_workload_inputs(tasks, pipeline.stages)
         executor_obj = create_executor_from_yaml(cfg)
         logger.info(pipeline.describe())
         start = time.perf_counter()

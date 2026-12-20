@@ -37,7 +37,7 @@ shared:
     write_to_disk: false
 
   whisper_hallucination_primary: &whisper_hallucination
-    _target_: nemo_curator.stages.audio.text_filtering.WhisperHallucinationStage
+    _target_: nemo_curator.stages.audio.text_filtering.ASRHallucinationStage
     name: WhisperHallucination_primary
     common_hall_file: tutorials/audio/whisper_hallucination/phrases.txt
     text_key: primary_model_prediction

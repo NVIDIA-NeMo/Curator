@@ -23,15 +23,15 @@ from nemo_curator.stages.audio.audio_agent.recipe import Recipe, build_stages
 from nemo_curator.stages.audio.audio_agent.semantic_review import build_semantic_review
 from nemo_curator.stages.audio.common import ManifestWriterStage
 from nemo_curator.stages.audio.filtering.band import BandFilterStage
-from nemo_curator.stages.audio.filtering.sigmos import SIGMOSFilterStage
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+from nemo_curator.stages.audio.filtering.sigmos import MOSDimensionsFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _STAGE_CASES = [
-    pytest.param(UTMOSFilterStage, "score_key", id="utmos"),
-    pytest.param(SIGMOSFilterStage, "noise_key", id="sigmos"),
+    pytest.param(MOSFilterStage, "score_key", id="utmos"),
+    pytest.param(MOSDimensionsFilterStage, "noise_key", id="sigmos"),
     pytest.param(BandFilterStage, "prediction_key", id="band"),
 ]
 
@@ -167,8 +167,8 @@ def test_annotation_outputs_are_conditional_not_guaranteed(
     [
         pytest.param(BandFilterStage, "prediction_key", "file", id="band-file"),
         pytest.param(BandFilterStage, "prediction_key", "auto", id="band-auto"),
-        pytest.param(SIGMOSFilterStage, "noise_key", "auto", id="sigmos-auto-partial"),
-        pytest.param(UTMOSFilterStage, "score_key", "auto", id="utmos-auto-partial"),
+        pytest.param(MOSDimensionsFilterStage, "noise_key", "auto", id="sigmos-auto-partial"),
+        pytest.param(MOSFilterStage, "score_key", "auto", id="utmos-auto-partial"),
     ],
 )
 @pytest.mark.parametrize(
@@ -211,7 +211,7 @@ def test_possible_file_hydration_is_conditional_and_mode_scoped(
     assert all(conditional.value_origin == "stage_generated" for conditional in hydration)
     assert all("decoded successfully" in conditional.condition for conditional in hydration)
     assert all("assigned together" in conditional.condition for conditional in hydration)
-    if stage_cls in {SIGMOSFilterStage, UTMOSFilterStage}:
+    if stage_cls in {MOSDimensionsFilterStage, MOSFilterStage}:
         # ``auto_partial`` only REPLACES an incomplete resident pair, so each scope declares the
         # two reachable halves separately, each gated on the key that must already be present.
         assert all("is present without" in conditional.condition for conditional in hydration)
@@ -227,8 +227,8 @@ def test_possible_file_hydration_is_conditional_and_mode_scoped(
 @pytest.mark.parametrize(
     ("stage_cls", "output_key_param"),
     [
-        pytest.param(SIGMOSFilterStage, "noise_key", id="sigmos"),
-        pytest.param(UTMOSFilterStage, "score_key", id="utmos"),
+        pytest.param(MOSDimensionsFilterStage, "noise_key", id="sigmos"),
+        pytest.param(MOSFilterStage, "score_key", id="utmos"),
     ],
 )
 def test_explicit_file_residency_does_not_advertise_pair_hydration(
@@ -311,7 +311,7 @@ def test_conditional_hydration_does_not_mechanically_feed_waveform_consumer(
         input_residency="auto",
         **{output_key_param: "quality"},
     )
-    consumer = UTMOSFilterStage(mode="task", input_residency="waveform")
+    consumer = MOSFilterStage(mode="task", input_residency="waveform")
 
     report = validate_pipeline(
         [producer, consumer],
@@ -377,8 +377,8 @@ def test_possible_file_hydration_blocks_unsanitized_json_sink(
 @pytest.mark.parametrize(
     ("stage_ref", "output_key_param"),
     [
-        pytest.param("UTMOSFilterStage", "score_key", id="utmos"),
-        pytest.param("SIGMOSFilterStage", "noise_key", id="sigmos"),
+        pytest.param("MOSFilterStage", "score_key", id="utmos"),
+        pytest.param("MOSDimensionsFilterStage", "noise_key", id="sigmos"),
         pytest.param("BandFilterStage", "prediction_key", id="band"),
     ],
 )
