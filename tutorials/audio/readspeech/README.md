@@ -127,7 +127,7 @@ AudioDataFilterStage (auto-selects topology)
       |
       v
 AudioToDocumentStage -> JsonlWriter
-  Output: manifest.jsonl
+  Output: *.jsonl
 ```
 
 ## Running the Pipeline
@@ -397,19 +397,19 @@ are inherited by child tasks.
 
 ## Extracting Audio Segments
 
-After the pipeline produces a `manifest.jsonl`, use `extract_segments.py` to extract the actual audio segments from the original files. The script auto-detects the pipeline topology from the manifest schema.
+After the pipeline writes its `.jsonl` results, use `extract_segments.py` to extract the actual audio segments from the original files. The script auto-detects the pipeline topology from the manifest schema.
 
 ### Basic Usage
 
 ```bash
-# Extract from a single manifest file
-python extract_segments.py -m ./dns_data/result/manifest.jsonl -o ./extracted/
-
 # Extract from a directory of jsonl files (auto-combines them)
 python extract_segments.py -m ./dns_data/result/ -o ./extracted/
 
 # Output as FLAC
 python extract_segments.py -m ./dns_data/result/ -o ./extracted/ -f flac
+
+# Extract from a single jsonl file
+python extract_segments.py -m /path/to/manifest.jsonl -o ./extracted/
 ```
 
 ### Extraction per topology
