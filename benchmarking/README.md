@@ -910,8 +910,8 @@ python benchmarking/data_prep/prepare_audio_granary_data.py \
 ```
 
 Each `--max-input-hours` below caps that stage's input; every group's metadata output came out below its ASR cap, so
-each ASR stage ran on all of it. On 8 H100s (2026-12-09) these commands took 8 to 212 minutes per metadata run, 11 to
-77 per ASR run and 27 to 110 per text run (without the text server's start-up); each tutorial README's
+each ASR stage ran on all of it. On 8 H100s (2026-12-19) these commands took 9 to 210 minutes per metadata run, 11 to
+75 per ASR run and 23 to 101 per text run (without the text server's start-up); each tutorial README's
 observed-throughput section has its runs.
 
 | ASR group | Cohort (licences) | Metadata | ASR | Text |

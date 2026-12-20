@@ -390,10 +390,11 @@ detokenizer panic (some Kashmiri generations) keeps the row's input text (`isola
 
 ## Observed throughput
 
-The 2026-12-09 stage benchmarks ran these YAMLs one after another on 180 of the 270 hours of Kathbath in 10 Indic
-languages, on one node with eight NVIDIA H100 80 GB GPUs per run, in the `curator-granary-indic` image. Each run used
-these commands from [benchmarking/README.md](../../../benchmarking/README.md#granary-stage-benchmarks), as written on
-Ray Data and with `--executor=xenna` added to each on Xenna:
+The 2026-12-19 stage benchmarks ran these YAMLs one after another on 180 of the 270 hours of Kathbath in 10 Indic
+languages, on one node with eight NVIDIA H100 80 GB GPUs per run, metadata and ASR in the `curator-granary-indic`
+image and text in `curator-granary-full`. Each run used these commands from
+[benchmarking/README.md](../../../benchmarking/README.md#granary-stage-benchmarks), as written on Ray Data and with
+`--executor=xenna` added to each on Xenna:
 
 ```bash
 python benchmarking/scripts/audio_granary_metadata_benchmark.py \
@@ -414,29 +415,25 @@ python benchmarking/scripts/audio_text_llm_benchmark.py \
 
 | Stage | Input | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** |
 | --- | --- | ---: | ---: |
-| Metadata | 86,937 recordings (180.0 h) | 161.8 min, **8.3** | 29.3 min, **46.1** |
-| ASR | 66,310 clips (132.6 h) | 76.5 min, **13.0** | 24.7 min, **40.2** |
-| Text | 66,310 rows (132.6 h), 530,112 requests (1,197 fallbacks) | 64.6 min, **15.4** | 60.8 min, **16.4** |
+| Metadata | 86,937 recordings (180.0 h) | 161.2 min, **8.4** | 30.4 min, **44.4** |
+| ASR | 66,295 clips (132.6 h) | 74.8 min, **13.3** | 25.1 min, **39.5** |
+| Text | 66,295 rows (132.6 h), 198,839 requests (405 fallbacks) | 40.3 min, **24.7** | 22.6 min, **44.0** |
 
 Times are `time_taken_s`. Throughput (bold) is in input audio hours per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB
 GPUs: each stage's input audio hours divided by eight GPUs times `time_taken_s`. Metadata and ASR include model
-start-up; text excludes the text server's start-up (11.4 minutes on Ray Data, 11.7 on Xenna), and counting it gives 13.1
-and 13.7. The text runs started one replica (two GPUs) before the stage and added up to three while it ran, in the
-Indic image; the text stage now runs in `curator-granary-full`, which has not been measured yet. The metadata output
-was below the ASR and text caps, so
-both stages ran on all of it. ASR flagged 18 clips. Language selection differed on a few clips between the executors, so
-Xenna's ASR and text stages received 66,280 rows. On Kathbath's short recordings (7.5 s on average), Ray Data's metadata
-and ASR rates are about a fifth and a third of Xenna's. Main's metadata benchmark measured 20.8 (Ray Data) and 59.0
-(Xenna) audio-h/GPU-h on English LibriSpeech, without Indic Transcribe, and its Indic ASR benchmark 48.5 and 450.6 on
-531.8 hours of Hindi with one Parakeet model, on the same kind of node (2026-10-20, its whole-node rates divided by
-eight); this ASR stage runs two models on every clip (Indic Transcribe and the language's IndicConformer) across 10
-languages.
+start-up; text excludes the text server's start-up (6.9 minutes on both executors), and counting it gives 21.1 and
+33.7. The text runs started one replica (two GPUs) before the stage and added up to three while it ran. The metadata
+output was below the ASR and text caps, so both stages ran on all of it. ASR flagged no clips. Language selection
+differed on a few clips between the executors, so Xenna's ASR and text stages received 66,290 rows. On Kathbath's short
+recordings (7.5 s on average), Ray Data's metadata and ASR rates are about a fifth and a third of Xenna's. Main's
+metadata benchmark measured 20.8 (Ray Data) and 59.0 (Xenna) audio-h/GPU-h on English LibriSpeech, without Indic
+Transcribe, and its Indic ASR benchmark 48.5 and 450.6 on 531.8 hours of Hindi with one Parakeet model, on the same
+kind of node (2026-10-20, its whole-node rates divided by eight); this ASR stage runs two models on every clip (Indic
+Transcribe and the language's IndicConformer) across 10 languages.
 
 In an earlier run (2026-11-19), the IndicConformer recovery text agreed with the primary Indic Transcribe text at 0.97
-to 0.99 character similarity in each of nine languages. The sample clips of section 2 passed sections 2 to 4 on the
-same kind of node (2026-12-09). That run kept one Ray cluster and its Ray Serve text server up for the three stages;
-section 3 now runs one job per stage, the text stage in `curator-granary-full`, which has not been run on a GPU node
-yet.
+to 0.99 character similarity in each of nine languages. The sample clips of section 2 passed sections 2 to 4 as
+written, one job per stage and the text stage in `curator-granary-full`, on the same kind of node (2026-12-19).
 CPU tests build every stage YAML and check that each reads the manifest the previous one writes. Multi-node scaling
 and transcript quality remain unverified.
 

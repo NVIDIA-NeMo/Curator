@@ -36,7 +36,7 @@ The [stage benchmarks](../../../benchmarking/README.md#granary-stage-benchmarks)
 
 ## Observed throughput
 
-The 2026-12-09 stage benchmarks ran each group's metadata, ASR and text YAMLs one after another on the group's cohort,
+The 2026-12-19 stage benchmarks ran each group's metadata, ASR and text YAMLs one after another on the group's cohort,
 on one node with eight NVIDIA H100 80 GB GPUs per run, in the `curator-granary-full` image. Each tutorial's throughput
 section gives its command, clocks and rates per GPU hour: [metadata](metadata/README.md#observed-throughput),
 [ASR](asr_pipeline/README.md#observed-throughput) and [text](text_pipeline/README.md#observed-throughput). Each
@@ -44,18 +44,16 @@ stage's throughput, Ray Data / Xenna, in audio hours per GPU hour (audio-h/GPU-h
 
 | ASR group (cohort) | Metadata | ASR | Text |
 | --- | ---: | ---: | ---: |
-| `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 29.3 / 62.6 | 37.8 / 52.7 | 12.3 / 13.2 |
-| `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 21.2 / 75.5 | 39.8 / 57.1 | 12.4 / 13.5 |
-| `european_parakeet_v3_whisper` (226 h, MLS Polish, YODAS-Granary Polish and Hungarian) | 33.7 / 63.8 | 24.5 / 25.9 | 13.2 / 12.4 |
-| `european_whisper_parakeet_v3` (230 h, YODAS-Granary Ukrainian, Liepa-3 Lithuanian) | 18.2 / 45.6 | 17.2 / 20.6 | 10.3 / 8.3 |
-| `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 16.6 / 44.0 | 13.3 / 13.6 | 8.4 / 8.4 |
-| `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 30.0 / 43.4 | 19.4 / 18.8 | 8.3 / 8.0 |
+| `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 29.5 / 57.7 | 38.9 / 52.8 | 12.3 / 11.7 |
+| `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 21.4 / 71.0 | 38.4 / 57.2 | 16.3 / 15.3 |
+| `european_parakeet_v3_whisper` (226 h, MLS Polish, YODAS-Granary Polish and Hungarian) | 33.9 / 59.1 | 24.2 / 25.8 | 14.5 / 12.6 |
+| `european_whisper_parakeet_v3` (230 h, YODAS-Granary Ukrainian, Liepa-3 Lithuanian) | 18.2 / 43.7 | 17.3 / 20.5 | 9.9 / 9.0 |
+| `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 16.7 / 42.2 | 13.3 / 13.6 | 8.4 / 9.4 |
+| `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 28.4 / 40.3 | 19.0 / 19.1 | 7.7 / 6.6 |
 
 Each rate is the stage's input audio hours divided by eight GPUs times its `time_taken_s`; the text rate excludes the
 text server's start-up. Where a group has a text cap, the text stage ran on that sample of the ASR output.
 
-Each ASR group's sample clips passed the download, run and check steps on the same kind of node (2026-12-09). Those
-runs kept one Ray cluster and its Ray Serve text server up for the three stages; the tutorials now run one job per
-stage, the text stage on the Ray Serve server block the stage benchmarks ran. CPU tests build every stage YAML and
-check that each reads the manifest the previous one writes. Multi-node scaling and transcript quality remain
-unverified.
+Each ASR group's sample clips passed the tutorials' download, run and check steps as written, one job per stage, on
+the same kind of node (2026-12-19). CPU tests build every stage YAML and check that each reads the manifest the
+previous one writes. Multi-node scaling and transcript quality remain unverified.
