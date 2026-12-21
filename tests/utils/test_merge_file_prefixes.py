@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import sys
@@ -434,6 +435,51 @@ class TestIndexCodecAndStaging:
         assert exc_info.value is primary
 
 
+class _StubS3FS(fsspec.AbstractFileSystem):
+    """Minimal non-MemoryFileSystem stub (no .store attr) for endpoint collision tests."""
+
+    protocol = ("s3", "s3a")
+
+    def __init__(self, backing: dict[str, bytes], **storage_options) -> None:
+        super().__init__(skip_instance_cache=True)
+        self._files = backing
+        self.storage_options = storage_options
+
+    def ls(self, path: str, detail: bool = True, **kwargs) -> list[dict[str, Any]]:
+        prefix = path.rstrip("/") + "/"
+        return [
+            {"name": k, "size": len(v), "type": "file"}
+            for k, v in self._files.items()
+            if k.startswith(prefix) and "/" not in k[len(prefix) :]
+        ]
+
+    def cat_file(self, path: str, start: int | None = None, end: int | None = None, **kwargs) -> bytes:
+        return self._files[path][start:end]
+
+    def exists(self, path: str, **kwargs) -> bool:
+        return path in self._files
+
+    def cp_file(self, path1: str, path2: str, **kwargs) -> None:
+        self._files[path2] = self._files[path1]
+
+    def rm_file(self, path: str) -> None:
+        if path not in self._files:
+            raise FileNotFoundError(path)
+        del self._files[path]
+
+    def open(self, path: str, mode: str = "rb", **kwargs) -> io.BytesIO:
+        if "r" in mode:
+            return io.BytesIO(self._files[path])
+        files = self._files
+
+        class _WriteBuf(io.BytesIO):
+            def close(self) -> None:
+                files[path] = self.getvalue()
+                super().close()
+
+        return _WriteBuf()
+
+
 class TestMergeFilePrefixesExtended:
     """Additional tests for reference byte equality, chunking, fail-fast checks, CLI, and remote fsspec."""
 
@@ -606,29 +652,64 @@ class TestMergeFilePrefixesExtended:
         finally:
             fs.rm(root, recursive=True)
 
-    def test_same_protocol_and_path_on_different_endpoints_not_treated_as_collision(self):
-        from fsspec.implementations.memory import MemoryFileSystem
+    def test_same_protocol_and_path_collision_tracks_storage_target(self):
+        # 1. Same MemoryFileSystem reached with different cache options must still reject collisions.
+        root = f"/{uuid.uuid4().hex}"
+        in_url = f"memory://{root}/data"
+        shard_url = f"memory://{root}/data/shard"
+        fs_in, in_path = fsspec.core.url_to_fs(in_url, use_listings_cache=False)
+        try:
+            write_index_chunks(f"{in_path}/shard.idx", np.uint16, [[2, 3]], fs=fs_in)
+            fs_in.pipe_file(f"{in_path}/shard.bin", np.arange(5, dtype="<u2").tobytes())
+            before_bin = fs_in.cat_file(f"{in_path}/shard.bin")
 
-        fs_a = type("_EndpointA", (MemoryFileSystem,), {"protocol": "s3", "store": {}, "pseudo_dirs": [""]})()
-        fs_b = type("_EndpointB", (MemoryFileSystem,), {"protocol": "s3", "store": {}, "pseudo_dirs": [""]})()
-        prefix = "/bucket/data/shard"
-        write_index_chunks(prefix + ".idx", np.uint16, [[2, 3]], fs=fs_a)
-        fs_a.pipe_file(prefix + ".bin", np.arange(5, dtype="<u2").tobytes())
+            with pytest.raises(ValueError, match="collides"):
+                merge_file_prefixes(
+                    in_url,
+                    shard_url,
+                    input_storage_options={"use_listings_cache": False},
+                    output_storage_options={"use_listings_cache": True},
+                )
+            assert fs_in.cat_file(f"{in_path}/shard.bin") == before_bin
+        finally:
+            fs_in.rm(root, recursive=True)
 
-        def fake_url_to_fs(url: str, **storage_options: Any) -> tuple[Any, str]:  # noqa: ANN401
-            fs = fs_a if storage_options.get("endpoint") == "a" else fs_b
-            return fs, url.removeprefix("s3://")
+        # 2. Non-MemoryFileSystem (no .store attribute) distinguishes endpoints, not client options.
+        endpoint_a_files: dict[str, bytes] = {}
+        endpoint_b_files: dict[str, bytes] = {}
+        prefix = "bucket/data/shard"
+        write_index_chunks(prefix + ".idx", np.uint16, [[2, 3]], fs=_StubS3FS(endpoint_a_files))
+        endpoint_a_files[prefix + ".bin"] = np.arange(5, dtype="<u2").tobytes()
+
+        def fake_url_to_fs(url: str, **storage_options) -> tuple[_StubS3FS, str]:
+            ep = storage_options.get("endpoint_url") or (storage_options.get("client_kwargs") or {}).get(
+                "endpoint_url"
+            )
+            backing = endpoint_b_files if ep and "b.example" in ep.lower() else endpoint_a_files
+            return _StubS3FS(backing, **storage_options), url.removeprefix("s3://")
 
         with patch("nemo_curator.utils.merge_file_prefixes.url_to_fs", side_effect=fake_url_to_fs):
+            # Same endpoint (differing only in cache option, kwarg form, casing, default port) -> collision!
+            with pytest.raises(ValueError, match="collides"):
+                merge_file_prefixes(
+                    "s3://bucket/data",
+                    "s3://bucket/data/shard",
+                    input_storage_options={"endpoint_url": "https://a.example", "use_listings_cache": False},
+                    output_storage_options={
+                        "client_kwargs": {"endpoint_url": "https://A.example:443/"},
+                        "use_listings_cache": True,
+                    },
+                )
+            # Distinct endpoints with matching bucket/data/shard -> allowed!
             merge_file_prefixes(
-                "s3:///bucket/data",
-                "s3:///bucket/data/shard",
-                input_storage_options={"endpoint": "a"},
-                output_storage_options={"endpoint": "b"},
+                "s3://bucket/data",
+                "s3://bucket/data/shard",
+                input_storage_options={"client_kwargs": {"endpoint_url": "https://a.example"}},
+                output_storage_options={"client_kwargs": {"endpoint_url": "https://b.example"}},
             )
 
-        assert fs_b.cat_file(prefix + ".bin") == fs_a.cat_file(prefix + ".bin")
-        assert fs_b.cat_file(prefix + ".idx") == fs_a.cat_file(prefix + ".idx")
+        assert endpoint_b_files[prefix + ".bin"] == endpoint_a_files[prefix + ".bin"]
+        assert endpoint_b_files[prefix + ".idx"] == endpoint_a_files[prefix + ".idx"]
 
     def test_get_args_parses_cli_flags(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["prog", "--input-dir", "s3://b/in", "--output-prefix", "s3://b/out/m"])

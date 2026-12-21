@@ -26,11 +26,14 @@ import os
 import posixpath
 import secrets
 import struct
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, BinaryIO
+from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 from fsspec.core import url_to_fs
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 from loguru import logger
 
 if TYPE_CHECKING:
@@ -46,6 +49,7 @@ _HEADER_STRUCT = struct.Struct("<9sQBQQ")
 _INDEX_WRITE_CHUNK = 1_000_000
 _COPY_BUFFER_BYTES = 8 * 1024 * 1024
 _INT32_MAX = int(np.iinfo(np.int32).max)
+_DEFAULT_SCHEME_PORTS = {"http": 80, "https": 443}
 
 # Megatron-LM DType enum codes:
 # https://github.com/NVIDIA/Megatron-LM/blob/64cbae55ac85cd73fbadbc3c0d715c8123c5e13b/megatron/core/datasets/indexed_dataset.py#L41
@@ -89,6 +93,44 @@ def _canonical_path(fs: AbstractFileSystem, path: str) -> str:
     if isinstance(fs, LocalFileSystem):
         return os.path.realpath(fs._strip_protocol(path))
     return posixpath.normpath(path)
+
+
+def _normalize_endpoint(endpoint: object) -> object:
+    if not isinstance(endpoint, str):
+        return endpoint
+    parts = urlsplit(endpoint)
+    if not parts.scheme or not parts.hostname:
+        return endpoint.rstrip("/")
+    scheme = parts.scheme.lower()
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    netloc = f"{host}:{port}" if port is not None and port != _DEFAULT_SCHEME_PORTS.get(scheme) else host
+    return urlunsplit((scheme, netloc, parts.path.rstrip("/"), parts.query, ""))
+
+
+def _storage_target(fs: AbstractFileSystem, storage_options: dict[str, Any] | None) -> tuple[Any, ...]:
+    if isinstance(fs, LocalFileSystem):
+        return ("local",)
+    protocol = fs.protocol if isinstance(fs.protocol, tuple) else (fs.protocol,)
+    opts = {**(getattr(fs, "storage_options", None) or {}), **(storage_options or {})}
+    client_kwargs = opts.get("client_kwargs")
+    client_ep = client_kwargs.get("endpoint_url") if isinstance(client_kwargs, Mapping) else None
+    endpoint = _normalize_endpoint(opts.get("endpoint_url") or client_ep or getattr(fs, "endpoint_url", None))
+    port = opts.get("port") or getattr(fs, "port", None)
+    names = (
+        opts.get("account_name") or getattr(fs, "account_name", None),
+        opts.get("account_host") or getattr(fs, "account_host", None),
+        opts.get("host") or getattr(fs, "host", None),
+    )
+    return (
+        protocol,
+        id(fs.store) if isinstance(fs, MemoryFileSystem) else None,
+        endpoint,
+        *(val.lower() if isinstance(val, str) else val for val in names),
+        str(port) if port is not None else None,
+    )
 
 
 def _rm_if_exists(fs: AbstractFileSystem, path: str) -> None:
@@ -447,12 +489,13 @@ def merge_file_prefixes(
     prefix_pairs = _discover_prefix_pairs(input_fs, input_path, input_dir)
 
     output_fs, output_path = url_to_fs(output_prefix, **(output_storage_options or {}))
-    same_fs = (
-        isinstance(input_fs, LocalFileSystem) and isinstance(output_fs, LocalFileSystem)
-    ) or input_fs == output_fs
-    if same_fs:
+    if _storage_target(input_fs, input_storage_options) == _storage_target(output_fs, output_storage_options):
+        canonical_in_dir = _canonical_path(input_fs, input_path)
         canonical_out = _canonical_path(output_fs, output_path)
-        if any(_canonical_path(input_fs, prefix) == canonical_out for prefix, _ in prefix_pairs):
+        out_dir, out_name = (
+            os.path.split(canonical_out) if isinstance(output_fs, LocalFileSystem) else posixpath.split(canonical_out)
+        )
+        if out_dir == canonical_in_dir and any(posixpath.basename(prefix) == out_name for prefix, _ in prefix_pairs):
             msg = f"output_prefix collides with an input prefix: {output_prefix}"
             raise ValueError(msg)
 
