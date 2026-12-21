@@ -16,49 +16,47 @@
 
 name: Publish Fern Docs
 
+# An organization automation dispatches this workflow on main with the tag input
+# when a docs/v* tag is pushed. A manual run without a tag publishes the
+# dispatched branch.
 on:
-  push:
-    tags:
-      - 'docs/v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Docs tag to publish (refs/tags/docs/v...); empty publishes the dispatched branch
+        required: false
+        type: string
 
 permissions:
   contents: read
 
-env:
-  FERN_NO_VERSION_REDIRECTION: "true"
-
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - name: Validate dispatch inputs
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$TAG" && ! "$TAG" =~ ^refs/tags/docs/v ]]; then
+            echo "::error::Input tag must be a refs/tags/docs/v* tag."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ inputs.tag }}
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '20'
-          package-manager-cache: false
-
-      - name: Install fixed Fern CLI
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/fern-cli"
-          cp .github/fern-cli/package.json .github/fern-cli/package-lock.json "$RUNNER_TEMP/fern-cli/"
-          npm ci --prefix "$RUNNER_TEMP/fern-cli" --ignore-scripts --no-audit --no-fund
-          printf '%s\n' '{"organization":"nvidia","version":"5.149.0"}' > fern/fern.config.json
-
-      - name: Generate library reference MDX (autodocs)
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-        working-directory: ./fern
-        run: '"$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" docs md generate --library nemo-curator'
-
+      # The shared Fern docs service generates the nemo-curator library reference,
+      # then publishes, with the Fern CLI version it pins for this repository.
       - name: Publish Docs
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-        working-directory: ./fern
-        run: '"$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" generate --docs'
+        uses: NVIDIA-NeMo/FW-CI-templates/.github/actions/fern-docs@30217dcbdce2bea88e205ab918cbc2b3d397b4c1 # main
+        with:
+          url: ${{ secrets.OIDC_EXCHANGE_URL }}
+          command: publish
+          directory: ${{ github.workspace }}

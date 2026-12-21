@@ -15,20 +15,29 @@
 
 name: Preview Fern Docs
 
+run-name: "Preview Fern Docs #${{ inputs.pr_number }}"
+
+# An organization automation dispatches this workflow on main after copy-pr-bot
+# mirrors an approved pull request commit to pull-request/<number>. The inputs
+# are hints: each job re-reads the pull request and its mirror before using them.
 on:
-  push:
-    branches:
-      - "pull-request/[0-9]+"
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number
+        required: true
+        type: string
+      sha:
+        description: Full commit SHA of the mirrored pull request head
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.pr_number }}
   cancel-in-progress: true
-
-env:
-  FERN_NO_VERSION_REDIRECTION: "true"
 
 jobs:
   changed-files:
@@ -38,21 +47,41 @@ jobs:
       pull-requests: read
     outputs:
       docs: ${{ steps.changed-files.outputs.docs_any_changed }}
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      HEAD_SHA: ${{ inputs.sha }}
     steps:
+      - name: Validate dispatch inputs
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::Input pr_number must be a positive integer pull request number."
+            exit 1
+          fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Input sha must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
       - name: Checkout approved PR mirror
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ inputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Get PR info
         id: get-pr-info
-        uses: nv-gha-runners/get-pr-info@090577647b8ddc4e06e809e264f7881650ecdccf # main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .base.sha)
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "base-sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
       - name: Get changed files
         id: changed-files
         uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
         with:
-          base_sha: ${{ fromJSON(steps.get-pr-info.outputs.pr-info).base.sha }}
-          sha: ${{ github.sha }}
+          base_sha: ${{ steps.get-pr-info.outputs.base-sha }}
+          sha: ${{ inputs.sha }}
           files_yaml: |
             docs:
               - fern/**
@@ -75,21 +104,23 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      id-token: write
       pull-requests: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      HEAD_SHA: ${{ inputs.sha }}
     steps:
       - name: Verify current PR against mirror push
-        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" =~ ^refs/heads/pull-request/([1-9][0-9]*)$ ]]
-          PR_NUMBER=${BASH_REMATCH[1]}
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
-            --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --argjson number "$PR_NUMBER" \
+            --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson number "$PR_NUMBER" \
             '.number == $number and .state == "open" and .head.sha == $sha and
              .base.repo.full_name == $repo'
-          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/pull-request/$PR_NUMBER" | jq -e \
+            --arg sha "$HEAD_SHA" '.object.sha == $sha'
 
       - name: Checkout trusted configuration
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -101,7 +132,7 @@ jobs:
       - name: Checkout approved PR content
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.sha }}
           path: pr-source
           fetch-depth: 0
           persist-credentials: false
@@ -141,40 +172,24 @@ jobs:
           printf '%s\n' '{"organization":"nvidia","version":"5.149.0"}' \
             > "$RUNNER_TEMP/fern-preview/fern/fern.config.json"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '20'
-
-      - name: Install fixed Fern CLI
-        working-directory: ${{ runner.temp }}
-        run: npm install --prefix "$RUNNER_TEMP/fern-cli" --ignore-scripts --no-audit --no-fund fern-api@5.149.0
-
-      - name: Generate library reference with trusted configuration
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-        working-directory: ${{ runner.temp }}/fern-preview/fern
-        run: '"$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" docs md generate --library nemo-curator'
-
+      # The shared Fern docs service generates the nemo-curator library reference,
+      # then the preview, with the Fern CLI version it pins for this repository.
       - name: Generate preview
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-        working-directory: ${{ runner.temp }}/fern-preview/fern
-        run: |
-          set -euo pipefail
-          # Preserve diagnostics in the job log and fail if Fern or tee fails.
-          "$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" generate --docs --preview \
-            --id "pr-${PR_NUMBER}-${GITHUB_SHA:0:12}" 2>&1 | tee "$RUNNER_TEMP/fern-preview.log"
+        uses: NVIDIA-NeMo/FW-CI-templates/.github/actions/fern-docs@30217dcbdce2bea88e205ab918cbc2b3d397b4c1 # main
+        with:
+          url: ${{ secrets.OIDC_EXCHANGE_URL }}
+          command: preview
+          directory: ${{ runner.temp }}/fern-preview
+          pr-number: ${{ inputs.pr_number }}
+          sha: ${{ inputs.sha }}
+          log-file: ${{ runner.temp }}/fern-preview.log
 
       - name: Read preview URL without credentials
         id: preview
-        env:
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           set -euo pipefail
           URL=$(sed -n 's/^.*Published docs to \(https:\/\/[^ ]*\) (.*/\1/p' "$RUNNER_TEMP/fern-preview.log")
-          HOST="nvidia-preview-pr-${PR_NUMBER}-${GITHUB_SHA:0:12}.docs.buildwithfern.com"
+          HOST="nvidia-preview-pr-${PR_NUMBER}-${HEAD_SHA:0:12}.docs.buildwithfern.com"
           [[ "$URL" == "https://$HOST" || "$URL" == "https://$HOST/"* ]]
           PATH_PART=${URL#"https://$HOST"}
           [[ "$PATH_PART" =~ ^(/[a-zA-Z0-9/_-]*)?$ ]]
@@ -183,12 +198,11 @@ jobs:
       - name: Post or update preview comment
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
           PREVIEW_URL: ${{ steps.preview.outputs.url }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
-            --arg sha "$GITHUB_SHA" '.state == "open" and .head.sha == $sha'
+            --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha'
           BODY=$(printf ':herb: **Preview your docs:** <%s>\n\n<!-- preview-docs -->' "$PREVIEW_URL")
           COMMENT_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- preview-docs -->"))) | .id' | head -1)
@@ -205,19 +219,23 @@ jobs:
       needs.changed-files.outputs.docs == 'false'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      HEAD_SHA: ${{ inputs.sha }}
     steps:
       - name: Remove stale preview comments after docs changes are reverted
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" =~ ^refs/heads/pull-request/([1-9][0-9]*)$ ]]
-          PR_NUMBER=${BASH_REMATCH[1]}
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
-            --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --argjson number "$PR_NUMBER" \
+            --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson number "$PR_NUMBER" \
             '.number == $number and .state == "open" and .head.sha == $sha and
              .base.repo.full_name == $repo'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/pull-request/$PR_NUMBER" | jq -e \
+            --arg sha "$HEAD_SHA" '.object.sha == $sha'
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- preview-docs -->"))) | .id' \
             > "$RUNNER_TEMP/fern-preview-comments"
