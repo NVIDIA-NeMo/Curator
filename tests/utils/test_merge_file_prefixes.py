@@ -606,6 +606,30 @@ class TestMergeFilePrefixesExtended:
         finally:
             fs.rm(root, recursive=True)
 
+    def test_same_protocol_and_path_on_different_endpoints_not_treated_as_collision(self):
+        from fsspec.implementations.memory import MemoryFileSystem
+
+        fs_a = type("_EndpointA", (MemoryFileSystem,), {"protocol": "s3", "store": {}, "pseudo_dirs": [""]})()
+        fs_b = type("_EndpointB", (MemoryFileSystem,), {"protocol": "s3", "store": {}, "pseudo_dirs": [""]})()
+        prefix = "/bucket/data/shard"
+        write_index_chunks(prefix + ".idx", np.uint16, [[2, 3]], fs=fs_a)
+        fs_a.pipe_file(prefix + ".bin", np.arange(5, dtype="<u2").tobytes())
+
+        def fake_url_to_fs(url: str, **storage_options: Any) -> tuple[Any, str]:  # noqa: ANN401
+            fs = fs_a if storage_options.get("endpoint") == "a" else fs_b
+            return fs, url.removeprefix("s3://")
+
+        with patch("nemo_curator.utils.merge_file_prefixes.url_to_fs", side_effect=fake_url_to_fs):
+            merge_file_prefixes(
+                "s3:///bucket/data",
+                "s3:///bucket/data/shard",
+                input_storage_options={"endpoint": "a"},
+                output_storage_options={"endpoint": "b"},
+            )
+
+        assert fs_b.cat_file(prefix + ".bin") == fs_a.cat_file(prefix + ".bin")
+        assert fs_b.cat_file(prefix + ".idx") == fs_a.cat_file(prefix + ".idx")
+
     def test_get_args_parses_cli_flags(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "argv", ["prog", "--input-dir", "s3://b/in", "--output-prefix", "s3://b/out/m"])
         parsed = get_args()

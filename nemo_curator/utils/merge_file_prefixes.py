@@ -447,7 +447,10 @@ def merge_file_prefixes(
     prefix_pairs = _discover_prefix_pairs(input_fs, input_path, input_dir)
 
     output_fs, output_path = url_to_fs(output_prefix, **(output_storage_options or {}))
-    if input_fs.protocol == output_fs.protocol:
+    same_fs = (
+        isinstance(input_fs, LocalFileSystem) and isinstance(output_fs, LocalFileSystem)
+    ) or input_fs == output_fs
+    if same_fs:
         canonical_out = _canonical_path(output_fs, output_path)
         if any(_canonical_path(input_fs, prefix) == canonical_out for prefix, _ in prefix_pairs):
             msg = f"output_prefix collides with an input prefix: {output_prefix}"
