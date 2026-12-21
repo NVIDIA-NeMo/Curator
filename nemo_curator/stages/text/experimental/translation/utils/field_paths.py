@@ -19,11 +19,24 @@ from __future__ import annotations
 import copy
 import json
 
+import numpy as np
+
 
 def _append_if_string(value: object, collected: list[str]) -> None:
     """Append ``value`` when it is a string."""
     if isinstance(value, str):
         collected.append(value)
+
+
+def _to_builtin(value: object) -> object:
+    """Return ``value`` with numpy arrays (Arrow list cells) converted to lists, recursively."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, list):
+        return [_to_builtin(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _to_builtin(item) for key, item in value.items()}
+    return value
 
 
 def _find_nested(obj: object, remaining: list[str], collected: list[str]) -> None:
@@ -53,7 +66,7 @@ def _find_nested(obj: object, remaining: list[str], collected: list[str]) -> Non
 def extract_nested_fields(record: dict[str, object], path: str) -> list[str]:
     """Extract string values matching a wildcard dot-path."""
     found: list[str] = []
-    _find_nested(record, path.split("."), found)
+    _find_nested(_to_builtin(record), path.split("."), found)
     return found
 
 
@@ -103,7 +116,7 @@ def _set_nested(obj: object, remaining: list[str], values: list[str], value_inde
 
 def set_nested_fields(record: dict[str, object], path: str, values: list[str]) -> dict[str, object]:
     """Write values back to a wildcard dot-path in traversal order."""
-    result = copy.deepcopy(record)
+    result = _to_builtin(copy.deepcopy(record))
     value_index = [0]
     _set_nested(result, path.split("."), values, value_index)
 
@@ -133,6 +146,8 @@ def parse_structured_value(value: object) -> object | None:
     """Return parsed dict/list data when the value looks like JSON."""
     if isinstance(value, (dict, list)):
         return value
+    if isinstance(value, np.ndarray):
+        return _to_builtin(value)
     if isinstance(value, str):
         try:
             parsed = json.loads(value)

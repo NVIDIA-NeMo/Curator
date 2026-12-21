@@ -20,7 +20,10 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from nemo_curator.stages.base import ProcessingStage
+from nemo_curator.stages.text.experimental.translation.utils.field_paths import parse_structured_value
 from nemo_curator.stages.text.experimental.translation.utils.metadata import (
     build_translation_metadata,
     reconstruct_messages_with_translation,
@@ -132,8 +135,8 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
                 except (json.JSONDecodeError, TypeError):
                     translated_msgs.append("[]")
                     continue
-            elif isinstance(raw_messages, list):
-                messages_list = raw_messages
+            elif isinstance(raw_messages, (list, np.ndarray)):
+                messages_list = parse_structured_value(raw_messages)
             else:
                 translated_msgs.append("[]")
                 continue

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -27,10 +28,12 @@ from nemo_curator.stages.text.experimental.translation.stages.reassembly import 
     ReassemblyStage,
 )
 from nemo_curator.stages.text.experimental.translation.stages.segmentation import SegmentationStage
-from nemo_curator.tasks import DocumentBatch
+from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
+from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -347,3 +350,34 @@ class TestEdgeCases:
         segmented_map = json.loads(result_df.iloc[0]["_segmented_translation_map"])
         assert translation_map["content"] == ["Hola", "Que tal"]
         assert segmented_map["content"][0]["src"] == "Hello"
+
+    def test_wildcard_field_from_jsonl_reader_round_trip(self, tmp_path: Path) -> None:
+        """``messages.*.content`` is segmented and reassembled on a default JsonlReaderStage batch."""
+        path = tmp_path / "chat.jsonl"
+        record = {
+            "id": 1,
+            "messages": [
+                {"role": "user", "content": "What is the capital of France?"},
+                {"role": "assistant", "content": "The capital of France is Paris."},
+            ],
+        }
+        path.write_text(json.dumps(record) + "\n")
+        batch = JsonlReaderStage().process(FileGroupTask(dataset_name="test", data=[str(path)], _metadata={}))
+        assert isinstance(batch.to_pandas().iloc[0]["messages"], np.ndarray)
+
+        segmented = SegmentationStage(source_lang="en", text_field="messages.*.content", mode="coarse").process(batch)
+        seg_df = segmented.to_pandas()
+        assert list(seg_df["_seg_segments"]) == ["What is the capital of France?", "The capital of France is Paris."]
+        seg_df["_translated"] = ["Cual es la capital de Francia?", "La capital de Francia es Paris."]
+
+        result_df = (
+            ReassemblyStage(text_field="messages.*.content", replace_source_fields=True)
+            .process(DocumentBatch(data=seg_df, dataset_name="test"))
+            .to_pandas()
+        )
+        expected = [
+            {"role": "user", "content": "Cual es la capital de Francia?"},
+            {"role": "assistant", "content": "La capital de Francia es Paris."},
+        ]
+        assert result_df.iloc[0]["messages"] == expected
+        assert result_df.iloc[0]["translated_text"] == expected

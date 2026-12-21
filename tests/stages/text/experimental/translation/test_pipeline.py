@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from nemo_curator.models.client.llm_client import GenerationConfig
@@ -41,7 +43,8 @@ from nemo_curator.stages.text.experimental.translation.stages.segmentation impor
 from nemo_curator.stages.text.experimental.translation.stages.translate import (
     SegmentTranslationStage,
 )
-from nemo_curator.tasks import DocumentBatch
+from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
+from nemo_curator.tasks import DocumentBatch, FileGroupTask
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -919,6 +922,36 @@ class TestOutputMode:
         # In "both" mode, a structured translation metadata column should also exist
         assert "translation_metadata" in result_df.columns
 
+    def test_messages_from_jsonl_reader_reconstructed(self, mock_client: MockAsyncLLMClient, tmp_path: Path) -> None:
+        """The chat example (messages.*.content, both, reconstruct_messages) works on a default JsonlReaderStage batch."""
+        messages = [
+            {"role": "user", "content": "What is the capital of France?"},
+            {"role": "assistant", "content": "The capital of France is Paris."},
+        ]
+        path = tmp_path / "chat.jsonl"
+        path.write_text(json.dumps({"id": 1, "messages": messages}) + "\n")
+        batch = JsonlReaderStage().process(FileGroupTask(dataset_name="test", data=[str(path)], _metadata={}))
+
+        pipeline = TranslationStage(
+            source_lang="en",
+            target_lang="es",
+            client=mock_client,
+            model_name="test-model",
+            text_field="messages.*.content",
+            output_mode="both",
+            reconstruct_messages=True,
+        )
+        result = batch
+        for stage in pipeline.decompose():
+            stage.setup()
+            result = stage.process(result)
+        row = result.to_pandas().iloc[0]
+
+        translated = json.loads(row["translated_messages"])
+        assert [m["role"] for m in translated] == ["user", "assistant"]
+        assert all(m["content"] for m in translated)
+        assert json.loads(row["translation_metadata"])["translation"]["content"] == [m["content"] for m in translated]
+
 
 class TestPartialTranslationRecovery:
     """Tests for Gap 10.2: partial translation recovery.
@@ -1141,6 +1174,20 @@ class TestFormatTranslationOutputStage:
         assert meta["segmented_translation"]["question"][0]["tgt"] == "Hallo"
         assert "_translation_map" not in result_df.columns
         assert "_segmented_translation_map" not in result_df.columns
+
+    def test_reconstruct_messages_from_arrow_list_cell(self) -> None:
+        """Messages held as a numpy array cell (Arrow-backed reader) are rebuilt with the translation."""
+        messages = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi"}]
+        df = pa.Table.from_pylist([{"messages": messages, "translated_text": "Hallo\n---\nHallo du"}]).to_pandas()
+        assert isinstance(df["messages"].iloc[0], np.ndarray)
+        stage = FormatTranslationOutputStage(output_mode="replaced", target_lang="de", reconstruct_messages=True)
+
+        result_df = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+
+        assert json.loads(result_df["translated_messages"].iloc[0]) == [
+            {"role": "user", "content": "Hallo"},
+            {"role": "assistant", "content": "Hallo du"},
+        ]
 
     def test_replaced_mode_no_metadata(self) -> None:
         """In 'replaced' mode, no translation_metadata column is added."""
