@@ -149,4 +149,5 @@ class GroupByAggregation(ShuffleStage):
                     },
                 )
             )
+            del result, frame, partition
         return tasks
