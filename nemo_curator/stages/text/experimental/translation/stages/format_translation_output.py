@@ -74,11 +74,11 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
         if self.output_mode in ("raw", "both"):
             self._build_metadata_column(df)
 
-        if self.output_mode == "raw" and self.output_field in df.columns:
-            df = df.drop(columns=[self.output_field])
-
         if self.reconstruct_messages and self.messages_field in df.columns:
             self._build_translated_messages(df)
+
+        if self.output_mode == "raw" and self.output_field in df.columns:
+            df = df.drop(columns=[self.output_field])
 
         columns_to_drop = [
             col

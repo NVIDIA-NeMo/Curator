@@ -1189,6 +1189,20 @@ class TestFormatTranslationOutputStage:
             {"role": "assistant", "content": "Hallo du"},
         ]
 
+    def test_raw_mode_reconstructs_messages_from_arrow_list_cell(self) -> None:
+        """Raw mode drops the translated column but still rebuilds messages from it."""
+        messages = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi"}]
+        df = pa.Table.from_pylist([{"messages": messages, "translated_text": "Hallo\n---\nHallo du"}]).to_pandas()
+        stage = FormatTranslationOutputStage(output_mode="raw", target_lang="de", reconstruct_messages=True)
+
+        result_df = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+
+        assert "translated_text" not in result_df.columns
+        assert json.loads(result_df["translated_messages"].iloc[0]) == [
+            {"role": "user", "content": "Hallo"},
+            {"role": "assistant", "content": "Hallo du"},
+        ]
+
     def test_replaced_mode_no_metadata(self) -> None:
         """In 'replaced' mode, no translation_metadata column is added."""
         stage = FormatTranslationOutputStage(
