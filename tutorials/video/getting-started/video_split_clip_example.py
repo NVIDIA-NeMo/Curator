@@ -473,7 +473,7 @@ def create_video_splitting_argparser() -> argparse.ArgumentParser:  # noqa: PLR0
         "--clip-re-chunk-size",
         type=int,
         default=32,
-        help="Number of clips per chunk after transcoding stage.",
+        help="Chunk budget after transcoding: clips are grouped until their total duration reaches N x 8 seconds.",
     )
 
     # Motion vector decoding arguments
