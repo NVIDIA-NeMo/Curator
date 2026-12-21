@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import csv
+import os
 import warnings
+from importlib.resources import files
 
 import sentencepiece
 from bs4 import BeautifulSoup
@@ -203,9 +205,12 @@ class PerExtensionFilter(DocumentFilter):
     """
 
     def __init__(self, lang: str, extension: str, metadata_file: str = "code_meta.csv"):
+        # The default name resolves to the code_meta.csv shipped in nemo_curator/utils unless the cwd has one
+        if metadata_file == "code_meta.csv" and not os.path.exists(metadata_file):
+            metadata_file = str(files("nemo_curator.utils") / "code_meta.csv")
         self._metadata_file = metadata_file
         self._lang = lang
-        self._extension = extension
+        self._extension = extension.removeprefix(".") if extension is not None else None
         self._ext_to_filter = self._load_filter_csv(metadata_file, lang)
         self._name = "per_extension_filter"
 
