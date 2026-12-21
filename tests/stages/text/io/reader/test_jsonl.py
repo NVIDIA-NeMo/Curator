@@ -48,6 +48,21 @@ def file_group_tasks(sample_jsonl_files: list[str]) -> list[FileGroupTask]:
     ]
 
 
+@pytest.mark.usefixtures("ray_client_with_id_generator")
+def test_batched_arrow_id_assignment(file_group_tasks: list[FileGroupTask]) -> None:
+    generator = JsonlReaderStage(_generate_ids=True)
+    generator.setup(None)
+    for task in file_group_tasks:
+        generator.process(task)
+
+    reader = JsonlReaderStage(_assign_ids=True)
+    reader.setup(None)
+    batches = reader.process_batch(file_group_tasks[::-1])
+
+    assert all(isinstance(batch.data, pa.Table) for batch in batches)
+    assert [batch.data[CURATOR_DEDUP_ID_STR].to_pylist() for batch in batches] == [[4, 5], [2, 3], [0, 1]]
+
+
 class TestJsonlReaderWithoutIdGenerator:
     """Test JSONL reader without ID generation."""
 

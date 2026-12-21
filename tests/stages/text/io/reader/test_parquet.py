@@ -19,6 +19,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
+from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
 from nemo_curator.stages.text.io.reader.parquet import ParquetReader, ParquetReaderStage
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 from nemo_curator.tasks.document import DocumentBatch
@@ -70,6 +71,26 @@ def _make_file_group_task(files: list[str]) -> FileGroupTask:
         reader_config={},
         _metadata={"source_files": files},
     )
+
+
+@pytest.mark.usefixtures("ray_client_with_id_generator")
+def test_batched_id_assignment_preserves_file_groups(sample_parquet_files: list[str], tmp_path: Path) -> None:
+    first = _make_file_group_task(sample_parquet_files[:2])
+    second = _make_file_group_task(sample_parquet_files[2:])
+    generator = ParquetReaderStage(_generate_ids=True)
+    generator.setup(None)
+    generator.process(first)
+    generator.process(second)
+
+    existing = tmp_path / "existing.parquet"
+    pd.DataFrame({CURATOR_DEDUP_ID_STR: [42]}).to_parquet(existing, index=False)
+    tasks = [second, _make_file_group_task([str(existing)]), first]
+    reader = ParquetReaderStage(_assign_ids=True)
+    reader.setup(None)
+    results = reader.process_batch(tasks)
+
+    assert [batch.data[CURATOR_DEDUP_ID_STR].tolist() for batch in results] == [[4, 5], [42], [0, 1, 2, 3]]
+    assert [batch._metadata["source_files"] for batch in results] == [task.data for task in tasks]
 
 
 def test_parquet_reader_stage_pandas_reads_and_concatenates(sample_parquet_files: list[str]):

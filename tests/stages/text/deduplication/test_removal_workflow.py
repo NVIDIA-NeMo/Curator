@@ -281,7 +281,6 @@ class TestTextDuplicateRemovalWorkflowIntegration:
         assert workflow_output.get_metadata("num_duplicates_removed") == expected_removed
 
 
-
 def test_removal_stage_can_drop_id_field(tmp_path: Path):
     ids_to_remove_path = tmp_path / "ids_to_remove.parquet"
     pd.DataFrame({"id": [1]}).to_parquet(ids_to_remove_path, index=False)
@@ -303,6 +302,16 @@ def test_removal_stage_can_drop_id_field(tmp_path: Path):
 
 
 class TestTextDuplicatesRemovalWorkflowGenerateStages:
+    @pytest.mark.parametrize("batch_size", [0, -1, 1.5, True])
+    def test_invalid_input_batch_size(self, batch_size: int) -> None:
+        with pytest.raises(ValueError, match="input_batch_size"):
+            TextDuplicatesRemovalWorkflow(
+                input_path="input",
+                ids_to_remove_path="ids",
+                output_path="output",
+                input_batch_size=batch_size,
+            )
+
     def test_drop_id_field_conflicts_with_output_fields(self):
         with pytest.raises(ValueError, match="Cannot drop id_field"):
             TextDuplicatesRemovalWorkflow(
@@ -352,6 +361,7 @@ class TestTextDuplicatesRemovalWorkflowGenerateStages:
             input_filetype=input_filetype,
             id_generator_path=id_generator_path,
             id_field=CURATOR_DEDUP_ID_STR,
+            input_batch_size=3,
         )
 
         stages = workflow._generate_stages(initial_tasks=None)
@@ -370,6 +380,7 @@ class TestTextDuplicatesRemovalWorkflowGenerateStages:
         assert stages[1].fields is None
         assert not stages[1]._generate_ids
         assert stages[1]._assign_ids == (id_generator_path is not None)
+        assert stages[1].batch_size == 3
 
         # test for TextDuplicatesRemovalStage (stages[2])
         assert isinstance(stages[2], TextDuplicatesRemovalStage)
