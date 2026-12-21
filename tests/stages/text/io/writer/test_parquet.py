@@ -384,9 +384,9 @@ class TestParquetWriter:
             assert file_path.startswith(path), f"Path should start with {path}"
 
     def test_pandas_sparse_index_omitted_by_default(self, tmp_path: Path) -> None:
-        df = pd.DataFrame({"id": [10, 20, 30], "text": ["a", "b", "c"]})
+        df = pd.DataFrame({"id": [10, 20, 30, 40], "text": ["a", "b", "c", "d"]})
         writer = ParquetWriter(path=str(tmp_path))
-        batches = [DocumentBatch("test", df), DocumentBatch("test", df.loc[[0, 2]])]
+        batches = [DocumentBatch("test", df), DocumentBatch("test", df.loc[[0, 2, 3]])]
         tables = []
         for idx, batch in enumerate(batches):
             batch._set_task_id("src", idx)
@@ -394,4 +394,4 @@ class TestParquetWriter:
 
         assert tables[0].schema.equals(tables[1].schema)
         assert "__index_level_0__" not in tables[1].column_names
-        assert tables[1].to_pydict() == {"id": [10, 30], "text": ["a", "c"]}
+        assert tables[1].to_pydict() == {"id": [10, 30, 40], "text": ["a", "c", "d"]}
