@@ -46,10 +46,47 @@ jobs:
             exit 1
           fi
 
+      # Anyone who can push a docs/v* tag can point it at any commit, so publish
+      # a tag only when its commit is on main or another protected branch.
+      - name: Verify the tagged commit is on a protected branch
+        id: tag
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [[ ! "$tag_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Input tag does not name a commit in this repository."
+            exit 1
+          fi
+          branch_contains_tag_commit() {
+            local status
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tag_sha...$1" --jq .status) || return 1
+            [[ "$status" == identical || "$status" == ahead ]]
+          }
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')
+          if ! branch_contains_tag_commit "$main_sha"; then
+            found=false
+            for branch_sha in $(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?protected=true&per_page=100" --jq '.[].commit.sha'); do
+              if branch_contains_tag_commit "$branch_sha"; then
+                found=true
+                break
+              fi
+            done
+            if [[ "$found" != true ]]; then
+              echo "::error::The tagged commit is not on main or another protected branch."
+              exit 1
+            fi
+          fi
+          echo "sha=$tag_sha" | tee -a "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ steps.tag.outputs.sha }}
           persist-credentials: false
 
       # The shared Fern docs service generates the nemo-curator library reference,
