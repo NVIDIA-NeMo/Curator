@@ -31,6 +31,8 @@ from nemo_curator.tasks.file_group import FileGroupTask
 from nemo_curator.utils.file_utils import create_or_overwrite_dir, get_fs
 
 if TYPE_CHECKING:
+    import cupy as cp
+
     from nemo_curator.backends.base import WorkerMetadata
 
 
@@ -104,23 +106,16 @@ class ConnectedComponentsStage(ProcessingStage[FileGroupTask, FileGroupTask], De
         row_comm_size, _ = self.__get_2D_div(self._actor_pool_size)
         c_init_subcomms(self._raft_handle, row_comm_size)
 
-    def weakly_connected_components(self, df: cudf.DataFrame, src_col: str, dst_col: str) -> None:
-        """Compute the weakly connected components of a graph.
+    def _read_edges(self, input_files: list[str]) -> cudf.DataFrame:
+        """Release per-file frames before allocating the edge deduplication workspace."""
+        columns = [self.source_field, self.destination_field]
+        edges = cudf.concat([self.read_parquet(path, columns=columns, **self.read_kwargs) for path in input_files])
+        return edges.drop_duplicates(subset=columns, ignore_index=True)
 
-        This method loads a chunk of the graph, creates a cuGraph object, and
-        computes the weakly connected components using the MGGraph library.
-
-        Parameters
-        ----------
-        start: int
-            The start index of the chunk.
-        stop: int
-            The stop index of the chunk.
-        """
-
-        src_array = df[src_col]
-        dst_array = df[dst_col]
-
+    def weakly_connected_components(
+        self, df: cudf.DataFrame, src_col: str, dst_col: str
+    ) -> tuple["cp.ndarray", "cp.ndarray"]:
+        """Build the distributed graph and return its vertices and component labels."""
         rhandle = ResourceHandle(self._raft_handle.getHandle())
 
         graph_props = GraphProperties(
@@ -131,8 +126,8 @@ class ConnectedComponentsStage(ProcessingStage[FileGroupTask, FileGroupTask], De
         plc_graph = MGGraph(
             resource_handle=rhandle,
             graph_properties=graph_props,
-            src_array=[src_array],
-            dst_array=[dst_array],
+            src_array=[df[src_col]],
+            dst_array=[df[dst_col]],
             edge_id_array=None,
             edge_type_array=None,
             num_arrays=1,
@@ -143,6 +138,8 @@ class ConnectedComponentsStage(ProcessingStage[FileGroupTask, FileGroupTask], De
             do_expensive_check=False,
             drop_multi_edges=True,
         )
+        # MGGraph owns its edge storage. Release the input before allocating the WCC workspace.
+        del df
         logger.debug("Running weakly connected components")
         res = pylibcugraph_wcc(
             resource_handle=rhandle,
@@ -178,14 +175,9 @@ class ConnectedComponentsStage(ProcessingStage[FileGroupTask, FileGroupTask], De
         for task in tasks:
             input_files.extend(task.data)
         output_file = self.output_fs.sep.join([self.output_path, f"{tasks[0].task_id}.parquet"])
-        edgelist_columns = [self.source_field, self.destination_field]
-        dfs = []
-        for input_file in input_files:
-            dfs.append(self.read_parquet(input_file, columns=edgelist_columns, **self.read_kwargs))
-        df = cudf.concat(dfs)
-        # remove duplicate edges
-        df = df.drop_duplicates(subset=edgelist_columns, ignore_index=True)
-        vertices, labels = self.weakly_connected_components(df, self.source_field, self.destination_field)
+        vertices, labels = self.weakly_connected_components(
+            self._read_edges(input_files), self.source_field, self.destination_field
+        )
         df = cudf.DataFrame(
             {
                 CURATOR_DEDUP_ID_STR: vertices,
