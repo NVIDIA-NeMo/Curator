@@ -171,11 +171,11 @@ def _has_pypdfium2() -> bool:
 @pytest.mark.skipif(not _has_pypdfium2(), reason="pypdfium2 not installed")
 class TestPDFPreprocessStage:
     @staticmethod
-    def _make_minimal_pdf() -> bytes:
+    def _make_minimal_pdf(width: int = 100, height: int = 100) -> bytes:
         import pypdfium2 as pdfium
 
         doc = pdfium.PdfDocument.new()
-        doc.new_page(width=100, height=100)
+        doc.new_page(width=width, height=height)
         buf = io.BytesIO()
         doc.save(buf)
         doc.close()
@@ -209,6 +209,15 @@ class TestPDFPreprocessStage:
 
         page_png = result.to_pandas()["binary_content"].iloc[0]
         assert Image.open(io.BytesIO(page_png)).size == (50, 50)
+
+    def test_landscape_letter_page_stays_inside_the_default_box(self, tmp_path: Path):
+        (tmp_path / "test.pdf").write_bytes(self._make_minimal_pdf(width=792, height=612))
+        task = FileGroupTask(dataset_name="test", data=[json.dumps({"file_name": "test.pdf"})])
+
+        result = PDFPreprocessStage(pdf_dir=str(tmp_path)).process(task)
+
+        page_png = result.to_pandas()["binary_content"].iloc[0]
+        assert Image.open(io.BytesIO(page_png)).size == (1664, 1286)
 
     def test_missing_pdf_returns_none(self, tmp_path: Path):
         pdf_dir = tmp_path / "empty"

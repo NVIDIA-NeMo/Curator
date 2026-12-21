@@ -60,7 +60,8 @@ def _render_scale_to_fit(page: Any, base_scale: float, max_wh: tuple[int, int] |
     page_w, page_h = float(page.get_width()), float(page.get_height())
     if page_w <= 0.0 or page_h <= 0.0:
         return base_scale
-    fit_scale = max(min(target_w / page_w, target_h / page_h), 1e-3)
+    # pdfium rounds the bitmap size up, so stay just under the box.
+    fit_scale = max(min(target_w / page_w, target_h / page_h) * (1 - 1e-9), 1e-3)
     return min(base_scale, fit_scale)
 
 
