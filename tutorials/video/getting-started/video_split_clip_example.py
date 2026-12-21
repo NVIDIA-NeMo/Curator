@@ -473,7 +473,10 @@ def create_video_splitting_argparser() -> argparse.ArgumentParser:  # noqa: PLR0
         "--clip-re-chunk-size",
         type=int,
         default=32,
-        help="Chunk budget after transcoding: clips are grouped until their total duration reaches N x 8 seconds.",
+        help=(
+            "Chunk budget after transcoding: clips are grouped until their total duration "
+            "(truncated to whole seconds per clip) reaches N x 8 seconds."
+        ),
     )
 
     # Motion vector decoding arguments
