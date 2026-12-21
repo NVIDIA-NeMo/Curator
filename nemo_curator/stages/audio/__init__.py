@@ -19,8 +19,7 @@ package-init time pulls in heavy ML deps (e.g. NeMo ASR -> lightning.pytorch
 -> torchvision) that most consumers don't need. Worse, it makes importing
 *any* nemo_curator.stages.audio.* submodule fail when those heavy deps are
 broken in the environment. Resolving names on first attribute access fixes
-both: each name still imports lazily from the same submodule it used to,
-preserving the public API.
+both: each name imports lazily from its defining submodule.
 """
 
 from importlib import import_module
@@ -28,14 +27,14 @@ from importlib import import_module
 # Map each public name to the submodule that defines it. Adding/removing
 # a stage means updating this dict and `__all__` together.
 _LAZY = {
-    "MFAAlignmentStage": "nemo_curator.stages.audio.alignment",
+    "ForcedAlignmentStage": "nemo_curator.stages.audio.alignment",
     "ALMDataBuilderStage": "nemo_curator.stages.audio.alm",
     "ALMDataOverlapStage": "nemo_curator.stages.audio.alm",
     "AbbreviationConcatStage": "nemo_curator.stages.audio.text_filtering",
     "AudioDataFilterStage": "nemo_curator.stages.audio.advanced_pipelines",
     "BandFilterStage": "nemo_curator.stages.audio.filtering",
     "ChannelCountStage": "nemo_curator.stages.audio.preprocessing",
-    "ChatterboxTTSStage": "nemo_curator.stages.audio.tts",
+    "TextToSpeechStage": "nemo_curator.stages.audio.tts",
     "CreateInitialManifestAudioFolderStage": "nemo_curator.stages.audio.common",
     "GetAudioDurationStage": "nemo_curator.stages.audio.common",
     "ManifestCheckpointStage": "nemo_curator.stages.audio.common",
@@ -48,26 +47,28 @@ _LAZY = {
     "PreserveByValueStage": "nemo_curator.stages.audio.common",
     "RegexSubstitutionStage": "nemo_curator.stages.audio.text_filtering",
     "SampleRateFilterStage": "nemo_curator.stages.audio.preprocessing",
-    "SIGMOSFilterStage": "nemo_curator.stages.audio.filtering",
+    "MOSDimensionsFilterStage": "nemo_curator.stages.audio.filtering",
     "SegmentConcatenationStage": "nemo_curator.stages.audio.preprocessing",
     "SpeakerSeparationStage": "nemo_curator.stages.audio.segmentation",
     "TimestampMapperStage": "nemo_curator.stages.audio.postprocessing",
-    "UTMOSFilterStage": "nemo_curator.stages.audio.filtering",
+    "MOSFilterStage": "nemo_curator.stages.audio.filtering",
     "VADSegmentationStage": "nemo_curator.stages.audio.segmentation",
-    "WhisperHallucinationStage": "nemo_curator.stages.audio.text_filtering",
+    "ASRHallucinationStage": "nemo_curator.stages.audio.text_filtering",
 }
 
 __all__ = [
     "ALMDataBuilderStage",
     "ALMDataOverlapStage",
+    "ASRHallucinationStage",
     "AbbreviationConcatStage",
     "AudioDataFilterStage",
     "BandFilterStage",
     "ChannelCountStage",
-    "ChatterboxTTSStage",
     "CreateInitialManifestAudioFolderStage",
+    "ForcedAlignmentStage",
     "GetAudioDurationStage",
-    "MFAAlignmentStage",
+    "MOSDimensionsFilterStage",
+    "MOSFilterStage",
     "ManifestCheckpointStage",
     "ManifestReader",
     "ManifestWriterStage",
@@ -77,14 +78,12 @@ __all__ = [
     "PreserveByValueConditionsStage",
     "PreserveByValueStage",
     "RegexSubstitutionStage",
-    "SIGMOSFilterStage",
     "SampleRateFilterStage",
     "SegmentConcatenationStage",
     "SpeakerSeparationStage",
+    "TextToSpeechStage",
     "TimestampMapperStage",
-    "UTMOSFilterStage",
     "VADSegmentationStage",
-    "WhisperHallucinationStage",
 ]
 
 

@@ -2,7 +2,7 @@
 
 ## Shared stage-adapter boundary
 
-ASR, sound-event detection, Sortformer diarization, and Silero VAD use the
+ASR, language ID, sound-event detection, speaker diarization, and VAD use the
 same model-adapter lifecycle. The task-facing stage owns Curator input/output
 keys, input-mode selection, in-memory normalization, task-local error
 behavior, output assembly, file side effects, and resume semantics. The
@@ -30,7 +30,7 @@ stage = stage.with_(
 
 The stage contract determines whether reordering or splitting is safe. ASR
 can split with explicit transcript stitching, and VAD deliberately emits
-speech intervals. Sortformer only reorders independent whole recordings in a
+speech intervals. Diarization only reorders independent whole recordings in a
 finite batch; it does not arbitrarily split a recording because global
 speaker clustering and speaker identities must remain coherent.
 
@@ -45,7 +45,7 @@ The contract has three controls:
 | Field | Default | Purpose |
 |---|---:|---|
 | `max_audio_sec_per_actor` | required | Maximum padded audio seconds planned for one adapter call |
-| `max_inference_duration_s` | `2400` | Model-specific maximum duration of one segment |
+| `max_inference_duration_s` | `2400` | Model-specific maximum duration of one segment; `None` sends each input whole |
 | `local_bucketing` | `false` | Stable-sort by duration and optimize call boundaries inside the current planning window |
 
 There are no bucket edges, per-bucket limits, item-count caps, timers, queues,
@@ -122,9 +122,12 @@ for a later call, another actor, or another worker.
 
 `local_bucketing` controls reordering only. It never controls segmentation.
 
-After decode, downmix, and resampling, `ASRStage` always calls
+After decode, downmix, and resampling, `ASRStage` calls
 [`plan_audio_segments`](../model_input_segmentation.py) with
-`max_inference_duration_s`. For sample rate `s` and model limit `D`, the
+`max_inference_duration_s`. The one exception is
+`max_inference_duration_s=None`: the stage then plans one segment per prepared
+input, however long, and an input longer than `max_audio_sec_per_actor` gets an
+adapter call of its own. For sample rate `s` and model limit `D`, the
 maximum samples in one segment are:
 
 ```text
@@ -245,7 +248,7 @@ three 0.1-second items under a 0.3-second budget do not split spuriously.
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 
 asr = ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_en_fastconformer_ctc_large",
     audio_filepath_key="resampled_audio_filepath",
     max_audio_sec_per_actor=240,
@@ -259,7 +262,7 @@ asr = ASRStage(
 
 ```yaml
 - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
-  adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter
+  adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter
   model_id: nvidia/stt_en_fastconformer_ctc_large
   audio_filepath_key: resampled_audio_filepath
   max_audio_sec_per_actor: 240
@@ -281,7 +284,7 @@ in the current candidate window.
 | Control | Boundary | Effect |
 |---|---|---|
 | `batch_size` | Backend to stage | Maximum candidate parent rows normally supplied to one `process_batch()` call; a larger window offers more regrouping choices but uses more host memory |
-| `max_inference_duration_s` | Parent waveform to segment | Always splits prepared audio at the model-specific single-input limit |
+| `max_inference_duration_s` | Parent waveform to segment | Splits prepared audio at the model-specific single-input limit; `None` turns splitting off |
 | `local_bucketing` | Segment planning order | `true` uses stable ascending duration order; `false` keeps original order |
 | `max_audio_sec_per_actor` | Planned adapter call | Caps the padded-seconds proxy in both ordering modes |
 | Adapter-native settings | Inside adapter/model | Preserve any model-specific decoding or implementation controls |
@@ -325,9 +328,13 @@ An implementation is correct only when all of these properties hold:
 1. Model-safe segmentation runs whether local bucketing is on or off.
 2. Every eligible segment has one duration computed after final waveform
    preparation.
-3. Every eligible segment is submitted exactly once.
+3. Every eligible segment is submitted exactly once per planning pass. In nested
+   mode with `nested_on_error="retry"`, a group whose model call fails for any
+   reason, running out of memory included, is retried one split at a time.
 4. Every nonempty adapter call satisfies
-   `len(call) * max(duration) <= max_audio_sec_per_actor`.
+   `len(call) * max(duration) <= max_audio_sec_per_actor`, except a call that
+   holds one input which alone is over the budget (possible only with
+   `max_inference_duration_s=None`).
 5. Bucketing off greedily packs the original segment order. Bucketing on uses
    stable ascending duration order and chooses the contiguous partition with
    the fewest calls and then the fewest total padded seconds.
@@ -436,7 +443,9 @@ This design intentionally does not provide:
 - feature-weighted cost estimation;
 - reordering beyond the stable duration sort or optimization across
   noncontiguous subsets;
-- adaptive or OOM-retry scheduling;
+- adaptive or OOM-retry scheduling (plain mode lets an out-of-memory error fail
+  the run; nested mode's one-at-a-time retry after any model error is error
+  recovery, not scheduling);
 - automatic budget tuning;
 - a guarantee of higher throughput for every model and distribution.
 
@@ -456,11 +465,12 @@ ordered prepared segments and configuration, the plan is deterministic.
 - [`speaker_diarization/stage.py`](speaker_diarization/stage.py):
   whole-recording task preparation, output/resume semantics, and RTTM files.
 - [`models/audio/speaker_diarization/`](../../../models/audio/speaker_diarization/):
-  NeMo Sortformer model adapter.
+  Sortformer (NeMo and TensorRT) and PyAnnote adapters.
 - [`segmentation/vad_segmentation.py`](../segmentation/vad_segmentation.py):
-  Silero task preparation plus segment fan-out or nested assembly.
-- [`models/audio/vad/`](../../../models/audio/vad/): Torch/ONNX Silero adapter.
-- [`models/asr/base.py`](../../../models/asr/base.py): ordered ASR adapter input
+  VAD task preparation plus segment fan-out or nested assembly.
+- [`models/audio/vad/`](../../../models/audio/vad/): Silero (Torch/ONNX and
+  TensorRT) and WhisperX adapters.
+- [`models/audio/asr/base.py`](../../../models/audio/asr/base.py): ordered ASR adapter input
   and result contract.
 - [`test_asr_stage.py`](../../../../tests/stages/audio/inference/test_asr_stage.py):
   actor budgets, mode behavior, local scope, segmentation, ordering, and error

@@ -1,0 +1,7 @@
+{
+  "name": "nemo-curator-fern-cli",
+  "private": true,
+  "dependencies": {
+    "fern-api": "5.149.0"
+  }
+}

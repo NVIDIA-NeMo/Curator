@@ -34,6 +34,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   UV_HTTP_TIMEOUT: 300 # 300s timeout needed for large GPU packages (cudf, vllm, torch)
 
@@ -521,6 +524,8 @@ jobs:
     needs: [pre-flight, cpu-install-test, gpu-install-test, all-install-import-test]
     runs-on: ubuntu-latest
     if: ${{ always() && needs.pre-flight.outputs.docs_only != 'true' }}
+    permissions:
+      contents: read
     steps:
       - name: Download CPU status artifacts
         continue-on-error: true  # May not exist if job was skipped

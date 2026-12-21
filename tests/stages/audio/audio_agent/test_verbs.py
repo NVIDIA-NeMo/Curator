@@ -1230,7 +1230,7 @@ class TestRunAcceptanceResult:
 
 class TestResolve:
     def test_resolves_label_to_concrete_params(self) -> None:
-        r = aa.resolve("UTMOSFilterStage", label="studio")
+        r = aa.resolve("MOSFilterStage", label="studio")
         assert isinstance(r, dict)
         assert "mos_threshold" in str(r)  # a concrete threshold was resolved
 
@@ -1338,7 +1338,7 @@ class TestDataInformedConfig:
         assert entry["recompute_on"] == "data_change"
 
     def test_path_a_alone_is_unchanged(self) -> None:
-        assert aa.resolve("UTMOSFilterStage", label="studio")["params"] == {"mos_threshold": 4.0}
+        assert aa.resolve("MOSFilterStage", label="studio")["params"] == {"mos_threshold": 4.0}
 
     def test_a_dataset_outside_the_workspace_is_refused_like_every_other_verb(self, monkeypatch, tmp_path) -> None:  # noqa: ANN001
         """``resolve`` profiles ``data`` off the filesystem, so it owes the same lock the
@@ -1513,7 +1513,7 @@ def test_report_redacts_configured_transcript_aliases(tmp_path: Path, with_recip
                 {
                     "ref": "ASRStage",
                     "params": {
-                        "adapter_target": "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+                        "adapter_target": "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
                         "model_id": "fixture",
                         "max_audio_sec_per_actor": 240,
                         "pred_text_key": transcript_key,

@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any
 import hydra
 from loguru import logger
 
-from nemo_curator.stages.audio.text_filtering.abbreviation_concat import _set_note
 from nemo_curator.stages.audio.text_filtering.language_utils import verify_language
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
@@ -110,12 +110,12 @@ class TextLanguageIDStage(ProcessingStage[AudioTask, AudioTask]):
             routed.append(task)
             if task.data.get(self.skip_me_key) and not self.ignore_skip_me:
                 task.data[self.output_text_key] = ""
-                _set_note(task.data, self.name, "skipped (flagged)", self.notes_key)
+                set_note(task.data, self.name, "skipped (flagged)", self.notes_key)
                 continue
             text = task.data.get(self.text_key, "")
             if not isinstance(text, str) or not text.strip():
                 task.data[self.output_text_key] = text
-                _set_note(task.data, self.name, "skipped (empty)", self.notes_key)
+                set_note(task.data, self.name, "skipped (empty)", self.notes_key)
                 continue
             self._adapter.check_source_language(language)
             if "\x00" in text:
@@ -138,7 +138,7 @@ class TextLanguageIDStage(ProcessingStage[AudioTask, AudioTask]):
             for task, language in zip(eligible, self._adapter.predict(texts), strict=True):
                 task.data[self.output_text_key] = language
                 note = "applied (modified)" if language != task.data[self.text_key] else "applied (unchanged)"
-                _set_note(task.data, self.name, note, self.notes_key)
+                set_note(task.data, self.name, note, self.notes_key)
         for task in routed:
             verify_language(task.data, self.output_text_key, self.source_lang_key, self.skip_me_key, self.notes_key)
         return task_list

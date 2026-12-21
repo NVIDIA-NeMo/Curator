@@ -95,6 +95,7 @@ python nemo_curator/config/run.py \
   --config-name pipeline \
   manifest_path=/data/input.jsonl \
   output_path=/tmp/qwen_omni_output.jsonl \
+  default_language=en \
   backend=xenna \
   execution_mode=streaming
 ```
@@ -108,6 +109,7 @@ python nemo_curator/config/run.py \
   --config-name pipeline \
   manifest_path=/data/input.jsonl \
   output_path=/tmp/qwen_omni_output.jsonl \
+  default_language=en \
   backend=xenna \
   execution_mode=batch
 ```

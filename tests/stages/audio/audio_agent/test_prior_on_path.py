@@ -88,7 +88,7 @@ def _prior_recipe(folder: str, *, source: str, mono: bool, mos: float) -> Recipe
     if mono:
         stages.append({"ref": "MonoConversionStage", "params": {}})
     stages.append({"ref": "VADSegmentationStage", "params": {}})
-    stages.append({"ref": "UTMOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}})
+    stages.append({"ref": "MOSFilterStage", "params": {"mos_threshold": mos, "action": "filter"}})
     stages.append({"ref": "ManifestWriterStage", "params": {"output_path": _PRIOR_OUT}})
     return Recipe.from_dict({"stages": stages}).freeze()
 
@@ -247,18 +247,25 @@ class TestItStaysSilentWhenThereIsNothingToDisclose:
 class TestASecretParamNeverLeaksThroughTheDiff:
     def test_a_changed_token_is_reported_as_changed_not_shown(self, store: Path) -> None:
         folder = _folder(store, ["a.wav", "b.wav", "c.wav"])
-        prior = _prior_recipe(folder, source="PyAnnoteDiarizationStage", mono=False, mos=3.4)
+        prior = _prior_recipe(folder, source="CreateInitialManifestAudioFolderStage", mono=False, mos=3.4)
         # Give the prior run a diarizer carrying a token, and a different one this time.
         prior_dict = prior.to_dict()
         prior_dict["stages"].insert(
-            1, {"ref": "PyAnnoteDiarizationStage", "params": {"hf_token": "SECRET-PRIOR-TOKEN"}}
+            1,
+            {
+                "ref": "InferenceDiarizationStage",
+                "params": {
+                    "adapter_target": "nemo_curator.models.audio.speaker_diarization.pyannote.PyAnnoteDiarizationAdapter",
+                    "adapter_kwargs": {"hf_token": "SECRET-PRIOR-TOKEN"},
+                },
+            },
         )
         prior = Recipe.from_dict(prior_dict).freeze()
         _save_prior_run(folder, prior, prior_profile=_profile(folder))
         (Path(folder) / "d.wav").write_bytes(b"RIFF" + b"\x09" * 5000)
 
         cur = prior.to_dict()
-        cur["stages"][1]["params"]["hf_token"] = "SECRET-CURRENT-TOKEN"  # noqa: S105
+        cur["stages"][1]["params"]["adapter_kwargs"]["hf_token"] = "SECRET-CURRENT-TOKEN"  # noqa: S105
         result = _verb_reuse.reuse_scan(cur, data=folder)
 
         blob = repr(result)
@@ -412,17 +419,17 @@ class TestOneRunIsExplainedWithoutReadingEveryParam:
 
         overview = _verb_reuse.runs(run_id=run_id)["overview"]
 
-        assert "UTMOSFilterStage" in overview["pipeline"]
+        assert "MOSFilterStage" in overview["pipeline"]
         assert overview["objective"] == "quality_filter"
         assert overview["prompt"] == "quality_filter"
         assert overview["pipeline_summary"].startswith("CreateInitialManifest")
-        assert "UTMOSFilter" in overview["pipeline_summary"]
+        assert "MOSFilter" in overview["pipeline_summary"]
         assert overview["data"]["source"] == folder
         assert overview["data"]["input_count"] == 2
         assert overview["outputs"] == [_PRIOR_OUT]
         # A run that declared no success contract is not reported as one that passed.
         assert overview["acceptance"]["overall"] == "not_recorded"
-        thresholds = [e for e in overview["key_params"] if e["stage"] == "UTMOSFilterStage"]
+        thresholds = [e for e in overview["key_params"] if e["stage"] == "MOSFilterStage"]
         assert thresholds[0]["params"]["mos_threshold"] == 3.0
 
     def test_an_unknown_run_id_is_still_an_error_not_an_empty_overview(self, store: Path) -> None:

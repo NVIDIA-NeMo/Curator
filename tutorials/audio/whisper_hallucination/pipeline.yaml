@@ -41,7 +41,7 @@ stages:
     manifest_path: ${manifest_path}
     files_per_partition: 1
 
-  - _target_: nemo_curator.stages.audio.text_filtering.WhisperHallucinationStage
+  - _target_: nemo_curator.stages.audio.text_filtering.ASRHallucinationStage
     common_hall_file: ${common_hall_file}
     unique_words_threshold: ${unique_words_threshold}
     long_word_threshold: ${long_word_threshold}
