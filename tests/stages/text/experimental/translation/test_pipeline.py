@@ -1203,6 +1203,18 @@ class TestFormatTranslationOutputStage:
             {"role": "assistant", "content": "Hallo du"},
         ]
 
+    def test_reconstruct_messages_preserves_arrow_list_translated_cell(self) -> None:
+        """A saved translated_text list-of-dicts read back as an array is kept as structured messages."""
+        messages = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi"}]
+        translated = [{"role": "user", "content": "Hola"}, {"role": "assistant", "content": "Hola tu"}]
+        df = pa.Table.from_pylist([{"messages": messages, "translated_text": translated}]).to_pandas()
+        assert isinstance(df["translated_text"].iloc[0], np.ndarray)
+        stage = FormatTranslationOutputStage(output_mode="replaced", target_lang="es", reconstruct_messages=True)
+
+        result_df = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+
+        assert json.loads(result_df["translated_messages"].iloc[0]) == translated
+
     def test_replaced_mode_no_metadata(self) -> None:
         """In 'replaced' mode, no translation_metadata column is added."""
         stage = FormatTranslationOutputStage(

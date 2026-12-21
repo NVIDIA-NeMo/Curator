@@ -124,6 +124,8 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
         for idx in range(len(df)):
             raw_messages = df.iloc[idx].get(self.messages_field)
             translated_text = df.iloc[idx].get(self.output_field, "")
+            if isinstance(translated_text, np.ndarray):
+                translated_text = parse_structured_value(translated_text)
 
             if raw_messages is None:
                 translated_msgs.append("[]")
