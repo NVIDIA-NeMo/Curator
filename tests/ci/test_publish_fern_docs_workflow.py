@@ -154,14 +154,16 @@ class DocsTagGuard(unittest.TestCase):
                 assert not any(api("branches?protected=true&per_page=100") in call for call in calls)
 
     def test_commit_on_a_release_branch_passes(self) -> None:
-        """A tag on a protected rX.Y.Z release branch publishes its commit."""
-        answers = routes(
-            {MAIN_SHA: "diverged", RELEASE_SHA: "ahead"},
-            protected=(("main", MAIN_SHA), ("r1.4.0", RELEASE_SHA)),
-        )
-        result, output, _ = run_guard(answers)
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert output == f"sha={TAG_SHA}\n"
+        """A tag on a protected rX.Y.Z release branch, with any number of digits, publishes its commit."""
+        for name in ("r1.4.0", "r0.10.0"):
+            with self.subTest(branch=name):
+                answers = routes(
+                    {MAIN_SHA: "diverged", RELEASE_SHA: "ahead"},
+                    protected=(("main", MAIN_SHA), (name, RELEASE_SHA)),
+                )
+                result, output, _ = run_guard(answers)
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert output == f"sha={TAG_SHA}\n"
 
     def test_commit_only_on_another_protected_branch_fails(self) -> None:
         """A protected branch that is neither main nor a release branch never vouches for a tag."""
@@ -172,6 +174,7 @@ class DocsTagGuard(unittest.TestCase):
             "main-legacy",
             "dev/0.3.0",
             "r1.4.0rc0",
+            "r0.1.0-rc",
             "core_r1.4.0",
             "v1.4.0",
         )

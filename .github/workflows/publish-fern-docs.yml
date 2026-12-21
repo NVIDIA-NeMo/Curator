@@ -72,7 +72,7 @@ jobs:
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')
           if ! branch_contains_tag_commit "$main_sha"; then
             release_shas=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?protected=true&per_page=100" \
-              --jq '.[] | select(.name | test("^r[0-9][.][0-9][.][0-9]$")) | .commit.sha')
+              --jq '.[] | select(.name | test("^r[0-9]+[.][0-9]+[.][0-9]+$")) | .commit.sha')
             found=false
             for branch_sha in $release_shas; do
               if branch_contains_tag_commit "$branch_sha"; then

@@ -47,11 +47,13 @@ jobs:
       pull-requests: read
     outputs:
       docs: ${{ steps.changed-files.outputs.docs_any_changed }}
+      inputs-valid: ${{ steps.inputs.outputs.valid }}
     env:
       PR_NUMBER: ${{ inputs.pr_number }}
       HEAD_SHA: ${{ inputs.sha }}
     steps:
       - name: Validate dispatch inputs
+        id: inputs
         run: |
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]{0,17}$ ]]; then
             echo "::error::Input pr_number must be a positive integer pull request number."
@@ -61,6 +63,7 @@ jobs:
             echo "::error::Input sha must be a full 40-character lowercase commit SHA."
             exit 1
           fi
+          echo "valid=true" | tee -a "$GITHUB_OUTPUT"
       - name: Checkout approved PR mirror
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -86,12 +89,11 @@ jobs:
             docs:
               - fern/**
               - .github/workflows/fern-docs-ci.yml
-              - .github/workflows/fern-docs-preview.yml
       - name: Report docs preview gate
         env:
           DOCS_CHANGED: ${{ steps.changed-files.outputs.docs_any_changed }}
         run: |
-          printf 'Docs or preview workflow changed: %s\n' "$DOCS_CHANGED" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Docs or docs CI workflow changed: %s\n' "$DOCS_CHANGED" | tee -a "$GITHUB_STEP_SUMMARY"
 
   preview:
     needs: changed-files
@@ -243,3 +245,34 @@ jobs:
             [[ "$comment" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment" -X DELETE
           done < "$RUNNER_TEMP/fern-preview-comments"
+
+  # A dispatched run reports its checks on main, so post its result on the pull
+  # request commit, where the checks of the mirror push run used to appear.
+  report:
+    needs: [changed-files, preview, clear-preview]
+    if: always() && needs.changed-files.outputs.inputs-valid == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the preview result on the pull request commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ inputs.sha }}
+          NEEDS: ${{ toJSON(needs) }}
+          CONTEXT: ${{ github.workflow }}
+          TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if jq -e 'any(.[]; .result == "failure")' <<< "$NEEDS" > /dev/null; then
+            state=failure
+            description="The Fern docs preview failed."
+          elif jq -e 'any(.[]; .result == "cancelled")' <<< "$NEEDS" > /dev/null; then
+            state=error
+            description="The Fern docs preview was cancelled."
+          else
+            state=success
+            description="The Fern docs preview finished."
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context="$CONTEXT" \
+            -f description="$description" -f target_url="$TARGET_URL" > /dev/null
