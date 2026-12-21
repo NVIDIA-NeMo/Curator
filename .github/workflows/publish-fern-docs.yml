@@ -46,9 +46,11 @@ jobs:
             exit 1
           fi
 
-      # Anyone who can push a docs/v* tag can point it at any commit, so publish
-      # a tag only when its commit is on main or another protected branch.
-      - name: Verify the tagged commit is on a protected branch
+      # Anyone who can push a docs/v* tag can point it at any commit, so publish a
+      # tag only when its commit is on main or on a protected release branch. Release
+      # branches are the rX.Y.Z branches the code freeze cuts; other protected
+      # branches, such as automation branches, do not count.
+      - name: Verify the tagged commit is on main or a release branch
         id: tag
         if: inputs.tag != ''
         env:
@@ -69,15 +71,17 @@ jobs:
           }
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')
           if ! branch_contains_tag_commit "$main_sha"; then
+            release_shas=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?protected=true&per_page=100" \
+              --jq '.[] | select(.name | test("^r[0-9][.][0-9][.][0-9]$")) | .commit.sha')
             found=false
-            for branch_sha in $(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?protected=true&per_page=100" --jq '.[].commit.sha'); do
+            for branch_sha in $release_shas; do
               if branch_contains_tag_commit "$branch_sha"; then
                 found=true
                 break
               fi
             done
             if [[ "$found" != true ]]; then
-              echo "::error::The tagged commit is not on main or another protected branch."
+              echo "::error::The tagged commit is not on main or a protected release branch."
               exit 1
             fi
           fi
