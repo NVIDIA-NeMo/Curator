@@ -136,6 +136,7 @@ class TestTextDuplicatesRemovalStage:
             ([1, 4], [1]),
             ([1, 3, 5], [1, 3, 5]),
             ([4, 1, 4], [1]),
+            ([4, 4], []),
         ],
     )
     def test_counts_removed_rows(self, removal_parquet_file: str, ids: list[int], expected: list[int]) -> None:
