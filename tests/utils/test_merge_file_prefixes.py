@@ -16,15 +16,27 @@ from __future__ import annotations
 
 import os
 import struct
+import sys
+import uuid
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
+import fsspec
+import numpy as np
 import pandas as pd
 import pytest
 
 from nemo_curator.stages.text.io.writer.megatron_tokenizer import _INDEX_HEADER, MegatronTokenizerWriter
 from nemo_curator.tasks import DocumentBatch
-from nemo_curator.utils.merge_file_prefixes import merge_file_prefixes
+from nemo_curator.utils import merge_file_prefixes as mfp
+from nemo_curator.utils.merge_file_prefixes import (
+    get_args,
+    merge_file_prefixes,
+    read_index,
+    staged_pair,
+    write_index_chunks,
+)
 
 # Fixed-size regions of the .idx file, see MegatronTokenizerWriter.write_idx_data
 _IDX_FIXED_HEADER_BYTES = 9 + 8 + 1 + 8 + 8  # header + version + dtype code + seq count + doc count
@@ -44,7 +56,9 @@ def mock_tokenizer() -> Mock:
     tokenizer.vocab_size = 2**12
     tokenizer.eos_token_id = 1
 
-    def mock_batch_encode_plus(texts: list[str], **kwargs: Any) -> MockTokenizerOutput:  # noqa: ANN401 ARG001
+    def mock_tokenize(texts: list[str], **kwargs: Any) -> MockTokenizerOutput:  # noqa: ANN401
+        assert isinstance(texts, list)
+        assert kwargs["add_special_tokens"] is False
         input_ids: list[list[int]] = []
         attention_masks: list[list[int]] = []
         for text in texts:
@@ -53,7 +67,7 @@ def mock_tokenizer() -> Mock:
             attention_masks.append([1] * token_count)
         return MockTokenizerOutput(input_ids, attention_masks)
 
-    tokenizer.batch_encode_plus = mock_batch_encode_plus
+    tokenizer.side_effect = mock_tokenize
     return tokenizer
 
 
@@ -216,8 +230,9 @@ class TestMergeFilePrefixes:
         with pytest.raises(ValueError, match="No valid file prefix pairs found"):
             merge_file_prefixes(input_dir, output_prefix)
 
-    def test_merge_file_prefixes_missing_pair_raises(self, tmpdir: str):
-        """A stray .bin without a matching .idx should trigger the pair-check assertion."""
+    @pytest.mark.parametrize(("orphan_ext", "missing_ext"), [(".bin", r"\.idx"), (".idx", r"\.bin")])
+    def test_merge_file_prefixes_missing_pair_raises(self, tmpdir: str, orphan_ext: str, missing_ext: str):
+        """A stray .bin or .idx without its matching pair should raise FileNotFoundError."""
         input_dir = os.path.join(tmpdir, "input")
         os.makedirs(input_dir, exist_ok=True)
 
@@ -227,11 +242,372 @@ class TestMergeFilePrefixes:
         writer.setup()
         writer.process(batch)
 
-        # Orphan .bin with no corresponding .idx.
-        orphan_path = os.path.join(input_dir, "orphan.bin")
+        orphan_path = os.path.join(input_dir, "orphan" + orphan_ext)
         with open(orphan_path, "wb") as f:
             f.write(b"\x00" * 8)
 
         output_prefix = os.path.join(tmpdir, "merged")
-        with pytest.raises(AssertionError, match=r"\.idx"):
+        with pytest.raises(FileNotFoundError, match=missing_ext):
             merge_file_prefixes(input_dir, output_prefix)
+
+
+def _pack_raw_idx(  # noqa: PLR0913
+    *,
+    header: bytes = _INDEX_HEADER,
+    version: int = 1,
+    dtype_code: int = 8,
+    lengths: tuple[int, ...] = (2, 3),
+    pointers: tuple[int, ...] | None = None,
+    docs: tuple[int, ...] = (0, 1, 2),
+) -> bytes:
+    len_arr = np.asarray(lengths, dtype="<i4")
+    if pointers is None:
+        itemsize = np.dtype(mfp.code_to_dtype(dtype_code)).itemsize
+        ptr_arr = mfp._sequence_pointers(len_arr.astype(np.int64), itemsize).astype("<i8")
+    else:
+        ptr_arr = np.asarray(pointers, dtype="<i8")
+    doc_arr = np.asarray(docs, dtype="<i8")
+    return (
+        struct.pack("<9sQBQQ", header, version, dtype_code, len(len_arr), len(doc_arr))
+        + len_arr.tobytes()
+        + ptr_arr.tobytes()
+        + doc_arr.tobytes()
+    )
+
+
+class TestIndexCodecAndStaging:
+    """Unit tests for the shared MMIDIDX codec, validation, and atomic staged_pair committer."""
+
+    @pytest.mark.parametrize(
+        ("raw_bytes", "match"),
+        [
+            (b"short", "Truncated index header"),
+            (_pack_raw_idx(header=b"BADMAGIC!"), "Invalid index header"),
+            (_pack_raw_idx(version=2), "Unsupported index version"),
+            (_pack_raw_idx(dtype_code=99, pointers=(0, 4)), "Unsupported Megatron dtype code"),
+            (_pack_raw_idx()[:-1], "Corrupt index"),
+            (_pack_raw_idx() + b"\x00", "Corrupt index"),
+            (_pack_raw_idx(lengths=(2, -1), pointers=(0, 4)), "Negative sequence length"),
+            # Wrapped int32 pointer (reproduces #2587 corruption detection).
+            (_pack_raw_idx(dtype_code=4, lengths=(2, 3), pointers=(0, -8)), "Corrupt sequence pointers"),
+            (_pack_raw_idx(docs=()), "Invalid document indices"),
+            (_pack_raw_idx(docs=(1, 2)), "Invalid document indices"),
+            (_pack_raw_idx(docs=(0, 1)), "Invalid document indices"),
+            (_pack_raw_idx(docs=(0, 2, 1, 2)), "Invalid document indices"),
+        ],
+    )
+    def test_read_index_rejects_corrupt_files(self, tmp_path: Path, raw_bytes: bytes, match: str):
+        fs, _ = fsspec.core.url_to_fs(str(tmp_path))
+        idx_path = tmp_path / "corrupt.idx"
+        idx_path.write_bytes(raw_bytes)
+        with pytest.raises(ValueError, match=match):
+            read_index(str(idx_path), fs=fs)
+
+    def test_write_index_chunks_validation_preserves_existing_and_accepts_strided(self, tmp_path: Path):
+        fs, _ = fsspec.core.url_to_fs(str(tmp_path))
+        idx_file = tmp_path / "existing.idx"
+        idx_file.write_bytes(b"keep-me")
+
+        with pytest.raises(ValueError, match="Unsupported Megatron token dtype"):
+            write_index_chunks(str(idx_file), np.bool_, [[1]], fs=fs)
+        with pytest.raises(ValueError, match="integer dtype"):
+            write_index_chunks(str(idx_file), np.int32, [[1.5]], fs=fs)
+        with pytest.raises(ValueError, match="1D"):
+            write_index_chunks(str(idx_file), np.int32, [np.zeros((2, 2), dtype=np.int32)], fs=fs)
+        with pytest.raises(ValueError, match="sequence_lengths values"):
+            write_index_chunks(str(idx_file), np.int32, [[-1]], fs=fs)
+        with pytest.raises(ValueError, match="sequence_lengths values"):
+            write_index_chunks(str(idx_file), np.int32, [[2**31]], fs=fs)
+        with pytest.raises(ValueError, match="Invalid document indices"):
+            write_index_chunks(str(idx_file), np.int32, [[1, 2]], [(np.array([3], dtype=np.int64), 0)], fs=fs)
+        assert idx_file.read_bytes() == b"keep-me"
+
+        # Non-contiguous strided arrays should succeed cleanly.
+        strided = np.arange(1, 7, dtype=np.int32)[::2]
+        write_index_chunks(str(idx_file), np.int32, [strided], fs=fs)
+        lens, docs, dtype = read_index(str(idx_file), fs=fs)
+        assert dtype is np.int32
+        assert lens.tolist() == [1, 3, 5]
+        assert docs.tolist() == [0, 1, 2, 3]
+
+    @pytest.mark.parametrize("fail_stage", ["backup_bin", "publish_bin", "publish_idx", "interrupt", "restore_fail"])
+    def test_staged_pair_local_rollback_and_interrupt(self, tmp_path: Path, fail_stage: str):
+        fs, _ = fsspec.core.url_to_fs(str(tmp_path))
+        prefix = str(tmp_path / "shard")
+        (tmp_path / "shard.bin").write_bytes(b"old-bin")
+        (tmp_path / "shard.idx").write_bytes(b"old-idx")
+        before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+        error: BaseException = (
+            KeyboardInterrupt("ctrl-c") if fail_stage == "interrupt" else OSError("injected failure")
+        )
+        real_replace = os.replace
+
+        def flaky_replace(src: str, dst: str) -> None:
+            if fail_stage == "backup_bin" and src.endswith(".bin") and dst.endswith(".bak"):
+                raise error
+            if fail_stage == "publish_bin" and src.endswith(".tmp") and dst.endswith(".bin"):
+                raise error
+            if (
+                fail_stage in {"publish_idx", "interrupt", "restore_fail"}
+                and src.endswith(".tmp")
+                and dst.endswith(".idx")
+            ):
+                raise error
+            if fail_stage == "restore_fail" and src.endswith(".bak") and dst.endswith(".bin"):
+                restore_err = OSError("restore failed")
+                raise restore_err
+            real_replace(src, dst)
+
+        def run_overwrite() -> None:
+            with staged_pair(fs, prefix) as (tmp_bin, tmp_idx):
+                fs.pipe_file(tmp_bin, b"new-bin")
+                fs.pipe_file(tmp_idx, b"new-idx")
+
+        with (
+            patch("nemo_curator.utils.merge_file_prefixes.os.replace", side_effect=flaky_replace),
+            pytest.raises(type(error)) as exc_info,
+        ):
+            run_overwrite()
+
+        assert exc_info.value is error
+        if fail_stage == "restore_fail":
+            # Stop restoring .idx when .bin restore fails so no dangling .idx is published.
+            assert not (tmp_path / "shard.idx").exists()
+            assert any(p.name.endswith(".bak") for p in tmp_path.iterdir())
+        else:
+            assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+    @pytest.mark.parametrize("extension", [".bin", ".idx"])
+    @pytest.mark.parametrize("source_removed", [False, True])
+    def test_staged_pair_remote_backup_rollback(self, extension: str, source_removed: bool):
+        root = f"/{uuid.uuid4().hex}"
+        fs, base = fsspec.core.url_to_fs(f"memory://{root}/part[1]")
+        prefix = f"{base}/shard"
+        try:
+            with staged_pair(fs, prefix) as (tmp_bin, tmp_idx):
+                fs.pipe_file(tmp_bin, b"old-bin")
+                fs.pipe_file(tmp_idx, b"old-idx")
+            before = {p: fs.cat_file(p) for p in fs.find(root)}
+
+            real_cp = fs.cp_file
+            error = OSError("backup copy failed")
+
+            def flaky_cp(src: str, dst: str, **kwargs: Any) -> None:  # noqa: ANN401
+                real_cp(src, dst, **kwargs)
+                if src.endswith(extension) and dst.endswith(".bak"):
+                    if source_removed:
+                        fs.rm_file(src)
+                    raise error
+
+            def run_overwrite() -> None:
+                with staged_pair(fs, prefix) as (tmp_bin, tmp_idx):
+                    fs.pipe_file(tmp_bin, b"new-bin")
+                    fs.pipe_file(tmp_idx, b"new-idx")
+
+            with (
+                patch.object(fs, "cp_file", side_effect=flaky_cp),
+                pytest.raises(OSError, match="backup copy failed") as exc_info,
+            ):
+                run_overwrite()
+
+            assert exc_info.value is error
+            assert {p: fs.cat_file(p) for p in fs.find(root)} == before
+        finally:
+            fs.rm(root, recursive=True)
+
+    def test_staged_pair_cleanup_failure_preserves_primary_error(self, tmp_path: Path):
+        fs, _ = fsspec.core.url_to_fs(str(tmp_path))
+        prefix = str(tmp_path / "shard")
+        primary = OSError("disk full")
+
+        def run_failing() -> None:
+            with staged_pair(fs, prefix) as (tmp_bin, _):
+                fs.pipe_file(tmp_bin, b"partial")
+                raise primary
+
+        with (
+            patch.object(fs, "rm_file", side_effect=OSError("cleanup failed")),
+            pytest.raises(OSError, match="disk full") as exc_info,
+        ):
+            run_failing()
+        assert exc_info.value is primary
+
+
+class TestMergeFilePrefixesExtended:
+    """Additional tests for reference byte equality, chunking, fail-fast checks, CLI, and remote fsspec."""
+
+    def test_discovery_ignores_staging_artifacts_and_rejects_non_dir(self, tmp_path: Path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        writer = MegatronTokenizerWriter(path=str(input_dir), model_identifier="test/model")
+        writer.setup()
+        result = writer.process(_make_batch("valid", ["one two"]))
+        (input_dir / "abandoned.bin.deadbeef.tmp").write_bytes(b"\x00")
+        (input_dir / "abandoned.idx.deadbeef.bak").write_bytes(b"\x00")
+        (input_dir / "subdir.bin").mkdir()
+
+        merge_file_prefixes(str(input_dir), str(tmp_path / "merged"))
+        assert (tmp_path / "merged.bin").read_bytes() == Path(result.data[0]).read_bytes()
+        assert (tmp_path / "merged.idx").read_bytes() == Path(result.data[1]).read_bytes()
+
+        with pytest.raises(NotADirectoryError):
+            merge_file_prefixes(str(tmp_path / "merged.bin"), str(tmp_path / "out" / "merged"))
+        with pytest.raises(FileNotFoundError):
+            merge_file_prefixes(str(tmp_path / "missing_dir"), str(tmp_path / "out" / "merged"))
+        assert not (tmp_path / "out").exists()
+
+    def test_merged_idx_and_bin_match_reference_bytes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(mfp, "_COPY_BUFFER_BYTES", 4)
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        writer = MegatronTokenizerWriter(path=str(input_dir), model_identifier="test/model")
+        writer.setup()
+        for name, texts in [("a", ["one two", "three"]), ("b", ["four five six", "seven eight"]), ("c", ["nine"])]:
+            writer.process(_make_batch(name, texts))
+
+        fs, _ = fsspec.core.url_to_fs(str(input_dir))
+        prefixes = sorted({p.stem for p in input_dir.glob("*.idx")})
+        all_lengths: list[int] = []
+        all_documents = [0]
+        seq_offset = 0
+        expected_bin = bytearray()
+        for prefix in prefixes:
+            lens, docs, _ = read_index(
+                str(input_dir / f"{prefix}.idx"), fs=fs, bin_size=(input_dir / f"{prefix}.bin").stat().st_size
+            )
+            all_lengths.extend(lens.tolist())
+            all_documents.extend((docs[1:] + seq_offset).tolist())
+            seq_offset += len(lens)
+            expected_bin.extend((input_dir / f"{prefix}.bin").read_bytes())
+
+        lengths_arr = np.asarray(all_lengths, dtype="<i4")
+        pointers_arr = (np.cumsum(lengths_arr, dtype=np.int64) - lengths_arr) * 2
+        expected_idx = (
+            struct.pack("<9sQBQQ", _INDEX_HEADER, 1, 8, len(lengths_arr), len(all_documents))
+            + lengths_arr.tobytes()
+            + pointers_arr.astype("<i8").tobytes()
+            + np.asarray(all_documents, dtype="<i8").tobytes()
+        )
+
+        merge_file_prefixes(str(input_dir), str(tmp_path / "merged"))
+        assert (tmp_path / "merged.idx").read_bytes() == expected_idx
+        assert (tmp_path / "merged.bin").read_bytes() == bytes(expected_bin)
+
+    @pytest.mark.parametrize(("dtype", "token_size"), [(np.int32, 4), (np.uint16, 2)])
+    def test_chunk_boundary_across_lengths_pointers_and_docs(
+        self, dtype: type[np.number], token_size: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(mfp, "_INDEX_WRITE_CHUNK", 4)
+        fs, _ = fsspec.core.url_to_fs(str(tmp_path))
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+
+        specs = [
+            ("a", np.array([1, 2, 3, 2, 1, 3], dtype=np.int32), None),
+            ("b", np.array([2, 1, 3, 4, 2], dtype=np.int32), [(np.array([2, 5], dtype=np.int64), 0)]),
+        ]
+        for name, lengths, doc_chunks in specs:
+            write_index_chunks(str(input_dir / f"{name}.idx"), dtype, [lengths], doc_chunks, fs=fs)
+            (input_dir / f"{name}.bin").write_bytes(b"\x00" * (int(lengths.sum()) * token_size))
+
+        merge_file_prefixes(str(input_dir), str(tmp_path / "merged"))
+        merged_lens, merged_docs, merged_dtype = read_index(
+            str(tmp_path / "merged.idx"), fs=fs, bin_size=(tmp_path / "merged.bin").stat().st_size
+        )
+        assert merged_dtype is dtype
+        assert merged_lens.tolist() == [1, 2, 3, 2, 1, 3, 2, 1, 3, 4, 2]
+        assert merged_docs.tolist() == [0, 1, 2, 3, 4, 5, 6, 8, 11]
+
+    def test_mixed_dtypes_and_corrupt_bin_fail_before_writing_output(
+        self, setup_mocks: dict[str, Mock], tmp_path: Path
+    ):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        tokenizer = setup_mocks["auto_tokenizer"].from_pretrained.return_value
+        writer = MegatronTokenizerWriter(path=str(input_dir), model_identifier="test/model")
+        writer.setup()
+        r1 = writer.process(_make_batch("small", ["one two"]))
+        tokenizer.vocab_size = 2**17
+        r2 = writer.process(_make_batch("large", ["three four"]))
+
+        out_prefix = tmp_path / "out" / "merged"
+        with pytest.raises(ValueError, match="Dtype mismatch"):
+            merge_file_prefixes(str(input_dir), str(out_prefix))
+        assert not (tmp_path / "out").exists()
+
+        Path(r2.data[0]).unlink()
+        Path(r2.data[1]).unlink()
+        Path(r1.data[0]).write_bytes(b"\x00\x00")
+        with pytest.raises(ValueError, match="byte-size mismatch"):
+            merge_file_prefixes(str(input_dir), str(out_prefix))
+        assert not (tmp_path / "out").exists()
+
+    def test_short_read_during_streaming_copy_leaves_no_output(self, tmp_path: Path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        writer = MegatronTokenizerWriter(path=str(input_dir), model_identifier="test/model")
+        writer.setup()
+        writer.process(_make_batch("a", ["one two"]))
+        writer.process(_make_batch("b", ["three four"]))
+
+        real_url_to_fs = mfp.url_to_fs
+        in_fs, _ = real_url_to_fs(str(input_dir))
+        real_open = in_fs.open
+
+        def short_read_open(path: str, mode: str = "rb", **kwargs: Any) -> Any:  # noqa: ANN401
+            if mode == "rb" and path.endswith(".bin"):
+                Path(path).write_bytes(b"\x00")
+            return real_open(path, mode, **kwargs)
+
+        with (
+            patch.object(in_fs, "open", side_effect=short_read_open),
+            pytest.raises(OSError, match="Short/mismatched read"),
+        ):
+            merge_file_prefixes(str(input_dir), str(tmp_path / "merged"))
+        assert not (tmp_path / "merged.bin").exists()
+        assert not (tmp_path / "merged.idx").exists()
+
+    def test_output_prefix_colliding_with_input_raises_including_symlink(self, tmp_path: Path):
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        writer = MegatronTokenizerWriter(path=str(input_dir), model_identifier="test/model")
+        writer.setup()
+        result = writer.process(_make_batch("shard", ["one two"]))
+        before_bin = Path(result.data[0]).read_bytes()
+
+        symlink_dir = tmp_path / "link_in"
+        symlink_dir.symlink_to(input_dir)
+        colliding_prefix = str(symlink_dir / Path(result._metadata["file_prefix"]).name)
+
+        with pytest.raises(ValueError, match="collides"):
+            merge_file_prefixes(str(input_dir), colliding_prefix)
+        assert Path(result.data[0]).read_bytes() == before_bin
+
+    def test_merge_file_prefixes_over_memory_fsspec_with_glob_chars(self):
+        root = f"/{uuid.uuid4().hex}"
+        in_url = f"memory://{root}/in/part[1]"
+        out_url = f"memory://{root}/out/part[1]/merged"
+        fs, _ = fsspec.core.url_to_fs(in_url)
+        try:
+            writer = MegatronTokenizerWriter(path=in_url, model_identifier="test/model")
+            writer.setup()
+            r1 = writer.process(_make_batch("a", ["hello world", "foo"]))
+            r2 = writer.process(_make_batch("b", ["bar baz qux"]))
+
+            merge_file_prefixes(in_url, out_url)
+
+            _, out_path = fsspec.core.url_to_fs(out_url)
+            merged_bin = fs.cat_file(out_path + ".bin")
+            assert len(merged_bin) == fs.size(r1.data[0]) + fs.size(r2.data[0])
+            lens, docs, _ = read_index(out_path + ".idx", fs=fs, bin_size=len(merged_bin))
+            assert lens.sum() * 2 == len(merged_bin)
+            assert docs[-1] == 3
+        finally:
+            fs.rm(root, recursive=True)
+
+    def test_get_args_parses_cli_flags(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["prog", "--input-dir", "s3://b/in", "--output-prefix", "s3://b/out/m"])
+        parsed = get_args()
+        assert parsed.input_dir == "s3://b/in"
+        assert parsed.output_prefix == "s3://b/out/m"
