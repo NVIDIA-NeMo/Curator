@@ -87,8 +87,11 @@ def test_batched_id_assignment_preserves_file_groups(sample_parquet_files: list[
     tasks = [second, _make_file_group_task([str(existing)]), first]
     reader = ParquetReaderStage(_assign_ids=True)
     reader.setup(None)
-    results = reader.process_batch(tasks)
+    with patch.object(reader, "id_generator", wraps=reader.id_generator) as actor:
+        results = reader.process_batch(tasks)
 
+    actor.get_batch_range.remote.assert_not_called()
+    actor.get_batch_ranges.remote.assert_called_once_with([second.data, first.data])
     assert [batch.data[CURATOR_DEDUP_ID_STR].tolist() for batch in results] == [[4, 5], [42], [0, 1, 2, 3]]
     assert [batch._metadata["source_files"] for batch in results] == [task.data for task in tasks]
 
