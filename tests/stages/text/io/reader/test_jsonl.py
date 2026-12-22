@@ -14,6 +14,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import fsspec
 import pandas as pd
@@ -61,6 +62,21 @@ def test_batched_arrow_id_assignment(file_group_tasks: list[FileGroupTask]) -> N
 
     assert all(isinstance(batch.data, pa.Table) for batch in batches)
     assert [batch.data[CURATOR_DEDUP_ID_STR].to_pylist() for batch in batches] == [[4, 5], [2, 3], [0, 1]]
+
+
+@pytest.mark.usefixtures("ray_client_with_id_generator")
+def test_batched_id_assignment_skips_lookups_when_all_ids_exist(tmp_path: Path) -> None:
+    file_path = tmp_path / "with_ids.jsonl"
+    pd.DataFrame({"text": ["existing"], CURATOR_DEDUP_ID_STR: [81]}).to_json(file_path, orient="records", lines=True)
+    tasks = [FileGroupTask(dataset_name="ds", data=[str(file_path)], _metadata={}) for _ in range(2)]
+    reader = JsonlReaderStage(_assign_ids=True)
+    reader.setup(None)
+    with patch.object(reader, "id_generator", wraps=reader.id_generator) as actor:
+        batches = reader.process_batch(tasks)
+
+    actor.get_batch_range.remote.assert_not_called()
+    actor.get_batch_ranges.remote.assert_not_called()
+    assert [batch.data[CURATOR_DEDUP_ID_STR].to_pylist() for batch in batches] == [[81], [81]]
 
 
 class TestJsonlReaderWithoutIdGenerator:
