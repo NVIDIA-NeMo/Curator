@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -122,6 +123,31 @@ def test_split_jsonl_long_names_and_local_file_uris(tmp_path: pathlib.Path):
         split_jsonl_file_by_size._function(f"file://{source}", str(output), 1)
 
     assert sorted(json.loads(f.read_text())["id"] for f in output.glob("*.jsonl")) == [0, 1]
+
+
+@pytest.mark.parametrize("file_type", ["jsonl", "parquet"])
+@pytest.mark.usefixtures("shared_ray_client")
+def test_split_non_utf8_local_paths(tmp_path: pathlib.Path, file_type: str):
+    for i, raw in enumerate((b"\xfe", b"\xff")):
+        name = os.fsdecode(raw)
+        for folder, stem, record_id in ((name, "train", i), ("data", name, i + 2)):
+            source = tmp_path / "input" / folder / f"{stem}.{file_type}"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            if file_type == "parquet":
+                with source.open("wb") as stream:
+                    pq.write_table(pa.table({"id": [record_id]}), stream)
+            else:
+                source.write_text(json.dumps({"id": record_id}) + "\n")
+
+    output = tmp_path / "out"
+    inputs = tmp_path / "input" / "*" / f"*.{file_type}"
+    main(["--input-path", str(inputs), "--output-path", str(output), "--file-type", file_type])
+
+    if file_type == "parquet":
+        ids = pq.read_table(output)["id"].to_pylist()
+    else:
+        ids = [json.loads(shard.read_text())["id"] for shard in output.glob("*.jsonl")]
+    assert sorted(ids) == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize("num_row_groups", [1, 2, 5, 20])

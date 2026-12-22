@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import posixpath
 import sys
 from typing import Any
@@ -40,11 +41,11 @@ def _storage_options(storage_options: dict[str, Any] | None) -> dict[str, Any]:
 
 def _shard_prefix_and_ext(path: str, default_ext: str) -> tuple[str, str]:
     """Keep shard names stable across independent workers sharing an output directory."""
-    stem, ext = posixpath.splitext(posixpath.basename(path.rstrip("/")))
+    # Hash the original filesystem bytes. Replace undecodable bytes only in the readable part of the shard name.
+    source = os.fsencode(strip_protocol(path)) if get_protocol(path) in {"file", "local"} else path.encode()
+    digest = hashlib.sha256(source).hexdigest()[:32]
+    stem, ext = posixpath.splitext(posixpath.basename(source.decode(errors="replace").rstrip("/")))
     ext = ext or default_ext
-    # Resolve local paths consistently with fsspec and retain the authority of remote URLs.
-    source = strip_protocol(path) if get_protocol(path) in {"file", "local"} else path
-    digest = hashlib.sha256(source.encode()).hexdigest()[:32]
     # Leave space for the digest and shard index within the usual 255-byte filename limit.
     budget = 255 - len(f"_{digest}_{sys.maxsize}{ext}".encode())
     stem = stem.encode()[:budget].decode(errors="ignore")
