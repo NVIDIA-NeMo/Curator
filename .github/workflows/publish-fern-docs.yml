@@ -16,49 +16,88 @@
 
 name: Publish Fern Docs
 
+# An organization automation dispatches this workflow on main with the tag input
+# when a docs/v* tag is pushed. A manual run without a tag publishes the
+# dispatched branch.
 on:
-  push:
-    tags:
-      - 'docs/v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Docs tag to publish (refs/tags/docs/v...); empty publishes the dispatched branch
+        required: false
+        type: string
 
 permissions:
   contents: read
 
-env:
-  FERN_NO_VERSION_REDIRECTION: "true"
-
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - name: Validate dispatch inputs
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$TAG" && ! "$TAG" =~ ^refs/tags/docs/v ]]; then
+            echo "::error::Input tag must be a refs/tags/docs/v* tag."
+            exit 1
+          fi
+
+      # Anyone who can push a docs/v* tag can point it at any commit, so publish a
+      # tag only when its commit is on main or on a protected release branch. Release
+      # branches are the rX.Y.Z branches the code freeze cuts; other protected
+      # branches, such as automation branches, do not count.
+      - name: Verify the tagged commit is on main or a release branch
+        id: tag
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [[ ! "$tag_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Input tag does not name a commit in this repository."
+            exit 1
+          fi
+          branch_contains_tag_commit() {
+            local status
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tag_sha...$1" --jq .status) || return 1
+            [[ "$status" == identical || "$status" == ahead ]]
+          }
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')
+          if ! branch_contains_tag_commit "$main_sha"; then
+            release_shas=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?protected=true&per_page=100" \
+              --jq '.[] | select(.name | test("^r[0-9]+[.][0-9]+[.][0-9]+$")) | .commit.sha')
+            found=false
+            for branch_sha in $release_shas; do
+              if branch_contains_tag_commit "$branch_sha"; then
+                found=true
+                break
+              fi
+            done
+            if [[ "$found" != true ]]; then
+              echo "::error::The tagged commit is not on main or a protected release branch."
+              exit 1
+            fi
+          fi
+          echo "sha=$tag_sha" | tee -a "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ steps.tag.outputs.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '20'
-          package-manager-cache: false
-
-      - name: Install fixed Fern CLI
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/fern-cli"
-          cp .github/fern-cli/package.json .github/fern-cli/package-lock.json "$RUNNER_TEMP/fern-cli/"
-          npm ci --prefix "$RUNNER_TEMP/fern-cli" --ignore-scripts --no-audit --no-fund
-          printf '%s\n' '{"organization":"nvidia","version":"5.149.0"}' > fern/fern.config.json
-
-      - name: Generate library reference MDX (autodocs)
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-        working-directory: ./fern
-        run: '"$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" docs md generate --library nemo-curator'
-
+      # The shared Fern docs service generates the nemo-curator library reference,
+      # then publishes, with the Fern CLI version it pins for this repository.
       - name: Publish Docs
-        env:
-          FERN_TOKEN: ${{ secrets.DOCS_FERN_TOKEN }}
-        working-directory: ./fern
-        run: '"$RUNNER_TEMP/fern-cli/node_modules/.bin/fern" generate --docs'
+        uses: NVIDIA-NeMo/FW-CI-templates/.github/actions/fern-docs@30217dcbdce2bea88e205ab918cbc2b3d397b4c1 # main
+        with:
+          url: ${{ secrets.OIDC_EXCHANGE_URL }}
+          command: publish
+          directory: ${{ github.workspace }}
