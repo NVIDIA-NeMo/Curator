@@ -15,15 +15,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import posixpath
+import sys
 from typing import Any
 
 import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
 import ray
-from fsspec.core import url_to_fs
+from fsspec.core import strip_protocol, url_to_fs
+from fsspec.utils import get_protocol
 from loguru import logger
 
 from nemo_curator.core.client import RayClient
@@ -35,11 +38,17 @@ def _storage_options(storage_options: dict[str, Any] | None) -> dict[str, Any]:
     return storage_options if storage_options is not None else {}
 
 
-def _basename_and_ext(path: str) -> tuple[str, str]:
-    """Basename and extension for local paths and fsspec URIs (e.g. s3://bucket/key/file.jsonl)."""
-    name = posixpath.basename(path.rstrip("/"))
-    root, ext = posixpath.splitext(name)
-    return root, ext
+def _shard_prefix_and_ext(path: str, default_ext: str) -> tuple[str, str]:
+    """Keep shard names stable across independent workers sharing an output directory."""
+    stem, ext = posixpath.splitext(posixpath.basename(path.rstrip("/")))
+    ext = ext or default_ext
+    # Resolve local paths consistently with fsspec and retain the authority of remote URLs.
+    source = strip_protocol(path) if get_protocol(path) in {"file", "local"} else path
+    digest = hashlib.sha256(source.encode()).hexdigest()[:32]
+    # Leave space for the digest and shard index within the usual 255-byte filename limit.
+    budget = 255 - len(f"_{digest}_{sys.maxsize}{ext}".encode())
+    stem = stem.encode()[:budget].decode(errors="ignore")
+    return f"{stem}_{digest}", ext
 
 
 def _join_out_path(output_path: str, filename: str, storage_options: dict[str, Any]) -> str:
@@ -85,10 +94,7 @@ def _write_table_to_file(table: pa.Table, output_file: str, storage_options: dic
 def split_parquet_file_by_size(
     input_file: str, output_path: str, target_size_mb: int, storage_options: dict[str, Any] | None = None
 ) -> None:
-    root, ext = _basename_and_ext(input_file)
-    if not ext:
-        ext = ".parquet"
-    outfile_prefix = root
+    outfile_prefix, ext = _shard_prefix_and_ext(input_file, ".parquet")
 
     logger.info(
         "Splitting parquet file...\n\nInput file: {}\nOutput directory: {}\nTarget size: {} MB\n",
@@ -166,10 +172,7 @@ def split_jsonl_file_by_size(
 ) -> None:
     # Stream line-by-line in binary mode (O(line size) memory). Lines larger than the target are
     # written alone and may exceed the target. JSONL records cannot be split mid-line.
-    root, ext = _basename_and_ext(input_file)
-    if not ext:
-        ext = ".jsonl"
-    outfile_prefix = root
+    outfile_prefix, ext = _shard_prefix_and_ext(input_file, ".jsonl")
 
     logger.info(
         "Splitting jsonl file...\n\nInput file: {}\nOutput directory: {}\nTarget size: {} MB\n",
@@ -228,7 +231,12 @@ def parse_args(args: argparse.ArgumentParser | None = None) -> argparse.Namespac
     parser.add_argument(
         "--file-type", type=str, required=True, help="Type of file to split", choices=["parquet", "jsonl"]
     )
-    parser.add_argument("--output-path", type=str, required=True, help="Output directory to store split files")
+    parser.add_argument(
+        "--output-path",
+        type=str,
+        required=True,
+        help="Output directory for <stem>_<source-path-hash>_<index>.<ext> shards. Use a fresh directory when upgrading.",
+    )
     parser.add_argument("--target-size-mb", type=int, default=128, help="Target size (in MB) of split output files")
     parser.add_argument(
         "--storage-options",

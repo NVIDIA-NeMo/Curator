@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+import fsspec
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -30,6 +31,7 @@ import pytest
 
 from nemo_curator.utils.split_large_files import (
     _split_table,
+    main,
     parse_args,
     split_jsonl_file_by_size,
     split_parquet_file_by_size,
@@ -64,6 +66,62 @@ def test_default_target_size(parquet_file_factory: Callable, tmp_path: pathlib.P
     parquet_file = parquet_file_factory()
     args = parse_args(["--input-path", str(parquet_file), "--output-path", str(tmp_path), "--file-type", "parquet"])
     assert args.target_size_mb == 128
+
+
+@pytest.mark.parametrize("file_type", ["jsonl", "parquet"])
+@pytest.mark.usefixtures("shared_ray_client")
+def test_split_same_basename_in_different_directories(tmp_path: pathlib.Path, file_type: str):
+    for i in range(2):
+        source = tmp_path / f"source{i}" / "train" / f"part.01.{file_type}"
+        source.parent.mkdir(parents=True)
+        rows = [{"id": 2 * i + j, "text": "x" * 600_000} for j in range(2)]
+        if file_type == "parquet":
+            pq.write_table(pa.Table.from_pylist(rows), source)
+        else:
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    output = tmp_path / "out"
+    inputs = tmp_path / "source*" / "train" / f"*.{file_type}"
+    main(
+        ["--input-path", str(inputs), "--output-path", str(output), "--file-type", file_type, "--target-size-mb", "1"]
+    )
+
+    shards = list(output.glob(f"part.01_*.{file_type}"))
+    if file_type == "parquet":
+        ids = [i for shard in shards for i in pq.read_table(shard, columns=["id"])["id"].to_pylist()]
+    else:
+        ids = [json.loads(line)["id"] for shard in shards for line in shard.read_text().splitlines()]
+    assert sorted(ids) == [0, 1, 2, 3]
+    assert len(shards) == 4
+
+
+def test_split_jsonl_independent_calls_keep_stable_shard_names(tmp_path: pathlib.Path):
+    fs = fsspec.filesystem("memory")
+    root = f"memory://{tmp_path.name}"
+    sources = [f"{root}/{folder}/data.jsonl" for folder in ("first", "second")]
+    for i, path in enumerate(sources):
+        fs.write_text(path, json.dumps({"id": i}) + "\n")
+
+    def split(paths: list[str]) -> dict[str, int]:
+        for path in paths:
+            split_jsonl_file_by_size._function(path, f"{root}/out", 1)
+        return {name: json.loads(fs.read_text(name))["id"] for name in fs.glob(f"{root}/out/*.jsonl")}
+
+    first = split(sources)
+    assert sorted(first.values()) == [0, 1]
+    assert split(sources[::-1]) == first
+
+
+def test_split_jsonl_long_names_and_local_file_uris(tmp_path: pathlib.Path):
+    output = tmp_path / "out"
+    output.mkdir()
+    for i in range(2):
+        source = tmp_path / f"{'数据' * 40}{i}.jsonl"
+        source.write_text(json.dumps({"id": i}) + "\n")
+        split_jsonl_file_by_size._function(str(source), str(output), 1)
+        split_jsonl_file_by_size._function(f"file://{source}", str(output), 1)
+
+    assert sorted(json.loads(f.read_text())["id"] for f in output.glob("*.jsonl")) == [0, 1]
 
 
 @pytest.mark.parametrize("num_row_groups", [1, 2, 5, 20])
