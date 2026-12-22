@@ -257,7 +257,7 @@ workflow = FuzzyDeduplicationWorkflow(
 </Tab>
 </Tabs>
 
-Use the same `input_filetype`, `input_file_extensions`, input paths, and partitioning settings for identification and `TextDuplicatesRemovalWorkflow` when IDs are generated from input partitions. Changing file discovery or partition boundaries can change generated IDs and prevent removal from resolving them.
+Use the same `input_filetype`, `input_file_extensions`, input paths, and partitioning settings (including `input_blocksize`) for identification and `TextDuplicatesRemovalWorkflow` when IDs are generated from input partitions. Changing file discovery or partition boundaries can change generated IDs and prevent removal from resolving them.
 
 When you supply prebuilt `initial_tasks`, the workflow skips file discovery. In that mode, input-path, extension, and partitioning options do not change the supplied tasks.
 
@@ -283,6 +283,7 @@ removal_workflow = TextDuplicatesRemovalWorkflow(
     ids_to_remove_path="/path/to/duplicates",  # ExactDuplicateIds/, FuzzyDuplicateIds/, or duplicates/
     output_path="/path/to/clean",
     input_filetype="parquet",
+    input_blocksize=input_blocksize,  # Same value as identification when IDs were auto-assigned (exact default "2GiB", fuzzy "1GiB", semantic None)
     id_field="_curator_dedup_id",
     duplicate_id_field="_curator_dedup_id",
     id_generator_path="/path/to/id_generator.json"  # Required when IDs were auto-assigned
@@ -465,6 +466,7 @@ removal_workflow = TextDuplicatesRemovalWorkflow(
     input_path=input_path,
     ids_to_remove_path=duplicates_path,
     output_path=output_path,
+    input_blocksize=input_blocksize,  # Same value as identification, if set
     id_generator_path=id_generator_path,
     # ... other parameters
 )
