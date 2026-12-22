@@ -236,7 +236,11 @@ def parse_args(args: argparse.ArgumentParser | None = None) -> argparse.Namespac
         "--output-path",
         type=str,
         required=True,
-        help="Output directory for <stem>_<source-path-hash>_<index>.<ext> shards. Use a fresh directory when upgrading.",
+        help=(
+            "Output directory for <stem>_<source-path-hash>_<index>.<ext> shards. "
+            "Use a fresh directory when upgrading, moving or replacing inputs, or changing --target-size-mb. "
+            "The splitter does not remove old shards."
+        ),
     )
     parser.add_argument("--target-size-mb", type=int, default=128, help="Target size (in MB) of split output files")
     parser.add_argument(
