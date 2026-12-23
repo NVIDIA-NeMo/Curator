@@ -71,6 +71,7 @@ class CaptionGenerationStage(ProcessingStage[VideoTask, VideoTask]):
                 max_output_tokens=self.max_output_tokens,
                 stage2_prompt_text=self.stage2_prompt_text,
                 verbose=self.verbose,
+                **self.vllm_kwargs,
             )
         elif self.model_variant.startswith("nemotron"):
             self.model = NemotronHVL(

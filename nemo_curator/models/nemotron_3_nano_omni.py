@@ -61,12 +61,14 @@ class Nemotron3NanoOmni(ModelInterface):
         max_output_tokens: int = 512,
         stage2_prompt_text: str | None = None,
         verbose: bool = False,
+        **vllm_kwargs,
     ):
         self.model_dir = model_dir
         self.caption_batch_size = caption_batch_size
         self.max_output_tokens = max_output_tokens
         self.stage2_prompt = stage2_prompt_text or "Please refine this caption: "
         self.verbose = verbose
+        self.vllm_kwargs = vllm_kwargs
 
         self.weight_file = str(self.weights_dir(model_dir, _HF_MODEL_ID))
 
@@ -92,12 +94,15 @@ class Nemotron3NanoOmni(ModelInterface):
             tensor_parallel_size=1,
             gpu_memory_utilization=0.9,
             max_model_len=131072,
+            # one Mamba cache block per decode sequence; vLLM's default (1024 on >=70 GiB GPUs) does not fit on 80 GB
+            max_num_seqs=self.caption_batch_size,
             limit_mm_per_prompt={"video": 1},
             video_pruning_rate=0,
             # vLLM 0.15.1 doesn't auto-resolve mamba_ssm_cache_dtype for NemotronH_Nano_VL_V2
             # (only for NemotronHForCausalLM). Without this, SSM state uses bfloat16 instead
             # of float32, causing numerical instability. Can safely remove once bump vLLM to 0.20
             mamba_ssm_cache_dtype="float32",
+            **self.vllm_kwargs,
         )
 
         # Omni uses <|im_end|> as the turn terminator; thinking is disabled so no </think>
