@@ -79,6 +79,10 @@ class TestOCRNemotronV2Stage:
         mock_dl.assert_called_once()
         assert result.endswith("v2_multilingual")
 
+    def test_model_dir_expands_user(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert OCRNemotronV2Stage(model_dir="~/ocr")._resolve_model_dir() == str(tmp_path / "ocr")
+
     def test_invalid_input_skips_model_call(self, tmp_path: Path) -> None:
         stage = self._stage_with_preds([])
         task = _make_task(_make_rgb_jpeg(tmp_path), is_valid=False)

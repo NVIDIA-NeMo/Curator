@@ -44,6 +44,7 @@ _DEFAULT_MODEL_DIR = str(Path.home() / ".cache" / "nemo_curator" / "sigmos_model
 
 def download_sigmos_model(model_dir: str) -> str:
     """Download the SIGMOS ONNX model into ``model_dir`` once; return the validated file path."""
+    model_dir = os.path.expanduser(model_dir)
     weights_path = str(Path(model_dir) / _SIGMOS_MODEL_FILENAME)
 
     if not os.path.exists(weights_path):

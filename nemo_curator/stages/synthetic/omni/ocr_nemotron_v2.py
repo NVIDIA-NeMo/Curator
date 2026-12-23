@@ -73,7 +73,7 @@ class OCRNemotronV2Stage(ProcessingStage[ImageSampleTask[OCRData], ImageSampleTa
         model_dir: str | Path | None = None,
         merge_level: str = "word",
     ) -> None:
-        self.model_dir = Path(model_dir) if model_dir is not None else None
+        self.model_dir = Path(model_dir).expanduser() if model_dir is not None else None
         self.merge_level = merge_level
         self._model: Any = None
 
