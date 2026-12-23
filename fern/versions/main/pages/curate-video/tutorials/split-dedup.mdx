@@ -54,7 +54,7 @@ The pipeline writes embeddings under `$OUT_DIR/ce1_embd_parquet/` when using Cos
 The pipeline writes embeddings to Parquet with two columns:
 
 - **id**: String UUID for the clip
-- **embedding**: List of float values with length equal to the model's embedding dimension (for Cosmos-Embed1, 768)
+- **embedding**: List of float values with length equal to the model's embedding dimension (256 for `cosmos-embed1-224p`, 768 for `cosmos-embed1-336p` and `cosmos-embed1-448p`)
 
 <Tabs>
 <Tab title="Directory layout">
@@ -72,7 +72,7 @@ $OUT_DIR/
 
 ```text
 id: string
-embedding: list<float32>  # length = 768 for Cosmos-Embed1
+embedding: list<float32>  # length = 256 for cosmos-embed1-224p (768 for 336p and 448p)
 ```
 
 </Tab>
