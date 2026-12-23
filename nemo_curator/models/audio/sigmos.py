@@ -44,11 +44,11 @@ _DEFAULT_MODEL_DIR = str(Path.home() / ".cache" / "nemo_curator" / "sigmos_model
 
 def download_sigmos_model(model_dir: str) -> str:
     """Download the SIGMOS ONNX model into ``model_dir`` once; return the validated file path."""
-    target_dir = Path(model_dir).expanduser()
-    weights_path = str(target_dir / _SIGMOS_MODEL_FILENAME)
+    model_dir = os.path.expanduser(model_dir)
+    weights_path = str(Path(model_dir) / _SIGMOS_MODEL_FILENAME)
 
     if not os.path.exists(weights_path):
-        target_dir.mkdir(parents=True, exist_ok=True)
+        Path(model_dir).mkdir(parents=True, exist_ok=True)
 
         logger.info(f"Downloading SIGMOS model from {_SIGMOS_MODEL_URL}")
         response = requests.get(_SIGMOS_MODEL_URL, timeout=120)
