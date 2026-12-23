@@ -454,3 +454,52 @@ def test_materialize_preserves_passthrough_columns_with_src_prefix(tmp_path: Pat
     assert "_src_metadata" in df.columns, "_src_metadata passthrough column was dropped"
     assert df.loc[0, "_src_html"] == "keep-me"
     assert df.loc[0, "_src_metadata"] == "also-keep-me"
+
+
+@pytest.mark.parametrize("materialize_images", [True, False], ids=["with_images", "no_images"])
+def test_materialize_preserves_user_columns_named_like_parsed_source_ref(
+    tmp_path: Path, materialize_images: bool
+) -> None:
+    """User columns sharing exact names with internal _src_* helper columns must survive unchanged."""
+    img_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+    img_path = tmp_path / "img.jpg"
+    img_path.write_bytes(img_bytes)
+
+    row = {
+        "sample_id": "s1",
+        "position": 0,
+        "modality": "image" if materialize_images else "text",
+        "content_type": "image/jpeg" if materialize_images else "text/plain",
+        "text_content": None if materialize_images else "hello",
+        "binary_content": None,
+        "source_ref": InterleavedBatch.build_source_ref(path=str(img_path), member=None)
+        if materialize_images
+        else None,
+        "materialize_error": None,
+        "_src_path": "user/original/path.png",
+        "_src_member": "user-member",
+        "_src_byte_offset": 42,
+        "_src_byte_size": 99,
+        "_src_frame_index": 7,
+    }
+    schema_with_user_src_cols = (
+        INTERLEAVED_SCHEMA.append(pa.field("_src_path", pa.string()))
+        .append(pa.field("_src_member", pa.string()))
+        .append(pa.field("_src_byte_offset", pa.int64()))
+        .append(pa.field("_src_byte_size", pa.int64()))
+        .append(pa.field("_src_frame_index", pa.int64()))
+    )
+    task = InterleavedBatch(
+        dataset_name="d",
+        data=pa.Table.from_pylist([row], schema=schema_with_user_src_cols),
+    )
+
+    df = materialize_task_binary_content(task).to_pandas()
+
+    assert df.loc[0, "_src_path"] == "user/original/path.png"
+    assert df.loc[0, "_src_member"] == "user-member"
+    assert df.loc[0, "_src_byte_offset"] == 42
+    assert df.loc[0, "_src_byte_size"] == 99
+    assert df.loc[0, "_src_frame_index"] == 7
+    if materialize_images:
+        assert df.loc[0, "binary_content"] == img_bytes
