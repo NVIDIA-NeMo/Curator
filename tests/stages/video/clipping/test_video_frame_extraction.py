@@ -343,7 +343,7 @@ class TestVideoFrameExtractionStage:
         mock_logger.info.assert_called_with("PyNvcFrameExtractor not available, using FFmpeg CPU fallback")
 
         # Verify FFmpeg was called as fallback
-        mock_get_frames.assert_called_once_with(mock_temp_path, width=27, height=48, use_gpu=False)
+        mock_get_frames.assert_called_once_with(mock_temp_path, width=48, height=27, use_gpu=False)
 
         # The implementation returns None when frame extraction fails
         assert result is None
@@ -466,8 +466,8 @@ class TestVideoFrameExtractionStage:
         # Verify FFmpeg was called with CPU fallback
         mock_get_frames.assert_called_once_with(
             mock_temp_path,
-            width=27,
-            height=48,
+            width=48,
+            height=27,
             use_gpu=False,
         )
 
@@ -513,8 +513,8 @@ class TestVideoFrameExtractionStage:
         # Verify FFmpeg was called with correct parameters
         mock_get_frames.assert_called_once_with(
             mock_temp_path,
-            width=27,
-            height=48,
+            width=48,
+            height=27,
             use_gpu=False,
         )
 
@@ -560,8 +560,8 @@ class TestVideoFrameExtractionStage:
         # Verify FFmpeg was called with GPU enabled
         mock_get_frames.assert_called_once_with(
             mock_temp_path,
-            width=27,
-            height=48,
+            width=48,
+            height=27,
             use_gpu=True,
         )
 
@@ -655,6 +655,42 @@ class TestVideoFrameExtractionStage:
 
         # Should not create PyNvcFrameExtractor for FFmpeg mode
         assert not hasattr(stage, "pynvc_frame_extractor") or stage.pynvc_frame_extractor is None
+
+    @pytest.mark.parametrize("decoder_mode", ["ffmpeg_cpu", "pynvc"])
+    def test_process_ffmpeg_frame_shape_follows_output_hw(self, tmp_path: Path, decoder_mode: str) -> None:
+        """A real landscape video decodes to (num_frames, height, width, 3) for a non-square output_hw."""
+        import av
+
+        src = tmp_path / "landscape.mp4"
+        with av.open(str(src), "w") as container:
+            stream = container.add_stream("mpeg4", rate=10)
+            stream.width, stream.height, stream.pix_fmt = 64, 32, "yuv420p"
+            image = np.zeros((32, 64, 3), dtype=np.uint8)
+            image[:, 32:] = 255
+            for _ in range(5):
+                container.mux(stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
+            container.mux(stream.encode())
+
+        def decode_with_pyav(command: list[str], **_: Any) -> Mock:
+            # Honour the exact ffmpeg argv the stage builds, since CI has no ffmpeg CLI.
+            width, height = map(int, command[command.index("-s") + 1].split("x"))
+            with av.open(command[command.index("-i") + 1]) as container:
+                frames = [f.to_ndarray(width=width, height=height, format="rgb24") for f in container.decode(video=0)]
+            return Mock(returncode=0, communicate=Mock(return_value=(np.stack(frames).tobytes(), b"")))
+
+        stage = VideoFrameExtractionStage(output_hw=(16, 40), decoder_mode=decoder_mode)
+        stage.pynvc_frame_extractor = None
+        video = Video(
+            input_video=src,
+            source_bytes=src.read_bytes(),
+            metadata=VideoMetadata(framerate=10, width=64, height=32, duration=0.5, video_codec="mpeg4", num_frames=5),
+        )
+        with patch("nemo_curator.stages.video.clipping.video_frame_extraction.subprocess.Popen", decode_with_pyav):
+            frames = stage.process(VideoTask(dataset_name="test_dataset", data=video)).data.frame_array
+
+        assert frames.shape == (5, 16, 40, 3)
+        assert frames[:, :, :10].max() < 64
+        assert frames[:, :, 30:].min() > 191
 
 
 class TestVideoFrameExtractionStageRayDataResources:

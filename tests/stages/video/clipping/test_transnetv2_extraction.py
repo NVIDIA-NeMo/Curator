@@ -258,8 +258,9 @@ class TestTransNetV2ClipExtractionStage:
             with pytest.raises(ValueError, match="Run `FrameExtractionStage` stage prior"):
                 self.stage.process(task)
 
-    def test_process_wrong_frame_shape(self):
-        """Test processing with wrong frame shape."""
+    @pytest.mark.parametrize("frame_shape", [(28, 48, 3), (48, 27, 3)])
+    def test_process_wrong_frame_shape(self, frame_shape: tuple[int, int, int]):
+        """Test processing with wrong frame shape, including transposed (width, height) frames."""
         # Create video with wrong frame shape
         video_wrong_shape = Video(
             input_video=pathlib.Path("test_video.mp4"),
@@ -276,7 +277,7 @@ class TestTransNetV2ClipExtractionStage:
                 bit_rate_k=5000,
             ),
             clips=[],
-            frame_array=rng.integers(0, 255, (100, 28, 48, 3), dtype=np.uint8),  # Wrong height
+            frame_array=rng.integers(0, 255, (100, *frame_shape), dtype=np.uint8),
         )
 
         task = VideoTask(dataset_name="test_dataset", data=video_wrong_shape)

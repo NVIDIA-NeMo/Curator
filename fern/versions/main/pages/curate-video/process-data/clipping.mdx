@@ -145,7 +145,7 @@ Using extracted frames of size 27×48×3, the model predicts shot transitions, c
    ```
 
    <Info>
-   Frames must be `(27, 48, 3)` per frame; the stage accepts arrays shaped `(num_frames, 27, 48, 3)` and transposes from `(48, 27, 3)` automatically.
+   Frames must be `(27, 48, 3)` (height, width, RGB) per frame; the stage accepts arrays shaped `(num_frames, 27, 48, 3)` and raises a `ValueError` for any other shape.
    </Info>
 
 1. Configure TransNetV2 and run the stage in your pipeline to generate clips from the detected scenes.
