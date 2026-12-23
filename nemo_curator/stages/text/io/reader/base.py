@@ -84,17 +84,17 @@ class BaseReader(ProcessingStage[ReaderTask, DocumentBatch]):
                 )
                 raise RuntimeError(msg) from None
 
-    def process(self, task: ReaderTask) -> DocumentBatch:
+    def _read_document_batch(self, task: ReaderTask) -> DocumentBatch:
         output = self.read_task(task, dict(self.read_kwargs or {}), self.fields)
         self._validate_result(task, output.data)
-        return self._document_batch(task, output)
-
-    def _document_batch(self, task: ReaderTask, output: ReaderOutput) -> DocumentBatch:
-        batch = DocumentBatch(
+        return DocumentBatch(
             dataset_name=task.dataset_name,
             data=output.data,
             _metadata=output.metadata if output.metadata is not None else task._metadata,
         )
+
+    def process(self, task: ReaderTask) -> DocumentBatch:
+        batch = self._read_document_batch(task)
         if self._generate_ids or self._assign_ids:
             batch_key = self._id_generator_key(task)
             if self._generate_ids:
@@ -168,6 +168,34 @@ class BaseReader(ProcessingStage[ReaderTask, DocumentBatch]):
 @dataclass
 class BaseFileReader(BaseReader):
     """Base reader for file-group readers that consume lists of paths."""
+
+    def process_batch(self, tasks: list[FileGroupTask]) -> list[DocumentBatch]:
+        """Fetch existing ID ranges in one actor call while keeping one output per file group."""
+        if not self._assign_ids or len(tasks) <= 1:
+            return super().process_batch(tasks)
+
+        from nemo_curator.stages.deduplication.id_generator import CURATOR_DEDUP_ID_STR
+
+        batches = []
+        keys = []
+        pending = []
+        for task in tasks:
+            if not self.validate_input(task):
+                msg = f"Task {task!s} failed validation for stage {self}"
+                raise ValueError(msg)
+            batch = self._read_document_batch(task)
+            batches.append(batch)
+            if CURATOR_DEDUP_ID_STR in batch.get_columns():
+                logger.warning(f"Column {CURATOR_DEDUP_ID_STR} already exists in {task.data}, not re-assigning IDs")
+                continue
+            keys.append(self._id_generator_key(task))
+            pending.append(batch)
+
+        if pending:
+            ranges = ray.get(self.id_generator.get_batch_ranges.remote(keys))
+            for batch, (start, end) in zip(pending, ranges, strict=True):
+                self._append_ids(batch, start, end - start + 1)
+        return batches
 
     def read_task(
         self,
