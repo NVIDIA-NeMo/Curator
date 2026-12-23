@@ -96,7 +96,8 @@ as FILE in the Parquet footer. PyArrow (up to 26), and so pandas, cannot open su
 file; `InterleavedParquetReader` opens files with and without the mark.
 
 PyArrow has no support for FILE yet: `nemo_curator/utils/parquet_utils.py`
-adds and removes the footer mark around it.
+adds and removes the footer mark around it. `backend="cudf"` on either stage
+writes or reads on a GPU; writing the mark then needs cuDF 27.02 or later.
 
 ### Materialization
 

@@ -17,13 +17,17 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from nemo_curator.stages.interleaved.io.reader import InterleavedParquetReader
+from nemo_curator.stages.interleaved.io.readers import parquet as parquet_reader
 from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 from nemo_curator.stages.interleaved.io.readers.webdataset import InterleavedWebdatasetReaderStage
+from nemo_curator.stages.interleaved.io.writers import tabular
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.writers.webdataset import (
     InterleavedWebdatasetWriterStage,
@@ -34,7 +38,7 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
-from nemo_curator.utils.parquet_utils import open_parquet_file
+from nemo_curator.utils.parquet_utils import open_parquet_file, read_parquet_with_pyarrow
 
 from .conftest import file_reference_table, make_row
 
@@ -427,6 +431,103 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
         projected = InterleavedParquetReaderStage(fields=()).process(written_task)
         assert projected.to_pyarrow().to_pylist() == table.select(INTERLEAVED_SCHEMA.names).to_pylist()
     assert sizes[True] == sizes[False] + 5  # the mark, in the footer
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("write_backend", ["pyarrow", "cudf"])
+@pytest.mark.parametrize("file_logical_type", [False, True])
+def test_parquet_backends_read_each_others_files(tmp_path: Path, write_backend: str, file_logical_type: bool) -> None:
+    """A file written by either backend, with or without the FILE mark, reads back the same through both."""
+    # Writing the mark, and reading `inline` as FILE content, needs the first cuDF with Parquet FILE support.
+    cudf = pytest.importorskip("cudf", minversion="27.02.00a0" if file_logical_type else None)
+    table = file_reference_table().append_column("full", pa.array([[1.0, 2.0]] * 4, pa.list_(pa.float32(), 2)))
+    # Null rows of a fixed-size list: cuDF writes them wrong (NVIDIA/cudf#25819), PyArrow before 25 not at all.
+    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
+    table = table.append_column("vec", vectors)
+    task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path / "split=7"),  # a hive directory: both backends return it as a column
+        materialize_on_write=False,
+        mode="overwrite",
+        file_logical_type=file_logical_type,
+        backend=write_backend,
+    )
+    written_path = writer.process(task).data[0]
+
+    if file_logical_type:
+        # cuDF reads `inline` as bytes rather than text only inside a FILE group.
+        written = cudf.read_parquet(BytesIO(Path(written_path).read_bytes()))
+        assert written["source_ref"].dtype.fields["inline"] == cudf.ListDtype("uint8")
+
+    with Path(written_path).open("rb") as fobj:  # cuDF holds bytes as strings and must not write them as text
+        stored = open_parquet_file(fobj).schema_arrow.field("binary_content").type
+    assert pa.types.is_binary(stored) or pa.types.is_large_binary(stored)
+
+    written_task = FileGroupTask(dataset_name="test", data=[written_path])
+    in_directory = table.append_column("split", pa.array([7] * 4, pa.int32()))
+    for backend in ("pyarrow", "cudf"):
+        read_back = InterleavedParquetReaderStage(backend=backend).process(written_task)
+        assert read_back.to_pyarrow().to_pylist() == in_directory.to_pylist()
+
+        projected = InterleavedParquetReaderStage(backend=backend, fields=()).process(written_task)
+        assert projected.to_pyarrow().to_pylist() == table.select(INTERLEAVED_SCHEMA.names).to_pylist()
+
+    empty = InterleavedBatch(dataset_name="test", data=table.slice(0, 0), _metadata={"source_files": ["empty.tar"]})
+    empty_task = FileGroupTask(dataset_name="test", data=writer.process(empty).data)
+    for backend in ("pyarrow", "cudf"):
+        assert InterleavedParquetReaderStage(backend=backend).process(empty_task).to_pyarrow().num_rows == 0
+
+
+def test_cudf_backend_asks_for_a_gpu_and_calls_cudf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checked without a GPU: the cuDF helpers are swapped for PyArrow ones that record their arguments."""
+    calls = []
+
+    def write(table: pa.Table, fobj: BytesIO, **kwargs: object) -> None:
+        calls.append(kwargs)
+        pq.write_table(table, fobj)
+
+    def read(*args: object) -> pa.Table:
+        calls.append(args)
+        return read_parquet_with_pyarrow(*args)
+
+    monkeypatch.setattr(tabular, "write_parquet_with_cudf", write)
+    monkeypatch.setattr(parquet_reader, "read_parquet_with_cudf", read)
+    writer = InterleavedParquetWriterStage(
+        path=str(tmp_path), materialize_on_write=False, mode="overwrite", backend="cudf", file_logical_type=True
+    )
+    reader = InterleavedParquetReader(file_paths=str(tmp_path), backend="cudf").decompose()[-1]
+    assert (writer.resources.gpus, reader.resources.gpus, reader.backend) == (1, 1, "cudf")
+    assert InterleavedParquetWriterStage(path=str(tmp_path)).resources.gpus == 0
+
+    table = pa.Table.from_pylist([make_row("s1", 0, "text", text_content="caption")], schema=INTERLEAVED_SCHEMA)
+    task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
+    written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
+    assert reader.process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
+    assert calls[0]["file_columns"] == {"source_ref"}
+    assert len(calls) == 2
+
+    with pytest.raises(ValueError, match="backend must be"):
+        InterleavedParquetWriterStage(path=str(tmp_path), backend="gpu")
+    with pytest.raises(ValueError, match="backend must be"):
+        InterleavedParquetReaderStage(backend="gpu")
+
+
+@pytest.mark.gpu
+def test_cudf_reader_refuses_float16_columns(tmp_path: Path) -> None:
+    """cuDF returns float16 values as two-byte strings, so the reader stops unless the column is left out."""
+    pytest.importorskip("cudf")
+    table = file_reference_table()
+    halves = pa.FixedSizeListArray.from_arrays(pa.array(np.arange(8, dtype=np.float16)), 2)
+    task = InterleavedBatch(
+        dataset_name="test", data=table.append_column("emb", halves), _metadata={"source_files": ["shard.tar"]}
+    )
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "out"), materialize_on_write=False)
+    written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
+
+    with pytest.raises(NotImplementedError, match=r"float16 columns \['emb'\]"):
+        InterleavedParquetReaderStage(backend="cudf").process(written_task)
+    kept = InterleavedParquetReaderStage(backend="cudf", fields=("url",)).process(written_task)
+    assert kept.to_pyarrow().to_pylist() == table.to_pylist()
 
 
 @pytest.mark.parametrize(

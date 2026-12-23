@@ -15,15 +15,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import pyarrow as pa
 
 from nemo_curator.core.utils import split_table_by_group
 from nemo_curator.stages.interleaved.utils import resolve_storage_options
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
-from nemo_curator.utils.parquet_utils import read_parquet_with_pyarrow
+from nemo_curator.utils.parquet_utils import read_parquet_with_cudf, read_parquet_with_pyarrow
 
 from .base import BaseInterleavedReader
 
@@ -45,15 +46,29 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
     Files whose ``source_ref`` carries the Parquet ``FILE`` logical type, as
     ``InterleavedParquetWriterStage(file_logical_type=True)`` writes them, are read
     like any other file.
+
+    *backend* picks the engine: ``"pyarrow"`` (the default) reads on the CPU,
+    ``"cudf"`` on a GPU. With cuDF each file has to fit in GPU memory, and
+    passthrough columns come back with cuDF's types: fixed-size lists as lists,
+    binary as strings. Pass a *schema* that lists every column to keep to get them
+    back as written (*schema_overrides* keeps only the reserved columns and the
+    ones it names). cuDF cannot read ``float16`` columns: the stage raises unless
+    *fields* leaves them out.
     """
 
     fields: tuple[str, ...] | None = None
     max_batch_bytes: int | None = None
+    backend: Literal["pyarrow", "cudf"] = "pyarrow"
     name: str = "interleaved_parquet_reader"
 
     def __post_init__(self) -> None:
         super().__post_init__()
         self._storage_options = resolve_storage_options(io_kwargs=self.read_kwargs)
+        if self.backend == "cudf":
+            self.resources = Resources(cpus=1.0, gpus=1.0)
+        elif self.backend != "pyarrow":
+            msg = f"backend must be 'pyarrow' or 'cudf', got {self.backend!r}"
+            raise ValueError(msg)
 
     def _null_fill_missing_columns(self, table: pa.Table) -> pa.Table:
         """Null-fill any reserved or extra *fields* columns absent from *table*.
@@ -79,8 +94,9 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
 
         # Reserved columns in schema order, then *fields*; names a file lacks are null-filled after the read.
         columns = None if self.fields is None else list(dict.fromkeys([*INTERLEAVED_SCHEMA.names, *self.fields]))
+        read_parquet = read_parquet_with_cudf if self.backend == "cudf" else read_parquet_with_pyarrow
         for path in task.data:
-            table = read_parquet_with_pyarrow(path, self._storage_options, columns)
+            table = read_parquet(path, self._storage_options, columns)
             for sid in table["sample_id"].unique().to_pylist():
                 sample_id_to_path.setdefault(sid, path)
             # Per file, so that a task can mix files with the old JSON source_ref and the FILE struct.

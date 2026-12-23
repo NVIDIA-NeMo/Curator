@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -21,11 +23,13 @@ import pytest
 
 from nemo_curator.utils.parquet_utils import (
     FILE_REFERENCE_TYPE,
+    _byte_lists_as_binary,
     _file_mark,
     empty_null_list_rows,
     mark_file_columns,
     open_parquet_file,
     read_parquet_with_pyarrow,
+    write_parquet_with_cudf,
 )
 
 
@@ -107,6 +111,24 @@ def test_read_adds_hive_partition_directories(tmp_path: Path) -> None:
     assert read_parquet_with_pyarrow(str(tmp_path / "plain.parquet"), {}).equals(file_table)
 
 
+def test_byte_lists_as_binary_keeps_nulls_and_slices() -> None:
+    """cuDF returns the bytes of a FILE group as ``list<uint8>``: they come back as binary, row for row."""
+    inline = pa.array([[1], [97, 98], None, [], [99, 100, 101]], pa.list_(pa.uint8()))
+    structs = pa.StructArray.from_arrays(
+        [inline, pa.array(["u"] * 5)], names=["inline", "uri"], mask=pa.array([False, False, False, True, False])
+    )
+    column = pa.chunked_array([structs.slice(1), structs.slice(0, 0)])
+    result = _byte_lists_as_binary(column)
+    assert result.type == pa.struct([("inline", pa.binary()), ("uri", pa.string())])
+    assert result.to_pylist() == [
+        {"inline": b"ab", "uri": "u"},
+        {"inline": None, "uri": "u"},
+        None,
+        {"inline": b"cde", "uri": "u"},
+    ]
+    assert _byte_lists_as_binary(pa.chunked_array([], structs.type)).type == result.type
+
+
 def test_empty_null_list_rows() -> None:
     """Null rows of a list span no child values afterwards, which old PyArrow and cuDF need to write them."""
     fixed = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
@@ -119,3 +141,10 @@ def test_empty_null_list_rows() -> None:
     # Without null rows there is nothing to rebuild: the column keeps its fixed size, as main wrote it.
     full = pa.table({"fixed": fixed.drop_null()})
     assert empty_null_list_rows(full).equals(full)
+
+
+def test_cudf_write_names_the_version_the_file_mark_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cuDF before 27.02 cannot write the mark: the error names the version, before anything reaches a GPU."""
+    monkeypatch.setitem(sys.modules, "cudf", SimpleNamespace(__version__="26.10.00"))
+    with pytest.raises(NotImplementedError, match=r"needs cuDF 27\.02 or later, found 26\.10\.00"):
+        write_parquet_with_cudf(pa.table({"source_ref": [None]}), BytesIO(), file_columns={"source_ref"})

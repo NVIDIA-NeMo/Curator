@@ -17,15 +17,18 @@
 ``FILE_REFERENCE_TYPE`` is the struct a ``FILE`` column holds. PyArrow (up to 26) can
 neither write nor open a file with a column marked as ``FILE``, so the mark is added
 to, or taken out of, the file footer around PyArrow's own writer and reader; data
-pages are not touched.
+pages are not touched. The cuDF functions read and write the mark themselves (the
+write needs cuDF 27.02 or later).
 """
 
 from __future__ import annotations
 
 import contextlib
+import io
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from fsspec.core import url_to_fs
@@ -216,7 +219,8 @@ def empty_null_list_rows(table: pa.Table) -> pa.Table:
     """Rebuild the list columns of *table* so that no null row spans child values.
 
     A cast from a fixed-size list leaves such rows, and every null row of a fixed-size list is one, so a
-    fixed-size list with null rows becomes a list. Writers call this where ``PYARROW_LT_25`` holds.
+    fixed-size list with null rows becomes a list. Writers call this where ``PYARROW_LT_25`` holds, and before
+    every cuDF write: cuDF writes such a row as a non-null list (NVIDIA/cudf#25819).
     """
     # shortcut: top-level columns only, a fixed-size list inside a struct or a list is left as it is
     rows = pa.array(range(table.num_rows), pa.int64())
@@ -226,3 +230,107 @@ def empty_null_list_rows(table: pa.Table) -> pa.Table:
         if "list<" in str(col.type):
             table = table.set_column(i, table.field(i).with_type(col.type), col.take(rows))
     return table
+
+
+# ---------------------------------------------------------------- cuDF: needs a GPU, holds a whole file on it
+def read_parquet_with_cudf(
+    path: str, storage_options: dict[str, Any], columns: Sequence[str] | None = None
+) -> pa.Table:
+    """Read *path*, or only those of *columns* that the file or its ``key=value`` directories have, through cuDF."""
+    import cudf
+
+    # cuDF gets the bytes, not the path: given a path it inspects the file with PyArrow first (NVIDIA/cudf#25818).
+    fs, fs_path = url_to_fs(path, **storage_options)
+    raw = io.BytesIO(fs.cat_file(fs_path))
+    schema = open_parquet_file(raw).schema_arrow
+    if float16 := [f.name for f in schema if _has_float16(f.type) and (columns is None or f.name in columns)]:
+        # cuDF hands the two bytes of each value back as a string.
+        msg = f"cuDF cannot read the float16 columns {float16} of {path}: use backend='pyarrow' or leave them out"
+        raise NotImplementedError(msg)
+    raw.seek(0)
+    # cuDF skips the names the file lacks.
+    table = cudf.read_parquet(raw, columns=None if columns is None else list(columns)).to_arrow(preserve_index=False)
+    for i, column in enumerate(table.columns):
+        if pa.types.is_struct(column.type) and any(_is_byte_list(f.type) for f in column.type):
+            table = table.set_column(i, table.field(i).name, _byte_lists_as_binary(column))
+    return _add_partition_columns(table.replace_schema_metadata(), fs_path, columns)
+
+
+def _has_float16(dtype: pa.DataType) -> bool:
+    return pa.types.is_float16(dtype) or any(_has_float16(dtype.field(i).type) for i in range(dtype.num_fields))
+
+
+def _is_byte_list(dtype: pa.DataType) -> bool:
+    return pa.types.is_list(dtype) and dtype.value_type == pa.uint8()
+
+
+def _byte_lists_as_binary(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """The struct *column* with its ``list<uint8>`` children as binary: cuDF reads the bytes of a ``FILE`` group so.
+
+    Nothing is copied: both types are offsets over one byte buffer.
+    """
+    target = pa.struct([f.with_type(pa.binary()) if _is_byte_list(f.type) else f for f in column.type])
+    chunks = []
+    for chunk in column.chunks:
+        children = []
+        for i, field in enumerate(chunk.type):
+            child = chunk.field(i)
+            if _is_byte_list(field.type):
+                validity, offsets = child.buffers()[:2]
+                data = child.values.buffers()[1].slice(child.values.offset)
+                buffers = [validity, offsets, data]
+                child = pa.Array.from_buffers(pa.binary(), len(child), buffers, child.null_count, child.offset)
+            children.append(child)
+        chunks.append(pa.StructArray.from_arrays(children, fields=list(target), mask=chunk.is_null()))
+    return pa.chunked_array(chunks, type=target)
+
+
+def _cudf_type(dtype: pa.DataType) -> pa.DataType:
+    """The type cuDF takes in place of *dtype*: it has no binary and no fixed-size list."""
+    if pa.types.is_binary(dtype):
+        return pa.string()
+    if pa.types.is_large_binary(dtype):
+        return pa.large_string()
+    if pa.types.is_struct(dtype):
+        return pa.struct([f.with_type(_cudf_type(f.type)) for f in dtype])
+    if pa.types.is_fixed_size_list(dtype):
+        return pa.list_(dtype.value_field)
+    return dtype
+
+
+def _binary_column_paths(schema: pa.Schema) -> set[str]:
+    """Names of the binary columns of *schema*, a struct child as ``parent.child`` the way cuDF names it."""
+    flat = schema.empty_table()
+    while any(pa.types.is_struct(f.type) for f in flat.schema):
+        flat = flat.flatten()
+    return {f.name for f in flat.schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)}
+
+
+def write_parquet_with_cudf(
+    table: pa.Table,
+    fobj: BinaryIO,
+    file_columns: set[str] | None = None,
+    **write_kwargs: Any,  # noqa: ANN401
+) -> None:
+    """Write *table* with *file_columns* marked as ``FILE``; *write_kwargs* go to ``cudf.DataFrame.to_parquet``."""
+    import cudf
+
+    table = empty_null_list_rows(table)
+    # cuDF has no binary type (NVIDIA/cudf#23492): bytes go in as strings and the named columns are written as binary.
+    columns = [
+        pc.cast(col, options=pc.CastOptions(target_type=_cudf_type(col.type), allow_invalid_utf8=True))
+        for col in table.columns
+    ]
+    write_kwargs.setdefault("row_group_size_rows", 128_000)
+    if file_columns:
+        # `release` leaves out the nightly suffix, so 27.02.00a47 counts as 27.02.
+        if Version(cudf.__version__).release < (27, 2):
+            msg = f"marking {sorted(file_columns)} as FILE needs cuDF 27.02 or later, found {cudf.__version__}"
+            raise NotImplementedError(msg)
+        write_kwargs["file_columns"] = file_columns
+    cudf.DataFrame.from_arrow(pa.table(columns, names=table.column_names)).to_parquet(
+        fobj,
+        index=False,
+        output_as_binary=_binary_column_paths(table.schema),
+        **write_kwargs,
+    )
