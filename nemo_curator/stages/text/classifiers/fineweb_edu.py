@@ -53,6 +53,7 @@ class FineWebModelStage(ModelStage):
         autocast: Whether to use autocast. When True, we trade off minor accuracy for faster inference.
             Defaults to True.
         keep_tokens: Whether to keep the input tokens in the output dataframe. Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -67,6 +68,7 @@ class FineWebModelStage(ModelStage):
         has_seq_order: bool = True,
         autocast: bool = True,
         keep_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -76,6 +78,7 @@ class FineWebModelStage(ModelStage):
             padding_side=DEBERTA_TOKENIZER_PADDING_SIDE,
             unpack_inference_batch=True,
             autocast=autocast,
+            prefetch_batches=prefetch_batches,
         )
 
         self.label_field = label_field
@@ -127,6 +130,12 @@ class FineWebModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
+        if not collected_output:
+            df_cpu[self.float_score_field] = pd.Series([], dtype=float, index=df_cpu.index)
+            df_cpu[self.int_score_field] = pd.Series([], dtype=int, index=df_cpu.index)
+            df_cpu[self.label_field] = pd.Series([], dtype=object, index=df_cpu.index)
+            return df_cpu
+
         df_cpu[self.float_score_field] = collected_output[self.float_score_field]
         df_cpu[self.int_score_field] = collected_output[self.int_score_field]
         df_cpu[self.label_field] = collected_output[self.label_field]
@@ -161,6 +170,7 @@ class _FineWebBaseClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -178,6 +188,7 @@ class _FineWebBaseClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
     autocast: bool = True
     keep_tokens: bool = False
     use_existing_tokens: bool = False
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -211,6 +222,7 @@ class _FineWebBaseClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
             has_seq_order=self.sort_by_length,
             autocast=self.autocast,
             keep_tokens=self.keep_tokens,
+            prefetch_batches=self.prefetch_batches,
         )
         self.stages.append(model_stage)
 
@@ -254,6 +266,7 @@ class FineWebEduClassifier(_FineWebBaseClassifier):
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -271,6 +284,7 @@ class FineWebEduClassifier(_FineWebBaseClassifier):
         autocast: bool = True,
         keep_tokens: bool = False,
         use_existing_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=FINEWEB_EDU_MODEL_IDENTIFIER,
@@ -287,6 +301,7 @@ class FineWebEduClassifier(_FineWebBaseClassifier):
             autocast=autocast,
             keep_tokens=keep_tokens,
             use_existing_tokens=use_existing_tokens,
+            prefetch_batches=prefetch_batches,
         )
 
         self.name = format_name_with_suffix(FINEWEB_EDU_MODEL_IDENTIFIER)
@@ -317,6 +332,7 @@ class FineWebMixtralEduClassifier(_FineWebBaseClassifier):
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -334,6 +350,7 @@ class FineWebMixtralEduClassifier(_FineWebBaseClassifier):
         autocast: bool = True,
         keep_tokens: bool = False,
         use_existing_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=FINEWEB_MIXTRAL_EDU_MODEL_IDENTIFIER,
@@ -350,6 +367,7 @@ class FineWebMixtralEduClassifier(_FineWebBaseClassifier):
             autocast=autocast,
             keep_tokens=keep_tokens,
             use_existing_tokens=use_existing_tokens,
+            prefetch_batches=prefetch_batches,
         )
 
         self.name = format_name_with_suffix(FINEWEB_MIXTRAL_EDU_MODEL_IDENTIFIER)
@@ -380,6 +398,7 @@ class FineWebNemotronEduClassifier(_FineWebBaseClassifier):
         use_existing_tokens: Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches: Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -397,6 +416,7 @@ class FineWebNemotronEduClassifier(_FineWebBaseClassifier):
         autocast: bool = True,
         keep_tokens: bool = False,
         use_existing_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=FINEWEB_NEMOTRON_EDU_MODEL_IDENTIFIER,
@@ -413,6 +433,7 @@ class FineWebNemotronEduClassifier(_FineWebBaseClassifier):
             autocast=autocast,
             keep_tokens=keep_tokens,
             use_existing_tokens=use_existing_tokens,
+            prefetch_batches=prefetch_batches,
         )
 
         self.name = format_name_with_suffix(FINEWEB_NEMOTRON_EDU_MODEL_IDENTIFIER)
