@@ -298,17 +298,19 @@ class BulkRapidsMPFShuffler(RapidsMPFActor):  # pragma: no cover
 
         self.shuffler.wait()
         for partition_id in self.shuffler.local_partitions():
-            packed_chunks = self.shuffler.extract(partition_id)
-            partition = unpack_and_concat(
-                unspill_partitions(
-                    packed_chunks,
+            # A generator local would keep the previous table alive while unpacking the next one.
+            yield (
+                partition_id,
+                unpack_and_concat(
+                    unspill_partitions(
+                        self.shuffler.extract(partition_id),
+                        br=self.br,
+                        allow_overbooking=True,
+                    ),
                     br=self.br,
-                    allow_overbooking=True,
+                    stream=DEFAULT_STREAM,
                 ),
-                br=self.br,
-                stream=DEFAULT_STREAM,
             )
-            yield partition_id, partition
 
     def extract_and_write(self, column_names: list[str]) -> list[tuple[int, str]]:
         """
@@ -322,5 +324,6 @@ class BulkRapidsMPFShuffler(RapidsMPFActor):  # pragma: no cover
         partition_paths = []
         for partition_id, partition in self.extract():
             path = self.write_table(partition, self.output_path, partition_id, column_names)
+            del partition
             partition_paths.append((partition_id, path))
         return partition_paths

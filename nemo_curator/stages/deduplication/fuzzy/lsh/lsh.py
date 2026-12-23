@@ -281,11 +281,10 @@ class LSHActor(BulkRapidsMPFShuffler):
             df = pylibcudf_to_cudf_dataframe(partition, column_names=column_names)
             # Group by bucket ID
             grouped_df = self.group_by_bucket(df)
+            del df, partition
 
-            # Yield the result immediately instead of collecting in a list
             yield partition_id, grouped_df
-            # Clean up memory
-            del df, grouped_df
+            del grouped_df
 
     def extract_and_write(self) -> list[dict[str, Any]]:
         """

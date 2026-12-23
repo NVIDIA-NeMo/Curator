@@ -126,11 +126,13 @@ class TestShuffleStage:
         assert len(result_tasks) == expected_output_partitions
 
         unique_keys_per_partition = {}
+        output_frames = []
         for partition_id, task in enumerate(result_tasks):
             files = task.data if isinstance(task.data, list) else [task.data]
             for file in files:
                 assert os.path.exists(file), f"File {file} does not exist"
                 df = cudf.read_parquet(file)
+                output_frames.append(df)
                 if len(df) > 0:
                     unique_keys_per_partition[partition_id] = len(df.drop_duplicates(subset=shuffle_on))
         total_unique_keys = sum(list(unique_keys_per_partition.values()))
@@ -138,6 +140,8 @@ class TestShuffleStage:
         assert total_unique_keys == expected_unique_keys, (
             f"Total unique keys {total_unique_keys} does not match expected {expected_unique_keys}"
         )
+        output = cudf.concat(output_frames, ignore_index=True)
+        assert output.sort_values("id", ignore_index=True).equals(test_data_df.sort_values("id", ignore_index=True))
 
     def test_overwrite_existing_output_dir(
         self,
