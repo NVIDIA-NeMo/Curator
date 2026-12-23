@@ -201,16 +201,16 @@ When the next docs train is cut (replace `XX.YY` and `vX.Y.Z` with the values co
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `fern-docs-ci.yml` | PR touching Fern docs or preview/check code | Token-free `fern check`; no staging regression tests or authenticated autodocs generation |
-| `fern-docs-preview.yml` | Push to an approved upstream `pull-request/<number>` mirror | Verify the current PR head, generate a preview with trusted configuration and pinned tooling, and post a comment; remove stale preview comments when docs changes are reverted |
-| `publish-fern-docs.yml` | push of `docs/v*` tag, or manual dispatch | Publish to docs.nvidia.com/nemo/curator |
+| `fern-docs-preview.yml` | Organization dispatch on `main` after `/ok to test` mirrors the PR head to `pull-request/<number>` | Verify the current PR head and its mirror, stage a preview from trusted configuration, post a comment, and report a `Preview Fern Docs` status on the PR commit; remove stale preview comments when docs changes are reverted |
+| `publish-fern-docs.yml` | Organization dispatch for a pushed `docs/v*` tag, or manual dispatch on `main` | Publish to docs.nvidia.com/nemo/curator |
 
-Required org secret: **`DOCS_FERN_TOKEN`** (issued via `fern token` on a privileged dashboard account).
+No Fern token reaches these workflows. The shared Fern docs service holds it, accepts requests only from these workflows on `main`, and runs Fern CLI **5.149.0**, including the `nemo-curator` library reference, on the tree the job sends.
 
-PRs that touch `fern/**` get a preview after their current head is approved and mirrored upstream, including vetted fork PRs. Direct fork runs do not receive the publishing token. This workflow has no `PUBLISH_FERN` feature-flag gate.
+PRs that touch `fern/**` get a preview after `/ok to test` mirrors their current head upstream, including vetted fork PRs. This workflow has no `PUBLISH_FERN` feature-flag gate.
 
 Preview navigation, components, organization and tooling come from `main`; PRs supply only documentation content and assets. Existing unchanged trusted symlinks (such as `versions/latest.yml`) are allowed; new or retargeted PR symlinks are rejected. Explicit page/asset deletions relative to the PR merge base are applied, while pages added only on newer `main` remain available. Navigation changes are not previewed until they land on `main`; deleting a still-referenced page can therefore fail the build rather than silently showing its old content.
 
-Fern CLI **5.149.0** is pinned in workflow code with `FERN_NO_VERSION_REDIRECTION=true`. Preview token access is limited to library generation and publication. The comment URL must match the exact expected Fern preview host; no authenticated page-link request is made. Reverting all docs changes removes existing bot preview comments without publishing or accessing the Fern token.
+The comment URL must match the exact expected Fern preview host; no authenticated page-link request is made. Reverting all docs changes removes existing bot preview comments without publishing.
 
 ### Publishing to production
 
@@ -219,7 +219,7 @@ git tag docs/v1.2.0
 git push origin docs/v1.2.0
 ```
 
-Or trigger manually from the **Actions** tab → **Publish Fern Docs** → **Run workflow**.
+A tag publishes only when its commit is on `main` or a protected `rX.Y.Z` release branch. Or trigger manually from the **Actions** tab → **Publish Fern Docs** → **Run workflow** on `main`.
 
 ## Commits
 

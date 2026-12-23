@@ -24,16 +24,19 @@ permissions:
 
 jobs:
   code-freeze:
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_code_freeze.yml@fb3b45eed8585aafae60297464a004eb209fc95a # code freeze: /cherrypick PSA
+    permissions:
+      contents: read
+      id-token: write
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_code_freeze.yml@ef5bdc50a769fa69c86be05782f8c03233268d38
     with:
-      app-id: ${{ vars.BOT_ID }}
-      environment-name: public
+      release-environment: public
+      freeze-source-branch: main
       library-name: NeMo Curator
       python-package: nemo_curator
       release-type: ${{ inputs.release-type }}
       freeze-commit: ${{ inputs.freeze-commit }}
       dry-run: ${{ inputs.dry-run }}
     secrets:
-      BOT_KEY: ${{ secrets.BOT_KEY }}
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
       SLACK_WEBHOOK: ${{ secrets.SLACK_RELEASE_ENDPOINT }}
       SLACK_WEBHOOK_ADMIN: ${{ secrets.SLACK_WEBHOOK_ADMIN }}

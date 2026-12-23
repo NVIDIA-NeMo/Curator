@@ -42,7 +42,7 @@ def sortformer_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Recipe
             "stages": [
                 {"ref": "ManifestReader", "params": {"manifest_path": str(tmp_path / "input.jsonl")}},
                 {
-                    "ref": "InferenceSortformerStage",
+                    "ref": "InferenceDiarizationStage",
                     "params": {
                         "adapter_target": "nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter",
                         "adapter_kwargs": {
@@ -413,12 +413,12 @@ def test_unreadable_local_dependency_never_reuses_same_identity(
             "engine_path",
         ),
         (
-            "InferenceSortformerStage",
+            "InferenceDiarizationStage",
             "nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter",
             "engine_path",
         ),
         (
-            "InferenceSortformerStage",
+            "InferenceDiarizationStage",
             "nemo_curator.models.audio.speaker_diarization.sortformer_tensorrt.TensorRTSortformerAdapter",
             "runtime_module_path",
         ),
@@ -430,7 +430,7 @@ def test_replaced_adapter_files_invalidate_only_the_affected_suffix(
     dependency = tmp_path / "adapter-input.bin"
     dependency.write_bytes(b"first version")
     adapter_kwargs = {parameter: str(dependency)}
-    if stage_ref == "InferenceSortformerStage":
+    if stage_ref == "InferenceDiarizationStage":
         adapter_kwargs = {**sortformer_recipe.stages[1].params["adapter_kwargs"], **adapter_kwargs}
     recipe = Recipe.from_dict(
         {

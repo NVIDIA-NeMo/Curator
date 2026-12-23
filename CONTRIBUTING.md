@@ -219,8 +219,7 @@ Comment `/review` on a pull request for the formal review service. Use
 `/review mode=strict` for deeper analysis, or add `model=claude` to select a
 Claude reviewer instead of the default Codex reviewer. `/review help` lists
 all options. The retired `/claude review` and `/claude strict-review` commands
-only reply with migration instructions; they do not run or automatically
-request a review.
+do nothing.
 
 Curator's review profile in CI-Events selects its local copy of the
 [Ponytail review skill](https://github.com/NVIDIA-NeMo/CI-Events-Workflows/blob/main/skills/ponytail-review/SKILL.md).

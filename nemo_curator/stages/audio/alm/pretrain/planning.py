@@ -529,7 +529,7 @@ class SnippetRepetitionFilterStage(AgentReady, ProcessingStage[AudioTask, AudioT
     ngram_n: int = 10
     ngram_max_count: int = 3
     cache_dir: str | None = None
-    hf_token: str | None = None
+    hf_token: str | None = field(default=None, repr=False)
 
     name: str = "SnippetRepetitionFilter"
     batch_size: int = 1

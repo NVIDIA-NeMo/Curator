@@ -57,7 +57,7 @@ class _PreparedTurn:
 
 
 @dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
-class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
+class MergeConversationStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     """Merge nested conversation turns into audio and matching annotations.
 
     Each input ``AudioTask`` must contain ``conversation_id`` and a ``turns``
@@ -119,7 +119,7 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
         speaker_artifacts_key: Output per-speaker channel index and file paths.
     """
 
-    name = "MergeConversationSDPStage"  # a class attribute, not a field, so a subclass can override it
+    name = "MergeConversationStage"  # a class attribute, not a field, so a subclass can override it
     output_conversations_dir: str
     max_pause_duration: float = 2.0
     max_intra_turn_pause: float = 1.0
@@ -295,7 +295,7 @@ class MergeConversationSDPStage(AgentReady, ProcessingStage[AudioTask, AudioTask
                 msg = "Each turn requires a unique integer turn_index"
                 raise ValueError(msg)
             indices.add(index)
-            MergeConversationSDPStage._validate_paths(entry)
+            MergeConversationStage._validate_paths(entry)
             overlap = entry.get("overlap", 0)
             if not isinstance(overlap, (int, float)) or not math.isfinite(overlap):
                 msg = "Turn overlap must be finite"

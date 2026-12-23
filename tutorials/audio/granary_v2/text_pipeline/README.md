@@ -1,115 +1,75 @@
-# Process English audio transcripts
+# Granary v2 text stage
 
-Turn existing ASR transcripts into punctuated, normalized text and useful text
-features. Records remain `AudioTask` objects throughout; this pipeline reads no
-audio waveforms. The two bundled English examples need no data download.
-
-```mermaid
-flowchart TD
-    A[Read audio manifest] --> B[Recover named entities]
-    B --> C[Restore punctuation and capitalization]
-    C --> D[Identify and verify language]
-    D --> E[Normalize written text to spoken form]
-    E --> F[Captioning + code switching + speech QA]
-    F --> G[Restore written numbers and abbreviations]
-    G --> H[Remove speech disfluencies]
-    H --> I[Write enriched audio manifest]
-```
-
-[text_pipeline.yaml](text_pipeline.yaml) lists the complete pipeline. Its seven
-`AudioTextLLMStage` instances perform nine operations: the three text features
-share one stage and run concurrently against the same normalized transcript.
+[pipeline.yaml](pipeline.yaml) is the text stage of the Granary v2
+English and European pipelines. It enriches one ASR group's output with eight
+operations (PnC, language ID, text normalization, captioning, code switching,
+speech QA, ITN and disfluency removal) on the Qwen3.6-27B-FP8 server its
+`inference_server` block defines in [common.yaml](common.yaml): Ray Serve
+replicas of two GPUs each, up to four. It has no entity-recovery step. It runs as its own job, from the group's
+`<stem>_asr.jsonl` to `<stem>.jsonl`, after the [metadata](../metadata/README.md) and
+[ASR](../asr_pipeline/README.md) stages.
+[pipeline_sharded.yaml](pipeline_sharded.yaml) runs the same operations on sharded input and writes one manifest per
+shard; see the [sharded text example](#sharded-text-example).
 
 ## 1. Prepare the environment
 
-Use one Linux x86_64 node with Docker, the NVIDIA Container Toolkit, and a driver
-compatible with CUDA 13.0. The serving configuration uses eight H100 80 GB GPUs:
-four Gemma FP8 replicas with two GPUs each. Earlier EOS runs exposed 224 logical CPUs;
-the seven processing stages can reserve 84 CPUs in total, with additional CPUs
-needed for Ray, serving, reading and writing. A two-row input reduces processing
-work but keeps these settings.
+This stage runs in the `curator-granary-full` image, with the `model_dir` and on the node of the metadata tutorial's
+[shared environment](../metadata/README.md#1-build-and-prepare-the-shared-environment). The text model downloads from
+Hugging Face on first use unless already cached; setting `model_identifier` to a local snapshot directory avoids that.
+For other GPU counts, Ray detects the node's GPUs; set
+`inference_server.models.0.deployment_config.autoscaling_config.max_replicas` (two GPUs each) and, if needed,
+`ray_client.num_cpus`.
 
-Clone [NeMo Curator](https://github.com/NVIDIA-NeMo/Curator), check out the branch
-or commit containing this tutorial, and start in that checkout's root. Build the
-checked-in Dockerfile with its locked dependencies; use this same checkout and
-image for the tutorial and benchmarks. Internet access is needed during the build
-and the first server startup to download packages and model weights.
-
-Create the dedicated builder once. Its 12 GiB memory limit, disabled swap and
-single-CPU affinity contain the project's native extension compilation; allow
-additional memory for your host applications. Reuse this builder for later builds.
-
-Create fresh output and cache directories and an input directory. The input
-directory can stay empty for the bundled examples. For benchmarking, place your
-English cohort at `text_processing_data/english/manifest.jsonl` before proceeding.
-
-```bash
-git rev-parse HEAD
-docker buildx create --name curator-audio-text-bounded --driver docker-container \
-  --driver-opt image=moby/buildkit:v0.15.0 \
-  --driver-opt memory=12g,memory-swap=12g,cpuset-cpus=0,cpu-quota=100000,cpu-period=100000
-docker buildx build --builder curator-audio-text-bounded --load \
-  -f docker/Dockerfile -t curator-audio-text .
-mkdir -p text_processing_output text_processing_data/english .cache/audio-text
-docker run --rm -it --name curator-audio-text --gpus all --ipc=host \
-  --mount type=bind,src="$PWD/text_processing_data",dst=/data,readonly \
-  --mount type=bind,src="$PWD/text_processing_output",dst=/output \
-  --mount type=bind,src="$PWD/.cache/audio-text",dst=/cache \
-  --env HF_HOME=/cache/huggingface \
-  curator-audio-text bash
-```
-
-The project image includes Python 3.13, the audio and `inference_server`
-dependencies, `etcd`, and `nats-server`. There are two Python environments:
-
-| Package | Driver, from `uv.lock` | Dynamo model worker |
-| --- | --- | --- |
-| ai-dynamo | 1.3.1 | 1.3.1 |
-| vLLM | 0.22.0+cu130 | 0.23.0+cu130 |
-| Transformers | 4.57.6 | 5.8.0 |
-| Torch | 2.11.0+cu130 | 2.11.0+cu130 |
-| Ray | 2.57.0 | 2.57.0 |
-
-Curator creates isolated model-worker environments from the driver environment,
-installs the matching Dynamo vLLM extra using CUDA 13.0 wheels, and applies the
-YAML's Transformers override there. Keep the driver's Transformers version;
-audio dependencies require it. Other worker dependencies are resolved at startup.
-The commands below keep one server running for the tutorial and both benchmarks,
-so all three runs use the same resolved environment and model weights. Keep
-`/cache` to reuse weights and compilation artifacts with the same runtime and GPU
-architecture.
+The input is the group's `$ASR_FILE` from the [ASR tutorial](../asr_pipeline/README.md). Keep the values the metadata
+tutorial set (`MODELS`, `DATA`, `OUTPUT`, `GROUP`, `ASR_FILE`, `OUT_FILE` and `LANGS`).
 
 ## 2. Start the model server
 
-In the container, start a Ray cluster and the existing `InferenceServer` API.
-The Python snippet instantiates the **same `inference_server` block** from the
-pipeline YAML; it does not construct another serving recipe.
+The text stage needs the text server. Start the container in a first terminal, unless the ASR tutorial's is still
+open:
 
 ```bash
+docker run --rm -it --name granary --gpus all --ipc=host \
+  -v "$MODELS:$MODELS:ro" -v "$DATA:$DATA:ro" \
+  -v "$PWD/.cache/granary:/cache" -v "$OUTPUT:/output" \
+  -e HF_HOME=/cache/huggingface -e HF_HUB_OFFLINE -e MODELS -e DATA -e GROUP -e ASR_FILE -e OUT_FILE \
+  curator-granary-full bash
+```
+
+In the container, start a Ray cluster from the text YAML's `ray_client` block and the server from its
+`inference_server` block. Its replicas start when the text stage sends requests and take up to all eight GPUs, so no
+metadata or ASR job can run while it is up:
+
+```bash
+source /opt/venv/env.sh
 set -euo pipefail
-cd /opt/Curator
-# Match Curator's state API limits before starting the external Ray cluster.
-export RAY_MAX_LIMIT_FROM_API_SERVER=40000
-export RAY_MAX_LIMIT_FROM_DATA_SOURCE=40000
-ray start --head --node-ip-address=127.0.0.1 --port=6379 --num-gpus=8
-export RAY_ADDRESS=127.0.0.1:6379
+RAY_AUTH_TOKEN="$(openssl rand -hex 32)"
+export RAY_AUTH_MODE=token RAY_AUTH_TOKEN
+printf '%s\n' "$RAY_AUTH_TOKEN" > /tmp/ray_auth_token
 python -u - <<'PY_SERVER' 2>&1 | tee /output/server.log
+import os
 from pathlib import Path
 from threading import Event
 
 from huggingface_hub import snapshot_download
+from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
-from omegaconf import OmegaConf
 
-cfg = OmegaConf.load("tutorials/audio/granary_v2/text_pipeline/text_pipeline.yaml")
-cfg.cache_root = "/cache/compilation"
+from nemo_curator.config.run import create_ray_client_from_yaml
+
+with initialize_config_dir(config_dir=os.path.abspath("tutorials/audio/granary_v2/text_pipeline"), version_base=None):
+    cfg = compose(
+        "pipeline",
+        overrides=[f"model_dir={os.environ['MODELS']}", "output_dir=/output/run", "cache_root=/cache/compilation"],
+    )
+# Keep the served model name as the Hub id after model_identifier becomes a local snapshot path.
 cfg.model_name = str(cfg.model_name)
 cfg.model_identifier = snapshot_download(
-    repo_id=cfg.model_identifier,
-    revision=cfg.inference_server.models[0].engine_kwargs.revision,
+    repo_id=cfg.model_identifier, revision=cfg.inference_server.models[0].engine_kwargs.revision
 )
-with instantiate(cfg.inference_server) as server:
-    Path("/output/endpoint.txt").write_text(server.endpoint + "\n")
+with create_ray_client_from_yaml(cfg), instantiate(cfg.inference_server) as server:
+    Path("/tmp/ray_address").write_text(os.environ["RAY_ADDRESS"] + "\n")
+    Path("/tmp/endpoint").write_text(server.endpoint + "\n")
     print(f"Ready: {server.endpoint}. Keep this terminal open; Ctrl-C stops serving.", flush=True)
     try:
         Event().wait()
@@ -118,214 +78,229 @@ with instantiate(cfg.inference_server) as server:
 PY_SERVER
 ```
 
-The snapshot download fixes the model to the YAML's revision before Dynamo starts;
-its prefetch otherwise resolves the model repository independently of vLLM's
-revision setting. The endpoint keeps the public model name. Cached snapshots are
-reused on subsequent starts.
+Wait for `Ready:`. The snapshot download fixes the text model to the YAML's revision; `HF_HOME` keeps it in the mounted
+cache across runs.
 
-Wait for `Ready:` before continuing. Initial model download, loading and compilation
-can take several minutes. The server defaults are four TP=2 replicas, context and
-batched-token limits of 8,192, 256 sequences, prefix caching, chunked prefill, and
-95% GPU memory utilization.
+## 3. Run the pipeline
 
-## 3. Run the two examples
-
-In a **second host terminal**, enter the running container:
+In a second terminal, enter the container and run the text stage on the server's Ray cluster (`RAY_ADDRESS`) and
+endpoint:
 
 ```bash
-docker exec -it curator-audio-text bash
+docker exec -it granary bash
 ```
 
-Then run Curator's shared YAML entrypoint:
-
 ```bash
-cd /opt/Curator
-export RAY_ADDRESS=127.0.0.1:6379
+source /opt/venv/env.sh
 set -euo pipefail
-test ! -e /output/english_output.jsonl
-python nemo_curator/config/run.py \
-  --config-path ../../tutorials/audio/granary_v2/text_pipeline \
-  --config-name text_pipeline \
-  manifest_path=/opt/Curator/tutorials/audio/granary_v2/text_pipeline/sample_input.jsonl \
-  output_path=/output/english_output.jsonl \
-  endpoint="$(cat /output/endpoint.txt)" \
-  2>&1 | tee /output/pipeline.log
+export RAY_AUTH_MODE=token RAY_AUTH_TOKEN="$(cat /tmp/ray_auth_token)" RAY_ADDRESS="$(cat /tmp/ray_address)"
+STAGES=../../tutorials/audio/granary_v2
+python -u nemo_curator/config/run.py --config-path "$STAGES/text_pipeline" --config-name pipeline \
+  manifest_path="/output/run/$ASR_FILE" output_path="/output/run/$OUT_FILE" \
+  model_dir="$MODELS" output_dir=/output/run endpoint="$(cat /tmp/endpoint)" \
+  2>&1 | tee /output/text.log
 ```
 
-The default executor is Ray Data. Add `backend=xenna execution_mode=streaming`
-to the same command to use Xenna. Both use batch size 128, 12 workers and up to
-256 concurrent requests per worker. The shared runner connects to the existing
-Ray cluster and model endpoint; it does not start or stop the model server.
-
-Output and logs appear in `text_processing_output/` on the host. The command
-refuses to overwrite an existing result; choose a fresh output path and update
-the guard when running again. Keep the server running while inspecting results
-and running the optional benchmarks below.
-
-For your own English JSONL manifest, replace `manifest_path` with an absolute
-path visible inside the container and choose a different output path. The default
-fields are `abbreviated_text` (ASR transcript), `text` (reference for entity
-spelling), and `source_lang` (language). Override `text_key`, `ground_truth_key`,
-and `language_key` when your field names differ. Audio paths and other metadata
-are preserved; this pipeline does not open the audio files or filter input by
-language before processing.
-
-If you already have a compatible model endpoint, use the shared-runner command
-with that endpoint and its `model_name`; skip step 2 and omit the
-`RAY_ADDRESS` export in step 3. Run `unset RAY_ADDRESS` so the shared runner can
-start its own CPU cluster. The endpoint must be reachable by every worker. Changing the YAML's serving block does not
-reconfigure an independently managed endpoint.
+With `RAY_ADDRESS` set, the shared runner joins that cluster instead of starting one, and it never starts or stops the
+text server. A run on two or three clips is dominated by model start-up (several minutes for the text model on first
+use). The run saves its composed config and command-line overrides under `/output/run/.hydra/text`.
 
 ## 4. Inspect the result
 
-Before stopping the container, run:
-
 ```bash
-python - <<'PY_CHECK'
+docker run --rm -i -v "$OUTPUT:/output:ro" --entrypoint python curator-granary-full - "$OUT_FILE" "$LANGS" <<'PY'
 import json
+import sys
 from pathlib import Path
 
-input_path = Path("tutorials/audio/granary_v2/text_pipeline/sample_input.jsonl")
-source = [json.loads(line) for line in input_path.read_text().splitlines()]
-output = [json.loads(line) for line in Path("/output/english_output.jsonl").read_text().splitlines()]
-by_id = {row["audio_item_id"]: row for row in output}
-operations = {
-    "RecoverEntities": "entity_recovered_text",
-    "PnCRestoration": "pnc_text",
-    "LanguageID": "llm_language_prediction",
-    "TextNormalization": "tn_raw",
-    "Captioning": "captioning_text",
-    "CodeSwitching": "code_switched_text",
-    "SpeechQA": "speech_qa_text",
-    "ITNRestoration": "itn_raw",
-    "DisfluencyRemoval": "itn_clean",
-}
-assert len(output) == len(by_id) == len(source) == 2
-for original in source:
-    row = by_id[original["audio_item_id"]]
-    assert all(row[key] == value for key, value in original.items())
-    assert not row.get("_skipme"), row
-    notes = row["additional_notes"]
-    for name, field in operations.items():
-        assert isinstance(row[field], str) and row[field].strip(), (name, row)
-        note = notes[name]
-        assert note in {"recovered", "unchanged"} or note.startswith(("applied (", "fallback (")), (name, note)
-    assert notes["LLMLanguageVerification"].startswith("passed ("), notes
-    print(json.dumps(row, ensure_ascii=False, indent=2))
-PY_CHECK
+root = Path('/output/run')
+name, langs = sys.argv[1], set(sys.argv[2].split(','))
+metadata = [json.loads(line) for line in (root / 'metadata.jsonl').read_text().splitlines()]
+final = [json.loads(line) for line in (root / name).read_text().splitlines()]
+expected = {row['audio_item_id']: row for row in metadata if row.get('source_lang') in langs}
+actual = {row['audio_item_id']: row for row in final}
+assert len(actual) == len(final) == len(expected)
+assert actual.keys() == expected.keys()
+fields = (
+    'best_prediction',
+    'abbreviated_text',
+    'pnc_text', 'llm_language_prediction', 'tn_raw', 'captioning_text',
+    'code_switched_text', 'speech_qa_text', 'itn_raw', 'itn_clean',
+)
+flagged = 0
+for clip_id, row in actual.items():
+    assert row['source_lang'] in langs
+    if row.get('best_prediction_source') == 'fallback':
+        assert row.get('fallback_model_prediction')
+    for key in ('audio_filepath', 'original_audio_filepath', 'original_offset', 'original_end'):
+        assert row[key] == expected[clip_id][key], (clip_id, key)
+    assert Path(row['audio_filepath']).is_file()
+    if row.get('_skipme'):
+        flagged += 1
+        print('FLAGGED', clip_id, row['_skipme'], row.get('additional_notes'))
+    else:
+        assert all(isinstance(row.get(key), str) and row[key].strip() for key in fields), row
+print(f'{len(metadata)} metadata rows; {len(final)} final rows; {flagged} flagged')
+assert final, 'No clips selected; inspect metadata language/VAD notes'
+PY
 ```
 
-This checks row identity, preservation of input fields, all nine nonempty output
-fields, and that every operation ran on both English examples. A guarded fallback
-counts as a completed request; a skipped operation fails this example check.
-Inspect the generated text and `additional_notes` as well; successful execution
-is not a text-quality score.
+The check prints `FLAGGED` for rows the pipeline rejected and fails if the final rows do not map back to the metadata
+clips; it does not judge transcript quality, so read the transcripts in `$OUTPUT/run/$OUT_FILE`. `$OUTPUT/run/`
+contains:
 
-| Operation | Reads | Writes / purpose |
-| --- | --- | --- |
-| Entity recovery | `text`, `abbreviated_text` | `entity_recovered_text`: restore reference spellings of named entities. |
-| Punctuation and capitalization | `entity_recovered_text` | `pnc_text`: add punctuation and casing. |
-| Language identification and verification | `pnc_text`, `source_lang` | `llm_language_prediction`: identify languages and check the expected language. |
-| Text normalization | `pnc_text` | `tn_raw`: convert written quantities to spoken forms. |
-| Captioning, inside the fused stage | `tn_raw` | `captioning_text`: summarize what the speaker says. |
-| Code switching, inside the fused stage | `tn_raw` | `code_switched_text`: restore English spelling of phonetically transcribed English words; English inputs often stay unchanged. |
-| Speech QA, inside the fused stage | `tn_raw` | `speech_qa_text`: generate a question/answer pair, or `SKIP` when inappropriate. |
-| Inverse text normalization | `tn_raw` | `itn_raw`: restore written numbers, dates and abbreviations. |
-| Disfluency removal | `itn_raw` | `itn_clean`: remove fillers, repeats and false starts. |
+| Path | Contents |
+| --- | --- |
+| `metadata.jsonl` | All metadata results, including rejected, other-language and no-speech audit rows |
+| `$ASR_FILE` | Selected clips with primary/recovery predictions, selection source and the cleaned transcript |
+| `$OUT_FILE` | The same rows with the enriched text and rejection notes |
+| `audio/` | Opus clips for all speech segments |
+| `rttm/` | Recording-level speaker turns |
+| `speechbrain_cache/` | SpeechBrain language-ID model cache |
 
-The three fused operations send separate prompts concurrently through one shared
-client and concurrency limit. They all read `tn_raw`; their outputs do not replace
-the input to inverse text normalization. Entity recovery allows 1,024 output
-tokens; the other operations allow 512. Temperature and seed are zero, and model
-thinking is disabled.
+Empty output can reflect no speech, language rejection or the wrong ASR group for the input; inspect
+`metadata.jsonl` before changing settings. Nonempty fields and successful requests do not establish
+transcript accuracy or semantic quality; review generated text and `additional_notes` first.
 
-Each operation records its decision in `additional_notes`. A single-language
-mismatch or unparseable prediction sets `_skipme`; later requests are skipped
-while the row is retained. Parsed multilingual predictions are retained. Rewrite
-guards can preserve the input instead of accepting a changed response. Text
-normalization permits number expansion; exhausted request retries fail the batch.
+## 5. Stop the server
 
-## 5. Benchmark the same pipeline (optional)
+When the text stage finishes, press Ctrl-C in the first terminal to stop the server and its Ray cluster, then `exit`.
 
-Keep this container, Ray cluster and server running. Follow the
-[paired benchmark commands](../../../../benchmarking/README.md#audio-text-pipeline-benchmark)
-in the second terminal. They reuse `/output/endpoint.txt`, `/cache/compilation`,
-the model, and the complete YAML. Only the cohort size, executor and result paths
-change. Run Xenna and Ray Data sequentially on the same input manifest.
+## Sharded text example
 
-## 6. Stop the server
+[pipeline_sharded.yaml](pipeline_sharded.yaml) runs the eight text operations of `pipeline.yaml` on the shard
+manifests the [sharded ASR example](../asr_pipeline/README.md#sharded-asr-example) publishes. It treats each manifest as one
+shard, writes one manifest per shard, and on a rerun skips the shards that are finished. List the published manifests
+in a third `input_cfg`, with the same `corpus` names:
 
-After inspecting the tutorial and any benchmark results, press Ctrl-C in the
-server terminal. Then run there:
+```yaml
+- input_cfg:
+    - type: nemo
+      corpus: corpus_a
+      manifest_filepath: /output/sharded_asr/corpus_a/shard__OP_0..63_CL_.jsonl
+    - type: nemo
+      corpus: corpus_b
+      manifest_filepath: /output/sharded_asr/corpus_b/manifest__OP_0..63_CL_.jsonl
+```
+
+Start the text server as in section 2. In section 3's second terminal, in place of its text command, run the stage into a new `output_dir` and publish the shard manifests:
 
 ```bash
-ray stop
-exit
+STAGES=../../tutorials/audio/granary_v2
+python -u nemo_curator/config/run.py --config-path "$STAGES/text_pipeline" --config-name pipeline_sharded \
+  input_cfg_path=/data/text_input_cfg.yaml model_dir="$MODELS" output_dir=/output/sharded_text \
+  endpoint="$(cat /tmp/endpoint)" 2>&1 | tee /output/text_sharded.log
+python -c "from nemo_curator.stages.audio.io import finalize_nemo_speech_output as f; print(f('/output/sharded_text'))"
 ```
 
-The container is removed when it exits. Inputs, outputs and caches remain in the
-three mounted host directories.
+The first command sends the text requests and writes one receipt per row. The second checks that every shard is
+complete and publishes each shard's manifest with its `.done` marker:
+
+```text
+/output/sharded_text/
+├── corpus_a/
+│   ├── shard_0.jsonl         # one row per row of /output/sharded_asr/corpus_a/shard_0.jsonl
+│   ├── shard_0.jsonl.done
+│   └── ...
+└── corpus_b/
+    ├── manifest_0.jsonl
+    ├── manifest_0.jsonl.done
+    └── ...
+```
+
+Each row keeps the ASR columns and adds the columns `pipeline.yaml` writes: `pnc_text`, `llm_language_prediction`,
+`tn_raw`, `captioning_text`, `code_switched_text`, `speech_qa_text`, `itn_raw` and `itn_clean`. The clips are not
+copied, and `audio_filepath` stays the clip's absolute path. The shard reader decodes each clip although the text
+operations use no audio, so the clips must be reachable from this job.
+
+A row whose `_skipme` is set (a clip the ASR example did not transcribe, or flagged) gets no text request. It is
+written with `read_error: true`, an empty `audio_filepath` and empty text columns; `_skipme` and the row's other
+columns keep their values. The rows keep the ASR shard manifest's order, so its clip path is on the same row there.
+
+To resume or extend a run, repeat both commands with the same `output_dir`, as for the metadata example. A rerun of
+finished shards sends no text request.
+
+Limits of this example:
+
+- Publishing is all or nothing, as for the metadata example. A text request that still fails after its retries stops
+  the run before anything is published, and the rerun repeats every shard of that run.
+- `pipeline.yaml` is not a substitute on this data: given the ASR `output_dir` as `manifest_path`, it
+  also reads that run's receipt files as rows.
+
+## What each stage does
+
+The M English rows of the ASR tutorial's [one-hour recording](../asr_pipeline/README.md#what-each-stage-does):
+
+```mermaid
+flowchart TD
+    ASROUT[("english_asr.jsonl: M rows")] --> PNC
+    subgraph TXT["text: the same M rows; Qwen3.6-27B on up to four two-GPU Ray Serve replicas"]
+        PNC["PnC: pnc_text"] --> LANG["LanguageID: flags a wrong language"]
+        LANG --> TN["TN: tn_raw"]
+        TN --> FUSED["Captioning, code switching and SpeechQA<br/>sent together"]
+        FUSED --> ITN["ITN: itn_raw"]
+        ITN --> DIS["Disfluency removal: itn_clean"]
+    end
+    DIS --> OUT[("english.jsonl: M rows, flagged rows included")]
+```
+
+**Text.** The text model runs with 512 output tokens per reply and a 2048-token context. PnC, TN, code switching, ITN
+and disfluency removal each return the whole transcript plus their edits, so a transcript longer than about 500 tokens
+cannot be returned in full. That is rare for real speech: at average speaking rates a 40 s transcript is 80–330
+tokens. A reply that stops at the cap is discarded in every step: the row keeps the step's input text, or `SKIP` for
+SpeechQA, gets the note `fallback (output_truncated)` and is flagged `Output truncated:<step>`, so the later text steps
+skip it. vLLM rejects a request whose prompt plus 512 output tokens exceeds the context: that row keeps its input text
+instead of failing the batch, gets the note `skipped (input_too_long)` and is flagged `Input too long:<step>`. At the
+defaults this happens in the code-switching step, whose prompt is about 1,300 tokens, for a transcript above roughly
+200 tokens; `ignore_skip_me=true`, which sends flagged rows on, can cause it in other steps.
+
+**Text options.** `ignore_skip_me=true` (off by default) makes every text stage process flagged rows too; the language
+check still keeps an existing flag.
 
 ## Observed throughput
 
-The October 20, 2026 EOS run used Curator `8d275057` and the environment
-documented above. One run per executor processed the same
-14,290 English transcript records sequentially on one node with 224 logical CPUs
-and eight H100 GPUs. Both used the same running Gemma FP8 server with four
-two-GPU replicas, batch size 128, 12 workers per processing stage, and up to 256
-concurrent requests per worker.
+The 2026-12-19 stage benchmarks ran this YAML on each English and European ASR group's ASR output, on one node with
+eight NVIDIA H100 80 GB GPUs per run, in the `curator-granary-full` image. Each run used the group's text command from
+[benchmarking/README.md](../../../../benchmarking/README.md#granary-stage-benchmarks), as written on Ray Data and with
+`--executor=xenna` added on Xenna; `<ASR_FILE>` is the group's ASR output (the group table of
+[asr_pipeline/README.md](../asr_pipeline/README.md)) and `<text cap>` its text cap from the benchmarking README's
+table (`th_fa_qwen_asr_whisper` and `ms_tl_whisper_qwen_asr` have none):
 
-| Measurement | Xenna streaming | Ray Data |
-| --- | --- | --- |
-| Pipeline time with the server already running | 471.889 seconds | 1,169.686 seconds |
-| Whole-node pipeline throughput | **30.283 rows/second** | **12.217 rows/second** |
-| Pipeline throughput per allocated GPU | **3.785 rows/GPU/second** | **1.527 rows/GPU/second** |
-
-These pipeline clocks include reading, all nine processing operations and writing
-the output. Both client runs used the same shared model server; its 510.097-second
-startup, driver setup and benchmark validation are excluded. Individual full
-benchmark process times were not measured separately, so these results do not
-establish a 10–15 minute full-process target. Per-GPU throughput divides whole-node
-throughput by all eight allocated GPUs; it does not establish linear scaling or
-scaling efficiency.
-
-Both outputs retain all 14,290 rows, original transcripts, IDs and non-mutable
-input values. Language validation flags five Xenna rows and four Ray Data rows
-without dropping them. There are 865/870 operation fallbacks from novel-word or
-word-count guards; no request-failure or empty-response fallback notes were found.
-Generated text, audit notes or status values differ on 7,727 rows, including one
-language-rejection decision. Complete coverage does not establish exact generated
-output or semantic parity.
-
-## Sample provenance and a recorded result
-
-[sample_input.jsonl](sample_input.jsonl) contains transcripts for LibriSpeech
-clips `7800-283478-0020` and `3240-131231-0052`, sourced from
-[`openslr/librispeech_asr`](https://huggingface.co/datasets/openslr/librispeech_asr/tree/71cacbfb7e2354c4226d01e70d77d5fca3d04ba1).
-The [LibriSpeech corpus](https://www.openslr.org/12/), prepared by Vassil Panayotov
-with Daniel Povey, is licensed under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). These transcript-only
-fixtures retain the reference text, saved ASR text, duration and language from an
-earlier public-data run. Only the public clip IDs, portable audio basenames and
-fields needed here are included; the audio files themselves are not bundled.
-
-The following fields are copied unchanged from one **historical EOS output** for
-clip `7800-283478-0020`, produced with the configured Gemma model at Curator commit
-`ce8aa4b6`. This documents an observed transformation, not a fresh execution of
-this walkthrough or a promise of byte-identical model output. Other metadata and
-processing notes are omitted from this excerpt.
-
-```json
-{
-  "abbreviated_text": "As the four chums went away Jerry chuckled",
-  "entity_recovered_text": "As the four chums went away JERRY chuckled",
-  "pnc_text": "As the four chums went away, Jerry chuckled.",
-  "llm_language_prediction": "Primary: English\nLanguages: English",
-  "tn_raw": "As the four chums went away, Jerry chuckled.",
-  "captioning_text": "A brief narrative snippet describing Jerry chuckling as four friends depart.",
-  "code_switched_text": "As the four chums went away, Jerry chuckled.",
-  "speech_qa_text": "SKIP",
-  "itn_raw": "As the 4 chums went away, Jerry chuckled.",
-  "itn_clean": "As the 4 chums went away, Jerry chuckled."
-}
+```bash
+python benchmarking/scripts/audio_text_llm_benchmark.py \
+  --yaml-config=tutorials/audio/granary_v2/text_pipeline/pipeline.yaml \
+  --benchmark-results-path=/results/<group>_text --model-dir=/models --cache-root=/cache/compilation \
+  --max-input-hours=<text cap> --input-manifest=/results/<group>_asr/results/<ASR_FILE>
 ```
+
+| ASR group | Rows (audio) | Requests (fallbacks) | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** |
+| --- | ---: | ---: | ---: | ---: |
+| `en_qwen_omni_qwen_asr` | 46,376 (130.0 h) | 370,938 (568) | 79.2 min, **12.3** | 83.4 min, **11.7** |
+| `european_qwen_omni_qwen_asr` | 34,224 (127.0 h) | 273,688 (698) | 58.5 min, **16.3** | 62.1 min, **15.3** |
+| `european_parakeet_v3_whisper` | 46,241 (153.0 h) | 369,534 (2,745) | 78.9 min, **14.5** | 91.1 min, **12.6** |
+| `european_whisper_parakeet_v3` | 52,184 (122.0 h) | 417,220 (3,985) | 92.8 min, **9.9** | 101.5 min, **9.0** |
+| `th_fa_qwen_asr_whisper` | 45,431 (86.5 h) | 360,201 (6,535) | 77.5 min, **8.4** | 68.8 min, **9.4** |
+| `ms_tl_whisper_qwen_asr` | 8,322 (29.2 h) | 66,162 (411) | 28.5 min, **7.7** | 33.5 min, **6.6** |
+
+Times are `time_taken_s`, which covers the reader, the eight operations and the writer. Throughput (bold) is in audio
+hours per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB GPUs: the rows' audio hours (their clips' durations) divided by
+eight GPUs times `time_taken_s`. The rows are the Ray Data run's; each executor drew its capped sample from its own ASR
+output. The server's start-up (0.6 to 2.4 minutes) is reported separately and excluded; counting it lowers these rates
+by at most 4.5%. The server adds replicas (two GPUs each, up to four) while the stage runs, so their start-up falls
+inside the timer. Requests and fallbacks are the Ray Data run's. Main's text
+benchmark (2026-10-20, 14,290 English rows, Gemma-4-31B, four replicas up before the timer) did not record its rows'
+audio hours, so it has no rate in this unit to compare with.
+
+## Troubleshooting
+
+- **Text stage requests fail to connect:** the first terminal's server stopped; start it again and pass its new
+  `endpoint`.
+- **Slow first start:** the text replicas install their packages and compile kernels on first use; later runs reuse
+  `/cache`.
+- **`Input too long:` flags:** the step's prompt, its input and its output cap did not fit `max_model_len`; at the
+  defaults the code-switching step flags transcripts above roughly 200 tokens. Raise the text model's `max_model_len`
+  (`text_model.engine_kwargs`).
+- **Many `Output truncated:` flags:** the model is looping, or the transcripts are longer than 512 output tokens
+  allow; raise `max_tokens` in `text_pipeline/common.yaml` (`text_generation`) and the text model's `max_model_len`
+  (`text_model.engine_kwargs`) by the same amount.
+- **Other errors:** read `$OUTPUT/server.log` and the stage's log, `$OUTPUT/text.log`.

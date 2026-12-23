@@ -12,17 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Deterministic resource planner (1C.1): pick execution mode + feasibility.
+"""Deterministic resource planner: pick execution mode + feasibility.
 
 Given each stage's declared needs (capability-card ``resource`` facts when present,
 else conservative defaults) and the machine (:class:`EnvProfile`), decide
 **streaming vs batch** by a feasibility check over CPU / GPU-memory / host-RAM
 (+ disk headroom), defaulting to streaming and falling back to batch. The result
 is a :class:`ResourcePlan` attached to the recipe as a recomputable annotation
-(layered save, 1.2).
+(layered save).
 
-Scope of 1C.1: mode selection + feasibility + escalation. Per-stage resource
-*assignment* (1C.2) and measured calibration (the ``calibration`` module) refine
+Scope: mode selection + feasibility + escalation. Per-stage resource
+*assignment* and measured calibration (the ``calibration`` module) refine
 these numbers later; this module never reimplements Xenna's bin-packer.
 
 Feasibility gates ONLY on exact facts that are knowable ahead of time and that Xenna
@@ -355,7 +355,7 @@ def plan(  # noqa: C901, PLR0912, PLR0913, PLR0915
 
     def _calib_for(st: Any) -> dict[str, Any] | None:  # noqa: ANN401
         # Match by class name (manual calibration dicts) OR stage.name (what a smoke's
-        # per_stage_metrics / from_smoke key by, e.g. "UTMOSFilter" vs "UTMOSFilterStage").
+        # per_stage_metrics / from_smoke key by, e.g. "MOSFilter" vs "MOSFilterStage").
         stage_name = type(st).__name__
         runtime_name = getattr(st, "name", "") or "\0"
         raw = calibration_entries.get(stage_name) or calibration_entries.get(runtime_name)

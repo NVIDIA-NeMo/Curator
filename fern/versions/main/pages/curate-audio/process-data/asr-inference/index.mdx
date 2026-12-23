@@ -41,7 +41,7 @@ from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.stages.resources import Resources
 
 asr = ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_en_fastconformer_ctc_large",
     max_audio_sec_per_actor=240.0,
     max_inference_duration_s=120.0,
@@ -62,9 +62,12 @@ the number of GPUs each worker receives.
 Each `AudioTask` must provide an audio path under the key configured by
 `audio_filepath_key`. The default key is `resampled_audio_filepath`, so place a
 `ResampleAudioStage` before `ASRStage`, or point the stage at an existing audio
-path. For in-memory audio, set `waveform_key` and provide the sample rate under
-`sample_rate_key` (default `sampling_rate`) instead. The stage normalizes either
-input to mono at `target_sample_rate` (16 kHz by default) before inference.
+path. For in-memory audio, set `input_residency="waveform"` and provide the
+samples under `waveform_key` (default `waveform`) and the sample rate under
+`sample_rate_key` (default `sampling_rate`). Setting `waveform_key` without
+`input_residency` also selects in-memory audio. `input_residency="auto"` uses
+the waveform when present, else the file. The stage normalizes either input to
+mono at `target_sample_rate` (16 kHz by default) before inference.
 
 For manifest pipelines, each JSONL row can contain an audio path and optional
 language metadata:
@@ -106,7 +109,9 @@ Model loading and adapter inference errors propagate to the pipeline. Inspect
 `max_inference_duration_s` into segments, then packs those segments into adapter
 calls bounded by `max_audio_sec_per_actor`. Set
 `max_audio_sec_per_actor` to control padded adapter-call memory; it must be at
-least as large as `max_inference_duration_s`. Use `local_bucketing=True` to
+least as large as `max_inference_duration_s`. Set `max_inference_duration_s=None`
+to send every recording to the model whole; one longer than
+`max_audio_sec_per_actor` then gets an adapter call of its own. Use `local_bucketing=True` to
 group segments with similar durations and reduce padding. The stage stitches
 segment transcripts into one result per input row. Pre-segment files only when
 you need application-specific or semantic boundaries. Use the tutorial's

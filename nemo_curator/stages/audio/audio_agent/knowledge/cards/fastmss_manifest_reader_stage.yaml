@@ -1,4 +1,4 @@
-stage_id: FastMSSManifestReaderStage
+stage_id: MultiSpeakerSimulationManifestReaderStage
 summary: "Reuse the JSONL reader and validate generated whole-meeting output guarantees."
 tags: []
 params_of_note:

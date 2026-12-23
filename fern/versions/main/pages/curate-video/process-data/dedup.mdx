@@ -27,7 +27,7 @@ Duplicate identification operates on clip-level embeddings produced during proce
 2. **Outputs**
    - Cluster: `KMeansStage` partitions embeddings and writes centroid distances (for example, `cosine_dist_to_cent`).
    - Pairwise: `PairwiseStage` computes within-cluster similarity on GPU and, for each clip, emits `max_id` and `cosine_sim_score`. Ranking controls whether to prefer outliers ("hard") or representatives ("easy").
-   - Identify: `IdentifyDuplicatesStage` filters pairs with `cosine_sim_score &gt;= 1.0 - eps` and writes Parquet files of duplicate `id`s for removal during export.
+   - Identify: `IdentifyDuplicatesStage` filters pairs with `cosine_sim_score >= 1.0 - eps` and writes Parquet files of duplicate `id`s for removal during export.
 
 ---
 
@@ -53,7 +53,7 @@ workflow = SemanticDeduplicationWorkflow(
     id_field="id",
     embedding_field="embedding",
     input_filetype="parquet",
-    eps=0.1,  # Similarity threshold: cosine_sim &gt;= 1.0 - eps identifies duplicates
+    eps=0.1,  # Similarity threshold: cosine_sim >= 1.0 - eps identifies duplicates
     ranking_strategy=RankingStrategy.metadata_based(
         metadata_cols=["cosine_dist_to_cent", "id"],
         ascending=[True, True],
@@ -154,7 +154,7 @@ The `eps` parameter is highly data-dependent and affects how many duplicates are
 2. **Step 2: Inspect the similarity distribution**
    - Analyze the `cosine_sim_score` values in the pairwise results
    - Determine an appropriate `eps` threshold based on your data characteristics
-   - For example, if 20% of pairs have similarity ≥ 0.9, you might use `eps=0.1` (since `cosine_sim &gt;= 1.0 - eps`)
+   - For example, if 20% of pairs have similarity ≥ 0.9, you might use `eps=0.1` (since `cosine_sim >= 1.0 - eps`)
 
 3. **Step 3: Run the full workflow with your chosen `eps`**
    - Use `SemanticDeduplicationWorkflow` with the determined `eps` value
@@ -224,7 +224,7 @@ The metadata columns must be present in your embedding Parquet files and will be
 | Parameter | Description |
 | --- | --- |
 | `output_path` | Directory to write Parquet files containing duplicate `id`s. |
-| `eps` | Similarity threshold: pairs with `cosine_sim_score &gt;= 1.0 - eps` are identified as duplicates (for example, `0.1` means similarity &gt;= `0.9`). |
+| `eps` | Similarity threshold: pairs with `cosine_sim_score >= 1.0 - eps` are identified as duplicates (for example, `0.1` means similarity &gt;= `0.9`). |
 | `read_kwargs` | Optional keyword arguments for reading files (including `storage_options` for cloud storage). |
 | `write_kwargs` | Optional keyword arguments for writing files (including `storage_options` for cloud storage). |
 | `verbose` | Enable verbose logging (default `False`). |

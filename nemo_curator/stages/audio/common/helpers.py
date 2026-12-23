@@ -12,12 +12,78 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import functools
 import os
-from typing import Any
+import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, TypeVar
 
 import soundfile
 import torch
 from loguru import logger
+
+from nemo_curator.tasks import Task
+
+_Item = TypeVar("_Item")
+_Read = TypeVar("_Read")
+_Call = TypeVar("_Call", bound=Callable[..., Any])
+
+
+def validate_read_threads(threads: object, *, owner: str) -> None:
+    """Reject an ``audio_read_threads`` value that is not a positive integer."""
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        msg = f"{owner}.audio_read_threads must be a positive integer, got {threads!r}"
+        raise ValueError(msg)
+
+
+def read_in_threads(read: Callable[[_Item], _Read], items: Iterable[_Item], threads: int) -> list[Callable[[], _Read]]:
+    """Return one zero-argument reader per item, in input order (``audio_read_threads``).
+
+    With ``threads == 1`` (the stage default) each call reads its item there and then,
+    exactly like a plain loop. With more threads every read runs up front on ``threads``
+    threads; each call then returns that item's value or re-raises its error, so callers
+    keep their per-item error handling either way.
+    """
+    if threads == 1:
+        return [functools.partial(read, item) for item in items]
+    with ThreadPoolExecutor(threads) as pool:
+        return [pool.submit(read, item).result for item in items]
+
+
+def add_stage_metrics(stage: Any, metrics: dict[str, float]) -> None:  # noqa: ANN401
+    """Add ``metrics`` to what ``stage`` has recorded since its metrics were last collected.
+
+    ``ProcessingStage._log_metrics`` replaces a value, and a stage that sees several rows in
+    one call reports their total.
+    """
+    recorded = getattr(stage, "_custom_metrics", None) or {}
+    stage._log_metrics({name: recorded.get(name, 0.0) + value for name, value in metrics.items()})
+
+
+def record_call_metrics(method: _Call) -> _Call:
+    """Record ``process_time`` and ``entries_processed`` for each ``process`` or ``process_batch`` call.
+
+    The backend collects a stage's metrics once per batch and attaches them to the tasks the
+    batch returns, so a call that returns none keeps its metrics for the next call that does.
+    On a per-row ``process`` that applies only while no earlier row of the batch has recorded
+    metrics: after one has, the batch has a task to carry the totals of all its rows.
+    """
+
+    @functools.wraps(method)
+    def wrapper(stage: Any, tasks: Any) -> Any:  # noqa: ANN401
+        batch_has_metrics = bool(getattr(stage, "_custom_metrics", None))
+        add_stage_metrics(stage, vars(stage).pop("_held_metrics", {}))
+        started = time.perf_counter()
+        result = method(stage, tasks)
+        entries = 1 if isinstance(tasks, Task) else len(tasks)
+        add_stage_metrics(stage, {"process_time": time.perf_counter() - started, "entries_processed": entries})
+        returned = [result] if result is None or isinstance(result, Task) else result
+        if not batch_has_metrics and all(task is None for task in returned):
+            stage._held_metrics = stage._consume_custom_metrics()
+        return result
+
+    return wrapper  # type: ignore[return-value]
 
 
 def load_audio_file(audio_path: str, mono: bool = True) -> tuple[torch.Tensor, int]:
