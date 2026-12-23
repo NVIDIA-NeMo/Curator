@@ -228,8 +228,8 @@ def role_index() -> dict[str, Any]:
     correct. ``unresolved_stages`` lists only stages where every probe fails.
 
     This is what turns an ``unsatisfied_reads`` validation error into an
-    actionable repair ("insert a stage that produces role X") and lets an agent
-    detect an *unproducible* role (``find_producers`` returns ``[]``).
+    actionable repair ("insert a stage that produces role X"). A role with no
+    producer is not proven unproducible while ``unresolved_stages`` may write it.
     """
     producers: dict[str, set[str]] = defaultdict(set)
     consumers: dict[str, set[str]] = defaultdict(set)
@@ -251,8 +251,7 @@ def role_index() -> dict[str, Any]:
 
 
 def find_producers(role: str) -> list[str]:
-    """Stages that produce ``role``. An empty list means no stage produces it
-    (the role is *unproducible* — an agent should not try to satisfy it)."""
+    """Stages proven to produce ``role``; ``[]`` is not proof of unproducible (see ``unresolved_stages``)."""
     return role_index()["producers"].get(role, [])
 
 

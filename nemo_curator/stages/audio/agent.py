@@ -28,7 +28,7 @@ The intended loop::
 
     # 2. PLAN — how roles connect stages
     agent.find_producers("segments")           # -> stages that can supply a role
-    agent.find_consumers("pred_text")          # [] from find_producers => unproducible
+    agent.find_consumers("pred_text")          # [] from find_producers: check unresolved_stages
 
     # 3. CONFIGURE + BUILD
     cls = agent.get_agent_ready_stage_class("SampleRateFilterStage")
