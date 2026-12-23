@@ -1,0 +1,183 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The Parquet ``FILE`` logical type: a reference to bytes that live in another file.
+
+``FILE_REFERENCE_TYPE`` is the struct a ``FILE`` column holds. PyArrow (up to 26) can
+neither write nor open a file with a column marked as ``FILE``, so the mark is added
+to, or taken out of, the file footer around PyArrow's own writer and reader; data
+pages are not touched.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from fsspec.core import url_to_fs
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+FILE_REFERENCE_TYPE = pa.struct(
+    [
+        pa.field("uri", pa.string()),
+        pa.field("offset", pa.int64()),
+        pa.field("size", pa.int64()),
+        pa.field("content_type", pa.string()),
+        pa.field("checksum", pa.string()),
+        pa.field("inline", pa.binary()),
+    ]
+)
+
+# The mark is one field on the column's SchemaElement in the Thrift-encoded footer.
+# shortcut: a hand-written footer walk, delete it once PyArrow reads and writes the FILE logical type (apache/arrow#50892)
+_FILE = b"\x0c\x26\x00\x00"  # LogicalType union: field 19 (FILE), an empty struct
+
+
+def _varint(buf: bytes, pos: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:  # noqa: PLR2004
+            return value, pos
+        shift += 7
+
+
+def _list_size(buf: bytes, pos: int) -> tuple[int, int]:
+    """Item count and first item's position of the Thrift list at `pos`."""
+    size, pos = buf[pos] >> 4, pos + 1
+    if size == 15:  # noqa: PLR2004
+        size, pos = _varint(buf, pos)
+    if size > len(buf) - pos:  # every item takes a byte or more, so this count is a lie: do not loop over it
+        msg = "a list in the Parquet footer runs past its end"
+        raise ValueError(msg)
+    return size, pos
+
+
+def _skip(buf: bytes, pos: int, kind: int) -> int:
+    """Position after one Thrift compact value of type `kind` (the types a SchemaElement uses)."""
+    if kind in (1, 2):  # bool: held by the field header
+        return pos
+    if kind == 3:  # noqa: PLR2004
+        return pos + 1
+    if kind in (4, 5, 6):
+        return _varint(buf, pos)[1]
+    if kind == 8:  # noqa: PLR2004
+        size, pos = _varint(buf, pos)
+        return pos + size
+    if kind == 12:  # noqa: PLR2004
+        return _struct(buf, pos)[1] + 1
+    msg = f"Thrift type {kind} is not expected in a Parquet schema"
+    raise ValueError(msg)
+
+
+def _struct(buf: bytes, pos: int) -> tuple[list[tuple[int, int, int, int]], int]:
+    """Fields of the struct at `pos` as (id, header position, value position, end), and its stop byte's position."""
+    fields, fid = [], 0
+    while buf[pos]:
+        head, delta, kind = pos, buf[pos] >> 4, buf[pos] & 15
+        pos += 1
+        if delta:
+            fid += delta
+        else:
+            zigzag, pos = _varint(buf, pos)
+            fid = (zigzag >> 1) ^ -(zigzag & 1)
+        end = _skip(buf, pos, kind)
+        fields.append((fid, head, pos, end))
+        pos = end
+    return fields, pos
+
+
+def _file_mark(footer: bytes, names: tuple[str, ...] | None) -> bytes:
+    """`footer` with its top-level groups `names` marked as FILE, or with names=None every FILE mark removed."""
+    # Every writer starts FileMetaData with version (field 1, an i32) and schema (field 2, a list of structs).
+    # The walk takes only that form and stops after the schema: anywhere else PyArrow's reader may read the
+    # bytes another way than this walk (it skips fields of a wrong type, and ignores a list's item type),
+    # and an edit there could change what the rest of the footer means.
+    pos = _varint(footer, 1)[1] + 1
+    if footer[0] != 0x15 or footer[pos - 1] != 0x19 or footer[pos] & 15 != 12:  # noqa: PLR2004
+        msg = "the Parquet footer does not start with its version and schema"
+        raise ValueError(msg)
+    count, pos = _list_size(footer, pos)
+    out, done, open_groups, found = [], 0, [], set()
+    for _ in range(count):  # SchemaElements, depth first: name is field 4, num_children 5, logicalType 10
+        fields, stop = _struct(footer, pos)
+        spans = {fid: (start, end) for fid, _, start, end in fields}
+        name = footer[_varint(footer, spans[4][0])[1] : spans[4][1]].decode()
+        if names is None:
+            if fields[-1][0] == 10 and footer[slice(*spans[10])] == _FILE:  # noqa: PLR2004
+                out.append(footer[done : fields[-1][1]])
+                done = stop
+        elif len(open_groups) == 1 and name in names and 5 in spans and 10 not in spans:  # noqa: PLR2004
+            out += [footer[done:stop], bytes([(10 - fields[-1][0]) << 4 | 12]), _FILE]
+            done = stop
+            found.add(name)
+        if open_groups:
+            open_groups[-1] -= 1
+        if 5 in spans:  # noqa: PLR2004
+            open_groups.append(_varint(footer, spans[5][0])[0] >> 1)
+        while open_groups and not open_groups[-1]:
+            open_groups.pop()
+        pos = stop + 1
+    if names and (missing := set(names) - found):
+        msg = f"no top-level group to mark as FILE: {sorted(missing)}"
+        raise ValueError(msg)
+    return b"".join([*out, footer[done:]])
+
+
+def mark_file_columns(data: pa.Buffer | bytes, names: tuple[str, ...]) -> bytes:
+    """The Parquet file `data` with its top-level groups `names` marked as the FILE logical type."""
+    view = memoryview(data)
+    start = len(view) - 8 - int.from_bytes(view[-8:-4], "little")
+    footer = _file_mark(bytes(view[start:-8]), names)
+    return b"".join((view[:start], footer, len(footer).to_bytes(4, "little"), b"PAR1"))
+
+
+def open_parquet_file(fobj: BinaryIO) -> pq.ParquetFile:
+    """Open a seekable Parquet file for reading, also one with ``FILE`` marks: PyArrow gets its footer without them."""
+    try:
+        return pq.ParquetFile(fobj, pre_buffer=True)
+    except OSError as error:
+        if "Logical type" not in str(error):  # only a FILE mark is handled here; a broken file keeps PyArrow's error
+            raise
+        fobj.seek(-8, 2)
+        size = int.from_bytes(fobj.read(4), "little")
+        fobj.seek(-8 - size, 2)
+        try:
+            footer = _file_mark(fobj.read(size), None)
+        except (ValueError, LookupError, RecursionError) as walk_error:
+            raise error from walk_error  # PyArrow skips fields the walk cannot follow: its error stands
+        plain = b"".join((b"PAR1", footer, len(footer).to_bytes(4, "little"), b"PAR1"))
+        return pq.ParquetFile(fobj, metadata=pq.read_metadata(pa.BufferReader(plain)), pre_buffer=True)
+
+
+def read_parquet_with_pyarrow(
+    path: str, storage_options: dict[str, Any], columns: Sequence[str] | None = None
+) -> pa.Table:
+    """Read *path*, or only those of *columns* that the file has."""
+    fs, fs_path = url_to_fs(path, **storage_options)
+    with fs.open(fs_path, "rb") as fobj:
+        file = open_parquet_file(fobj)
+        if columns is not None:
+            present = set(file.schema_arrow.names)
+            columns = [name for name in columns if name in present]
+        try:
+            return file.read(columns=columns)
+        except pa.ArrowNotImplementedError:  # a nested string or binary column of more than 2 GiB
+            groups = range(file.num_row_groups)
+            return pa.concat_tables(file.read_row_group(i, columns=columns) for i in groups)
