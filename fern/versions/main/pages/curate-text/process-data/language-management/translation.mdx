@@ -89,7 +89,7 @@ Structured translation works directly on nested records.
 
 - Setting `text_field="messages.*.content"` extracts every message content string from the record
 - Valid JSON objects and arrays are treated as non-translatable content and are preserved verbatim
-- When `output_mode="replaced"`, translated values are written back into the original field path
+- When `output_mode="replaced"` or `output_mode="both"`, translated values are written back into the original field path
 - When `output_mode="raw"` or `output_mode="both"`, Curator emits `translation_metadata` with whole-text and segmented mappings
 
 This makes the pipeline suitable for chat-style records where natural-language turns should be translated but tool payloads should remain untouched.
@@ -434,11 +434,29 @@ The client-side `max_concurrent_requests` limit and the stage-level `faith_max_c
 
 ### Round-Trip Metrics
 
-Backtranslation uses a second translation pass with reversed languages, followed by `TextQualityMetricStage`:
+Backtranslation uses a second translation pass with reversed languages, followed by `TextQualityMetricStage`. Because `output_mode="replaced"` and `output_mode="both"` write the translation back into `text_field`, copy the source text into its own column before the forward pass and use that column as the reference. The example assumes input records with a plain `text` column:
 
 ```python
 from nemo_curator.stages.text.experimental.translation import TextQualityMetricStage, TranslationStage
+from nemo_curator.stages.text.modifiers import Modify
 
+
+def copy_text(text: str) -> str:
+    return text
+
+
+pipeline.add_stage(Modify(modifier_fn=copy_text, input_fields="text", output_fields="source_text"))
+pipeline.add_stage(
+    TranslationStage(
+        client=client,
+        model_name="openai/gpt-oss-120b",
+        source_lang="en",
+        target_lang="hi",
+        text_field="text",
+        output_field="translated_text",
+        output_mode="both",
+    )
+)
 pipeline.add_stage(
     TranslationStage(
         client=client,
@@ -452,7 +470,7 @@ pipeline.add_stage(
 )
 pipeline.add_stage(
     TextQualityMetricStage(
-        reference_text_field="text",
+        reference_text_field="source_text",
         hypothesis_text_field="backtranslated_text",
         metrics=[
             {"type": "sacrebleu", "threshold": 20.0},
@@ -461,6 +479,8 @@ pipeline.add_stage(
     )
 )
 ```
+
+The backward pass also writes `backtranslated_text` back into `translated_text`. Copy `translated_text` into another column before the backward pass if you need to keep the forward translation.
 
 Supported metric types are:
 
