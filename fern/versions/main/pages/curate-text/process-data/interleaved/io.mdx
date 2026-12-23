@@ -115,7 +115,7 @@ The Parquet and WebDataset readers use these parameters:
 
 ## Writers
 
-### `InterleavedParquetWriter`
+### `InterleavedParquetWriterStage`
 
 Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` and the materialization-error policy (see below).
 
@@ -127,7 +127,7 @@ Writes `InterleavedBatch` to MINT-1T-style WebDataset tar shards.
 from nemo_curator.stages.interleaved.io.writers.webdataset import InterleavedWebdatasetWriterStage
 
 writer = InterleavedWebdatasetWriterStage(
-    output_dir="./out",
+    path="./out",
     file_extension="tar",
 )
 pipeline.add_stage(writer)
@@ -210,7 +210,7 @@ pipeline.add_stage(
 pipeline.add_stage(InterleavedBlurFilterStage(score_threshold=100.0))
 
 # 3. Write final WDS tars (training-loop friendly)
-pipeline.add_stage(InterleavedWebdatasetWriterStage(output_dir="./final_tars"))
+pipeline.add_stage(InterleavedWebdatasetWriterStage(path="./final_tars"))
 
 executor = XennaExecutor()
 pipeline.run(executor)
@@ -220,10 +220,12 @@ pipeline.run(executor)
 
 ```python
 # WDS → Parquet for analytics / ad-hoc inspection
+from nemo_curator.stages.interleaved.io import InterleavedParquetWriterStage
+
 pipeline.add_stage(
     InterleavedWebdatasetReader(file_paths="s3://bucket/mint1t/*.tar")
 )
-pipeline.add_stage(InterleavedParquetWriter(output_dir="./parquet_copy"))
+pipeline.add_stage(InterleavedParquetWriterStage(path="./parquet_copy"))
 ```
 
 ## Best Practices

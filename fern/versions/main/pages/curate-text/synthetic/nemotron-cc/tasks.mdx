@@ -321,10 +321,7 @@ Text: {document}
 Instructions: ..."""
     input_field: str = "text"
     output_field: str = "custom_output"
-
-    @property
-    def name(self) -> str:
-        return "CustomSyntheticStage"
+    name: str = "CustomSyntheticStage"
 ```
 
 The `{document}` placeholder is replaced with the content from `input_field`.
