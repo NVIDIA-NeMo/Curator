@@ -85,6 +85,8 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         # Filter out documents with IDs in the removal set using pandas
         time_to_remove_t0 = time.perf_counter()
         removal_ids = set(removal_df[self.duplicate_id_field].tolist())
+        # The ID range can include candidates belonging to other batches.
+        input_rows = len(df)
         df = df[~df[self.id_field].isin(removal_ids)]
         if self.drop_id_field:
             df = df.drop(columns=[self.id_field])
@@ -101,7 +103,7 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return DocumentBatch(
             dataset_name=task.dataset_name,
             data=df,
-            _metadata={**task._metadata, "num_removed": len(removal_ids)},
+            _metadata={**task._metadata, "num_removed": input_rows - len(df)},
             _stage_perf=task._stage_perf,
         )
 
