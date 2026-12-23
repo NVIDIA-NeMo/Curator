@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 import torch
 
-from nemo_curator.models.asr.base import ASRAdapter
+from nemo_curator.models.audio.asr.base import ASRAdapter
 from nemo_curator.models.audio.indic_conformer_hybrid import IndicConformerHybridASR
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 
@@ -126,10 +126,10 @@ def test_repo_id_resolves_from_local_snapshot_before_network(tmp_path: Path) -> 
     checkpoint.touch()
 
     with patch("huggingface_hub.snapshot_download", return_value=str(tmp_path)) as snapshot:
-        result = IndicConformerHybridASR._resolve_nemo_path("ai4bharat/model")
+        result = IndicConformerHybridASR._resolve_nemo_path("ai4bharat/model", "abc123")
 
     assert result == str(checkpoint)
-    snapshot.assert_called_once_with("ai4bharat/model", local_files_only=True)
+    snapshot.assert_called_once_with("ai4bharat/model", revision="abc123", local_files_only=True)
 
 
 def test_repo_id_cache_miss_directs_node_prefetch_without_downloading() -> None:
@@ -144,7 +144,7 @@ def test_repo_id_cache_miss_directs_node_prefetch_without_downloading() -> None:
 
 
 def test_download_weights_on_node_prefetches_huggingface_checkpoint() -> None:
-    adapter = IndicConformerHybridASR("ai4bharat/model")
+    adapter = IndicConformerHybridASR("ai4bharat/model", revision="abc123")
     api = MagicMock()
     api.list_repo_files.return_value = ["README.md", "weights/model.nemo"]
 
@@ -154,8 +154,8 @@ def test_download_weights_on_node_prefetches_huggingface_checkpoint() -> None:
     ):
         adapter.download_weights_on_node()
 
-    api.list_repo_files.assert_called_once_with("ai4bharat/model")
-    download.assert_called_once_with("ai4bharat/model", "weights/model.nemo")
+    api.list_repo_files.assert_called_once_with("ai4bharat/model", revision="abc123")
+    download.assert_called_once_with("ai4bharat/model", "weights/model.nemo", revision="abc123")
 
 
 def test_download_weights_on_node_resolves_existing_cache_when_offline() -> None:
@@ -167,7 +167,7 @@ def test_download_weights_on_node_resolves_existing_cache_when_offline() -> None
     ):
         adapter.download_weights_on_node()
 
-    resolve.assert_called_once_with("ai4bharat/model")
+    resolve.assert_called_once_with("ai4bharat/model", None)
 
 
 def test_download_weights_on_node_validates_tensorrt_bundle_without_huggingface(tmp_path: Path) -> None:
@@ -222,7 +222,7 @@ def test_tensorrt_backend_replaces_only_matching_encoder_without_batch_configura
 
     with (
         patch(
-            "nemo_curator.stages.audio.inference.tensorrt_encoder.TensorRTEncoder",
+            "nemo_curator.models.audio.tensorrt_encoder.TensorRTEncoder",
             return_value=optimized_encoder,
         ) as encoder_type,
         patch("torch.cuda.empty_cache"),
@@ -250,7 +250,7 @@ def test_tensorrt_backend_rejects_profile_shorter_than_40_seconds(tmp_path: Path
 
     with (
         patch(
-            "nemo_curator.stages.audio.inference.tensorrt_encoder.TensorRTEncoder",
+            "nemo_curator.models.audio.tensorrt_encoder.TensorRTEncoder",
             return_value=optimized_encoder,
         ),
         patch("torch.cuda.empty_cache"),
@@ -471,6 +471,16 @@ def test_generate_uses_batched_rnnt_decoder() -> None:
     assert texts == ["hi", "bn", "ta"]
     assert languages == ["hi", "bn", "ta"]
     decode.assert_called_once()
+
+
+def test_rnnt_decoder_can_turn_off_cuda_graphs() -> None:
+    adapter = IndicConformerHybridASR("checkpoint.nemo", decode_mode="rnnt", use_cuda_graph_decoder=False)
+    adapter._device, adapter._model, adapter._per_lang_classes = torch.device("cuda"), MagicMock(), 4
+
+    with patch("nemo.collections.asr.parts.submodules.rnnt_greedy_decoding.GreedyBatchedRNNTInfer") as infer:
+        adapter._rnnt_decoder("hi")
+
+    assert infer.call_args.kwargs["use_cuda_graph_decoder"] is False
 
 
 def test_non_fp32_rnnt_precision_requires_cuda() -> None:

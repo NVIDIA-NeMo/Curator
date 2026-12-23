@@ -5,8 +5,8 @@ This is the **short** checklist for stage owners. "Agent-ready" means an LLM age
 without reading your source. The design goal is **minimal burden**: you declare a small core,
 the framework auto-derives the rest, and one test tells you if anything is missing.
 
-> **Golden rule:** every new knob defaults to today's behavior. Agent-readiness must not change
-> how your stage runs in existing pipelines.
+> **Golden rule:** every new knob defaults to the stage's existing behavior. Agent-readiness must
+> not change how your stage runs in existing pipelines.
 
 ---
 
@@ -119,7 +119,7 @@ return StageContract(
 ```
 
 `ConditionalWrite` does not execute a predicate and does not change processing,
-defaults, or the validator's legacy mechanical interpretation of `writes`. It
+defaults, or the validator's mechanical interpretation of `writes`. It
 labels output possibility and value provenance for `validate.semantic_review`.
 The `upstream_same_key` origin is important for allowlist/rebuild stages: it
 keeps the original producer's meaning visible instead of falsely presenting the
@@ -191,27 +191,29 @@ The reference pair — both batch, opposite answers:
 | Stage | | Why |
 |---|---|---|
 | `ASRStage` with `NeMoASRAdapter` | `True` | prepares each waveform independently and passes the batch to NeMo with lengths preserved |
-| `TorchSquimQualityMetricsStage` | `False` | pads to the batch max with **no lengths**, so padding reads as silence and scores move |
+| `SpeechQualityMetricsStage` | `False` | pads to the batch max with **no lengths**, so padding reads as silence and scores move |
 
 Typical reasons for `False`: a corpus statistic or percentile threshold, a running counter that
 picks output names, appending to a file shared across rows, an unseeded RNG advanced per row,
 batch padding without lengths.
 
-Three more rules:
+Four more rules:
 
-- **Declare per instance when the unsafety is conditional.** `SplitLongAudioStage` is independent
-  only while no shared `output_dir` flattens every source's splits into one namespace, so it
-  declares `per_row_independent=(self.output_dir is None)` rather than a flat `False` that would
-  cost the default configuration — the safe one — its delta. `SplitASRAlignJoinStage` and
-  `InferenceSortformerStage` do the same with their own output directories.
+- **Declare per instance when the unsafety is conditional.** `InferenceDiarizationStage` is
+  independent only while no two sources can write the same RTTM file, so it declares
+  `per_row_independent=not self.rttm_next_to_audio and (self.rttm_out_dir is None or
+  self.rttm_naming == "source_hash")` rather than a flat `False` that would cost its safe
+  configurations their delta. `SplitLongAudioStage` and `SplitASRAlignJoinStage` declare a flat
+  `False`.
 - **A source accepting `include_files` MUST declare**, `True` or `False` — silence is a conformance
   error. That parameter is how a delta narrows a source, so it has to be answerable.
 - **Getting it wrong is asymmetric.** `False` when you were safe costs a full rerun — annoying and
   harmless. `True` when you were not silently produces rows a full run would never have produced,
   and republishes them as the corpus's reusable result. **When unsure, declare `False`.**
-- **Selectable adapters fail closed.** A stage may declare `True` only for adapter targets whose
-  batching contract it has reviewed; unknown plug-ins remain `False` even when the built-in
-  adapter is independent.
+- **The gate belongs to the stage, not the adapter.** Every adapter must compute each item's
+  result from that item alone, so a stage never makes `per_row_independent` depend on
+  `adapter_target`. Only the stage's own settings — shared output files, naming, truncation — can
+  make rows depend on each other, and those go in the per-instance declaration above.
 
 `CreateInitialManifestAudioFolderStage` is the reference for a conditionally safe
 source. Its unbounded scan is per-row independent, but `max_samples` truncates the
@@ -234,15 +236,15 @@ You never put `params` in `describe()`.
 Use `optional_reads=IOSpec(...)` for keys a stage consults when present but can
 correctly run without. Optional reads are visible to discovery and semantic
 review, but they never make validation reject a fallback path. Do not put a
-fallback key in `reads` or legacy `inputs()` merely to advertise it.
+fallback key in `reads` or `inputs()` merely to advertise it.
 
-Use `invalidates_keys=[...]` when compatibility requires retaining a key in
-`task.data`, but its prior semantic role is no longer safe for downstream
-planning. This differs from `removes_keys`: the runtime value remains available
-as legacy provenance, while the planner treats it as unavailable until a later
-stage writes a current value for that role.
+Use `invalidates_keys=[...]` when a stage keeps a key in `task.data` but its
+prior semantic role is no longer safe for downstream planning. This differs from
+`removes_keys`: the runtime value remains available as provenance, while the
+planner treats it as unavailable until a later stage writes a current value for
+that role.
 
-When compatibility requires retaining a constructor default that runtime validation rejects,
+When a constructor default stays in place although runtime validation rejects it,
 declare the field with `metadata={"agent_required": True}`. Discovery then requires an explicit
 value without changing the Python constructor or its default. Use this only for values that the
 stage cannot run without; ordinary defaults remain optional.
@@ -264,7 +266,7 @@ If you're unsure, leave them. The agent treats missing optionals safely.
 
 ## Naming rule: config-knobs-only
 
-Keep **today's default key names**. Do **not** rename keys to a global vocabulary. Just expose a
+Keep **the stage's existing default key names**. Do **not** rename keys to a global vocabulary. Just expose a
 `*_key` field for each so an agent can remap when wiring two stages. Compatibility comes from
 **semantic roles** (below), not from everyone using the same strings.
 
@@ -362,7 +364,7 @@ rules — if the test passes, the contract is internally consistent.
       `gates.per_row_independent` (`True`/`False`, per instance if conditional); otherwise left it
       alone and let the delta derive it
 - [ ] `assert_agent_ready(...)` test added and green
-- [ ] defaults unchanged → existing pipelines behave exactly as before
+- [ ] every new knob's default leaves the stage's output unchanged
 
 Auto-derivation handles params/roles/dispatch/description; stage documentation supplies
 meaning only the author knows. Neither documentation step changes runtime defaults.
@@ -379,7 +381,7 @@ successfully finalized run. Unproven or interrupted runs require fresh output an
 checkpoint paths; preparation refuses rather than retaining unrelated rows or
 discarding rows whose sources would be skipped. Driver-prepared manifests require
 local file identity or remote object version/creation metadata; size alone does
-not establish ownership. Standalone writer setup retains its legacy behavior. This reserves
+not establish ownership. Standalone writer setup does not take this step. This reserves
 shared manifest and checkpoint state, including for runs with no output rows.
 Worker and node setup adopt and verify that state without truncating committed rows.
 After successful execution, call every stage's `finalize()` on the original driver
@@ -393,10 +395,9 @@ they are not part of the generic `ProcessingStage` lifecycle. This Foundation sl
 provides the hooks but does not ship the wrapper. Generic pipelines do not implicitly own these stage-specific hooks. A caller or
 an explicitly opted-in driver lifecycle must prepare shared outputs before workers
 are serialized and finalize them only after verified success.
-Outside agent execution, ManifestWriter's standalone worker `setup()` retains
-its legacy truncation behavior. Checkpoint completion requires durable ownership
+Outside agent execution, ManifestWriter's standalone worker `setup()` truncates
+the output manifest itself. Checkpoint completion requires durable ownership
 and artifact identity; absent driver-visible state must never imply empty input.
 
 Folder-source item IDs include escaped relative paths and extensions, and source
-resume IDs derive from canonical absolute file paths. Existing checkpoints produced
-with earlier identities should be regenerated before resuming a changed file listing.
+resume IDs derive from canonical absolute file paths.

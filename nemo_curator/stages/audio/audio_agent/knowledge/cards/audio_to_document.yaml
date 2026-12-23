@@ -15,7 +15,7 @@ use_cases:
   good_for: ["batching AudioTasks for a DocumentBatch consumer", "removing known resident audio/tensor carriers at the modality boundary"]
   avoid_for: ["mid-pipeline (place it just before the writer)"]
 composition:
-  typical_upstream: [UTMOSFilterStage, SIGMOSFilterStage, GetAudioDurationStage, TimestampMapperStage]
+  typical_upstream: [MOSFilterStage, MOSDimensionsFilterStage, GetAudioDurationStage, TimestampMapperStage]
   typical_downstream: [DocumentBatchJsonlWriterStage]
 params_of_note:
   strict_json: "False (default) preserves legacy DataFrame-compatible values; True establishes a general JSON-serializable output boundary."

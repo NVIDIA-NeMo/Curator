@@ -54,8 +54,8 @@ class CheckContext:
     available_gpus: float
     initial_tensor_keys: set[str] | None = None
     expected_outputs: list[str] = field(default_factory=list)  # roles the user asked for
-    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list (1A.1)
-    request_type: str | None = None  # goal/request kind, for request-type sanity (1A.1)
+    acceptance_criteria: list[Any] = field(default_factory=list)  # parsed AcceptanceCriterion list
+    request_type: str | None = None  # goal/request kind, for request-type sanity
     execution_target: str = "local"
 
 
@@ -144,9 +144,20 @@ def run_checks(ctx: CheckContext) -> CheckResult:
     return merged
 
 
+_HANDOFF_FIX = (
+    "Inspect configured writes, invalidations and read alternatives. Match the requested item and scope. "
+    "After a split, use the clip waveform or a file written for that clip. A surviving parent path can "
+    "identify the recording but cannot supply the clip audio. Only reorder stages if the result is equivalent."
+)
+
+
 def _fix_for(code: str) -> str | None:
     return {
         "unsatisfied_reads": "insert an upstream stage that produces the missing role (see find_producers)",
+        "key_role_conflict": (
+            "Renaming a key does not change its role. Inspect configured producer writes and consumer reads. "
+            "Bind a live output with the required role and scope, or choose a supported alternative representation."
+        ),
         "dangling_key": "align the producer's *_key value with what this stage reads, or seed it from the source manifest",
         "ambiguous_default_key": (
             "set the *_key parameter explicitly to the producer you mean. Two upstream stages wrote "
@@ -178,7 +189,7 @@ def _fix_for(code: str) -> str | None:
             "same schedule, in a shape the executor accepts. This is an error rather than a warning "
             "because it is a certainty, not a gap in what validation could see"
         ),
-        "key_removed_upstream": "reorder so the reader runs before the stage that removes the key, or re-produce the key",
+        "key_removed_upstream": _HANDOFF_FIX,
         "unsatisfied_reads_in_composite": (
             "a stage INSIDE a composite reads a key nothing upstream produces. The composite's own "
             "contract is silent about this, so it will validate and then fail once that inner stage "
@@ -204,6 +215,46 @@ def _escalate_for(code: str) -> str | None:
 # --------------------------------------------------------------------------- #
 # registered checks
 # --------------------------------------------------------------------------- #
+@dataclass
+class _AudioPathScope:
+    """Track disk outputs across fan-out without discarding recording identity keys."""
+
+    disk_paths: set[str] = field(default_factory=set)
+    parent_paths: dict[str, str] = field(default_factory=dict)
+
+    def stale_reads(self, contract: StageContract) -> set[str]:
+        # A path used only for identity is valid. Require an explicit file read,
+        # and leave consumers with a resident alternative to the normal checks.
+        stale = set(self.parent_paths)
+        required = stale.intersection(contract.reads.data_keys) if "file" in contract.reads.accepts else set()
+        alternatives = contract.reads_one_of
+        if alternatives and all(
+            "file" in spec.accepts and stale.intersection(spec.data_keys) for spec in alternatives
+        ):
+            for spec in alternatives:
+                required.update(stale.intersection(spec.data_keys))
+        return required
+
+    def advance(self, contract: StageContract, producer: str) -> None:
+        if not contract.preserves_upstream_keys:
+            self.disk_paths.clear()
+            self.parent_paths.clear()
+        displaced = set(contract.removes_keys) | set(contract.invalidates_keys) | set(contract.writes.data_keys)
+        if contract.invalidates_prior_writes:
+            displaced.update(contract.invalidates_prior_writes.data_keys)
+        self.disk_paths.difference_update(displaced)
+        for key in displaced:
+            self.parent_paths.pop(key, None)
+        if contract.cardinality == "1:N fan-out" and any(
+            contract.key_roles.get(key) == "audio_filepath" for key in contract.invalidates_keys
+        ):
+            self.parent_paths.update(dict.fromkeys(self.disk_paths, producer))
+        if "disk" in contract.writes.produces:
+            self.disk_paths.update(
+                key for key in contract.writes.data_keys if contract.key_roles.get(key) == "audio_filepath"
+            )
+
+
 @register("data_flow")
 def _check_data_flow(ctx: CheckContext) -> CheckResult:
     """Role/key composition, residency, and serializability (foundation).
@@ -236,13 +287,29 @@ def _check_data_flow(ctx: CheckContext) -> CheckResult:
     from nemo_curator.stages.audio._agent._composite import expand_composites
     from nemo_curator.stages.base import CompositeStage
 
+    scope = _AudioPathScope()
     for leaf in expand_composites(ctx.stages).stages:
         if isinstance(leaf.stage, CompositeStage):
+            scope = _AudioPathScope()
             continue
         try:
             contract = foundation.build_contract(leaf.stage)
-        except Exception:  # noqa: BLE001, S112 - already exposed by the foundation report
+        except Exception:  # noqa: BLE001 - already exposed by the foundation report
+            scope = _AudioPathScope()
             continue
+        for key in sorted(scope.stale_reads(contract)):
+            issues.append(
+                Issue(
+                    "upstream_path_unavailable",
+                    "error",
+                    f"{leaf.label} would open {key!r}, which still points to the parent recording "
+                    f"after {scope.parent_paths[key]} split it into clips.",
+                    stage_index=leaf.recipe_index,
+                    stage=leaf.label,
+                    fix=_HANDOFF_FIX,
+                )
+            )
+        scope.advance(contract, leaf.label)
         if not contract.wrappable:
             issues.append(
                 Issue(
@@ -329,7 +396,7 @@ def _sample_rate_provenance(ctx: CheckContext, data_srs: set[int]) -> list[set[i
         def param(name: str, default: Any = None, stage: Any = s, obj: Any = stage_obj) -> Any:  # noqa: ANN401
             return stage.params.get(name, getattr(obj, name, default))
 
-        filepath_key = param("filepath_key", param("audio_filepath_key", "audio_filepath"))
+        filepath_key = param("audio_filepath_key", "audio_filepath")
         waveform_key = param("waveform_key", "waveform")
         sample_rate_key = param("sample_rate_key", "sample_rate")
         if waveform_key in resident_rates:
@@ -607,7 +674,7 @@ def _check_output_completeness(ctx: CheckContext) -> CheckResult:
 
     Only active when the caller passes ``expected_outputs`` (semantic roles the
     user asked for). Catches the "asked for transcripts, no ASR stage" class.
-    Phase 2 compiles ``expected_outputs`` from ``GoalSpec.acceptance_criteria``.
+    ``expected_outputs`` is compiled from ``GoalSpec.acceptance_criteria``.
     """
     if not ctx.expected_outputs:
         return CheckResult()
@@ -678,7 +745,7 @@ def _check_acceptance_evaluability(ctx: CheckContext) -> CheckResult:
 
 @register("request_type_sanity")
 def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
-    """Acceptance-set sanity (1A.1): a request implying an output must carry the
+    """Acceptance-set sanity: a request implying an output must carry the
     matching criterion (filtering -> yield; transcription -> output_completeness).
 
     Output-completeness itself is enforced by the ``output_completeness`` check
@@ -710,8 +777,8 @@ def _check_request_type_sanity(ctx: CheckContext) -> CheckResult:
 # on continuous audio, is fine. Roles come from card metadata so a new stage needs no code
 # change here -- diarizer = category 'diarize'; fragmenter = category 'segment' with a
 # 'fanout' tag, minus diarizers; re-joiners declare a tested configured card fact.
-_DIARIZERS = frozenset({"InferenceSortformerStage", "PyAnnoteDiarizationStage", "SpeakerSeparationStage"})
-_FRAGMENTERS = frozenset({"VADSegmentationStage", "WhisperXVADStage"})
+_DIARIZERS = frozenset({"InferenceDiarizationStage", "SpeakerSeparationStage"})
+_FRAGMENTERS = frozenset({"VADSegmentationStage"})
 
 
 def _is_diarizer(ref: str, idx: Any) -> bool:  # noqa: ANN401
@@ -771,13 +838,28 @@ def _check_diarization_continuity(ctx: CheckContext) -> CheckResult:
     return CheckResult(issues=out)
 
 
+@dataclass(frozen=True)
+class _PathGap:
+    keys: set[str]
+    consumer: str
+    index: int
+    lost: dict[str, str]
+    available: set[str]
+
+
 def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]:
+    gap = _trace_audio_paths(stages, columns)
+    return gap.keys if gap else set()
+
+
+def _trace_audio_paths(stages: list[Any], columns: set[str]) -> _PathGap | None:
     """Check configured file consumers against observed keys, not a reader's defaults."""
     from nemo_curator.stages.audio._agent._agent_registry import build_contract
     from nemo_curator.stages.audio._agent._composite import expand_composites
     from nemo_curator.stages.audio._agent._roles import role_for_value
 
     available = set(columns)
+    lost: dict[str, str] = {}
     expansion = expand_composites(stages[1:])
     if not expansion.fully_resolved:
         msg = "cannot resolve source audio consumers through an opaque composite"
@@ -804,7 +886,10 @@ def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]
             if alternatives and not any(set(spec.data_keys) <= available for spec in alternatives):
                 missing.update(key for spec in alternatives for key in missing_paths(spec, contract.key_roles))
         if missing:
-            return missing
+            # Expansion starts after the source. Report indices in the original recipe.
+            causes = {key: lost[key] for key in sorted(missing) if key in lost}
+            return _PathGap(missing, item.label, item.recipe_index + 1, causes, available)
+        before = available.copy()
         if not contract.preserves_upstream_keys:
             available.clear()
         available.difference_update(contract.removes_keys)
@@ -812,12 +897,15 @@ def _missing_source_audio_keys(stages: list[Any], columns: set[str]) -> set[str]
         prior_writes = getattr(contract, "invalidates_prior_writes", None)
         available.difference_update(getattr(prior_writes, "data_keys", ()))
         available.update(contract.writes.data_keys)
-    return set()
+        for key in before - available:
+            action = "invalidated" if key in contract.invalidates_keys else "removed"
+            lost[key] = f"{item.label} {action} {key!r}"
+    return None
 
 
 @register("source_schema")
 def _check_source_schema(ctx: CheckContext) -> CheckResult:
-    """The profiled manifest must actually carry the audio path the stages will read.
+    """Distinguish missing source columns from audio paths lost between stages.
 
     ``ManifestReaderStage`` declares ``writes=["audio_filepath"]`` but is schema-agnostic:
     it emits whatever columns each JSONL row happens to have. Validation therefore trusts
@@ -843,16 +931,33 @@ def _check_source_schema(ctx: CheckContext) -> CheckResult:
     columns = {str(c) for c in (profile.get("manifest_keys") or [])}
     if not columns:
         return CheckResult()  # nothing observed -> no evidence, so no claim
-    missing = _missing_source_audio_keys(ctx.stages, columns)
-    if not missing:
+    gap = _trace_audio_paths(ctx.stages, columns)
+    if gap is None:
         return CheckResult()
+    if gap.lost:
+        return CheckResult(
+            issues=[
+                Issue(
+                    "upstream_path_unavailable",
+                    "error",
+                    f"{gap.consumer} cannot read the configured audio path(s) {sorted(gap.keys)}. "
+                    + ". ".join(gap.lost.values())
+                    + f". Keys still available before this stage include {sorted(gap.available)[:20]}.",
+                    stage_index=gap.index,
+                    stage=gap.consumer,
+                    fix=_HANDOFF_FIX,
+                )
+            ]
+        )
     return CheckResult(
         issues=[
             Issue(
                 "source_schema_mismatch",
                 "error",
                 f"the manifest's columns {sorted(columns)} cannot supply the configured "
-                f"audio_filepath input key(s) {sorted(missing)} required by this recipe",
+                f"audio_filepath input key(s) {sorted(gap.keys)} required by {gap.consumer}",
+                stage_index=gap.index,
+                stage=gap.consumer,
                 fix=(
                     "convert the manifest to the NeMo format, where each row carries its audio under "
                     "'audio_filepath' -- or, if the column is deliberately named something else, say so "

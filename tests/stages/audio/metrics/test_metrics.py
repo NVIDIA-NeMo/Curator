@@ -22,6 +22,7 @@ import pytest
 import soundfile as sf
 import torch
 
+from nemo_curator.models.audio.squim import TorchSquimAdapter
 from nemo_curator.stages.audio._agent._agent_ready import AgentReady, IOSpec, StageContract
 from nemo_curator.stages.audio._agent._agent_registry import build_contract, stage_params, static_contract
 from nemo_curator.stages.audio._agent._catalog import find_producers
@@ -29,7 +30,7 @@ from nemo_curator.stages.audio._agent._conformance import assert_agent_ready, as
 from nemo_curator.stages.audio._agent._planning import validate_pipeline
 from nemo_curator.stages.audio.common import PreserveByValueStage
 from nemo_curator.stages.audio.metrics.bandwidth import BandwidthEstimationStage
-from nemo_curator.stages.audio.metrics.squim import TorchSquimQualityMetricsStage
+from nemo_curator.stages.audio.metrics.squim import SpeechQualityMetricsStage
 from nemo_curator.stages.audio.metrics.wer import ComputeWERStage, GetPairwiseWerStage
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
@@ -90,7 +91,7 @@ class TestBandwidthEstimationStage:
             AudioTask(data={"waveform": torch.randn(1, 16000), "sample_rate": 16000, "duration": 1.0})
         )
         assert not wf_stage.validate_input(AudioTask(data={"audio_filepath": "/a.wav", "duration": 1.0}))
-        # default (file) mode unchanged: needs audio_filepath AND (segments OR duration)
+        # default (file) mode: needs audio_filepath AND (segments OR duration)
         file_stage = BandwidthEstimationStage()
         assert file_stage.validate_input(AudioTask(data={"audio_filepath": "/a.wav", "duration": 1.0}))
         assert not file_stage.validate_input(AudioTask(data={"audio_filepath": "/a.wav"}))
@@ -126,7 +127,7 @@ class TestSquimResidency:
     """SQUIM input_residency contract/validation (no model needed)."""
 
     def test_default_is_file_only(self) -> None:
-        stage = TorchSquimQualityMetricsStage()
+        stage = SpeechQualityMetricsStage()
         assert stage.input_residency == "file"
         forms = {a for s in stage.describe().reads_one_of for a in s.accepts}
         assert forms == {"file"}
@@ -134,13 +135,13 @@ class TestSquimResidency:
         assert stage.validate_input(AudioTask(data={"waveform": torch.randn(1, 16000), "sample_rate": 16000})) is False
 
     def test_waveform_and_auto_residency(self) -> None:
-        wf_stage = TorchSquimQualityMetricsStage(input_residency="waveform")
+        wf_stage = SpeechQualityMetricsStage(input_residency="waveform")
         assert {a for s in wf_stage.describe().reads_one_of for a in s.accepts} == {"waveform"}
         assert (
             wf_stage.validate_input(AudioTask(data={"waveform": torch.randn(1, 16000), "sample_rate": 16000})) is True
         )
         assert wf_stage.validate_input(AudioTask(data={"resampled_audio_filepath": "/a.wav"})) is False
-        auto = TorchSquimQualityMetricsStage(input_residency="auto")
+        auto = SpeechQualityMetricsStage(input_residency="auto")
         contract = auto.describe()
         forms = {
             accepted
@@ -151,7 +152,7 @@ class TestSquimResidency:
         assert forms == {"file", "waveform"}
 
     def test_custom_keys_resolve_and_collect_without_model(self) -> None:
-        stage = TorchSquimQualityMetricsStage(
+        stage = SpeechQualityMetricsStage(
             audio_filepath_key="path",
             segments_key="clips",
             metrics_key="scores",
@@ -195,7 +196,7 @@ class TestSquimZeroLengthSegments:
                 {"start": 0.0, "end": 0.5, "text": "usable", "speaker": "s0"},
             ],
         }
-        collected = TorchSquimQualityMetricsStage()._collect_waveforms_for_entry(0, entry)
+        collected = SpeechQualityMetricsStage()._collect_waveforms_for_entry(0, entry)
         assert [seg_idx for _, seg_idx, _ in collected] == [1]  # the zero-length one is skipped
 
 
@@ -212,7 +213,7 @@ class TestMetricSegmentContainers:
         assert task.data["segments"] is None
 
     def test_squim_treats_null_segments_as_an_empty_nested_container(self) -> None:
-        stage = TorchSquimQualityMetricsStage(input_residency="waveform")
+        stage = SpeechQualityMetricsStage(input_residency="waveform")
         entry = {"waveform": np.zeros(16000, dtype=np.float32), "sample_rate": 16000, "segments": None}
 
         assert stage.validate_input(AudioTask(dataset_name="d", data=entry))
@@ -233,7 +234,7 @@ class TestMetricSegmentContainers:
                 {"waveform": np.zeros(10, dtype=np.float32), "sample_rate": 16000, "segments": {}},
             ),
             (
-                TorchSquimQualityMetricsStage(input_residency="waveform"),
+                SpeechQualityMetricsStage(input_residency="waveform"),
                 {"waveform": np.zeros(10, dtype=np.float32), "sample_rate": 16000, "segments": {}},
             ),
             (ComputeWERStage(), {"segments": {}}),
@@ -249,7 +250,7 @@ class TestMetricSegmentContainers:
         bandwidth = BandwidthEstimationStage(input_residency="waveform")
         bandwidth.process(AudioTask(data={"waveform": audio, "sample_rate": 16000, "segments": [None]}))
 
-        squim = TorchSquimQualityMetricsStage(input_residency="waveform")
+        squim = SpeechQualityMetricsStage(input_residency="waveform")
         assert (
             squim._collect_waveforms_for_entry(0, {"waveform": audio, "sample_rate": 16000, "segments": [None]}) == []
         )
@@ -366,8 +367,8 @@ class TestComputeWERStage:
         assert segment["metrics"]["word_rate"] == 1.0
 
 
-class TestTorchSquimQualityMetricsStage:
-    """Tests for TorchSquimQualityMetricsStage on CPU and GPU."""
+class TestSpeechQualityMetricsStage:
+    """Tests for SpeechQualityMetricsStage on CPU and GPU."""
 
     def _make_task(self, audio_task: Callable[..., AudioTask], wav_filepath: Path) -> AudioTask:
         """Create a task with multiple segments spanning the audio file."""
@@ -385,7 +386,7 @@ class TestTorchSquimQualityMetricsStage:
     @pytest.mark.gpu
     def test_no_segments_computes_on_entry(self, audio_task: Callable[..., AudioTask], wav_filepath: Path) -> None:
         """Without segments, squim metrics are computed on the full audio entry."""
-        stage = TorchSquimQualityMetricsStage(resources=Resources(cpus=1.0, gpus=1.0))
+        stage = SpeechQualityMetricsStage(resources=Resources(cpus=1.0, gpus=1.0))
         stage.setup()
         task = audio_task(resampled_audio_filepath=str(wav_filepath), duration=60.0)
         result = stage.process_batch([task])[0]
@@ -400,7 +401,7 @@ class TestTorchSquimQualityMetricsStage:
     @pytest.mark.gpu
     def test_process(self, audio_task: Callable[..., AudioTask], wav_filepath: Path) -> None:
         """TorchSquim produces valid metrics on GPU."""
-        stage = TorchSquimQualityMetricsStage(resources=Resources(cpus=1.0, gpus=1.0))
+        stage = SpeechQualityMetricsStage(resources=Resources(cpus=1.0, gpus=1.0))
         stage.setup()
 
         task = self._make_task(audio_task, wav_filepath)
@@ -605,8 +606,8 @@ def test_squim_pcm16_resident_collection_matches_file(
     path = tmp_path / f"squim-{channels}.wav"
     _write_pcm16(path, pcm)
     resident = torch.from_numpy(pcm.copy()) if resident_type == "torch" else pcm
-    file_stage = TorchSquimQualityMetricsStage(target_sr=16000)
-    resident_stage = TorchSquimQualityMetricsStage(target_sr=16000, input_residency="waveform")
+    file_stage = SpeechQualityMetricsStage(target_sr=16000)
+    resident_stage = SpeechQualityMetricsStage(target_sr=16000, input_residency="waveform")
 
     file_collected = file_stage._collect_waveforms_for_entry(
         0,
@@ -631,7 +632,7 @@ def test_squim_pcm16_resident_collection_matches_file(
     ],
     ids=["numpy_3d", "torch_3d", "numpy_unsigned", "torch_int64"],
 )
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
 def test_metrics_resident_audio_rejects_unsupported_shape_or_dtype(stage_cls: type, waveform: object) -> None:
     stage = stage_cls(input_residency="waveform")
     with pytest.raises((TypeError, ValueError), match=r"Resident waveform|Unsupported resident waveform"):
@@ -642,7 +643,7 @@ def test_metrics_resident_audio_rejects_unsupported_shape_or_dtype(stage_cls: ty
     ("stage", "path_key"),
     [
         (BandwidthEstimationStage(input_residency="auto"), "audio_filepath"),
-        (TorchSquimQualityMetricsStage(input_residency="auto"), "resampled_audio_filepath"),
+        (SpeechQualityMetricsStage(input_residency="auto"), "resampled_audio_filepath"),
     ],
     ids=["bandwidth", "squim"],
 )
@@ -689,7 +690,7 @@ def test_auto_residency_rejects_partial_pair_instead_of_different_file(
             {"audio_filepath", "duration"},
         ),
         (
-            TorchSquimQualityMetricsStage(input_residency="auto"),
+            SpeechQualityMetricsStage(input_residency="auto"),
             {"resampled_audio_filepath"},
         ),
     ],
@@ -700,7 +701,7 @@ def test_auto_residency_contract_accepts_file_only_fallback(stage: object, initi
     assert report.keys_ok
 
 
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
 def test_metrics_stages_reject_input_residency_typo(stage_cls: type) -> None:
     with pytest.raises(ValueError, match="input_residency must be one of"):
         stage_cls(input_residency="wavefrom")
@@ -713,9 +714,9 @@ def test_metrics_stages_reject_input_residency_typo(stage_cls: type) -> None:
         (BandwidthEstimationStage, "metrics_key"),
         (BandwidthEstimationStage, "waveform_key"),
         (BandwidthEstimationStage, "sample_rate_key"),
-        (TorchSquimQualityMetricsStage, "metrics_key"),
-        (TorchSquimQualityMetricsStage, "waveform_key"),
-        (TorchSquimQualityMetricsStage, "sample_rate_key"),
+        (SpeechQualityMetricsStage, "metrics_key"),
+        (SpeechQualityMetricsStage, "waveform_key"),
+        (SpeechQualityMetricsStage, "sample_rate_key"),
         (ComputeWERStage, "metrics_key"),
         (ComputeWERStage, "start_key"),
         (ComputeWERStage, "end_key"),
@@ -731,7 +732,7 @@ def test_metrics_stages_reject_empty_new_keys(stage_cls: type, field_name: str) 
     ("stage_cls", "kwargs"),
     [
         (BandwidthEstimationStage, {"waveform_key": "audio", "sample_rate_key": "audio"}),
-        (TorchSquimQualityMetricsStage, {"waveform_key": "audio", "sample_rate_key": "audio"}),
+        (SpeechQualityMetricsStage, {"waveform_key": "audio", "sample_rate_key": "audio"}),
         (ComputeWERStage, {"start_key": "timestamp", "end_key": "timestamp"}),
     ],
 )
@@ -740,7 +741,7 @@ def test_metrics_stages_reject_colliding_new_keys(stage_cls: type, kwargs: dict[
         stage_cls(**kwargs)
 
 
-def test_pairwise_wer_allows_legacy_in_place_output() -> None:
+def test_pairwise_wer_allows_in_place_output() -> None:
     task = AudioTask(dataset_name="d", data={"text": "same text", "pred": "same text"})
 
     GetPairwiseWerStage(text_key="text", pred_text_key="pred", wer_key="text").process(task)
@@ -748,7 +749,7 @@ def test_pairwise_wer_allows_legacy_in_place_output() -> None:
     assert task.data["text"] == 0.0
 
 
-def test_compute_wer_allows_legacy_cross_scope_segments_alias() -> None:
+def test_compute_wer_allows_cross_scope_segments_alias() -> None:
     stage = ComputeWERStage(segments_key="metrics")
     stage._normalizer = _IdentityNormalizer()
     task = AudioTask(
@@ -761,8 +762,8 @@ def test_compute_wer_allows_legacy_cross_scope_segments_alias() -> None:
     assert task.data["metrics"][0]["metrics"]["wer"]["wer"] == 0.0
 
 
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
-def test_audio_metric_stages_allow_legacy_segments_metrics_alias(
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
+def test_audio_metric_stages_allow_segments_metrics_alias(
     stage_cls: type,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -778,13 +779,13 @@ def test_audio_metric_stages_allow_legacy_segments_metrics_alias(
         stage.process(task)
         assert segment["metrics"]["bandwidth"] == 4321
     else:
-        stage = stage_cls(segments_key="metrics", resources=Resources(gpus=0), model=_FakeSquimModel())
+        stage = _fake_squim_stage(segments_key="metrics")
         task = AudioTask(dataset_name="d", data={"resampled_audio_filepath": str(path), "metrics": [segment]})
         stage.process_batch([task])
         assert segment["metrics"]["pesq_squim"] == 2.5
 
 
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
 def test_audio_metric_stages_allow_segmented_path_output_alias(
     stage_cls: type,
     tmp_path: Path,
@@ -801,11 +802,7 @@ def test_audio_metric_stages_allow_segmented_path_output_alias(
         stage.process(task)
         assert segment["metrics"]["bandwidth"] == 2468
     else:
-        stage = stage_cls(
-            audio_filepath_key="metrics",
-            resources=Resources(gpus=0),
-            model=_FakeSquimModel(),
-        )
+        stage = _fake_squim_stage(audio_filepath_key="metrics")
         task = AudioTask(dataset_name="d", data={"metrics": str(path), "segments": [segment]})
         stage.process_batch([task])
         assert segment["metrics"]["pesq_squim"] == 2.5
@@ -823,7 +820,7 @@ def test_nonmapping_bandwidth_metrics_fail_before_fft(monkeypatch: pytest.Monkey
 
 
 def test_nonmapping_squim_metrics_fail_before_model_collection() -> None:
-    stage = TorchSquimQualityMetricsStage(input_residency="waveform")
+    stage = SpeechQualityMetricsStage(input_residency="waveform")
     entry = {
         "waveform": np.ones(16000, dtype=np.float32),
         "sample_rate": 16000,
@@ -854,7 +851,16 @@ class _FakeSquimModel:
         )
 
 
-def test_bandwidth_allows_legacy_empty_audio_filepath_key(
+def _fake_squim_stage(**kwargs: object) -> SpeechQualityMetricsStage:
+    """A CPU SQUIM stage whose adapter wraps the fake model, as ``setup()`` would leave it."""
+    stage = SpeechQualityMetricsStage(resources=Resources(gpus=0), **kwargs)
+    adapter = stage._create_adapter()
+    adapter.model = _FakeSquimModel()
+    stage._adapter = adapter
+    return stage
+
+
+def test_bandwidth_allows_empty_audio_filepath_key(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -869,14 +875,10 @@ def test_bandwidth_allows_legacy_empty_audio_filepath_key(
     assert task.data["metrics"]["bandwidth"] == 1234
 
 
-def test_squim_allows_legacy_empty_segments_key(tmp_path: Path) -> None:
+def test_squim_allows_empty_segments_key(tmp_path: Path) -> None:
     path = tmp_path / "empty-squim-key.wav"
     _write_pcm16(path, _pcm16(1))
-    stage = TorchSquimQualityMetricsStage(
-        segments_key="",
-        resources=Resources(gpus=0),
-        model=_FakeSquimModel(),
-    )
+    stage = _fake_squim_stage(segments_key="")
     segment = {"start": 0.0, "end": 1.0, "text": "kept"}
     task = AudioTask(dataset_name="d", data={"resampled_audio_filepath": str(path), "": [segment]})
 
@@ -885,7 +887,7 @@ def test_squim_allows_legacy_empty_segments_key(tmp_path: Path) -> None:
     assert segment["metrics"]["pesq_squim"] == 2.5
 
 
-def test_compute_wer_allows_legacy_empty_hypothesis_key() -> None:
+def test_compute_wer_allows_empty_hypothesis_key() -> None:
     stage = ComputeWERStage(hypothesis_text_key="")
     stage._normalizer = _IdentityNormalizer()
     task = AudioTask(dataset_name="d", data={"": "same", "text_ref": "same", "duration": 1.0})
@@ -895,7 +897,7 @@ def test_compute_wer_allows_legacy_empty_hypothesis_key() -> None:
     assert task.data["metrics"]["wer"]["wer"] == 0.0
 
 
-def test_pairwise_wer_allows_legacy_empty_output_key() -> None:
+def test_pairwise_wer_allows_empty_output_key() -> None:
     task = AudioTask(dataset_name="d", data={"text": "same", "pred_text": "same"})
 
     GetPairwiseWerStage(wer_key="").process(task)
@@ -904,12 +906,12 @@ def test_pairwise_wer_allows_legacy_empty_output_key() -> None:
 
 
 def _resident_metric_stage(stage_cls: type, residency: str) -> object:
-    if stage_cls is TorchSquimQualityMetricsStage:
+    if stage_cls is SpeechQualityMetricsStage:
         return stage_cls(input_residency=residency, resources=Resources(gpus=0))
     return stage_cls(input_residency=residency)
 
 
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
 @pytest.mark.parametrize("residency", ["waveform", "auto"])
 @pytest.mark.parametrize("sample_rate", [0, -1, True, 16000.5, "16000.5"])
 def test_resident_sample_rate_rejects_invalid_values(
@@ -928,9 +930,9 @@ def test_resident_sample_rate_rejects_invalid_values(
         stage._resolve_entry_audio(data)
 
 
-@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, TorchSquimQualityMetricsStage])
+@pytest.mark.parametrize("stage_cls", [BandwidthEstimationStage, SpeechQualityMetricsStage])
 @pytest.mark.parametrize("sample_rate", [16000, np.int64(16000), 16000.0, "16000", torch.tensor(16000)])
-def test_resident_sample_rate_preserves_lossless_legacy_coercions(stage_cls: type, sample_rate: object) -> None:
+def test_resident_sample_rate_accepts_lossless_coercions(stage_cls: type, sample_rate: object) -> None:
     stage = _resident_metric_stage(stage_cls, "waveform")
     data = {"waveform": np.ones(16000, dtype=np.float32), "sample_rate": sample_rate}
 
@@ -956,11 +958,7 @@ def test_bandwidth_agent_ready_conformance(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_squim_agent_ready_conformance() -> None:
-    stage = TorchSquimQualityMetricsStage(
-        input_residency="waveform",
-        resources=Resources(gpus=0),
-        model=_FakeSquimModel(),
-    )
+    stage = _fake_squim_stage(input_residency="waveform")
     task = AudioTask(
         dataset_name="d",
         data={"waveform": np.ones(16000, dtype=np.float32), "sample_rate": 16000},
@@ -1040,12 +1038,8 @@ def test_squim_residency_consumption(tmp_path: Path) -> None:
     _write_pcm16(path, pcm)
     created: list[AudioTask] = []
 
-    def stage_factory(residency: str) -> TorchSquimQualityMetricsStage:
-        return TorchSquimQualityMetricsStage(
-            input_residency=residency,
-            resources=Resources(gpus=0),
-            model=_FakeSquimModel(),
-        )
+    def stage_factory(residency: str) -> SpeechQualityMetricsStage:
+        return _fake_squim_stage(input_residency=residency)
 
     def file_fixture() -> AudioTask:
         task = AudioTask(dataset_name="d", data={"resampled_audio_filepath": str(path)})
@@ -1092,7 +1086,7 @@ def test_compute_wer_custom_keys_augment_existing_mapping() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stage_cls", "legacy_names", "new_names"),
+    ("stage_cls", "positional_names", "keyword_only_names"),
     [
         (
             BandwidthEstimationStage,
@@ -1106,20 +1100,6 @@ def test_compute_wer_custom_keys_augment_existing_mapping() -> None:
                 "name",
             ),
             ("duration_key", "metrics_key", "waveform_key", "sample_rate_key", "input_residency"),
-        ),
-        (
-            TorchSquimQualityMetricsStage,
-            (
-                "audio_filepath_key",
-                "target_sr",
-                "batch_size",
-                "compute_batch_size",
-                "segments_key",
-                "name",
-                "resources",
-                "model",
-            ),
-            ("metrics_key", "waveform_key", "sample_rate_key", "input_residency"),
         ),
         (
             ComputeWERStage,
@@ -1140,10 +1120,10 @@ def test_compute_wer_custom_keys_augment_existing_mapping() -> None:
         ),
     ],
 )
-def test_metrics_stages_preserve_exact_legacy_positional_slots(
+def test_metrics_stages_keep_their_positional_slots(
     stage_cls: type,
-    legacy_names: tuple[str, ...],
-    new_names: tuple[str, ...],
+    positional_names: tuple[str, ...],
+    keyword_only_names: tuple[str, ...],
 ) -> None:
     parameters = inspect.signature(stage_cls.__init__).parameters
 
@@ -1153,19 +1133,16 @@ def test_metrics_stages_preserve_exact_legacy_positional_slots(
             for name, parameter in parameters.items()
             if name != "self" and parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
         )
-        == legacy_names
+        == positional_names
     )
     assert (
         tuple(name for name, parameter in parameters.items() if parameter.kind is inspect.Parameter.KEYWORD_ONLY)
-        == new_names
+        == keyword_only_names
     )
 
 
-def test_metrics_stages_bind_legacy_positional_values() -> None:
-    bandwidth = BandwidthEstimationStage(256, 0.02, 80.0, -40.0, "path", "clips", "legacy-bandwidth")
-    resources = Resources(cpus=2.0, gpus=0.0)
-    model = object()
-    squim = TorchSquimQualityMetricsStage("path", 8000, 8, 4, "clips", "legacy-squim", resources, model)
+def test_metrics_stages_bind_positional_values() -> None:
+    bandwidth = BandwidthEstimationStage(256, 0.02, 80.0, -40.0, "path", "clips", "custom-bandwidth")
     normalizer = object()
     wer = ComputeWERStage(
         "de",
@@ -1177,40 +1154,56 @@ def test_metrics_stages_bind_legacy_positional_values() -> None:
         ".,",
         8,
         "clips",
-        "legacy-wer",
+        "custom-wer",
         normalizer,
     )
 
-    assert bandwidth.name == "legacy-bandwidth"
+    assert bandwidth.name == "custom-bandwidth"
     assert bandwidth.duration_key == "duration"
-    assert squim.name == "legacy-squim"
-    assert squim.resources is resources
-    assert squim.model is model
-    assert squim.metrics_key == "metrics"
-    assert wer.name == "legacy-wer"
+    assert wer.name == "custom-wer"
     assert wer._normalizer is normalizer
     assert wer.metrics_key == "metrics"
     assert (wer.start_key, wer.end_key, wer.duration_key) == ("start", "end", "duration")
 
 
-def test_squim_static_hints_and_hidden_runtime_model() -> None:
-    contract = static_contract(TorchSquimQualityMetricsStage)
-    params = {param.name for param in stage_params(TorchSquimQualityMetricsStage)}
+def test_squim_static_hints_and_adapter_parameters() -> None:
+    contract = static_contract(SpeechQualityMetricsStage)
+    params = {param.name for param in stage_params(SpeechQualityMetricsStage)}
 
     assert contract.gates.requires_gpu is True
     assert contract.gates.requires_internet_first_run is True
     assert contract.gates.per_row_independent is False
+    # The stage holds no model: setup() builds the adapter that adapter_target names and loads it.
+    assert {"adapter_target", "adapter_kwargs"} <= params
     assert "model" not in params
-    assert inspect.signature(TorchSquimQualityMetricsStage.__init__).parameters["model"].kind is (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert "model" not in inspect.signature(SpeechQualityMetricsStage.__init__).parameters
+    stage = SpeechQualityMetricsStage()
+    assert stage.adapter_target == "nemo_curator.models.audio.squim.TorchSquimAdapter"
+    assert isinstance(stage._create_adapter(), TorchSquimAdapter)
+
+
+def test_squim_builds_the_configured_adapter_on_setup_and_unloads_on_teardown() -> None:
+    stage = SpeechQualityMetricsStage(
+        adapter_target="unittest.mock.MagicMock", adapter_kwargs={"option": 1}, resources=Resources(gpus=0)
     )
+
+    stage.setup()
+    adapter = stage._adapter
+    stage.setup()
+
+    assert stage._adapter is adapter
+    adapter.load_model.assert_called_once_with(num_gpus=0)
+    assert adapter.option == 1
+    stage.teardown()
+    adapter.unload_model.assert_called_once_with()
+    assert stage._adapter is None
 
 
 def test_conditional_metric_outputs_remain_discoverable() -> None:
     assert {
         "BandwidthEstimationStage",
         "ComputeWERStage",
-        "TorchSquimQualityMetricsStage",
+        "SpeechQualityMetricsStage",
     } <= set(find_producers("metrics"))
     assert "GetPairwiseWerStage" in find_producers("score")
 
@@ -1254,7 +1247,7 @@ def test_conditional_metric_outputs_are_not_guaranteed_planner_writes(tmp_path: 
     assert "metrics" not in top_report.produced_keys
     assert any(issue.code == "conditional_read" for issue in top_report.issues)
 
-    squim = TorchSquimQualityMetricsStage(input_residency="waveform")
+    squim = SpeechQualityMetricsStage(input_residency="waveform")
     segment_task = AudioTask(
         dataset_name="d",
         data={

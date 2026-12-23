@@ -73,10 +73,13 @@ Expected output:
 ```
 PIPELINE COMPLETE
 ==================================================
-  Output entries: 5
-  [manifest_reader]
+  ...
+  [file_partitioning]
     process_time: mean=0.0030s, total=0.01s
     items_processed: 0
+  [manifest_reader_stage]
+    process_time: mean=0.0020s, total=0.01s
+    items_processed: 5
   [alm_data_builder]
     process_time: mean=0.0015s, total=0.01s
     items_processed: 5
@@ -395,7 +398,7 @@ The ALM pipeline can be benchmarked with `benchmarking/scripts/alm_pipeline_benc
 ## Testing
 
 The ALM pipeline has comprehensive unit and integration tests:
-- Manifest reader/writer tests: `tests/stages/audio/test_common.py`
+- Manifest reader/writer tests: `tests/stages/audio/common/`
 - ALM builder/overlap tests: `tests/stages/audio/alm/`
 
 ### Running Tests
@@ -407,7 +410,7 @@ From the Curator repository root:
 pytest tests/stages/audio/alm/ -v
 
 # Common stages (manifest reader/writer + utilities)
-pytest tests/stages/audio/test_common.py -v
+pytest tests/stages/audio/common/ -v
 ```
 
 ### Test Structure
@@ -415,11 +418,13 @@ pytest tests/stages/audio/test_common.py -v
 ```
 tests/stages/audio/
 ├── conftest.py                    # Shared fixtures (sample_entries, wav_filepath, etc.)
-├── test_common.py                 # ManifestReaderStage, ManifestReader, ManifestWriterStage tests
+├── common/
+│   ├── test_manifest_reader.py    # ManifestReaderStage, ManifestReader, round-trip tests
+│   └── test_manifest_writer.py    # ManifestWriterStage tests
 └── alm/
     ├── conftest.py                # ALM-specific fixtures (sample_entry, entry_with_windows)
-    ├── test_alm_data_builder.py   # 13 tests (2 classes)
-    └── test_alm_data_overlap.py   # 10 tests (2 classes)
+    ├── test_alm_data_builder.py   # ALMDataBuilderStage tests (2 classes)
+    └── test_alm_data_overlap.py   # ALMDataOverlapStage tests (2 classes)
 ```
 
 ### Shared Fixtures
@@ -437,7 +442,7 @@ tests/stages/audio/
 | `sample_entry` | First entry from `sample_entries` |
 | `entry_with_windows` | `sample_entry` processed through `ALMDataBuilderStage` (pre-built windows for overlap tests) |
 
-### ManifestReaderStage Tests (in `test_common.py`)
+### ManifestReaderStage Tests (in `common/test_manifest_reader.py`)
 
 **`TestManifestReaderStage`** (unit tests):
 
@@ -468,7 +473,7 @@ tests/stages/audio/
 | `test_reads_sample_fixture` | Reads the real `sample_input.jsonl` fixture, verifies 5 entries with segments |
 | `test_composite_end_to_end_with_directory` | Composite reader processes a directory of manifests end-to-end |
 
-### ManifestWriterStage Tests (in `test_common.py`)
+### ManifestWriterStage Tests (in `common/test_manifest_writer.py`)
 
 **`TestManifestWriterStage`** (unit tests):
 
@@ -478,14 +483,15 @@ tests/stages/audio/
 | `test_returns_audio_task` | Returns `AudioTask` with correct data, task_id, dataset_name |
 | `test_propagates_metadata_and_stage_perf` | `_metadata` and `_stage_perf` pass through to output task |
 | `test_appends_across_multiple_process_calls` | 3 sequential `process()` calls produce 3 lines |
-| `test_setup_truncates_existing_file` | `setup()` clears pre-existing file content |
+| `test_setup_on_node_preserves_existing_file` | `setup_on_node()` keeps pre-existing file content |
+| `test_worker_setup_never_truncates_committed_rows` | A replacement worker's `setup()` keeps rows already written |
 | `test_setup_on_node_creates_parent_directories` | `setup_on_node()` creates nested directories for output path |
 | `test_handles_unicode_content` | Japanese and accented characters survive write/read |
 | `test_preserves_nested_structures` | `windows[].segments[]` and `stats` dict survive serialization |
 | `test_num_workers_returns_one` | `num_workers()` returns 1 (single-writer constraint) |
 | `test_xenna_stage_spec` | Returns `{}`; worker sizing comes from `num_workers()` |
 
-**`TestManifestWriterRoundTrip`**:
+**`TestManifestWriterRoundTrip`** (in `common/test_manifest_reader.py`):
 
 | Test | What it verifies |
 |------|-----------------|
@@ -594,7 +600,7 @@ finally:
 ```
 
 Natural pairings:
-- **Upstream**: Speaker diarization (`InferenceSortformerStage`) to produce the diarized segments that ALM expects
+- **Upstream**: Speaker diarization (`InferenceDiarizationStage`) to produce the diarized segments that ALM expects
 - **Downstream**: Audio slicing, feature extraction, data augmentation for ALM training
 
 ## Troubleshooting
