@@ -203,7 +203,7 @@ pipeline.add_stage(
 )
 
 # 4. Write filtered output
-pipeline.add_stage(InterleavedWebdatasetWriterStage(output_dir="./curated"))
+pipeline.add_stage(InterleavedWebdatasetWriterStage(path="./curated"))
 
 executor = XennaExecutor()
 pipeline.run(executor)
