@@ -115,7 +115,7 @@ The Parquet and WebDataset readers use these parameters:
 
 ## Writers
 
-### `InterleavedParquetWriter`
+### `InterleavedParquetWriterStage`
 
 Writes `InterleavedBatch` to Parquet. Inherits `schema=` / `schema_overrides=` and the materialization-error policy (see below).
 
@@ -134,7 +134,7 @@ writer = InterleavedParquetWriterStage(path="s3://bucket/out/", file_logical_typ
 reader = InterleavedParquetReader(file_paths="s3://bucket/out/")
 ```
 
-Both stages use PyArrow, which (up to 26) has no support for `FILE`: Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading. `write_kwargs` go to `pyarrow.parquet.write_table`.
+Both stages use PyArrow, which (up to 26) has no support for `FILE`: Curator adds the mark to the footer after PyArrow has written the file, and hands PyArrow a footer without it when reading. `write_kwargs` go to `pyarrow.parquet.write_table`. PyArrow before 25 writes a `fixed_size_list` column that has null rows as a list.
 
 <Warning>
 Write the annotation only for consumers that can read it. DuckDB 2.0 opens annotated files, and so does cuDF 27.02 from an open file or bytes (`cudf.read_parquet` on a path fails: it asks PyArrow for the schema). PyArrow (up to 26), and so pandas, and Polars 2.2 fail to open them.
@@ -148,7 +148,7 @@ Writes `InterleavedBatch` to MINT-1T-style WebDataset tar shards.
 from nemo_curator.stages.interleaved.io.writers.webdataset import InterleavedWebdatasetWriterStage
 
 writer = InterleavedWebdatasetWriterStage(
-    output_dir="./out",
+    path="./out",
     file_extension="tar",
 )
 pipeline.add_stage(writer)
@@ -231,7 +231,7 @@ pipeline.add_stage(
 pipeline.add_stage(InterleavedBlurFilterStage(score_threshold=100.0))
 
 # 3. Write final WDS tars (training-loop friendly)
-pipeline.add_stage(InterleavedWebdatasetWriterStage(output_dir="./final_tars"))
+pipeline.add_stage(InterleavedWebdatasetWriterStage(path="./final_tars"))
 
 executor = XennaExecutor()
 pipeline.run(executor)
@@ -244,7 +244,7 @@ pipeline.run(executor)
 pipeline.add_stage(
     InterleavedWebdatasetReader(file_paths="s3://bucket/mint1t/*.tar")
 )
-pipeline.add_stage(InterleavedParquetWriter(output_dir="./parquet_copy"))
+pipeline.add_stage(InterleavedParquetWriterStage(path="./parquet_copy"))
 ```
 
 ## Best Practices

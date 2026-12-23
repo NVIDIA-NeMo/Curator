@@ -429,7 +429,9 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
                 read_ctx = _ReadContext(
                     tar_path=tar_path,
                     member_names=member_names,
-                    member_info={m.name: m for m in members},
+                    # Member offsets of a compressed tar are positions in the decompressed stream, not byte
+                    # ranges of the file. tarfile reads a plain tar from fobj itself and wraps a compressed one.
+                    member_info={m.name: m for m in members} if tf.fileobj is fobj else {},
                     storage_options=self._storage_options,
                     byte_cache={},
                 )
@@ -451,7 +453,6 @@ class InterleavedWebdatasetReaderStage(BaseInterleavedReader):
         splits = split_table_by_group(table, "sample_id", max_batch_bytes=self.max_batch_bytes)
         batches: list[InterleavedBatch] = []
         for idx, split in enumerate(splits):
-            f"{task.task_id}_processed" if len(splits) == 1 else f"{task.task_id}_processed_{idx:05d}"
             metadata = dict(task._metadata)
             if len(splits) == 1:
                 metadata["source_files"] = list(task.data)

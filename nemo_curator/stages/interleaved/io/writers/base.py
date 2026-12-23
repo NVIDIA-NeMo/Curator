@@ -133,7 +133,13 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         with self._time_metric("materialize_dataframe_total_s"):
             df = self._materialize_dataframe(task)
         df = self._align_output(df)
-        self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        try:
+            self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        except BaseException:
+            # Do not leave an empty or cut-off file under the final name for the next reader to stop on.
+            if self.fs.exists(file_path):
+                self.fs.rm(file_path)
+            raise
 
     def process(self, task: InterleavedBatch) -> FileGroupTask:
         if source_files := task._metadata.get("source_files"):

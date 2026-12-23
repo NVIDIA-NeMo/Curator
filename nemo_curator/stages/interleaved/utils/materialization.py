@@ -28,7 +28,6 @@ from nemo_curator.tasks import InterleavedBatch
 
 from .validation_utils import resolve_storage_options
 
-_TAR_EXTENSIONS = (".tar", ".tar.gz", ".tgz")
 # Exact columns added by InterleavedBatch.with_parsed_source_ref_columns(prefix="_src_").
 # Drop only these — not everything starting with "_src_" — to preserve user passthrough columns.
 _SRC_PARSE_COLS = ("_src_uri", "_src_member", "_src_offset", "_src_size", "_src_frame_index")
@@ -106,7 +105,7 @@ def _extract_tiff_frame(tiff_bytes: bytes, frame_index: int) -> bytes | None:
         buf = io.BytesIO()
         frame.save(buf, format="TIFF")
         return buf.getvalue()
-    except (OSError, SyntaxError, ValueError):
+    except Exception:  # noqa: BLE001  Pillow raises many types on bad image data; each is this row's error
         return None
 
 
@@ -121,7 +120,9 @@ def _fill_tar_extract_rows(
         key_cache: dict[str, bytes | None] = {}
         try:
             with fsspec.open(path, mode="rb", **storage_options) as fobj, tarfile.open(fileobj=fobj, mode="r:*") as tf:
-                for idx, member, frame_idx in keyed_rows:
+                # Archive order: a backward seek in a compressed tar decompresses again from the start.
+                offsets = {m.name: m.offset for m in tf.getmembers()}
+                for idx, member, frame_idx in sorted(keyed_rows, key=lambda row: offsets.get(row[1], -1)):
                     if member not in key_cache:
                         try:
                             extracted = tf.extractfile(member)
@@ -142,7 +143,9 @@ def _fill_tar_extract_rows(
 
                     binary_values[idx] = payload
                     error_values[idx] = None
-        except (OSError, tarfile.TarError):
+        # A broken or crafted archive raises many types (EOFError, zlib.error, LZMAError, RecursionError on a
+        # link loop, MemoryError on a huge name), and so does a uri fsspec cannot open: each is these rows' error.
+        except Exception:  # noqa: BLE001
             for idx, *_ in keyed_rows:
                 error_values[idx] = "failed to read path"
 
@@ -200,7 +203,7 @@ def _build_global_range_index(
     for path, entries in groups.items():
         try:
             fs, fs_path = url_to_fs(path, **storage_options)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
             logger.warning("Failed to resolve filesystem for path {!r}: {}", path, exc)
             for idx, *_ in entries:
                 error_values[idx] = "failed to resolve filesystem"
@@ -322,7 +325,6 @@ def materialize_task_binary_content(
     if df.empty:
         return task
 
-    binary_values, error_values = _init_materialization_buffers(df)
     image_mask = _build_image_mask(
         df,
         only_missing_binary=only_missing_binary,
@@ -332,6 +334,7 @@ def materialize_task_binary_content(
         out = df.drop(columns=[c for c in _SRC_PARSE_COLS if c in df.columns])
         return _task_with_dataframe(task, out)
 
+    binary_values, error_values = _init_materialization_buffers(df)
     storage_options = resolve_storage_options(task=task, io_kwargs=io_kwargs)
     _fill_materialized_bytes(
         df,

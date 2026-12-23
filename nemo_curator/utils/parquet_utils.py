@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fsspec.core import url_to_fs
+from packaging.version import Version
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -181,3 +182,24 @@ def read_parquet_with_pyarrow(
         except pa.ArrowNotImplementedError:  # a nested string or binary column of more than 2 GiB
             groups = range(file.num_row_groups)
             return pa.concat_tables(file.read_row_group(i, columns=columns) for i in groups)
+
+
+# PyArrow before 25 refuses to write a null list row that spans child values (apache/arrow#24425).
+# `major` is the release number alone, so a dev or nightly build counts as the release it leads to.
+PYARROW_LT_25 = Version(pa.__version__).major < 25  # noqa: PLR2004
+
+
+def empty_null_list_rows(table: pa.Table) -> pa.Table:
+    """Rebuild the list columns of *table* so that no null row spans child values.
+
+    A cast from a fixed-size list leaves such rows, and every null row of a fixed-size list is one, so a
+    fixed-size list with null rows becomes a list. Writers call this where ``PYARROW_LT_25`` holds.
+    """
+    # shortcut: top-level columns only, a fixed-size list inside a struct or a list is left as it is
+    rows = pa.array(range(table.num_rows), pa.int64())
+    for i, col in enumerate(table.columns):
+        if pa.types.is_fixed_size_list(col.type) and col.null_count:
+            col = col.cast(pa.list_(col.type.value_field))  # noqa: PLW2901
+        if "list<" in str(col.type):
+            table = table.set_column(i, table.field(i).with_type(col.type), col.take(rows))
+    return table

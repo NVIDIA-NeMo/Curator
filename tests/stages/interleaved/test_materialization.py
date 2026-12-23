@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import tarfile
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -56,6 +57,25 @@ def test_classify_rows_missing_uri_variants(path_val: object) -> None:
     )
     result = _classify_rows(df, pd.Series([True]))
     assert result.missing == [0]
+
+
+@pytest.mark.parametrize("damage", ["truncated", "garbage", "link loop"])
+def test_broken_tar_marks_its_rows(tmp_path: Path, damage: str) -> None:
+    """Whatever a broken or crafted archive raises is its rows' error, so the error policy can drop them."""
+    tar_path = write_tar(tmp_path / "s.tar.gz", {"img.jpg": np.random.default_rng(0).bytes(1 << 16)}, "w:gz")
+    data = Path(tar_path).read_bytes()
+    if damage == "truncated":  # EOFError
+        Path(tar_path).write_bytes(data[: len(data) // 2])
+    elif damage == "garbage":  # zlib.error
+        Path(tar_path).write_bytes(data[:64] + b"\xff" * 64 + data[128:])
+    else:  # RecursionError: a symbolic link to itself
+        link = tarfile.TarInfo("img.jpg")
+        link.type, link.linkname = tarfile.SYMTYPE, "img.jpg"
+        with tarfile.open(tar_path, "w") as tf:
+            tf.addfile(link)
+    binary_values, error_values = [None], [None]
+    _fill_tar_extract_rows({tar_path: [(0, "img.jpg", None)]}, {}, binary_values, error_values)
+    assert error_values == ["failed to read path"]
 
 
 def test_materialize_leaves_no_helper_columns(tmp_path: Path) -> None:

@@ -81,9 +81,9 @@ def build_jpeg_in_tiff(n_frames: int = 2, width: int = 32, height: int = 32) -> 
     return buf.getvalue()
 
 
-def write_tar(tar_path: Path, members: dict[str, bytes]) -> str:
+def write_tar(tar_path: Path, members: dict[str, bytes], mode: str = "w") -> str:
     """Write a tar archive with the given ``{member_name: payload}`` map."""
-    with tarfile.open(tar_path, "w") as tf:
+    with tarfile.open(tar_path, mode) as tf:
         for name, payload in members.items():
             info = tarfile.TarInfo(name=name)
             info.size = len(payload)
