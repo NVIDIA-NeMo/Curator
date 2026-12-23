@@ -385,9 +385,32 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
     assert pd.isna(written.loc[0, "binary_content"])
 
 
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])  # KeyboardInterrupt: how Ray cancels a task
+def test_failed_write_leaves_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
+    def cut_off(_table: pa.Table, sink: BytesIO, **_kwargs: object) -> None:
+        sink.write(b"cut off")
+        raise error
+
+    monkeypatch.setattr(pq, "write_table", cut_off)
+    row = {"sample_id": "s1", "position": 0, "modality": "text", "text_content": "caption"}
+    task = InterleavedBatch(
+        dataset_name="test",
+        data=pa.Table.from_pylist([row], schema=INTERLEAVED_SCHEMA),
+        _metadata={"source_files": ["shard.tar"]},
+    )
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "out"), materialize_on_write=False, mode="overwrite")
+    with pytest.raises(error):
+        writer.process(task)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
 def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
     """``file_logical_type=True`` adds the FILE mark, and the reader returns the rows with or without it."""
-    table = file_reference_table()
+    # Null rows of a fixed-size list: PyArrow before 25 cannot write them as they are.
+    vectors = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
+    table = file_reference_table().append_column("vec", vectors)
     task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
     sizes = {}
     for flag in (False, True):
@@ -402,7 +425,7 @@ def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
 
         assert InterleavedParquetReaderStage().process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
         projected = InterleavedParquetReaderStage(fields=()).process(written_task)
-        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url"]).to_pylist()
+        assert projected.to_pyarrow().to_pylist() == table.select(INTERLEAVED_SCHEMA.names).to_pylist()
     assert sizes[True] == sizes[False] + 5  # the mark, in the footer
 
 

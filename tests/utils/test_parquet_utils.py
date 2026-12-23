@@ -22,6 +22,7 @@ import pytest
 from nemo_curator.utils.parquet_utils import (
     FILE_REFERENCE_TYPE,
     _file_mark,
+    empty_null_list_rows,
     mark_file_columns,
     open_parquet_file,
     read_parquet_with_pyarrow,
@@ -104,3 +105,17 @@ def test_read_adds_hive_partition_directories(tmp_path: Path) -> None:
     assert read_parquet_with_pyarrow(str(directory / "part.parquet"), {}, ["year", "n"]).schema.names == ["n", "year"]
     pq.write_table(file_table, tmp_path / "plain.parquet")
     assert read_parquet_with_pyarrow(str(tmp_path / "plain.parquet"), {}).equals(file_table)
+
+
+def test_empty_null_list_rows() -> None:
+    """Null rows of a list span no child values afterwards, which old PyArrow and cuDF need to write them."""
+    fixed = pa.array([[1.0, 2.0], None, [3.0, 4.0], None], pa.list_(pa.float32(), 2))
+    table = pa.table({"fixed": fixed, "cast": fixed.cast(pa.list_(pa.float32())), "n": [1, 2, 3, 4]})
+    clean = empty_null_list_rows(table)
+    assert clean.to_pylist() == table.to_pylist()
+    assert clean.schema.types == [pa.list_(pa.float32()), pa.list_(pa.float32()), pa.int64()]
+    for name in ("fixed", "cast"):
+        assert clean[name].combine_chunks().offsets.to_pylist() == [0, 2, 2, 4, 4]
+    # Without null rows there is nothing to rebuild: the column keeps its fixed size, as main wrote it.
+    full = pa.table({"fixed": fixed.drop_null()})
+    assert empty_null_list_rows(full).equals(full)

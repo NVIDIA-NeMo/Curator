@@ -99,7 +99,6 @@ class InterleavedParquetReaderStage(BaseInterleavedReader):
         splits = split_table_by_group(combined, "sample_id", max_batch_bytes=self.max_batch_bytes)
         batches: list[InterleavedBatch] = []
         for idx, split in enumerate(splits):
-            f"{task.task_id}_processed" if len(splits) == 1 else f"{task.task_id}_processed_{idx:05d}"
             metadata: dict[str, Any] = dict(task._metadata)
             if len(splits) == 1:
                 metadata["source_files"] = list(task.data)
