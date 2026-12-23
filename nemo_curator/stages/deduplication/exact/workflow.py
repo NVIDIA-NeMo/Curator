@@ -85,7 +85,7 @@ class ExactDeduplicationWorkflow(WorkflowBase):
             Size of the input blocks to read in.
             If an integer is provided, it will be interpreted as bytes.
             If a string is provided, it will be interpreted as a size with a unit.
-            If not provided, the default blocksize of 1GiB will be used.
+            If not provided, the default blocksize of 2GiB will be used.
         identification_batchsize: int = 1
             Number of batches to process in a single call for identification.
             For example: A input_blocksize of 256MiB and identification_batchsize of 4 will result in ~1GB of data processed in a single call.
