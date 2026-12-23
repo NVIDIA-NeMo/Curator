@@ -26,7 +26,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.utils import materialize_task_binary_content
-from nemo_curator.stages.interleaved.utils.schema import align_table, reconcile_schema, resolve_schema
+from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table, resolve_schema
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import check_output_mode
@@ -114,11 +114,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     def _align_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Reconcile or align *df* to the declared schema."""
         table = pa.Table.from_pandas(df, preserve_index=False)
-        if self.schema is not None:
-            table = align_table(table, self.schema)
-        else:
-            table = table.cast(reconcile_schema(table.schema))
-        return table.to_pandas(types_mapper=pd.ArrowDtype)
+        return align_interleaved_table(table, self.schema).to_pandas(types_mapper=pd.ArrowDtype)
 
     def _write_dataframe(self, df: pd.DataFrame, file_path: str, write_kwargs: dict[str, Any]) -> None:
         """Format-specific DataFrame writer. Subclasses must implement this.
@@ -137,7 +133,13 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         with self._time_metric("materialize_dataframe_total_s"):
             df = self._materialize_dataframe(task)
         df = self._align_output(df)
-        self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        try:
+            self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        except BaseException:
+            # Do not leave an empty or cut-off file under the final name for the next reader to stop on.
+            if self.fs.exists(file_path):
+                self.fs.rm(file_path)
+            raise
 
     def process(self, task: InterleavedBatch) -> FileGroupTask:
         if source_files := task._metadata.get("source_files"):
