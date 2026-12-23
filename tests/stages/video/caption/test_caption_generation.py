@@ -121,7 +121,7 @@ class TestCaptionGenerationStage:
             model_variant="nemotron-3-nano-omni",
             caption_batch_size=8,
             max_output_tokens=512,
-            vllm_kwargs={"max_num_seqs": 64, "max_model_len": 32768},
+            vllm_kwargs={"enforce_eager": True},
         )
         stage.setup()
 
@@ -131,8 +131,7 @@ class TestCaptionGenerationStage:
             max_output_tokens=512,
             stage2_prompt_text=None,
             verbose=False,
-            max_num_seqs=64,
-            max_model_len=32768,
+            enforce_eager=True,
         )
 
     @patch("nemo_curator.stages.video.caption.caption_generation.Nemotron3NanoOmni")
