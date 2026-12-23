@@ -312,6 +312,21 @@ class TestSegmentationGeneral:
         assert segmentation_module._get_spacy_nlp("en").max_length == 5
         assert ("en_core_web_sm", 10_000_000) in segmentation_module._nlp_cache
 
+    def test_missing_spacy_models_error_names_download_command(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """When no spaCy model is installed, the error names the model and how to install it."""
+
+        def missing_model(name: str) -> None:
+            msg = f"[E050] Can't find model '{name}'."
+            raise OSError(msg)
+
+        monkeypatch.setitem(sys.modules, "spacy", SimpleNamespace(load=missing_model))
+        segmentation_module._nlp_cache.clear()
+
+        with pytest.raises(OSError, match=r"python -m spacy download en_core_web_sm") as exc_info:
+            segmentation_module._get_spacy_nlp("en")
+        assert "xx_sent_ud_sm" in str(exc_info.value)
+        assert segmentation_module._nlp_cache == {}
+
     def test_multiple_documents(self) -> None:
         """Batch with multiple rows assigns unique _seg_doc_id per document."""
         texts = [
