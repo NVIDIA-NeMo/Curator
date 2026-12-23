@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import os
 import sys
 import time
@@ -76,10 +77,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         required=True,
-        help=(
-            "Directory for pipeline outputs (typically the parent of the "
-            "manifest, tar, and metrics paths)."
-        ),
+        help=("Directory for pipeline outputs (typically the parent of the manifest, tar, and metrics paths)."),
     )
     parser.add_argument("--output-manifest", required=True, help="Path to output JSONL manifest (one row per snippet)")
     parser.add_argument(
@@ -143,9 +141,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "huggingface-cli login)."
         ),
     )
-    parser.add_argument(
-        "--ngram-n", type=int, default=10, help="N-gram size for the repetition filter (default 10)"
-    )
+    parser.add_argument("--ngram-n", type=int, default=10, help="N-gram size for the repetition filter (default 10)")
     parser.add_argument(
         "--ngram-max-count",
         type=int,
@@ -251,6 +247,7 @@ def main() -> None:
 
     logger.info(f"Running on backend={args.backend}")
     prepare_audio_pretrain_outputs(args.output_manifest, args.metrics_path, args.output_audio_tar_path)
+    prior_metrics_mtime = os.stat(args.metrics_path).st_mtime_ns if os.path.exists(args.metrics_path) else None
     t0 = time.monotonic()
     try:
         pipeline.run(executor)
@@ -266,6 +263,16 @@ def main() -> None:
             args.output_audio_tar_path,
             audio_filepath_key=args.audio_filepath_key,
         )
+    num_snippets = 0
+    if os.path.exists(args.metrics_path) and os.stat(args.metrics_path).st_mtime_ns != prior_metrics_mtime:
+        with open(args.metrics_path, encoding="utf-8") as f:
+            num_snippets = json.load(f).get("num_output_snippets", 0)
+    if num_snippets == 0:
+        logger.error(
+            f"No snippets were produced (see 'dropped' in {args.metrics_path} and the errors above); "
+            "source audio must exist and be readable by soundfile (e.g. WAV, FLAC, OGG, MP3)"
+        )
+        sys.exit(1)
     logger.info(
         f"Pipeline finished in {elapsed:.2f}s ({elapsed / 60:.2f} min). "
         f"Snippet tar at {args.output_audio_tar_path}, manifest at {args.output_manifest}, "
