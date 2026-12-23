@@ -33,6 +33,7 @@ from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParque
 from nemo_curator.stages.interleaved.io.writers.webdataset import InterleavedWebdatasetWriterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA
+from nemo_curator.utils.parquet_utils import FILE_REFERENCE_TYPE, mark_file_columns
 
 from .conftest import build_multi_frame_tiff, make_interleaved_batch, make_row, task_for_tar, write_tar
 
@@ -234,7 +235,7 @@ def test_reader_uses_resolved_content_key_for_content_type(tmp_path: Path) -> No
 
 
 def test_reader_image_tokens_with_frame_index(tmp_path: Path) -> None:
-    """Non-None tokens get frame_index and resolve to default TIFF. None tokens are skipped."""
+    """Non-None tokens get source_frame_index and resolve to default TIFF. None tokens are skipped."""
     tar_path = tmp_path / "sub-image-shard.tar"
     payload = {
         "pdf_name": "doc.pdf",
@@ -255,13 +256,8 @@ def test_reader_image_tokens_with_frame_index(tmp_path: Path) -> None:
     assert image_rows.iloc[0]["position"] == 1, "First non-None image at interleaved position 1"
     assert image_rows.iloc[1]["position"] == 2, "Second non-None image at interleaved position 2"
 
-    refs = [InterleavedBatch.parse_source_ref(v) for v in image_rows["source_ref"].tolist()]
-
-    assert refs[0]["member"] == "doc.pdf.tiff", "Non-matching string should resolve to default TIFF"
-    assert refs[0]["frame_index"] == 0, "First non-None token gets frame_index=0"
-
-    assert refs[1]["member"] == "doc.pdf.tiff"
-    assert refs[1]["frame_index"] == 1, "Second non-None token gets frame_index=1"
+    assert image_rows["source_member"].tolist() == ["doc.pdf.tiff", "doc.pdf.tiff"]
+    assert image_rows["source_frame_index"].tolist() == [0, 1]
 
     text_rows = df[df["modality"] == "text"]
     assert len(text_rows) == 3
@@ -598,15 +594,8 @@ def test_reader_frame_counter_resets_per_content_key(tmp_path: Path) -> None:
     image_rows = df[df["modality"] == "image"].sort_values("position")
     assert len(image_rows) == 4
 
-    refs = [InterleavedBatch.parse_source_ref(v) for v in image_rows["source_ref"].tolist()]
-    assert refs[0]["member"] == "a.tiff"
-    assert refs[0]["frame_index"] == 0
-    assert refs[1]["member"] == "a.tiff"
-    assert refs[1]["frame_index"] == 1
-    assert refs[2]["member"] == "b.tiff"
-    assert refs[2]["frame_index"] == 0, "frame_index must reset to 0 for a different TIFF file"
-    assert refs[3]["member"] == "b.tiff"
-    assert refs[3]["frame_index"] == 1
+    assert image_rows["source_member"].tolist() == ["a.tiff", "a.tiff", "b.tiff", "b.tiff"]
+    assert image_rows["source_frame_index"].tolist() == [0, 1, 0, 1]
 
 
 def test_reader_materialize_preserves_raw_bytes_on_frame_extraction_failure(tmp_path: Path) -> None:
@@ -700,8 +689,7 @@ def test_reader_materialize_on_read_jpeg_png_bytes_preserved(
     assert row["binary_content"] == image_bytes, f"{fmt} bytes must be preserved verbatim"
     assert pd.isna(row["materialize_error"]) or row["materialize_error"] is None
 
-    ref = InterleavedBatch.parse_source_ref(row["source_ref"])
-    assert ref["frame_index"] is None, f"{fmt} must not have a frame_index in source_ref"
+    assert pd.isna(row["source_frame_index"]), f"{fmt} must not have a source_frame_index"
 
     # Confirm PIL can decode the round-tripped bytes
     decoded = Image.open(BytesIO(row["binary_content"]))
@@ -760,6 +748,16 @@ def test_reader_multi_tar(tmp_path: Path) -> None:
     else:
         df = result.to_pandas()
     assert df["sample_id"].nunique() == 2
+
+
+def test_reader_rows_name_their_tar_member_or_nothing(tmp_path: Path) -> None:
+    """Text and metadata rows name the JSON member; an image the tar does not hold gets no reference at all."""
+    sample = {"texts": ["hello", None], "images": [None, "not-in-the-tar.jpg"]}
+    tar_path = write_tar(tmp_path / "s.tar", {"s.json": json.dumps(sample).encode()})
+    rows = InterleavedWebdatasetReaderStage().process(task_for_tar(tar_path)).to_pyarrow().to_pylist()
+    row = {r["modality"]: r for r in rows}
+    assert row["metadata"]["source_member"] == row["text"]["source_member"] == "s.json"
+    assert (row["image"]["source_ref"], row["image"]["source_member"]) == (None, None)
 
 
 def test_reader_max_batch_bytes_splits(tmp_path: Path) -> None:
@@ -1195,3 +1193,59 @@ def test_parquet_reader_reads_sample_id_as_large_string(tmp_path: Path) -> None:
     table = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[path])).to_pyarrow()
     assert table.schema.field("sample_id").type == pa.large_string()
     assert table.schema.field("modality").type == pa.string()
+
+
+def test_parquet_reader_migrates_legacy_json_source_ref(tmp_path: Path) -> None:
+    """A file written before the FILE layout keeps its tar member, gains no unrelated columns, and joins a new file."""
+    legacy_ref = json.dumps({"path": "s3://bucket/a.tar", "member": "a.jpg", "byte_offset": 512, "byte_size": 20})
+    rows = {
+        "sample_id": ["s1", "s1"],
+        "position": [0, 1],
+        "modality": ["text", "image"],
+        "source_ref": [None, legacy_ref],
+    }
+    path = str(tmp_path / "legacy.parquet")
+    pq.write_table(pa.table(rows), path)
+
+    table = InterleavedParquetReaderStage().process(FileGroupTask(dataset_name="d", data=[path])).to_pyarrow()
+
+    assert table["source_ref"].to_pylist()[1] == InterleavedBatch.build_source_ref("s3://bucket/a.tar", 512, 20)
+    assert table["source_member"].to_pylist() == [None, "a.jpg"]
+    assert set(table.column_names) == set(INTERLEAVED_SCHEMA.names)
+
+    # The stage writer stores source_member as large_string, the migration builds it as string.
+    writer = InterleavedParquetWriterStage(path=str(tmp_path / "migrated"), materialize_on_write=False)
+    batch = InterleavedBatch(dataset_name="d", data=table, _metadata={"source_files": [path]})
+    both = InterleavedParquetReaderStage().process(
+        FileGroupTask(dataset_name="d", data=[path, *writer.process(batch).data])
+    )
+    assert both.to_pyarrow()["source_member"].to_pylist() == [None, "a.jpg"] * 2
+
+
+def test_parquet_reader_applies_a_type_override_before_the_default_cast(tmp_path: Path) -> None:
+    """A position past int32 reads with an int64 override: the default int32 cast must not come first."""
+    rows = {"sample_id": ["s1", "s1"], "position": [0, 2**31], "modality": ["text", "text"]}
+    path = str(tmp_path / "wide.parquet")
+    pq.write_table(pa.table(rows), path)
+
+    stage = InterleavedParquetReaderStage(schema_overrides={"position": pa.int64()})
+    table = stage.process(FileGroupTask(dataset_name="d", data=[path])).to_pyarrow()
+
+    assert table["position"].to_pylist() == [0, 2**31]
+
+
+def test_parquet_reader_returns_hive_partition_directories_as_columns(tmp_path: Path) -> None:
+    """A column that exists only as a ``key=value`` directory is read, also from a file marked as FILE."""
+    path = tmp_path / "language=en" / "part.parquet"
+    path.parent.mkdir()
+    ref = InterleavedBatch.build_source_ref("s3://bucket/a.tar", 512, 20)
+    rows = {"sample_id": ["s1"], "position": [0], "modality": ["image"]}
+    sink = pa.BufferOutputStream()
+    pq.write_table(pa.table(rows).append_column("source_ref", pa.array([ref], FILE_REFERENCE_TYPE)), sink)
+    path.write_bytes(mark_file_columns(sink.getvalue().to_pybytes(), ("source_ref",)))
+    task = FileGroupTask(dataset_name="d", data=[str(path)])
+
+    for fields in (None, ("language",)):
+        table = InterleavedParquetReaderStage(fields=fields).process(task).to_pyarrow()
+        assert table["language"].to_pylist() == ["en"]
+        assert table["source_ref"].to_pylist() == [ref]
