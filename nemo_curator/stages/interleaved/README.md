@@ -137,7 +137,7 @@ pipeline.run()
 stages/interleaved/
 ├── __init__.py                     # Exports filter/annotator stages
 ├── stages.py                       # BaseInterleavedAnnotatorStage, BaseInterleavedFilterStage,
-│                                   # InterleavedAspectRatioFilterStage
+│                                   # InterleavedAspectRatioFilterStage, MarkdownToInterleavedStage
 ├── io/
 │   ├── __init__.py                 # Exports InterleavedWebdatasetReader, InterleavedParquetReader,
 │   │                               # InterleavedParquetWriterStage, InterleavedWebdatasetWriterStage

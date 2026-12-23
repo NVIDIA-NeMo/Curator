@@ -113,6 +113,28 @@ The Parquet and WebDataset readers use these parameters:
 | `schema` | pa.Schema \| None | `None` | Strict alignment target. Reserved columns get canonical types; passthrough columns surface overflow. |
 | `schema_overrides` | dict[str, pa.DataType] \| None | `None` | Partial type overrides on top of `INTERLEAVED_SCHEMA`. Warns when both `schema=` and `schema_overrides=` are set. |
 
+## Markdown Conversion
+
+`MarkdownToInterleavedStage` turns a `DocumentBatch` of markdown documents into an `InterleavedBatch`: one metadata row per document, then text and image rows in reading order. Image syntax inside code spans and fences stays text. Images are not fetched; each image row carries a locator that a writer or a filter resolves later.
+
+```python
+from nemo_curator.stages.interleaved import MarkdownToInterleavedStage
+
+stage = MarkdownToInterleavedStage(
+    markdown_field="md",
+    sample_id_field="id",
+    image_source_uri="s3://bucket/images.tar.gz",  # where relative image references live
+)
+```
+
+| Image reference | `image_source_uri` | Locator |
+| --- | --- | --- |
+| Has a scheme (`https://...`), or no `image_source_uri` | any | `source_ref.uri` is the reference |
+| Relative | directory or URL prefix | `source_ref.uri` is the prefix joined with the reference |
+| Relative | `.tar`, `.tar.gz` or `.tgz` | `source_ref.uri` is the tar, `source_member` is the reference |
+
+The [markdown conversion tutorial](https://github.com/NVIDIA-NeMo/Curator/blob/main/tutorials/interleaved/markdown-to-interleaved/markdown_to_interleaved.ipynb) converts 1,000 PIN-14M documents on Ray.
+
 ## Writers
 
 ### `InterleavedParquetWriterStage`
