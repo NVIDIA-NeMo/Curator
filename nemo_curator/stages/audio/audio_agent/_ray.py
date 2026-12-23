@@ -62,6 +62,20 @@ _AF_UNIX_MAX = 103 if sys.platform.startswith("darwin") else 107
 _RAY_SESSION_SUFFIX = 89
 _AF_UNIX_ROOT_BUDGET = _AF_UNIX_MAX - _RAY_SESSION_SUFFIX
 
+# ``ray start`` output is captured to a file in the session directory so stdout stays JSON-only.
+# A failed start removes that directory, so a bounded tail of the file goes to stderr first.
+_START_LOG_TAIL_BYTES = 4096
+
+
+def _report_start_log(path: str) -> None:
+    """Copy the last bytes of the captured ``ray start`` output to stderr, if any."""
+    with contextlib.suppress(OSError), open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - _START_LOG_TAIL_BYTES))
+        tail = f.read().decode(errors="replace").strip()
+        if tail:
+            sys.stderr.write(f"ray start output (tail):\n{tail}\n")
+
 
 def _temp_root_candidates() -> list[str]:
     """Resolved, de-duplicated temp roots this module may use, most-preferred first.
@@ -344,6 +358,7 @@ def ensure_cluster(  # noqa: C901, PLR0915
         os.environ.setdefault("RAY_MAX_LIMIT_FROM_API_SERVER", _API_LIMIT)
         from nemo_curator.core.client import RayClient
 
+        start_log = os.path.join(temp_dir, "ray_start.log")
         client = RayClient(
             ray_temp_dir=temp_dir,
             num_cpus=num_cpus,
@@ -352,6 +367,8 @@ def ensure_cluster(  # noqa: C901, PLR0915
             # The agent is a library caller, not an operator session: registering Ray with a
             # shared Prometheus/Grafana install is a side effect on state we do not own.
             include_dashboard=False,
+            # Keep the ``ray start`` banner off stdout, which carries the CLI's JSON result.
+            ray_stdouterr_capture_file=start_log,
         )
         # Verifies the head is responsive and stops what it started if it is not, so there is
         # no window in which a live head exists with nothing recorded to reach it.
@@ -362,6 +379,7 @@ def ensure_cluster(  # noqa: C901, PLR0915
         if client is not None:
             with contextlib.suppress(Exception):
                 client.stop()
+            _report_start_log(start_log)
         shutil.rmtree(temp_dir, ignore_errors=True)
         _restore_owned_environment({"previous_address": previous_address, "previous_api_limit": previous_api_limit})
         raise
@@ -563,10 +581,16 @@ def shutdown_cluster(address: str | None = None) -> bool:  # noqa: PLR0911 - one
     client = state.get("client")
     if client is None:
         return False
+    # ``ray start --block`` supervises the head: when a Ray process dies it writes which one
+    # and why into the capture file, then exits. Report that before the directory goes.
+    process = getattr(client, "ray_process", None)
+    died = process is not None and process.poll() is not None
     try:
         client.stop()
     except Exception:  # noqa: BLE001 - preserve ownership state for a safe retry
         return False
+    if died:
+        _report_start_log(os.path.join(temp_dir, "ray_start.log"))
 
     shutil.rmtree(temp_dir, ignore_errors=True)
     _restore_owned_environment(state)

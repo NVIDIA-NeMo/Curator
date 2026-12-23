@@ -273,6 +273,9 @@ def test_the_bootstrap_goes_through_the_shared_ray_client(
     # The agent is a library caller: registering with a shared Prometheus/Grafana install
     # would be a side effect on state it does not own.
     assert client.kwargs["include_dashboard"] is False
+    capture_file = client.kwargs["ray_stdouterr_capture_file"]
+    assert os.path.dirname(capture_file) == str(temp_dir)
+    assert not os.path.exists(capture_file)
 
 
 def test_owned_local_cluster_is_cleaned_and_environment_is_restored(
@@ -331,6 +334,85 @@ def test_a_failed_start_stops_the_client_and_removes_the_temp_directory(
     assert not temp_dir.exists()
     assert "RAY_ADDRESS" not in os.environ
     assert _ray._STARTED == {}
+
+
+def test_a_failed_start_reports_the_captured_ray_output_on_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The capture file lives in the session directory that a failed start removes.
+
+    Its tail must reach stderr first, or the cause (e.g. Ray's minimum-memory error) is lost
+    behind a generic timeout. Stdout stays clean: it carries the CLI's JSON result.
+    """
+    temp_dir = tmp_path / "ray_audio_agent_failed_log"
+    _mock_local_start(monkeypatch, temp_dir)
+    cause = "ValueError: The configured object store size is below the minimum"
+
+    def failing_start(self: _FakeRayClient) -> None:
+        with open(self.kwargs["ray_stdouterr_capture_file"], "w") as f:
+            f.write("x" * 100_000 + "\n" + cause + "\n")
+        msg = "Ray cluster did not become responsive in time."
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(_FakeRayClient, "start", failing_start)
+
+    with pytest.raises(RuntimeError, match="did not become responsive"):
+        _ray.ensure_cluster()
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert cause in captured.err
+    assert len(captured.err) < 10_000, "the tail is bounded"
+    assert not temp_dir.exists()
+
+
+class _FakeProcess:
+    def __init__(self, returncode: int | None) -> None:
+        self.returncode = returncode
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+@pytest.mark.parametrize(
+    ("returncode", "reported"),
+    [(1, True), (None, False)],
+    ids=["head-died", "head-healthy"],
+)
+def test_shutdown_reports_the_captured_output_only_when_the_head_already_died(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    returncode: int | None,
+    reported: bool,
+) -> None:
+    """``ray start --block`` writes Ray's exit report into the capture file and then exits.
+
+    Shutdown removes that file with the session directory, so when the supervisor has
+    already exited its tail must reach stderr first. A head healthy at shutdown stays quiet.
+    """
+    temp_dir = tmp_path / "ray_audio_agent_died"
+    _mock_local_start(monkeypatch, temp_dir)
+    address = _ray.ensure_cluster()
+    client = _FakeRayClient.instances[-1]
+    cause = "Some Ray subprocesses exited unexpectedly: raylet [exit code=-9]"
+    with open(client.kwargs["ray_stdouterr_capture_file"], "w") as f:
+        f.write("x" * 100_000 + "\n" + cause + "\n")
+    client.ray_process = _FakeProcess(returncode)
+    capsys.readouterr()
+
+    assert _ray.shutdown_cluster(address) is True
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    if reported:
+        assert cause in captured.err
+        assert len(captured.err) < 10_000, "the tail is bounded"
+    else:
+        assert captured.err == ""
+    assert not temp_dir.exists()
 
 
 def test_shutdown_refuses_address_mismatch(
