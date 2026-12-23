@@ -169,20 +169,38 @@ def test_tokenizer_stage_sort_by_length_disabled(sample_document_batch: Document
     assert original_texts == result_texts
 
 
-def test_tokenizer_stage_max_chars_truncation():
-    data = pd.DataFrame(
-        {"text": ["This is a very long text that should be truncated when max_chars is set to a small value"]}
-    )
+def test_tokenizer_stage_max_chars_truncation(mock_tokenizer: Mock):
+    original_text = "This is a very long text that should be truncated when max_chars is set to a small value"
+    data = pd.DataFrame({"text": [original_text]})
     batch = DocumentBatch(dataset_name="test_dataset", data=data)
 
     stage = TokenizerStage(model_identifier="test/model", max_chars=20, sort_by_length=False, text_field="text")
-
     stage.setup()
+    mock_tokenizer.batch_encode_plus = Mock(wraps=mock_tokenizer.batch_encode_plus)
+
     result = stage.process(batch).to_pandas()
 
-    truncated_text = result["text"].iloc[0]
-    assert len(truncated_text) <= 20
-    assert truncated_text == "This is a very long "
+    assert result["text"].iloc[0] == original_text
+    assert data["text"].iloc[0] == original_text
+    tokenized_texts = mock_tokenizer.batch_encode_plus.call_args[0][0]
+    assert tokenized_texts == [original_text[:20]]
+
+
+@pytest.mark.parametrize("sort_by_length", [True, False])
+def test_tokenizer_stage_empty_batch(mock_tokenizer: Mock, sort_by_length: bool):
+    stage = TokenizerStage(model_identifier="test/model", sort_by_length=sort_by_length)
+    stage.setup()
+    mock_tokenizer.batch_encode_plus = Mock(side_effect=IndexError("list index out of range"))
+
+    result = stage.process(DocumentBatch("test_dataset", pd.DataFrame({"id": [], "text": []}))).to_pandas()
+    expected = ["id", "text", INPUT_ID_FIELD, ATTENTION_MASK_FIELD] + ([SEQ_ORDER_FIELD] if sort_by_length else [])
+    assert result.empty
+    assert result.columns.tolist() == expected
+    assert result[INPUT_ID_FIELD].dtype == object
+    assert result[ATTENTION_MASK_FIELD].dtype == object
+    if sort_by_length:
+        assert pd.api.types.is_integer_dtype(result[SEQ_ORDER_FIELD].dtype)
+    mock_tokenizer.batch_encode_plus.assert_not_called()
 
 
 def test_tokenizer_stage_setup_unk_token():

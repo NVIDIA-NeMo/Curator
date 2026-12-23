@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from nemo_curator.stages.math.classifiers.finemath import (
+    _CENTER_CROPPED_TEXT_FIELD,
     FINEMATH_MODEL_ID,
     MAX_SEQ_LENGTH,
     CenterCropTextStage,
@@ -245,16 +246,18 @@ class TestFineMathClassifier:
         center_crop_stage = classifier.stages[0]
         assert isinstance(center_crop_stage, CenterCropTextStage)
         assert center_crop_stage.text_field == "text"
+        assert center_crop_stage.output_field == _CENTER_CROPPED_TEXT_FIELD
         assert center_crop_stage.center_crop_chars == 10_000
 
         # Check tokenizer stage
         tokenizer_stage = classifier.stages[1]
         assert tokenizer_stage.model_identifier == FINEMATH_MODEL_ID
-        assert tokenizer_stage.text_field == "text"
+        assert tokenizer_stage.text_field == _CENTER_CROPPED_TEXT_FIELD
         assert tokenizer_stage.max_seq_length == MAX_SEQ_LENGTH
 
         # Check model stage
         model_stage = classifier.stages[2]
+        assert model_stage.temp_text_field == _CENTER_CROPPED_TEXT_FIELD
         assert isinstance(model_stage, FineMathModelStage)
         assert model_stage.model_identifier == FINEMATH_MODEL_ID
         assert model_stage.float_score_column == "finemath_scores"
@@ -316,20 +319,56 @@ class TestFineMathClassifier:
         assert all(col in dataset.data.columns for col in input_columns)
 
     def test_edge_case_empty_dataset(self) -> None:
-        """Test classifier behavior with empty dataset."""
-        classifier = FineMathClassifier()
+        """Test non-destructive center cropping and typed empty-batch passthrough."""
+        long_text = "0123456789ABCDEFGHIJ"
+        crop, tok, model = FineMathClassifier(center_crop_chars=5, sort_by_length=False).decompose()
+        tok_out = mock.Mock(input_ids=np.array([[1, 2], [3, 4]]), attention_mask=np.array([[1, 1], [1, 1]]))
+        tok.tokenizer = mock.Mock(batch_encode_plus=mock.Mock(return_value=tok_out))
 
-        # Create empty dataset
-        df = pd.DataFrame({"text": []})
-        empty_dataset = DocumentBatch(data=df, dataset_name="empty")
+        in_df = pd.DataFrame({"text": [long_text, "short"]})
+        tokenized = tok.process(crop.process(DocumentBatch("d", in_df)))
+        assert tok.tokenizer.batch_encode_plus.call_args[0][0] == ["56789ABCDE", "short"]
 
-        # Should still have correct input/output structure
-        input_columns = classifier.inputs()[1]
-        assert all(col in empty_dataset.data.columns for col in input_columns)
+        scored = model.create_output_dataframe(
+            tokenized.to_pandas(), {"finemath_scores": np.array([3.5, 1.0]), "finemath_int_scores": np.array([4, 1])}
+        )
+        assert scored["text"].tolist() == [long_text, "short"]
+        assert in_df["text"].tolist() == [long_text, "short"]
+        assert _CENTER_CROPPED_TEXT_FIELD not in scored.columns
 
-        output_columns = classifier.outputs()[1]
-        expected_outputs = ["finemath_scores", "finemath_int_scores"]
-        assert output_columns == expected_outputs
+        zero_crop = CenterCropTextStage(center_crop_chars=0, output_field="out").process(DocumentBatch("d", in_df))
+        assert zero_crop.to_pandas()["out"].tolist() == [long_text, "short"]
+
+        with pytest.raises(ValueError, match="already exists"):
+            CenterCropTextStage(center_crop_chars=5, output_field="out").process(zero_crop)
+        with pytest.raises(ValueError, match="reserved column"):
+            FineMathClassifier(text_field=_CENTER_CROPPED_TEXT_FIELD)
+        for disabled in (0, None):
+            stages = FineMathClassifier(center_crop_chars=disabled).decompose()
+            assert len(stages) == 2
+            assert stages[1].temp_text_field is None
+
+        standalone = FineMathModelStage(model_identifier=FINEMATH_MODEL_ID, has_seq_order=False)
+        standalone_df = standalone.create_output_dataframe(
+            tokenized.to_pandas(), {"finemath_scores": np.array([3.5, 1.0]), "finemath_int_scores": np.array([4, 1])}
+        )
+        assert _CENTER_CROPPED_TEXT_FIELD in standalone_df.columns
+
+        token_only = tokenized.to_pandas()[["input_ids", "attention_mask"]]
+        token_only_out = standalone.create_output_dataframe(
+            token_only, {"finemath_scores": np.array([3.5, 1.0]), "finemath_int_scores": np.array([4, 1])}
+        )
+        assert token_only_out["finemath_scores"].tolist() == [3.5, 1.0]
+
+        empty_out = model.process(tok.process(crop.process(DocumentBatch("d", in_df.iloc[:0])))).to_pandas()
+        assert empty_out.empty
+        assert empty_out.columns.tolist() == ["text", "finemath_scores", "finemath_int_scores"]
+        assert pd.api.types.is_float_dtype(empty_out["finemath_scores"].dtype)
+        assert pd.api.types.is_integer_dtype(empty_out["finemath_int_scores"].dtype)
+
+        missing_text = DocumentBatch("d", pd.DataFrame({"other": pd.Series(dtype="int64")}))
+        missing_out = model.process(tok.process(crop.process(missing_text))).to_pandas()
+        assert missing_out.columns.tolist() == ["other", "finemath_scores", "finemath_int_scores"]
 
     def test_score_clamping_edge_cases(self) -> None:
         """Test score processing with edge case values."""

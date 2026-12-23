@@ -36,3 +36,10 @@ def test_to_pandas_preserves_arrow_string_storage(string_type: pa.DataType) -> N
     assert dataframe["text"].tolist()[::2] == ["first", "third"]
     assert pd.isna(dataframe["text"].iloc[1])
     assert dataframe["score"].dtype == "int64"
+
+
+def test_to_pyarrow_drops_sparse_pandas_index() -> None:
+    filtered = pd.DataFrame({"id": [0, 1, 2, 3], "text": ["a", "b", "c", "d"]}).loc[[0, 2, 3]]
+    table = DocumentBatch(dataset_name="test", data=filtered).to_pyarrow()
+    assert table.column_names == ["id", "text"]
+    assert table.to_pydict() == {"id": [0, 2, 3], "text": ["a", "c", "d"]}

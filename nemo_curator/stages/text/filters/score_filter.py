@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import types
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import pandas as pd
 from loguru import logger
@@ -23,6 +24,58 @@ from nemo_curator.backends.base import NodeInfo, WorkerMetadata
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.text.filters.doc_filter import DocumentFilter
 from nemo_curator.tasks import DocumentBatch
+
+_DTYPES_BY_TYPE: dict[type, str] = {str: "str", int: "int64", bool: "bool", float: "float64"}
+_SCORE_DTYPES: dict[str | type, str] = {**_DTYPES_BY_TYPE, **{t.__name__: d for t, d in _DTYPES_BY_TYPE.items()}}
+_CONTAINER_TYPES = (list, tuple, dict, set, frozenset)
+
+
+def _resolve_score_type(scorer: DocumentFilter | Callable, score_type: str | type | None) -> str | type:
+    declared = score_type if score_type is not None else getattr(scorer, "score_type", None)
+    if declared is not None:
+        dtype = _SCORE_DTYPES.get(declared, declared) if isinstance(declared, (str, type)) else declared
+        pd.Series(dtype=dtype)
+        return dtype
+    fn = scorer.score_document if isinstance(scorer, DocumentFilter) else scorer
+    try:
+        ann = get_type_hints(fn).get("return")
+    except (NameError, TypeError):
+        ann = getattr(fn, "__annotations__", {}).get("return")
+    if get_origin(ann) in (Union, types.UnionType):
+        non_none = [arg for arg in get_args(ann) if arg is not types.NoneType]
+        ann = non_none[0] if len(non_none) == 1 else None
+    if ann in _CONTAINER_TYPES or get_origin(ann) in _CONTAINER_TYPES:
+        return object
+    return _SCORE_DTYPES.get(ann, "float64") if isinstance(ann, (str, type)) else "float64"
+
+
+def _resolve_score_types(
+    score_type: str | type | list[str | type | None] | None, scorers: list[DocumentFilter | Callable]
+) -> list[str | type]:
+    entries = score_type if isinstance(score_type, list) else [score_type] * len(scorers)
+    if len(entries) == 1:
+        entries = entries * len(scorers)
+    if len(entries) != len(scorers):
+        msg = f"Number of score_type entries must match number of functions: {score_type}"
+        raise ValueError(msg)
+    return [_resolve_score_type(scorer, entry) for scorer, entry in zip(scorers, entries, strict=True)]
+
+
+def _ensure_empty_score_columns(
+    df: pd.DataFrame, score_fields: list[str | None], score_types: list[str | type]
+) -> None:
+    for score_field, dtype in zip(score_fields, score_types, strict=True):
+        if score_field is not None:
+            df[score_field] = pd.Series(dtype=dtype, index=df.index)
+
+
+def _with_dataframe(batch: DocumentBatch, df: pd.DataFrame) -> DocumentBatch:
+    return DocumentBatch(
+        dataset_name=batch.dataset_name,
+        data=df.reset_index(drop=True),
+        _metadata=batch._metadata,
+        _stage_perf=batch._stage_perf,
+    )
 
 
 @dataclass
@@ -43,6 +96,7 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
         score_fn (Callable | DocumentFilter | list[DocumentFilter]): The score function or the DocumentFilter object (or list of DocumentFilters). If it is a DocumentFilter object, the score_fn will be the score_document method of the DocumentFilter.
         score_field (str | list[str]): The field (or list of fields) the score will be stored in.
         text_field (str | list[str]): The field (or list of fields) the documents will be read from.
+        score_type (str | type | list[str | type | None] | None): Optional dtype (or list of dtypes) for empty score columns. Defaults to None (inferred from filter/callable).
 
     """
 
@@ -50,11 +104,13 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
     score_field: str | list[str]
     text_field: str | list[str] = "text"
     name: str = "score_fn"
+    score_type: str | type | list[str | type | None] | None = None
 
     def __post_init__(self):
         self.name, self.score_fn, self.text_field, _, self.score_field = _validate_and_normalize_filters(
             self.score_fn, self.text_field, None, self.score_field, "score"
         )
+        self.score_type = _resolve_score_types(self.score_type, self.score_fn)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], self.text_field
@@ -87,7 +143,7 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
                 if hasattr(score_fn, "load_tokenizer"):
                     score_fn.load_tokenizer()
 
-    def process(self, batch: DocumentBatch) -> DocumentBatch | None:
+    def process(self, batch: DocumentBatch) -> DocumentBatch:
         """
         Applies the scoring to a dataset
 
@@ -98,11 +154,12 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
             DocumentBatch: A batch with the new score
 
         """
-        df = batch.to_pandas()
+        df = batch.to_pandas().copy(deep=False)
 
-        if df.empty:
+        if len(df) == 0:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            _ensure_empty_score_columns(df, self.score_field, self.score_type)
+            return _with_dataframe(batch, df)
 
         for score_fn_i, text_field_i, score_field_i in zip(
             self.score_fn, self.text_field, self.score_field, strict=True
@@ -110,13 +167,7 @@ class Score(ProcessingStage[DocumentBatch, DocumentBatch]):
             inner_score_fn = score_fn_i.score_document if isinstance(score_fn_i, DocumentFilter) else score_fn_i
             df[score_field_i] = df[text_field_i].apply(inner_score_fn)
 
-        # Create output batch
-        return DocumentBatch(
-            dataset_name=batch.dataset_name,
-            data=df,
-            _metadata=batch._metadata,
-            _stage_perf=batch._stage_perf,
-        )
+        return _with_dataframe(batch, df)
 
 
 @dataclass
@@ -138,6 +189,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
         filter_field (str | list[str]): The field (or list of fields) to be passed into the filter function.
         invert (bool | list[bool]): Whether to invert the filter condition.
         verbose (bool): Log input and retained row counts for each non-empty batch.
+        drop_empty_batches (bool): If True, return None instead of an empty DocumentBatch when no rows remain.
 
     """
 
@@ -146,6 +198,7 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
     invert: bool | list[bool] = False
     name: str = "filter_fn"
     verbose: bool = False
+    drop_empty_batches: bool = False
 
     def __post_init__(self):
         self.name, self.filter_fn, self.filter_field, self.invert, _ = _validate_and_normalize_filters(
@@ -192,33 +245,31 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
             batch (DocumentBatch): The batch to apply the module to
 
         Returns:
-            DocumentBatch: A batch with entries removed according to the filter
+            DocumentBatch | None: Filtered batch, or None when empty and drop_empty_batches is True.
 
         """
         df = batch.to_pandas()
 
-        if df.empty:
+        if len(df) == 0:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            return None if self.drop_empty_batches else batch
 
         input_count = len(df)
         for filter_fn_i, filter_field_i, invert_i in zip(self.filter_fn, self.filter_field, self.invert, strict=True):
+            if len(df) == 0:
+                break
             bool_mask = self.compute_filter_mask(df, filter_fn_i, filter_field_i, invert_i)
-            df = df[bool_mask]
+            df = df.loc[bool_mask]
 
         if self.verbose:
             logger.info("{} batch {} retained {}/{} rows", self.name, batch.task_id, len(df), input_count)
 
         if len(df) == 0:
             logger.info(f"All documents filtered out for batch {batch.task_id}")
+            if self.drop_empty_batches:
+                return None
 
-        # Create output batch
-        return DocumentBatch(
-            dataset_name=batch.dataset_name,
-            data=df,
-            _metadata=batch._metadata,
-            _stage_perf=batch._stage_perf,
-        )
+        return _with_dataframe(batch, df)
 
 
 @dataclass
@@ -242,6 +293,8 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
         score_field (str | list[str] | None): The field (or list of fields) to which the scores will be written. If None, scores will be immediately discarded after use.
         invert (bool | list[bool]): If True, will keep all documents that are normally discarded.
         verbose (bool): Log input and retained row counts for each non-empty batch.
+        drop_empty_batches (bool): If True, return None instead of an empty DocumentBatch when no rows remain.
+        score_type (str | type | list[str | type | None] | None): Optional dtype (or list of dtypes) for empty score columns. Defaults to None (inferred from filter).
 
     """
 
@@ -251,17 +304,20 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
     invert: bool | list[bool] = False
     name: str = "score_filter"
     verbose: bool = False
+    drop_empty_batches: bool = False
+    score_type: str | type | list[str | type | None] | None = None
 
     def __post_init__(self):
         self.name, self.filter_obj, self.text_field, self.invert, self.score_field = _validate_and_normalize_filters(
             self.filter_obj, self.text_field, self.invert, self.score_field, "score_filter"
         )
+        self.score_type = _resolve_score_types(self.score_type, self.filter_obj)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], self.text_field
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        return ["data"], self.text_field + self.score_field if self.score_field is not None else []
+        return ["data"], self.text_field + [field for field in self.score_field if field is not None]
 
     def ray_stage_spec(self) -> dict[str, Any]:
         requires_setup = any(
@@ -325,35 +381,38 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
             batch (DocumentBatch): The batch to apply the module to
 
         Returns:
-            DocumentBatch: A batch with the score and filter applied
+            DocumentBatch | None: Scored and filtered batch, or None when empty and drop_empty_batches is True.
 
         """
-        df = batch.to_pandas()
+        df = batch.to_pandas().copy(deep=False)
 
-        if df.empty:
+        if len(df) == 0:
             logger.info(f"Empty dataset for batch {batch.task_id}")
-            return batch
+            if self.drop_empty_batches:
+                return None
+            _ensure_empty_score_columns(df, self.score_field, self.score_type)
+            return _with_dataframe(batch, df)
 
         input_count = len(df)
-        for filter_obj_i, text_field_i, score_field_i, invert_i in zip(
-            self.filter_obj, self.text_field, self.score_field, self.invert, strict=True
+        for idx, (filter_obj_i, text_field_i, score_field_i, invert_i) in enumerate(
+            zip(self.filter_obj, self.text_field, self.score_field, self.invert, strict=True)
         ):
+            if len(df) == 0:
+                if not self.drop_empty_batches:
+                    _ensure_empty_score_columns(df, self.score_field[idx:], self.score_type[idx:])
+                break
             bool_mask = self.compute_filter_mask(df, filter_obj_i, text_field_i, score_field_i, invert_i)
-            df = df[bool_mask]
+            df = df.loc[bool_mask]
 
         if self.verbose:
             logger.info("{} batch {} retained {}/{} rows", self.name, batch.task_id, len(df), input_count)
 
         if len(df) == 0:
             logger.info(f"All documents filtered out for batch {batch.task_id}")
+            if self.drop_empty_batches:
+                return None
 
-        # Create output batch
-        return DocumentBatch(
-            dataset_name=batch.dataset_name,
-            data=df,
-            _metadata=batch._metadata,
-            _stage_perf=batch._stage_perf,
-        )
+        return _with_dataframe(batch, df)
 
 
 def _filter_name(x: DocumentFilter | Callable) -> str:
