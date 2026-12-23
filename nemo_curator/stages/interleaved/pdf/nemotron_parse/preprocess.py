@@ -28,6 +28,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
+    DEFAULT_MAX_PAGE_SIZE,
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
     extract_pdfs_from_jsonl_batch,
@@ -58,7 +59,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     Produces an :class:`InterleavedBatch` with one row per page, where
     ``binary_content`` holds the PNG-encoded page image and ``text_content``
-    is empty (to be filled by the GPU inference stage).
+    is empty (to be filled by the inference stage).
 
     Parameters
     ----------
@@ -72,6 +73,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         Resolution for PDF page rendering.
     max_pages
         Maximum number of pages to render per PDF.
+    max_size
+        ``(width, height)`` box each rendered page must fit in.
     """
 
     zip_base_dir: str | None = None
@@ -79,6 +82,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
     jsonl_base_dir: str | None = None
     dpi: int = 300
     max_pages: int = 50
+    max_size: tuple[int, int] = DEFAULT_MAX_PAGE_SIZE
     name: str = "pdf_preprocess"
     resources: Resources = field(default_factory=lambda: Resources(cpus=2.0))
 
@@ -147,8 +151,8 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
 
     _RENDER_TIMEOUT_S: int = 60  # hard limit per PDF render; kills hung C-extension
 
-    def _render_with_timeout(self, pdf_bytes: bytes, file_name: str) -> list:
-        """Render PDF with a process-based timeout.
+    def _render_with_timeout(self, pdf_bytes: bytes, file_name: str) -> list[bytes]:
+        """Render PDF pages to PNG bytes with a process-based timeout.
 
         SIGALRM cannot be used here because Xenna runs stage workers in non-main
         threads and signal.signal() is restricted to the main thread.  Instead we
@@ -157,14 +161,17 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
         """
         dpi = self.dpi
         max_pages = self.max_pages
+        max_size = self.max_size
 
         ctx = multiprocessing.get_context("fork")
         result_q: multiprocessing.Queue = ctx.Queue()
 
         def _worker() -> None:
             try:
-                pages = render_pdf_pages(pdf_bytes, dpi=dpi, max_pages=max_pages)
-                result_q.put(pages)
+                pages = render_pdf_pages(pdf_bytes, dpi=dpi, max_pages=max_pages, max_size=max_size)
+                # Encode before the pipe: PNG is ~10x smaller than raw RGB, and level 1
+                # takes under half of the default level's time for the same size on pages.
+                result_q.put([image_to_bytes(page, compress_level=1) for page in pages])
             except Exception:  # noqa: BLE001
                 result_q.put([])
 
@@ -219,7 +226,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                 continue
 
             logger.debug(f"Rendered {file_name}: {len(page_images)} pages")
-            for page_num, page_img in enumerate(page_images):
+            for page_num, page_png in enumerate(page_images):
                 rows.append(
                     {
                         "sample_id": sample_id,
@@ -227,7 +234,7 @@ class PDFPreprocessStage(ProcessingStage[FileGroupTask, InterleavedBatch]):
                         "modality": "page_image",
                         "content_type": "image/png",
                         "text_content": "",
-                        "binary_content": image_to_bytes(page_img),
+                        "binary_content": page_png,
                         "source_ref": None,
                         "url": url,
                         "pdf_name": file_name,

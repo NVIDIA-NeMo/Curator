@@ -19,7 +19,7 @@ configuration.
 ## Base venv vs. actor venv
 
 Curator's `pyproject.toml` pins `vllm[flashinfer,runai,otel]==0.22.0`
-(the `vllm` extra) and constrains `transformers>=4.56.0,<5.0`. `ai-dynamo>=1.3.1`
+(the `vllm` extra) and constrains `transformers>=4.56.0,<5.0`. `ai-dynamo>=1.7.1,<1.8`
 is a separate optional dependency via `inference_server` (pulled in by
 `sdg_cuda13`, not `text_cuda13`) — so the driver/base venv can already have
 both Dynamo and vLLM installed, but never as `ai-dynamo[vllm]`:
@@ -103,14 +103,14 @@ separate `InferenceServer` instances.
 
 ### `subprocess_env` examples already in this codebase
 
-A real example, from `tutorials/interleaved/nemotron_parse_pdf/README.md`,
+A real example, from `nemo_curator/stages/interleaved/pdf/nemotron_parse/server.py`,
 sets `DYN_TCP_REQUEST_TIMEOUT` — a runtime value the frontend/workers read
 at launch, not a package:
 
 ```python
 DynamoServerConfig(
     request_plane="tcp",
-    subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": "180"},
+    subprocess_env={"DYN_TCP_REQUEST_TIMEOUT": "300"},
 )
 ```
 
@@ -118,6 +118,11 @@ DynamoServerConfig(
 `NATS_SERVER` are added to `base_env` *after* the user's `subprocess_env` in
 `backend.py` (`_deploy_and_healthcheck`), so those two keys always win — use
 `etcd_endpoint`/`nats_url` instead to redirect workers.
+
+`base_env` also sets `FLASHINFER_DISABLE_VERSION_CHECK=1` for the frontend
+and the workers: the actor venv starts as a copy of the driver's environment,
+whose vLLM pins a `flashinfer-cubin` release that Dynamo's newer vLLM has no
+match for, and FlashInfer refuses to import next to it otherwise.
 
 `_worker_subprocess_env()` anchors FlashInfer's cubin cache per run so a
 worker doesn't reuse cubins from a since-replaced actor venv:
