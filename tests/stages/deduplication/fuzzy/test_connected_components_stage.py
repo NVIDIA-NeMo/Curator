@@ -117,8 +117,14 @@ class TestConnectedComponentsStage:
         assert found_docs == {(10, 11, 12, 13, 120), (14, 15, 110)}
 
     @pytest.mark.usefixtures("shared_ray_client")
-    def test_multiple_file_groups_processing(self, tmp_path: "Path", input_tasks: list[FileGroupTask]) -> None:
-        """Test processing multiple file group tasks using Ray cluster."""
+    @pytest.mark.parametrize("single_group", [False, True], ids=["multiple-groups", "multiple-files-per-group"])
+    def test_multiple_file_groups_processing(
+        self, tmp_path: "Path", input_tasks: list[FileGroupTask], *, single_group: bool
+    ) -> None:
+        """Duplicate edges across files must produce the same components for either grouping."""
+        if single_group:
+            paths = [path for task in input_tasks for path in task.data]
+            input_tasks = [FileGroupTask(dataset_name="test_edges", data=paths)]
         output_dir = str(tmp_path / "cc_output_multiple")
 
         pipeline = Pipeline(name="test_connected_components_multiple")
@@ -131,7 +137,7 @@ class TestConnectedComponentsStage:
         executor = RayActorPoolExecutor()
         output_tasks = pipeline.run(executor=executor, initial_tasks=input_tasks)
 
-        assert len(output_tasks) == 2
+        assert len(output_tasks) == len(input_tasks)
 
         all_results = []
         for output_task in output_tasks:
