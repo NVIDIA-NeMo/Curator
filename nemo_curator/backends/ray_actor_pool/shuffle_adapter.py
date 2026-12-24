@@ -140,7 +140,9 @@ class ShuffleStageAdapter(BaseStageAdapter):
 
     def extract_and_write(self) -> list[FileGroupTask]:
         """Extract shuffled data and write to output files."""
-        return self.stage.extract_and_write()
+        result = self.stage.extract_and_write()
+        self._record_worker_metadata(result)
+        return result
 
     def teardown(self) -> None:
         """Clean up resources."""

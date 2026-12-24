@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import importlib.util
+import json
 import os
 import socket
 import subprocess
@@ -169,14 +170,16 @@ def init_cluster(  # noqa: PLR0913
     if object_store_memory is not None:
         ray_command.extend(["--object-store-memory", str(object_store_memory)])
     ray_command.extend(["--disable-usage-stats"])
+    system_config = {"automatic_object_spilling_enabled": enable_object_spilling}
     if enable_object_spilling:
-        ray_command.extend(
-            [
-                "--system-config",
-                '{"local_fs_capacity_threshold": 0.95, "object_spilling_config": "{ "type": "filesystem", "params": {"directory_path": "/tmp/ray_spill", "buffer_size": 1000000 } }"}',
-            ]
+        system_config.update(
+            local_fs_capacity_threshold=0.95,
+            object_spilling_config=json.dumps(
+                {"type": "filesystem", "params": {"directory_path": "/tmp/ray_spill", "buffer_size": 1000000}}  # noqa: S108
+            ),
         )
-    if num_gpus:
+    ray_command.extend(["--system-config", json.dumps(system_config)])
+    if num_gpus is not None:
         ray_command.extend(["--num-gpus", str(num_gpus)])
     if num_cpus:
         ray_command.extend(["--num-cpus", str(num_cpus)])

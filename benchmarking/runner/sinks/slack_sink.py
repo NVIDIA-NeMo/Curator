@@ -157,6 +157,9 @@ class SlackMessageBase:
         Returns:
             Tuple of (metric_name, formatted_value).
         """
+        # Slack rich-text cells require nonempty text; durable JSON keeps these values.
+        if result is None or (isinstance(result, str) and not result):
+            return (metric, "null" if result is None else " ")
         # time metrics
         if metric.endswith("_s"):
             try:
