@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from nemo_curator.backends.base import BaseStageAdapter
+from nemo_curator.pipeline.pipeline import assign_root_task_ids
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import EmptyTask, FailedTask, Task
 from nemo_curator.utils.resumability_actor import ResumabilityActor
@@ -68,6 +69,21 @@ class _Source(ProcessingStage[EmptyTask, _IntTask]):
 
     def process(self, _: EmptyTask) -> list[_IntTask]:
         return [_IntTask(data=i, dataset_name="d") for i in range(self.n)]
+
+
+@dataclass
+class _OneToOneSource(ProcessingStage[_IntTask, _IntTask]):
+    name: str = "one_to_one_source"
+    is_source_stage: bool = True
+
+    def inputs(self) -> tuple[list[str], list[str]]:
+        return ["data"], []
+
+    def outputs(self) -> tuple[list[str], list[str]]:
+        return ["data"], []
+
+    def process(self, task: _IntTask) -> _IntTask:
+        return task
 
 
 @dataclass
@@ -117,6 +133,17 @@ def _run(actor, n: int, **sink_kwargs) -> tuple[list[str], list[str]]:  # noqa: 
     return src_ids, sorted(t._source_id for t in sink_out)
 
 
+def _run_initial_tasks(actor, n: int, **sink_kwargs) -> list[int]:  # noqa: ANN001
+    """Push ``n`` user-provided initial tasks through source→sink one at a time,
+    the way a streaming backend does. Returns the data that left the sink."""
+    written: list[int] = []
+    with _wired(actor):
+        for task in assign_root_task_ids([_IntTask(data=i, dataset_name="d") for i in range(n)]):
+            src_out = BaseStageAdapter(_OneToOneSource()).process_batch([task])
+            written += [t.data for t in BaseStageAdapter(_Sink(**sink_kwargs)).process_batch(src_out)]
+    return written
+
+
 class TestResumeLoop:
     def test_completed_skip_and_failed_reruns(self, tmp_path: Path) -> None:
         # Run 1: sources 0,1,2; source 1 fails at the sink.
@@ -161,4 +188,15 @@ class TestResumeLoop:
         a2 = _new_actor(tmp_path, "w2")
         src2, _ = _run(a2, n=3, none=(1,))
         assert src2 == []  # source 1 was completed by the filter, not left pending
+        a2.close()
+
+    def test_initial_tasks_are_separate_sources(self, tmp_path: Path) -> None:
+        # Draining the first initial task must not mark the others completed.
+        a1 = _new_actor(tmp_path, "w1")
+        assert _run_initial_tasks(a1, n=3, fail=(1,)) == [0, 2]
+        a1.close()
+
+        # Only the failed one reruns.
+        a2 = _new_actor(tmp_path, "w2")
+        assert _run_initial_tasks(a2, n=3) == [1]
         a2.close()
