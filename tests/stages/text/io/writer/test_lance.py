@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import lance
+import pandas as pd
 import pyarrow as pa
 import pytest
 from lance_ray import LanceFragmentCommitter
@@ -228,3 +229,23 @@ def test_lance_writer_allows_empty_batches(tmp_path: Path):
     ).process(batch)
 
     assert result.data == []
+
+
+@pytest.mark.parametrize("filtered_first", [True, False])
+def test_lance_writer_ignores_pandas_index_of_filtered_batches(tmp_path: Path, filtered_first: bool):
+    output_path = tmp_path / "out.lance"
+    commit_path = tmp_path / "writer_commit"
+    full = pd.DataFrame({"id": [10, 11], "text": ["kept", "kept too"]})
+    sparse = pd.DataFrame({"id": [0, 1, 2, 3], "text": ["a", "dropped", "c", "d"]})
+    sparse = sparse[sparse["text"] != "dropped"]
+    frames = [sparse, full] if filtered_first else [full, sparse]
+
+    writer = LanceWriter(path=str(output_path), commit_path=str(commit_path))
+    for index, frame in enumerate(frames):
+        batch = DocumentBatch(dataset_name="docs", data=frame)
+        batch._set_task_id("source", index)
+        writer.process(batch)
+
+    dataset = lance.dataset(str(output_path), version=commit_lance_checkpoint(str(output_path), str(commit_path)))
+    assert dataset.schema.names == ["id", "text"]
+    assert sorted(dataset.to_table().column("id").to_pylist()) == [0, 2, 3, 10, 11]
