@@ -73,6 +73,10 @@ def _read_jsonl_file_with_pyarrow(
     bounded. Remote paths and custom storage options are opened through
     ``fsspec`` and passed to PyArrow as a file-like stream.
     """
+    # Discovery ignores case, but PyArrow only infers gzip for lowercase .gz paths.
+    if compression == "infer" and str(file_path).endswith((".GZ", ".Gz", ".gZ")):
+        compression = "gzip"
+
     while True:
         try:
             read_options = paj.ReadOptions(block_size=block_size, use_threads=False)
