@@ -107,9 +107,10 @@ class EmbeddingModelStage(ModelStage):
 
     def _get_last_token(self, model_output: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         token_embeddings = model_output[0]
-        # Get indices of last non-padded tokens for each sequence in batch
-        last_token_indices = attention_mask.sum(dim=1) - 1  # -1 for 0-based indexing
-        last_token_indices = last_token_indices.to(torch.long)  # Ensure indices are of type long
+        # Position of the last attended token in each row. Counting attended tokens only gives that
+        # position for right padding; with left padding the real tokens end at the last column.
+        seq_len = attention_mask.size(1)
+        last_token_indices = seq_len - 1 - (attention_mask != 0).flip(dims=[1]).to(torch.long).argmax(dim=1)
         batch_size = attention_mask.size(0)
         batch_indices = torch.arange(batch_size, device=attention_mask.device)
         # Get embeddings of last non-padded tokens
