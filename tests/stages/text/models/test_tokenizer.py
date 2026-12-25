@@ -169,6 +169,23 @@ def test_tokenizer_stage_sort_by_length_disabled(sample_document_batch: Document
     assert original_texts == result_texts
 
 
+@pytest.mark.parametrize("sort_by_length", [True, False])
+def test_tokenizer_stage_empty_batch(mock_tokenizer: Mock, sort_by_length: bool):
+    stage = TokenizerStage(model_identifier="test/model", sort_by_length=sort_by_length)
+    stage.setup()
+    mock_tokenizer.batch_encode_plus = Mock(side_effect=IndexError("list index out of range"))
+
+    batch = DocumentBatch(dataset_name="test_dataset", data=pd.DataFrame({"id": [], "text": []}))
+    result = stage.process(batch).to_pandas()
+
+    assert result.empty
+    expected_columns = ["id", "text", INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
+    if sort_by_length:
+        expected_columns.append(SEQ_ORDER_FIELD)
+    assert result.columns.tolist() == expected_columns
+    mock_tokenizer.batch_encode_plus.assert_not_called()
+
+
 def test_tokenizer_stage_max_chars_truncation():
     data = pd.DataFrame(
         {"text": ["This is a very long text that should be truncated when max_chars is set to a small value"]}

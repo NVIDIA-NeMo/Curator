@@ -19,6 +19,7 @@ from typing import Any, Literal
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
 import numpy as np
+import pandas as pd
 import torch
 from huggingface_hub import snapshot_download
 from transformers import AutoConfig, AutoTokenizer
@@ -155,6 +156,20 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
+
+        if df.empty:
+            # Hugging Face tokenizers fail on an empty list of texts.
+            output = df.copy()
+            output[INPUT_ID_FIELD] = pd.Series(dtype=object)
+            output[ATTENTION_MASK_FIELD] = pd.Series(dtype=object)
+            if self.sort_by_length:
+                output[SEQ_ORDER_FIELD] = pd.Series(dtype=np.int64)
+            return DocumentBatch(
+                dataset_name=batch.dataset_name,
+                data=output,
+                _metadata=batch._metadata,
+                _stage_perf=batch._stage_perf,
+            )
 
         if self.max_chars is not None and self.max_chars > 0:
             df[self.text_field] = df[self.text_field].str.slice(0, self.max_chars)
