@@ -15,6 +15,7 @@
 import io
 from unittest.mock import Mock, patch
 
+import av
 import numpy as np
 import pytest
 import torch
@@ -22,6 +23,7 @@ import torch
 from nemo_curator.stages.video.filtering.motion_vector_backend import (
     DecodedData,
     MotionInfo,
+    UnsupportedMotionVectorCodecError,
     VideoResolutionTooSmallError,
     check_if_small_motion,
     decode_for_motion,
@@ -207,11 +209,54 @@ class TestDecodeForMotion:
             with pytest.raises(VideoResolutionTooSmallError):
                 decode_for_motion(mock_video)
 
+    @pytest.mark.parametrize("codec_name", ["vp9", "VP9", "hevc", "av1", "h264_cuvid"])
+    def test_unsupported_codec_rejected_before_decode(self, codec_name: str):
+        with patch("av.open") as mock_open:
+            mock_stream = Mock()
+            mock_stream.codec_context.name = codec_name
+            mock_container = Mock(
+                __enter__=Mock(side_effect=lambda *_: mock_container), __exit__=Mock(return_value=None)
+            )
+            mock_container.streams.video = [mock_stream]
+            mock_open.return_value = mock_container
+
+            with pytest.raises(UnsupportedMotionVectorCodecError, match=codec_name):
+                decode_for_motion(io.BytesIO(b"mock"))
+            mock_container.decode.assert_not_called()
+
+    def test_real_pyav_codec_enforcement_and_motion_vectors(self):
+        """Real PyAV streams: VP9 raises UnsupportedMotionVectorCodecError; MPEG-4 yields motion vectors."""
+
+        def _encode(codec: str) -> io.BytesIO:
+            buf = io.BytesIO()
+            with av.open(buf, mode="w", format="mp4") as out:
+                stream = out.add_stream(codec, rate=10)
+                stream.width, stream.height, stream.pix_fmt = 256, 256, "yuv420p"
+                for i in range(12):
+                    img = np.zeros((256, 256, 3), dtype=np.uint8)
+                    img[64:192, (i * 16) % 192 : ((i * 16) % 192) + 64] = (220, 120, 40)
+                    for pkt in stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                        out.mux(pkt)
+                for pkt in stream.encode():
+                    out.mux(pkt)
+            buf.seek(0)
+            return buf
+
+        with pytest.raises(UnsupportedMotionVectorCodecError, match="vp9"):
+            decode_for_motion(_encode("libvpx-vp9"), thread_count=1, target_fps=10.0, target_duration_ratio=1.0)
+
+        result = decode_for_motion(_encode("mpeg4"), thread_count=1, target_fps=10.0, target_duration_ratio=1.0)
+        assert result.frame_size == torch.Size([256, 256, 3])
+        assert any(len(mvs) > 0 for mvs in result.frames)
+
     def test_successful_decode(self):
         """Test successful decode operation."""
         mock_video = io.BytesIO(b"mock_video_data")
 
-        with patch("av.logging.restore_default_callback") as mock_restore_default_callback, patch("av.open") as mock_open:
+        with (
+            patch("av.logging.restore_default_callback") as mock_restore_default_callback,
+            patch("av.open") as mock_open,
+        ):
             # Mock motion vector side data
             mock_side_data = Mock()
             mock_side_data.type = Mock()

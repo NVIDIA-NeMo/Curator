@@ -270,6 +270,9 @@ class ProcessingStage(ABC, Generic[X, Y], metaclass=StageMeta):
 
         return not missing_top_level_attrs and not missing_data_attrs
 
+    def validate_pipeline(self, prior_stages: list[ProcessingStage]) -> None:
+        """Validate stage preconditions against upstream stages during ``Pipeline.build()``."""
+
     def input_spec_for_task(self, task: Task) -> StageInputSpec:
         """Return the input requirements that apply to ``task``.
 

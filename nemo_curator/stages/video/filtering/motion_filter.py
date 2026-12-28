@@ -20,7 +20,10 @@ from loguru import logger
 import nemo_curator.stages.video.filtering.motion_vector_backend as motion_backend
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
+from nemo_curator.stages.video.clipping.clip_extraction_stages import H264_ENCODERS, ClipTranscodingStage
 from nemo_curator.tasks.video import Video, VideoTask
+
+_UNSUPPORTED_CODEC_ERROR = "unsupported_codec"
 
 
 @dataclass
@@ -46,8 +49,22 @@ class MotionVectorDecodeStage(ProcessingStage[VideoTask, VideoTask]):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], ["decoded_motion_data"]
 
-    def process(self, task: VideoTask) -> VideoTask:
+    def validate_pipeline(self, prior_stages: list[ProcessingStage]) -> None:
+        for stage in reversed(prior_stages):
+            if isinstance(stage, ClipTranscodingStage):
+                if stage.encoder not in H264_ENCODERS:
+                    error_msg = (
+                        f"MotionVectorDecodeStage is incompatible with ClipTranscodingStage(encoder={stage.encoder!r}): "
+                        "FFmpeg export_mvs only supports H.264 and MPEG-1/2/4 decoders. "
+                        "Use encoder='h264_nvenc' or encoder='libopenh264' (docker/common/install_ffmpeg.sh), "
+                        "or disable motion filtering."
+                    )
+                    raise ValueError(error_msg)
+                break
+
+    def process(self, task: VideoTask) -> VideoTask:  # noqa: C901
         video: Video = task.data
+        unsupported_codec_cnt = 0
 
         for clip in video.clips:
             if not clip.buffer:
@@ -63,6 +80,12 @@ class MotionVectorDecodeStage(ProcessingStage[VideoTask, VideoTask]):
                         target_fps=self.target_fps,
                         target_duration_ratio=self.target_duration_ratio,
                     )
+                except motion_backend.UnsupportedMotionVectorCodecError as e:
+                    if self.verbose:
+                        logger.warning(f"Clip {clip.uuid}: {e}")
+                    clip.decoded_motion_data = None
+                    clip.errors["motion_decode"] = _UNSUPPORTED_CODEC_ERROR
+                    unsupported_codec_cnt += 1
                 except motion_backend.VideoResolutionTooSmallError:
                     if self.verbose:
                         logger.warning(f"Clip {clip.uuid} has too small resolution.")
@@ -78,6 +101,13 @@ class MotionVectorDecodeStage(ProcessingStage[VideoTask, VideoTask]):
                         logger.error(f"Clip {clip.uuid} has no motion frames.")
                         clip.decoded_motion_data = None
                         clip.errors["motion_decode"] = "no_motion_frames"
+
+        if unsupported_codec_cnt:
+            logger.warning(
+                f"MotionVectorDecodeStage: {unsupported_codec_cnt}/{len(video.clips)} clip(s) for "
+                f"{video.input_video} use a codec without FFmpeg export_mvs support; keeping unfiltered "
+                "(use h264_nvenc or libopenh264 via docker/common/install_ffmpeg.sh to enable motion filtering)."
+            )
 
         failed_cnt = sum(1 for clip in video.clips if clip.decoded_motion_data is None)
         logger.info(
@@ -122,7 +152,12 @@ class MotionFilterStage(ProcessingStage[VideoTask, VideoTask]):
         video: Video = task.data
 
         passing_clips = []
+        skipped_unsupported = 0
         for clip in video.clips:
+            if clip.decoded_motion_data is None and clip.errors.get("motion_decode") == _UNSUPPORTED_CODEC_ERROR:
+                passing_clips.append(clip)
+                skipped_unsupported += 1
+                continue
             if not clip.decoded_motion_data:
                 if self.verbose:
                     logger.warning(f"Clip {clip.uuid} has no decoded motion data.")
@@ -168,6 +203,12 @@ class MotionFilterStage(ProcessingStage[VideoTask, VideoTask]):
                         f"kept.",
                     )
         video.clips = passing_clips
+
+        if skipped_unsupported:
+            logger.warning(
+                f"MotionFilterStage: Kept {skipped_unsupported} clip(s) for {video.input_video} "
+                "unfiltered because their codec does not export motion vectors."
+            )
 
         logger.info(
             f"Video {video.input_video} chunk-{video.clip_chunk_index} has "

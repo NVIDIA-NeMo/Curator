@@ -175,7 +175,7 @@ If an encoder or decoder is missing, reinstall FFmpeg with the required options 
 Refer to [Clip Encoding](/curate-video/process-data/transcoding) to select an encoder and verify NVENC support on your system.
 
 <Note>
-On GPUs without NVENC hardware, such as NVIDIA A100 and NVIDIA H100, use `--transcode-encoder libvpx-vp9`. The maintained `docker/common/install_ffmpeg.sh` provides software H.264 decoding and the `libopenh264` encoder.
+On GPUs without NVENC hardware, such as NVIDIA A100 and NVIDIA H100, use `--transcode-encoder libvpx-vp9` when motion filtering is disabled, or `--transcode-encoder libopenh264` (built by `docker/common/install_ffmpeg.sh`) when enabling motion filtering (VP9 does not export FFmpeg motion vectors).
 </Note>
 
 ## Available Models

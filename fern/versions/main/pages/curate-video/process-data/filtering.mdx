@@ -37,6 +37,10 @@ Filtering runs in two passes that balance speed and quality:
 
 Motion decoding and aesthetic scoring operate on clip buffers. You must run [clipping](/curate-video/process-data/clipping) and [encoding](/curate-video/process-data/transcoding) first so each clip has a valid `buffer` (bytes).
 
+<Note>
+`MotionVectorDecodeStage` uses FFmpeg `export_mvs`, which requires H.264 or MPEG-1/2/4 clips (not `libvpx-vp9`, HEVC, or AV1). On GPUs without NVENC (such as A100/H100), use `libopenh264` (built by `docker/common/install_ffmpeg.sh`) instead of `libvpx-vp9` when motion filtering is enabled.
+</Note>
+
 ---
 
 ## Quickstart

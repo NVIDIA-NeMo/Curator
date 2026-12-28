@@ -31,6 +31,7 @@ from nemo_curator.utils import grouping
 from nemo_curator.utils.operation_utils import make_pipeline_temporary_dir
 
 SUPPORTED_ENCODERS = ("h264_nvenc", "libvpx-vp9", "libopenh264")
+H264_ENCODERS = frozenset({"h264_nvenc", "libopenh264"})
 
 _BYO_H264_DOCS_URL = (
     "https://github.com/NVIDIA-NeMo/Curator/blob/main/fern/versions/main/pages/get-started/installation.mdx"
