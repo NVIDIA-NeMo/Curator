@@ -122,7 +122,12 @@ class ClassifierModelStage(ModelStage):
         return ["data"], [self.label_field] + ([self.score_field] if self.keep_score_field else [])
 
     def output_dtypes(self) -> dict[str, Any]:
-        return {self.label_field: STRING_DTYPE, self.score_field: FLOAT_LIST_DTYPE}
+        dtypes = {self.label_field: STRING_DTYPE}
+        # Without score_field, the stage does not write the score column, so an input column
+        # with the same name must keep its own dtype
+        if self.keep_score_field:
+            dtypes[self.score_field] = FLOAT_LIST_DTYPE
+        return dtypes
 
     def _setup(self, local_files_only: bool = True) -> None:
         self.model = (

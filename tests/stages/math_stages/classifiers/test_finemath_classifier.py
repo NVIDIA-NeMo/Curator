@@ -242,7 +242,8 @@ class TestFineMathModelStage:
 
         df = pd.DataFrame(
             {
-                "text": ["a", "b", "c"],
+                # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+                "text": pd.Series(["a", "b", "c"], dtype="string"),
                 INPUT_ID_FIELD: [[1, 2, 0], [3, 4, 5], [6, 0, 0]],
                 ATTENTION_MASK_FIELD: [[1, 1, 0], [1, 1, 1], [1, 0, 0]],
             }

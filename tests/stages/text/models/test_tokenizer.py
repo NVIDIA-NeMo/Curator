@@ -194,7 +194,8 @@ def test_tokenizer_stage_empty_batch_schema(sort_by_length: bool):
     stage = TokenizerStage(model_identifier="test/model", sort_by_length=sort_by_length)
     stage.setup()
 
-    df = pd.DataFrame({"id": [1, 2], "text": ["short text", "a somewhat longer text"]})
+    # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+    df = pd.DataFrame({"id": [1, 2], "text": ["short text", "a somewhat longer text"]}).astype({"text": "string"})
     expected = stage.process(DocumentBatch(dataset_name="test_dataset", data=df.copy())).to_pyarrow()
     result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df.iloc[:0].copy())).to_pyarrow()
 

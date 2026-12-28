@@ -299,7 +299,8 @@ class TestModelStage:
             "max_seq_length": max_seq_length,
             "keep_tokens": keep_tokens,
         }
-        df = self.create_sample_dataframe(4, include_seq_order=has_seq_order)
+        # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+        df = self.create_sample_dataframe(4, include_seq_order=has_seq_order).astype({"text": "string"})
 
         expected = self._run_classifier(df, **kwargs)
         result = self._run_classifier(df.iloc[:0], **kwargs)
@@ -314,7 +315,7 @@ class TestModelStage:
 
     def test_classifier_parquet_shards_with_empty_batch(self, tmp_path: Path):
         # The empty shard sorts first, so the dataset schema is inferred from it.
-        df = self.create_sample_dataframe(4)
+        df = self.create_sample_dataframe(4).astype({"text": "string"})
         pq.write_table(self._run_classifier(df.iloc[:0], score_field="probs"), tmp_path / "part-0.parquet")
         pq.write_table(self._run_classifier(df, score_field="probs"), tmp_path / "part-1.parquet")
 
@@ -322,6 +323,20 @@ class TestModelStage:
 
         assert table.num_rows == 4
         assert table.column_names == ["text", "preds", "probs"]
+
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_classifier_empty_batch_keeps_unwritten_score_column(self, has_seq_order: bool):
+        # Without score_field the classifier does not write "probs", so an input column with
+        # that name must keep its own type in empty batches too.
+        df = self.create_sample_dataframe(4, include_seq_order=has_seq_order).astype({"text": "string"})
+        df["probs"] = [0.1, 0.2, 0.3, 0.4]
+
+        expected = self._run_classifier(df, label_field="preds", has_seq_order=has_seq_order)
+        result = self._run_classifier(df.iloc[:0], label_field="preds", has_seq_order=has_seq_order)
+
+        assert result.num_rows == 0
+        assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+        assert result.schema.field("probs").type == pa.float64()
 
     @patch("nemo_curator.stages.text.models.model.torch.cuda.empty_cache")
     @patch("nemo_curator.stages.text.models.model.gc.collect")
