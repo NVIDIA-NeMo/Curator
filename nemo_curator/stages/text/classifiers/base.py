@@ -14,7 +14,7 @@
 
 import os
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
@@ -29,7 +29,7 @@ from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.filters import Filter
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, FLOAT_LIST_DTYPE, INPUT_ID_FIELD, STRING_DTYPE
 from nemo_curator.tasks import DocumentBatch
 
 from .utils import SortByLengthStage
@@ -120,6 +120,9 @@ class ClassifierModelStage(ModelStage):
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], [self.label_field] + ([self.score_field] if self.keep_score_field else [])
+
+    def output_dtypes(self) -> dict[str, Any]:
+        return {self.label_field: STRING_DTYPE, self.score_field: FLOAT_LIST_DTYPE}
 
     def _setup(self, local_files_only: bool = True) -> None:
         self.model = (

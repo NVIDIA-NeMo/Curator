@@ -12,10 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import torch
 from torch import nn
@@ -41,6 +45,18 @@ class MockTorchModel(nn.Module):
     @property
     def device(self) -> torch.device:
         return torch.device(self.device_name)
+
+
+class FakeModel:
+    """Returns ``make_output(batch_size)`` for any forward call; the model stage tests run it on CPU."""
+
+    def __init__(self, make_output: Callable[[int], object]):
+        self.make_output = make_output
+        self.device = torch.device("cpu")
+
+    def __call__(self, *args, **kwargs) -> object:
+        batch = args[0] if args else kwargs
+        return self.make_output(batch[INPUT_ID_FIELD].shape[0])
 
 
 class MockModelStage(ModelStage):
@@ -261,21 +277,51 @@ class TestModelStage:
         assert result.empty
         assert result.columns.tolist() == ["text", "predictions"]
 
+    def _run_classifier(self, df: pd.DataFrame, **kwargs) -> pa.Schema:
+        stage = ClassifierModelStage(model_identifier="test/model", autocast=False, **kwargs)
+        stage.labels = ["negative", "positive"]
+        stage.model = FakeModel(lambda n: torch.softmax(torch.randn(n, 2), dim=1))
+        return stage.process(DocumentBatch(dataset_name="test_dataset", data=df.copy())).to_pyarrow()
+
+    @pytest.mark.parametrize("keep_tokens", [True, False])
+    @pytest.mark.parametrize("max_seq_length", [None, 2])
     @pytest.mark.parametrize("score_field", [None, "probs"])
     @pytest.mark.parametrize("has_seq_order", [True, False])
-    def test_classifier_process_empty_batch(self, has_seq_order: bool, score_field: str | None):
-        # ClassifierModelStage reads its label and score columns from collected_output
-        # unconditionally, so an empty batch must still provide them.
-        stage = ClassifierModelStage(
-            model_identifier="test/model", label_field="preds", score_field=score_field, has_seq_order=has_seq_order
-        )
+    def test_classifier_process_empty_batch(
+        self, has_seq_order: bool, score_field: str | None, max_seq_length: int | None, keep_tokens: bool
+    ):
+        # An empty batch must produce the same columns and Arrow types as a non-empty one,
+        # otherwise multi-shard Parquet/Lance outputs disagree on the schema.
+        kwargs = {
+            "label_field": "preds",
+            "score_field": score_field,
+            "has_seq_order": has_seq_order,
+            "max_seq_length": max_seq_length,
+            "keep_tokens": keep_tokens,
+        }
+        df = self.create_sample_dataframe(4, include_seq_order=has_seq_order)
 
-        df = self.create_sample_dataframe(0, include_seq_order=has_seq_order)
-        result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df)).to_pandas()
+        expected = self._run_classifier(df, **kwargs)
+        result = self._run_classifier(df.iloc[:0], **kwargs)
 
-        expected_columns = ["text", "preds"] + ([score_field] if score_field is not None else [])
-        assert result.empty
-        assert result.columns.tolist() == expected_columns
+        assert result.num_rows == 0
+        assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+        assert result.schema.field("preds").type in (pa.string(), pa.large_string())
+        if score_field is not None:
+            assert result.schema.field(score_field).type == pa.list_(pa.float64())
+        if keep_tokens:
+            assert result.schema.field(INPUT_ID_FIELD).type == pa.list_(pa.int64())
+
+    def test_classifier_parquet_shards_with_empty_batch(self, tmp_path: Path):
+        # The empty shard sorts first, so the dataset schema is inferred from it.
+        df = self.create_sample_dataframe(4)
+        pq.write_table(self._run_classifier(df.iloc[:0], score_field="probs"), tmp_path / "part-0.parquet")
+        pq.write_table(self._run_classifier(df, score_field="probs"), tmp_path / "part-1.parquet")
+
+        table = pq.read_table(tmp_path)
+
+        assert table.num_rows == 4
+        assert table.column_names == ["text", "preds", "probs"]
 
     @patch("nemo_curator.stages.text.models.model.torch.cuda.empty_cache")
     @patch("nemo_curator.stages.text.models.model.gc.collect")

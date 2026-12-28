@@ -14,6 +14,7 @@
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 import numpy as np
@@ -26,7 +27,12 @@ from transformers import AutoModel
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, format_name_with_suffix
+from nemo_curator.stages.text.models.utils import (
+    ATTENTION_MASK_FIELD,
+    INPUT_ID_FIELD,
+    STRING_DTYPE,
+    format_name_with_suffix,
+)
 from nemo_curator.tasks import DocumentBatch
 
 from .utils import DEBERTA_TOKENIZER_PADDING_SIDE, SortByLengthStage
@@ -253,6 +259,13 @@ class PromptTaskComplexityModelStage(ModelStage):
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], OUTPUT_FIELDS
+
+    def output_dtypes(self) -> dict[str, Any]:
+        # The scores are rounded np.float64 values (also prompt_complexity_score, whose torch.tensor is float64)
+        dtypes = dict.fromkeys(OUTPUT_FIELDS, np.float64)
+        dtypes[OUTPUT_FIELDS[1]] = STRING_DTYPE
+        dtypes[OUTPUT_FIELDS[2]] = STRING_DTYPE
+        return dtypes
 
     def _setup(self, local_files_only: bool = True) -> None:
         self.model = (

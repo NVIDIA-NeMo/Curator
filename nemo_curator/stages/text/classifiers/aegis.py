@@ -32,7 +32,12 @@ from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.filters import Filter
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, format_name_with_suffix
+from nemo_curator.stages.text.models.utils import (
+    ATTENTION_MASK_FIELD,
+    INPUT_ID_FIELD,
+    INT_LIST_DTYPE,
+    format_name_with_suffix,
+)
 from nemo_curator.tasks import DocumentBatch
 
 from .aegis_utils import AEGIS_LABELS, format_aegis
@@ -181,6 +186,12 @@ class AegisModelStage(ModelStage):
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], [self.label_field] + ([self.score_field] if self.add_instruction_data_guard else [])
+
+    def output_dtypes(self) -> dict[str, Any]:
+        if self.add_instruction_data_guard:
+            return {self.score_field: np.float64, self.label_field: np.bool_}
+        # Without the instruction data guard, the label column holds the generated token ids
+        return {self.label_field: INT_LIST_DTYPE}
 
     # We use the _setup function to ensure that everything needed for Aegis is downloaded and loaded properly
     def _setup(self, local_files_only: bool = True) -> None:

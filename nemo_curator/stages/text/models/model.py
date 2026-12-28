@@ -14,9 +14,8 @@
 
 import gc
 import os
-from collections import defaultdict
 from collections.abc import Generator
-from typing import Literal
+from typing import Any, Literal
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
@@ -31,7 +30,15 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import DocumentBatch
 
-from .utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD, clip_tokens, format_name_with_suffix
+from .utils import (
+    ATTENTION_MASK_FIELD,
+    INPUT_ID_FIELD,
+    INT_LIST_DTYPE,
+    SEQ_ORDER_FIELD,
+    assign_empty_columns,
+    clip_tokens,
+    format_name_with_suffix,
+)
 
 
 class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
@@ -148,7 +155,8 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def collect_outputs(self, processed_outputs: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
         if not processed_outputs:
             # An empty batch has no inference batches; every output column is empty.
-            return defaultdict(lambda: np.empty(0))
+            # process() then gives these columns the dtypes from output_dtypes().
+            return {col: np.empty(0) for col in self.outputs()[1]}
         result = {}
         for key in processed_outputs[0]:
             result[key] = np.concatenate([out[key] for out in processed_outputs], axis=0)
@@ -157,6 +165,16 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
         msg = "Subclasses must implement this method"
         raise NotImplementedError(msg)
+
+    def output_dtypes(self) -> dict[str, Any]:
+        """
+        Pandas dtypes of the output columns, as a non-empty batch produces them.
+
+        An empty batch has no values to infer dtypes from, so its output columns get these dtypes.
+        This keeps the Arrow schema of empty and non-empty batches the same (e.g., for Parquet or Lance).
+        Columns not listed keep the dtype that create_output_dataframe gives them.
+        """
+        return {}
 
     def _model_forward(self, model_input_batch: dict[str, torch.Tensor]) -> torch.Tensor:
         if self.unpack_inference_batch:
@@ -167,7 +185,7 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df_cpu = batch.to_pandas()
 
-        if self.max_seq_length is not None:
+        if self.max_seq_length is not None and not df_cpu.empty:
             # Slice each row to the maximum sequence length
             if self.padding_side == "right":
                 df_cpu[INPUT_ID_FIELD] = df_cpu[INPUT_ID_FIELD].apply(lambda x: x[: self.max_seq_length])
@@ -195,6 +213,10 @@ class ModelStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         # Create output Pandas DataFrame
         df_cpu = self.create_output_dataframe(df_cpu, collected_output)
+        if df_cpu.empty:
+            df_cpu = assign_empty_columns(
+                df_cpu, {INPUT_ID_FIELD: INT_LIST_DTYPE, ATTENTION_MASK_FIELD: INT_LIST_DTYPE, **self.output_dtypes()}
+            )
 
         # Sort by seq_order to preserve original order from tokenizer
         if self.has_seq_order:

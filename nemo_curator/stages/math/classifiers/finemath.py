@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -110,6 +111,10 @@ class FineMathModelStage(ModelStage):
             ["data"],
             [self.float_score_column, self.int_score_column],
         )
+
+    def output_dtypes(self) -> dict[str, Any]:
+        # np.clip keeps the float32 logits as float32
+        return {self.float_score_column: np.float32, self.int_score_column: np.int64}
 
     @staticmethod
     def _configure_forward(model: torch.nn.Module) -> torch.nn.Module:

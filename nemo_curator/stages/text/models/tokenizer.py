@@ -31,6 +31,7 @@ from nemo_curator.tasks import DocumentBatch
 from .utils import (
     ATTENTION_MASK_FIELD,
     INPUT_ID_FIELD,
+    INT_LIST_DTYPE,
     SEQ_ORDER_FIELD,
     TOKEN_LENGTH_FIELD,
     format_name_with_suffix,
@@ -159,11 +160,13 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         if df.empty:
             # Hugging Face tokenizers fail on an empty list of texts.
-            output = df.copy()
-            output[INPUT_ID_FIELD] = pd.Series(dtype=object)
-            output[ATTENTION_MASK_FIELD] = pd.Series(dtype=object)
+            empty_columns = {
+                INPUT_ID_FIELD: pd.Series([], dtype=INT_LIST_DTYPE, index=df.index),
+                ATTENTION_MASK_FIELD: pd.Series([], dtype=INT_LIST_DTYPE, index=df.index),
+            }
             if self.sort_by_length:
-                output[SEQ_ORDER_FIELD] = pd.Series(dtype=np.int64)
+                empty_columns[SEQ_ORDER_FIELD] = pd.Series([], dtype=np.int64, index=df.index)
+            output = df.assign(**empty_columns)
             return DocumentBatch(
                 dataset_name=batch.dataset_name,
                 data=output,

@@ -14,6 +14,7 @@
 
 import os
 from dataclasses import dataclass
+from typing import Any
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
@@ -26,7 +27,12 @@ from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.filters import Filter
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, format_name_with_suffix
+from nemo_curator.stages.text.models.utils import (
+    ATTENTION_MASK_FIELD,
+    INPUT_ID_FIELD,
+    STRING_DTYPE,
+    format_name_with_suffix,
+)
 from nemo_curator.tasks import DocumentBatch
 
 from .utils import DEBERTA_TOKENIZER_PADDING_SIDE, SortByLengthStage
@@ -85,6 +91,9 @@ class FineWebModelStage(ModelStage):
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], [self.label_field, self.float_score_field, self.int_score_field]
+
+    def output_dtypes(self) -> dict[str, Any]:
+        return {self.label_field: STRING_DTYPE, self.float_score_field: np.float64, self.int_score_field: np.int64}
 
     @staticmethod
     def configure_forward(model: torch.nn.Module) -> torch.nn.Module:
