@@ -46,7 +46,7 @@ _MOTION_VECTOR_SUPPORTED_CODECS = frozenset(
         "flv",
         "msmpeg4v1",
         "msmpeg4v2",
-        "msmpeg4v3",
+        "msmpeg4",
         "wmv1",
         "wmv2",
     )
@@ -218,12 +218,6 @@ def decode_for_motion(  # noqa: C901, PLR0912
         stream = input_container.streams.video[0]
         ctx = stream.codec_context
         codec_name = getattr(ctx, "name", None)
-        if isinstance(codec_name, str) and codec_name and codec_name.lower() not in _MOTION_VECTOR_SUPPORTED_CODECS:
-            error_msg = (
-                f"Codec '{codec_name}' does not export motion vectors via FFmpeg export_mvs "
-                "(requires H.264 or MPEG-1/2/4, e.g., h264_nvenc or libopenh264)."
-            )
-            raise UnsupportedMotionVectorCodecError(error_msg)
         # Set this flag to return motion vectors
         ctx.flags2 |= av.codec.context.Flags2.export_mvs
         ctx.thread_type = av.codec.context.ThreadType.AUTO
@@ -256,13 +250,15 @@ def decode_for_motion(  # noqa: C901, PLR0912
         # If source is 30fps and target is 2fps, we sample every 15 frames
         sample_step = max(1, round(source_fps / target_fps))
 
+        decoded_frame = False
         for i, frame in enumerate(input_container.decode(video=0)):
             # Only process frames at our target step interval
             if i % sample_step != 0:
                 continue
 
             # Process shape info from first frame
-            if i == 0:
+            if not decoded_frame:
+                decoded_frame = True
                 shape = torch.Size([frame.height, frame.width, 3])
                 if shape[0] < _MIN_SIDE_RESOLUTION or shape[1] < _MIN_SIDE_RESOLUTION:
                     error_msg = f"Expected min resolution of {_MIN_SIDE_RESOLUTION}, but got a resolution of {shape}"
@@ -280,6 +276,19 @@ def decode_for_motion(  # noqa: C901, PLR0912
             # Early stopping optimization: limit based on calculated max frames
             if len(mv_data) >= max_frames:
                 break
+
+        if (
+            decoded_frame
+            and not mv_data
+            and isinstance(codec_name, str)
+            and codec_name
+            and codec_name.lower() not in _MOTION_VECTOR_SUPPORTED_CODECS
+        ):
+            error_msg = (
+                f"Codec '{codec_name}' does not export motion vectors via FFmpeg export_mvs "
+                "(requires H.264 or MPEG-1/2/4, e.g., h264_nvenc or libopenh264)."
+            )
+            raise UnsupportedMotionVectorCodecError(error_msg)
 
     return DecodedData(frames=mv_data, frame_size=shape)
 

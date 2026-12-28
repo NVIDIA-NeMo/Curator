@@ -396,30 +396,49 @@ class TestMotionFilterStage:
         assert unsupported.motion_score_global_mean is None
         assert unsupported.motion_score_per_patch_min_256 is None
 
-    def test_real_vp9_clip_retained_end_to_end(self):
-        buf = io.BytesIO()
-        with av.open(buf, mode="w", format="mp4") as out:
-            stream = out.add_stream("libvpx-vp9", rate=10)
-            stream.width, stream.height, stream.pix_fmt = 256, 256, "yuv420p"
-            for i in range(6):
-                img = np.zeros((256, 256, 3), dtype=np.uint8)
-                img[64:192, i * 20 : i * 20 + 64] = (220, 120, 40)
-                for pkt in stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+    def test_real_vp9_clips_valid_kept_and_invalid_rejected_end_to_end(self):
+        def _encode_vp9(size: int) -> bytes:
+            buf = io.BytesIO()
+            with av.open(buf, mode="w", format="mp4") as out:
+                stream = out.add_stream("libvpx-vp9", rate=10)
+                stream.width, stream.height, stream.pix_fmt = size, size, "yuv420p"
+                for i in range(6):
+                    img = np.zeros((size, size, 3), dtype=np.uint8)
+                    img[size // 4 : (3 * size) // 4, i * 10 : i * 10 + size // 4] = (220, 120, 40)
+                    for pkt in stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                        out.mux(pkt)
+                for pkt in stream.encode():
                     out.mux(pkt)
-            for pkt in stream.encode():
-                out.mux(pkt)
+            return buf.getvalue()
 
-        clip = Clip(uuid=uuid.uuid4(), source_video="vp9.mp4", span=(0.0, 0.6), buffer=buf.getvalue(), errors={})
-        self.mock_video.clips = [clip]
+        valid_bytes = _encode_vp9(256)
+        damaged_bytes = bytearray(valid_bytes)
+        mdat_idx = damaged_bytes.find(b"mdat")
+        for pos in range(mdat_idx + 8, min(mdat_idx + 200, len(damaged_bytes))):
+            damaged_bytes[pos] ^= 0xFF
+
+        valid_clip = Clip(uuid=uuid.uuid4(), source_video="vp9.mp4", span=(0.0, 0.6), buffer=valid_bytes, errors={})
+        small_clip = Clip(
+            uuid=uuid.uuid4(), source_video="vp9_128.mp4", span=(0.0, 0.6), buffer=_encode_vp9(128), errors={}
+        )
+        damaged_clip = Clip(
+            uuid=uuid.uuid4(), source_video="vp9_damaged.mp4", span=(0.0, 0.6), buffer=bytes(damaged_bytes), errors={}
+        )
+        self.mock_video.clips = [valid_clip, small_clip, damaged_clip]
+
         task = MotionVectorDecodeStage(num_cpus_per_worker=1.0, target_fps=10.0, target_duration_ratio=1.0).process(
             self.mock_task
         )
         task = MotionFilterStage(num_gpus_per_worker=0).process(task)
 
-        assert task.data.clips == [clip]
-        assert task.data.filtered_clips == []
-        assert clip.errors["motion_decode"] == "unsupported_codec"
-        assert (clip.motion_score_global_mean, clip.motion_score_per_patch_min_256) == (None, None)
+        assert task.data.clips == [valid_clip]
+        assert task.data.filtered_clips == [small_clip, damaged_clip]
+        assert valid_clip.errors["motion_decode"] == "unsupported_codec"
+        assert (valid_clip.motion_score_global_mean, valid_clip.motion_score_per_patch_min_256) == (None, None)
+        assert small_clip.errors["motion_decode"] == "resolution_too_small"
+        assert (small_clip.motion_score_global_mean, small_clip.motion_score_per_patch_min_256) == (-1.0, -1.0)
+        assert damaged_clip.errors["motion_decode"] == "decode_failed"
+        assert (damaged_clip.motion_score_global_mean, damaged_clip.motion_score_per_patch_min_256) == (-1.0, -1.0)
 
     def test_process_with_score_only_mode(self):
         """Test processing with score_only mode."""

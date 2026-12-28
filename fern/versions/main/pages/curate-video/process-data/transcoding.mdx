@@ -64,7 +64,7 @@ python -m ray_curator.examples.video.video_split_clip_example \
 | `libopenh264` | CPU | Optional H.264 software encoder (`docker/common/install_ffmpeg.sh`). Required for motion filtering on non-NVENC GPUs. |
 
 <Tip>
-On systems with supported NVIDIA GPU hardware and an `ffmpeg` build with NVENC, `h264_nvenc` can significantly increase throughput. On GPUs without NVENC hardware, use `libvpx-vp9`, or opt in to `libopenh264` if H.264 output is required.
+On systems with supported NVIDIA GPU hardware and an `ffmpeg` build with NVENC, `h264_nvenc` can significantly increase throughput. On GPUs without NVENC hardware, use `libvpx-vp9` when motion filtering is disabled, or `libopenh264` if H.264 output or motion filtering is required.
 </Tip>
 
 ### Verify `ffmpeg`/NVENC Support

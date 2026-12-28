@@ -279,7 +279,7 @@ def _preflight_check_h264_decoder(encoder: str) -> None:
         "  1. Install software h264/hevc/av1 decoders inside the container:\n"
         "       bash /opt/Curator/docker/common/install_ffmpeg.sh\n"
         "  2. Pick a transcode encoder whose output codec the system ffmpeg "
-        "can software-decode (e.g. --transcode-encoder libvpx-vp9).\n"
+        "can software-decode (e.g. --transcode-encoder libvpx-vp9 with --motion-filter disable).\n"
     )
     print(msg, file=sys.stderr)
     sys.exit(2)
@@ -438,10 +438,10 @@ def create_video_splitting_argparser() -> argparse.ArgumentParser:  # noqa: PLR0
         choices=["h264_nvenc", "libvpx-vp9", "libopenh264"],
         help=(
             "Codec for transcoding clips. Use `h264_nvenc` on NVENC-equipped GPUs; "
-            "use `libvpx-vp9` (CPU) as a royalty-free fallback on GPUs without NVENC "
-            "such as A100/H100; `libopenh264` is accepted but requires a user-"
-            "installed FFmpeg build (Curator does not ship it — see the "
-            "Bring-Your-Own H.264 docs)."
+            "use `libvpx-vp9` (CPU) on GPUs without NVENC (such as A100/H100) when "
+            "motion filtering is disabled (VP9 does not export FFmpeg motion vectors); "
+            "use `libopenh264` (built by `docker/common/install_ffmpeg.sh`) for "
+            "motion filtering on non-NVENC GPUs."
         ),
     )
     parser.add_argument(
@@ -486,7 +486,8 @@ def create_video_splitting_argparser() -> argparse.ArgumentParser:  # noqa: PLR0
             "  - disable: No filtering or scoring.\n"
             "  - enable: Automatically filter clips based on motion thresholds.\n"
             "      (controlled by --motion-global-mean-threshold and --motion-per-patch-min-256-threshold).\n"
-            "  - score-only: Calculate motion scores without filtering clips."
+            "  - score-only: Calculate motion scores without filtering clips.\n"
+            "Requires an H.264 transcode encoder (h264_nvenc or libopenh264; incompatible with libvpx-vp9)."
         ),
     )
     parser.add_argument(
