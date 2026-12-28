@@ -13,9 +13,11 @@
 # limitations under the License.
 
 import os
-from typing import Literal
+from typing import Any, Literal
 
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
+import pandas as pd
+import pyarrow as pa
 import torch
 
 INPUT_ID_FIELD = "input_ids"
@@ -23,9 +25,21 @@ ATTENTION_MASK_FIELD = "attention_mask"
 SEQ_ORDER_FIELD = "_curator_seq_order"
 TOKEN_LENGTH_FIELD = "_curator_token_length"  # noqa: S105
 
+# Dtypes for columns of an empty batch. An empty object column becomes Arrow null, so
+# these keep empty batches on the same Arrow schema as non-empty ones.
+STRING_DTYPE = "string"
+INT_LIST_DTYPE = pd.ArrowDtype(pa.list_(pa.int64()))
+FLOAT_LIST_DTYPE = pd.ArrowDtype(pa.list_(pa.float64()))
+
 
 def format_name_with_suffix(model_identifier: str, suffix: str = "_classifier") -> str:
     return model_identifier.split("/")[-1].replace("-", "_").lower() + suffix
+
+
+def assign_empty_columns(df: pd.DataFrame, dtypes: dict[str, Any]) -> pd.DataFrame:
+    """Give the columns of an empty DataFrame the given dtypes. Columns not in ``df`` are skipped."""
+    columns = {col: pd.Series([], dtype=dtype, index=df.index) for col, dtype in dtypes.items() if col in df.columns}
+    return df.assign(**columns)
 
 
 def clip_tokens(token_o: dict, padding_side: Literal["left", "right"] = "right") -> dict[str, torch.Tensor]:

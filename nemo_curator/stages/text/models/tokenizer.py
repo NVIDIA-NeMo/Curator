@@ -19,6 +19,7 @@ from typing import Any, Literal
 os.environ["RAPIDS_NO_INITIALIZE"] = "1"
 
 import numpy as np
+import pandas as pd
 import torch
 from huggingface_hub import snapshot_download
 from transformers import AutoConfig, AutoTokenizer
@@ -30,6 +31,7 @@ from nemo_curator.tasks import DocumentBatch
 from .utils import (
     ATTENTION_MASK_FIELD,
     INPUT_ID_FIELD,
+    INT_LIST_DTYPE,
     SEQ_ORDER_FIELD,
     TOKEN_LENGTH_FIELD,
     format_name_with_suffix,
@@ -155,6 +157,22 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
+
+        if df.empty:
+            # Hugging Face tokenizers fail on an empty list of texts.
+            empty_columns = {
+                INPUT_ID_FIELD: pd.Series([], dtype=INT_LIST_DTYPE, index=df.index),
+                ATTENTION_MASK_FIELD: pd.Series([], dtype=INT_LIST_DTYPE, index=df.index),
+            }
+            if self.sort_by_length:
+                empty_columns[SEQ_ORDER_FIELD] = pd.Series([], dtype=np.int64, index=df.index)
+            output = df.assign(**empty_columns)
+            return DocumentBatch(
+                dataset_name=batch.dataset_name,
+                data=output,
+                _metadata=batch._metadata,
+                _stage_perf=batch._stage_perf,
+            )
 
         if self.max_chars is not None and self.max_chars > 0:
             df[self.text_field] = df[self.text_field].str.slice(0, self.max_chars)

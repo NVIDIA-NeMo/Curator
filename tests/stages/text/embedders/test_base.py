@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -27,7 +28,7 @@ with suppress(ImportError):
     from nemo_curator.stages.text.embedders.base import EmbeddingCreatorStage, EmbeddingModelStage
 
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -200,6 +201,40 @@ class TestEmbeddingModelStage:
 
         assert torch.allclose(embeddings_array[0], expected_1, atol=1e-5)
         assert torch.allclose(embeddings_array[1], expected_2, atol=1e-5)
+
+
+# Runs on CPU (no gpu marker): the model is mocked.
+@pytest.mark.parametrize("has_seq_order", [True, False])
+def test_embedding_model_stage_empty_batch_schema(has_seq_order: bool) -> None:
+    """An empty batch must produce the same Arrow schema as a non-empty one, so multi-shard
+    Parquet/Lance embedding outputs agree when a partition is empty."""
+    pytest.importorskip("sentence_transformers")
+    stage = EmbeddingModelStage(model_identifier="test-model", has_seq_order=has_seq_order, autocast=False)
+    model = Mock(side_effect=lambda **batch: (torch.randn(*batch[INPUT_ID_FIELD].shape, 4),))
+    model.device = torch.device("cpu")
+    stage.model = model
+
+    df = pd.DataFrame(
+        {
+            # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+            "text": pd.Series(["a", "b", "c"], dtype="string"),
+            INPUT_ID_FIELD: [[1, 2, 0], [3, 4, 5], [6, 0, 0]],
+            ATTENTION_MASK_FIELD: [[1, 1, 0], [1, 1, 1], [1, 0, 0]],
+        }
+    )
+    if has_seq_order:
+        df[SEQ_ORDER_FIELD] = [2, 0, 1]
+
+    expected = stage.process(DocumentBatch(dataset_name="test", data=df.copy())).to_pyarrow()
+    model.reset_mock()
+    result = stage.process(DocumentBatch(dataset_name="test", data=df.iloc[:0].copy())).to_pyarrow()
+
+    model.assert_not_called()
+    assert result.num_rows == 0
+    assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+    assert result.schema.field("embeddings").type == pa.list_(pa.float64())
+    assert result.schema.field(INPUT_ID_FIELD).type == pa.list_(pa.int64())
+    assert result.schema.field(ATTENTION_MASK_FIELD).type == pa.list_(pa.int64())
 
 
 @pytest.mark.gpu

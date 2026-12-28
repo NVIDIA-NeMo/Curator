@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
@@ -167,6 +168,41 @@ def test_tokenizer_stage_sort_by_length_disabled(sample_document_batch: Document
     original_texts = sample_document_batch.to_pandas()["text"].tolist()
     result_texts = result["text"].tolist()
     assert original_texts == result_texts
+
+
+@pytest.mark.parametrize("sort_by_length", [True, False])
+def test_tokenizer_stage_empty_batch(mock_tokenizer: Mock, sort_by_length: bool):
+    stage = TokenizerStage(model_identifier="test/model", sort_by_length=sort_by_length)
+    stage.setup()
+    mock_tokenizer.batch_encode_plus = Mock(side_effect=IndexError("list index out of range"))
+
+    batch = DocumentBatch(dataset_name="test_dataset", data=pd.DataFrame({"id": [], "text": []}))
+    result = stage.process(batch).to_pandas()
+
+    assert result.empty
+    expected_columns = ["id", "text", INPUT_ID_FIELD, ATTENTION_MASK_FIELD]
+    if sort_by_length:
+        expected_columns.append(SEQ_ORDER_FIELD)
+    assert result.columns.tolist() == expected_columns
+    mock_tokenizer.batch_encode_plus.assert_not_called()
+
+
+@pytest.mark.parametrize("sort_by_length", [True, False])
+def test_tokenizer_stage_empty_batch_schema(sort_by_length: bool):
+    # An empty batch must have the same Arrow schema as a non-empty one, otherwise
+    # multi-shard Parquet/Lance outputs (e.g., with keep_tokens=True) disagree on the schema.
+    stage = TokenizerStage(model_identifier="test/model", sort_by_length=sort_by_length)
+    stage.setup()
+
+    # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+    df = pd.DataFrame({"id": [1, 2], "text": ["short text", "a somewhat longer text"]}).astype({"text": "string"})
+    expected = stage.process(DocumentBatch(dataset_name="test_dataset", data=df.copy())).to_pyarrow()
+    result = stage.process(DocumentBatch(dataset_name="test_dataset", data=df.iloc[:0].copy())).to_pyarrow()
+
+    assert result.num_rows == 0
+    assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+    assert result.schema.field(INPUT_ID_FIELD).type == pa.list_(pa.int64())
+    assert result.schema.field(ATTENTION_MASK_FIELD).type == pa.list_(pa.int64())
 
 
 def test_tokenizer_stage_max_chars_truncation():

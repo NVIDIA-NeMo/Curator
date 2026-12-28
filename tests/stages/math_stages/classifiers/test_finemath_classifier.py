@@ -16,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import torch
 
@@ -27,6 +28,7 @@ from nemo_curator.stages.math.classifiers.finemath import (
     FineMathModelStage,
 )
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -229,6 +231,35 @@ class TestFineMathModelStage:
         # Verify values
         assert result_df["finemath_scores"].tolist() == [2.5, 3.8]
         assert result_df["finemath_int_scores"].tolist() == [3, 4]
+
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_process_empty_batch_schema(self, has_seq_order: bool) -> None:
+        """An empty batch must have the same Arrow schema as a non-empty one (e.g., for multi-shard Parquet)."""
+        stage = FineMathModelStage(model_identifier="test-model", has_seq_order=has_seq_order, autocast=False)
+        model = mock.Mock(side_effect=lambda **batch: torch.randn(batch[INPUT_ID_FIELD].shape[0]) * 3)
+        model.device = torch.device("cpu")
+        stage.model = model
+
+        df = pd.DataFrame(
+            {
+                # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+                "text": pd.Series(["a", "b", "c"], dtype="string"),
+                INPUT_ID_FIELD: [[1, 2, 0], [3, 4, 5], [6, 0, 0]],
+                ATTENTION_MASK_FIELD: [[1, 1, 0], [1, 1, 1], [1, 0, 0]],
+            }
+        )
+        if has_seq_order:
+            df[SEQ_ORDER_FIELD] = [2, 0, 1]
+
+        expected = stage.process(DocumentBatch(data=df.copy(), dataset_name="test")).to_pyarrow()
+        model.reset_mock()
+        result = stage.process(DocumentBatch(data=df.iloc[:0].copy(), dataset_name="test")).to_pyarrow()
+
+        model.assert_not_called()
+        assert result.num_rows == 0
+        assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+        assert result.schema.field("finemath_scores").type == pa.float32()
+        assert result.schema.field("finemath_int_scores").type == pa.int64()
 
 
 class TestFineMathClassifier:

@@ -13,9 +13,14 @@
 # limitations under the License.
 
 import os
+from collections.abc import Callable
+from functools import partial
+from types import SimpleNamespace
 
 import pandas as pd
+import pyarrow as pa
 import pytest
+import torch
 
 from nemo_curator.stages.base import CompositeStage
 from nemo_curator.stages.text.classifiers import (
@@ -30,6 +35,15 @@ from nemo_curator.stages.text.classifiers import (
     PromptTaskComplexityClassifier,
     QualityClassifier,
 )
+from nemo_curator.stages.text.classifiers.aegis import AegisModelStage
+from nemo_curator.stages.text.classifiers.fineweb_edu import FineWebModelStage
+from nemo_curator.stages.text.classifiers.prompt_task_complexity import (
+    OUTPUT_FIELDS,
+    CustomDeberta,
+    PromptTaskComplexityModelStage,
+)
+from nemo_curator.stages.text.models.model import ModelStage
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 CACHE_DIR = "./hf_cache"
@@ -451,3 +465,109 @@ def test_prompt_task_complexity_classifier(filter_by: list[str] | None) -> None:
     assert result_batch.data["task_type_1"][0] == expected_pred["task_type_1"]
     assert result_batch.data["task_type_2"][0] == expected_pred["task_type_2"]
     assert round(result_batch.data["task_type_prob"][0], 2) == round(expected_pred["task_type_prob"], 2)
+
+
+class FakeModel:
+    """Returns ``make_output(batch_size)`` for any forward call, so model stages run on CPU without weights."""
+
+    def __init__(self, make_output: Callable[[int], object]):
+        self.make_output = make_output
+        self.device = torch.device("cpu")
+
+    def __call__(self, *args, **kwargs) -> object:
+        batch = args[0] if args else kwargs
+        return self.make_output(batch[INPUT_ID_FIELD].shape[0])
+
+
+def tokenized_dataframe(has_seq_order: bool) -> pd.DataFrame:
+    df = pd.DataFrame(
+        {
+            # Explicit string dtype: on pandas 2 an empty object column becomes Arrow null
+            "text": pd.Series(["first", "second", "third"], dtype="string"),
+            INPUT_ID_FIELD: [[1, 2, 0], [3, 4, 5], [6, 0, 0]],
+            ATTENTION_MASK_FIELD: [[1, 1, 0], [1, 1, 1], [1, 0, 0]],
+        }
+    )
+    if has_seq_order:
+        df[SEQ_ORDER_FIELD] = [2, 0, 1]
+    return df
+
+
+def assert_empty_batch_schema_matches(stage: ModelStage, has_seq_order: bool) -> pa.Schema:
+    """An empty batch must produce the same Arrow schema as a non-empty one, so multi-shard
+    Parquet/Lance outputs agree when a partition is empty."""
+    df = tokenized_dataframe(has_seq_order)
+    expected = stage.process(DocumentBatch(dataset_name="test", data=df.copy())).to_pyarrow()
+    result = stage.process(DocumentBatch(dataset_name="test", data=df.iloc[:0].copy())).to_pyarrow()
+
+    assert expected.num_rows == len(df)
+    assert result.num_rows == 0
+    assert result.schema.remove_metadata() == expected.schema.remove_metadata()
+    return result.schema
+
+
+@pytest.mark.parametrize("keep_tokens", [True, False])
+@pytest.mark.parametrize("has_seq_order", [True, False])
+def test_fineweb_model_stage_empty_batch_schema(has_seq_order: bool, keep_tokens: bool) -> None:
+    stage = FineWebModelStage(
+        model_identifier="test/model", has_seq_order=has_seq_order, autocast=False, keep_tokens=keep_tokens
+    )
+    stage.model = FakeModel(lambda n: torch.randn(n) * 3)
+
+    schema = assert_empty_batch_schema_matches(stage, has_seq_order)
+
+    assert schema.field("float_score").type == pa.float64()
+    assert schema.field("int_score").type == pa.int64()
+
+
+def _fake_prompt_task_complexity_model() -> FakeModel:
+    # Use the real CustomDeberta.process_logits so the output dtypes match the production model.
+    targets = OUTPUT_FIELDS[4:]
+    config = SimpleNamespace(
+        task_type_map={"0": "Open QA", "1": "Closed QA", "2": "Summarization"},
+        weights_map={target: [0.0, 0.5, 1.0] for target in targets},
+        divisor_map=dict.fromkeys(targets, 1.0),
+    )
+    config.compute_results = partial(CustomDeberta.compute_results, config)
+    num_classes = [3] + [3] * len(targets)
+    return FakeModel(lambda n: CustomDeberta.process_logits(config, [torch.randn(n, k) for k in num_classes]))
+
+
+@pytest.mark.parametrize("keep_tokens", [True, False])
+@pytest.mark.parametrize("has_seq_order", [True, False])
+def test_prompt_task_complexity_model_stage_empty_batch_schema(has_seq_order: bool, keep_tokens: bool) -> None:
+    stage = PromptTaskComplexityModelStage(has_seq_order=has_seq_order, autocast=False, keep_tokens=keep_tokens)
+    stage.model = _fake_prompt_task_complexity_model()
+
+    schema = assert_empty_batch_schema_matches(stage, has_seq_order)
+
+    assert schema.field("prompt_complexity_score").type == pa.float64()
+    assert schema.field("task_type_1").type in (pa.string(), pa.large_string())
+    assert schema.field("reasoning").type == pa.float64()
+
+
+@pytest.mark.parametrize("keep_tokens", [True, False])
+@pytest.mark.parametrize("add_instruction_data_guard", [True, False])
+@pytest.mark.parametrize("has_seq_order", [True, False])
+def test_aegis_model_stage_empty_batch_schema(
+    has_seq_order: bool, add_instruction_data_guard: bool, keep_tokens: bool
+) -> None:
+    stage = AegisModelStage(
+        model_identifier="test/model",
+        has_seq_order=has_seq_order,
+        add_instruction_data_guard=add_instruction_data_guard,
+        autocast=False,
+        keep_tokens=keep_tokens,
+    )
+    if add_instruction_data_guard:
+        stage.model = FakeModel(lambda n: torch.rand(n))
+    else:
+        stage.model = FakeModel(lambda n: torch.randint(0, 100, (n, 4)))
+
+    schema = assert_empty_batch_schema_matches(stage, has_seq_order)
+
+    if add_instruction_data_guard:
+        assert schema.field("preds").type == pa.bool_()
+        assert schema.field("probs").type == pa.float64()
+    else:
+        assert schema.field("preds").type == pa.list_(pa.int64())

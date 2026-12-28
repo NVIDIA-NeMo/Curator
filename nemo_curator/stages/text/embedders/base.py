@@ -26,7 +26,7 @@ from nemo_curator.backends.base import WorkerMetadata
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, FLOAT_LIST_DTYPE
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -71,6 +71,9 @@ class EmbeddingModelStage(ModelStage):
     def outputs(self) -> tuple[list[str], list[str]]:
         return ["data"], [self.embedding_field]
 
+    def output_dtypes(self) -> dict[str, Any]:
+        return {self.embedding_field: FLOAT_LIST_DTYPE}
+
     def setup(self, _: WorkerMetadata | None = None) -> None:
         """Load the model for inference."""
         self.model = AutoModel.from_pretrained(
@@ -91,6 +94,8 @@ class EmbeddingModelStage(ModelStage):
             return self._get_last_token(outputs, model_input_batch[ATTENTION_MASK_FIELD]).cpu()
 
     def collect_outputs(self, processed_outputs: list[torch.Tensor]) -> list[list[float]]:
+        if not processed_outputs:
+            return []
         return torch.cat(processed_outputs, dim=0).numpy().tolist()
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:
