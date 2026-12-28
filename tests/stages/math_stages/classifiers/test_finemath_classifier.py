@@ -122,6 +122,28 @@ class TestCenterCropTextStage:
         with pytest.raises(ValueError, match="already exists"):
             stage.process(batch)
 
+    def test_process_twice_on_same_batch(self) -> None:
+        """process() does not add the output column to the input batch, so it can be called again."""
+        stage = CenterCropTextStage(center_crop_chars=5, output_field="cropped")
+
+        batch = DocumentBatch(data=pd.DataFrame({"text": ["0123456789ABCDEFGHIJ"]}), dataset_name="test")
+        first = stage.process(batch)
+        second = stage.process(batch)
+
+        assert batch.data.columns.tolist() == ["text"]
+        assert first.data["cropped"].tolist() == ["56789ABCDE"]
+        assert second.data["cropped"].tolist() == ["56789ABCDE"]
+
+    def test_process_does_not_mutate_input_text(self) -> None:
+        """In-place cropping (output_field == text_field) leaves the input batch untouched."""
+        stage = CenterCropTextStage(center_crop_chars=5)
+
+        batch = DocumentBatch(data=pd.DataFrame({"text": ["0123456789ABCDEFGHIJ"]}), dataset_name="test")
+        result = stage.process(batch)
+
+        assert result.data["text"].tolist() == ["56789ABCDE"]
+        assert batch.data["text"].tolist() == ["0123456789ABCDEFGHIJ"]
+
     def test_process_missing_text_field(self) -> None:
         """Test process method when text field is missing."""
         stage = CenterCropTextStage(text_field="missing_field")
@@ -251,6 +273,17 @@ class TestFineMathModelStage:
         assert result_df["finemath_scores"].tolist() == [2.5, 3.8]
         assert result_df["finemath_int_scores"].tolist() == [3, 4]
 
+    def test_create_output_dataframe_missing_drop_column(self) -> None:
+        """A drop column absent from the input is skipped instead of raising KeyError."""
+        stage = FineMathModelStage(model_identifier="test-model", drop_columns=[CENTER_CROPPED_TEXT_FIELD])
+
+        input_df = pd.DataFrame({"text": ["a"], "input_ids": [[1]], "attention_mask": [[1]]})
+        result_df = stage.create_output_dataframe(
+            input_df, {"finemath_scores": np.array([1.0]), "finemath_int_scores": np.array([1])}
+        )
+
+        assert result_df.columns.tolist() == ["text", "finemath_scores", "finemath_int_scores"]
+
 
 class TestFineMathClassifier:
     """Test the FineMathClassifier composite stage."""
@@ -280,6 +313,14 @@ class TestFineMathClassifier:
         assert model_stage.model_identifier == FINEMATH_MODEL_ID
         assert model_stage.float_score_column == "finemath_scores"
         assert model_stage.int_score_column == "finemath_int_scores"
+
+    def test_reserved_text_field_raises(self) -> None:
+        """The temporary crop column name cannot be used as text_field when cropping is on."""
+        with pytest.raises(ValueError, match="reserved"):
+            FineMathClassifier(text_field=CENTER_CROPPED_TEXT_FIELD)
+
+        # Without cropping there is no temporary column, so the name is allowed
+        FineMathClassifier(text_field=CENTER_CROPPED_TEXT_FIELD, center_crop_chars=None)
 
     def test_name_generation(self) -> None:
         """Test that the classifier name is generated correctly."""
@@ -395,6 +436,7 @@ class TestFineMathClassifier:
         )
 
         assert tokenized_texts == ["56789ABCDE", "short"]
+        assert batch.data.columns.tolist() == ["text"]
         assert result["text"].tolist() == [long_text, "short"]
         assert CENTER_CROPPED_TEXT_FIELD not in result.columns
 

@@ -50,7 +50,7 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
 
     def __init__(self, text_field: str = "text", center_crop_chars: int = 10_000, output_field: str | None = None):
         self.text_field = text_field
-        self.output_field = output_field or text_field
+        self.output_field = output_field if output_field is not None else text_field
         self.center_crop_chars = max(0, int(center_crop_chars))
         self.name = format_name_with_suffix(FINEMATH_MODEL_ID, suffix="_center_crop")
 
@@ -67,7 +67,8 @@ class CenterCropTextStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return s[b:e]
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
-        df = batch.to_pandas()
+        # Shallow copy: to_pandas() returns pandas-backed batch data by reference
+        df = batch.to_pandas().copy(deep=False)
         if self.text_field in df.columns:
             if self.output_field != self.text_field and self.output_field in df.columns:
                 msg = f"Column '{self.output_field}' already exists in the input; refusing to overwrite it."
@@ -160,7 +161,8 @@ class FineMathModelStage(ModelStage):
         }
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
-        df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD, *self.drop_columns])
+        extra_drop_cols = [col for col in self.drop_columns if col in df_cpu.columns]
+        df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD, *extra_drop_cols])
         df_cpu[self.float_score_column] = collected_output[self.float_score_column]
         df_cpu[self.int_score_column] = collected_output[self.int_score_column]
         return df_cpu
@@ -190,6 +192,9 @@ class FineMathClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         tokenizer_text_field = self.text_field
         temporary_columns: list[str] = []
         if self.center_crop_chars is not None and self.center_crop_chars > 0:
+            if self.text_field == CENTER_CROPPED_TEXT_FIELD:
+                msg = f"text_field '{CENTER_CROPPED_TEXT_FIELD}' is reserved for the center-cropped text."
+                raise ValueError(msg)
             # Crop into a separate column so the output keeps the full document text
             tokenizer_text_field = CENTER_CROPPED_TEXT_FIELD
             temporary_columns.append(CENTER_CROPPED_TEXT_FIELD)
