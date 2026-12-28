@@ -540,18 +540,34 @@ def test_the_socket_budget_leaves_room_for_the_path_ray_actually_binds() -> None
     bind time -- ``ray start`` aborts with an AF_UNIX length error, which is a mysterious
     failure for exactly the long per-job scratch paths honouring $TMPDIR exists to support.
     Checked against Ray's own validator so its limit, not our copy of it, is the authority.
+    The dashboard module sockets are included: ``ray start`` launches the dashboard even with
+    ``include_dashboard=False``, and ``dash_MetricsHead`` is longer than ``plasma_store``.
     """
     root = "/" + "x" * (_ray._AF_UNIX_ROOT_BUDGET - 1)
     assert len(root) == _ray._AF_UNIX_ROOT_BUDGET
 
-    session = f"session_2026-08-06_18-16-46_301241_{4194304}"  # worst-case 7-digit pid
-    socket_path = f"{root}/ray_audio_agent_{'a' * 8}/{session}/sockets/plasma_store"
-
-    assert len(socket_path.encode()) <= _ray._AF_UNIX_MAX
+    pid = 99999 if sys.platform.startswith("darwin") else 4194304  # worst-case pid width
+    session = f"session_2026-08-06_18-16-46_301241_{pid}"
+    sockets_dir = f"{root}/ray_audio_agent_{'a' * 8}/{session}/sockets"
 
     from ray._private.utils import validate_socket_filepath
+    from ray.dashboard.subprocesses.module import SubprocessModule
+    from ray.dashboard.subprocesses.utils import get_socket_path
+    from ray.dashboard.utils import get_all_modules
 
-    validate_socket_filepath(socket_path)  # Ray's own check must accept it
+    for name in ("plasma_store", "raylet"):
+        socket_path = f"{sockets_dir}/{name}"
+        assert len(socket_path.encode()) <= _ray._AF_UNIX_MAX
+        validate_socket_filepath(socket_path)  # Ray's own check must accept it
+
+    modules = sorted(cls.__name__ for cls in get_all_modules(SubprocessModule))
+    assert "MetricsHead" in modules  # the longest module name in the supported Ray
+    for module_name in modules:
+        socket_path = get_socket_path(sockets_dir, module_name)  # validates, as the dashboard does
+        assert len(socket_path.encode()) <= _ray._AF_UNIX_MAX
+
+    # The platform's default root must still fit, or the fallback has nothing usable.
+    assert len(os.path.realpath("/tmp")) <= _ray._AF_UNIX_ROOT_BUDGET  # noqa: S108
 
 
 def test_the_reuse_probe_agrees_with_the_module_on_ipv6_addresses() -> None:
