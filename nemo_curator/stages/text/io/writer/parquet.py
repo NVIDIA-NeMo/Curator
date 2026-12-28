@@ -46,7 +46,7 @@ class ParquetWriter(BaseWriter):
             df = df[self.fields]
         # Build kwargs for to_parquet with explicit options
         write_kwargs = {
-            "index": None,
+            "index": False,
         }
 
         # Add any additional kwargs, allowing them to override defaults
@@ -62,7 +62,7 @@ class ParquetWriter(BaseWriter):
         engine = write_kwargs.pop("engine", None)
         index = write_kwargs.pop("index", None)
         write_kwargs.pop("storage_options", None)
-        if engine not in {None, "pyarrow"} or index is True:
+        if engine not in {None, "pyarrow"} or bool(index):
             return False
 
         if _PANDAS_ONLY_WRITE_OPTIONS.intersection(write_kwargs):

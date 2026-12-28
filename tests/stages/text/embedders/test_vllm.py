@@ -268,3 +268,19 @@ class TestVLLMEmbeddingModelStage:
                 assert metrics["tokenization_time"] >= 0
         finally:
             vllm_stage.teardown()
+
+
+@pytest.mark.parametrize("batch_size", [None, 4])
+def test_vllm_embedder_empty_batch(batch_size: int | None) -> None:
+    vllm_mod = pytest.importorskip("nemo_curator.stages.text.embedders.vllm")
+    stage = vllm_mod.VLLMEmbeddingModelStage(
+        model_identifier=TEST_MODEL,
+        embedding_output_dtype="float32",
+        metadata_fields=["id"],
+        model_inference_batch_size=batch_size,
+    )
+    empty = pa.table({"id": pa.array([], type=pa.int64()), "text": pa.array([], type=pa.string())})
+    out = stage.process(DocumentBatch("test", empty)).to_pyarrow()
+    assert out.num_rows == 0
+    assert out.column_names == ["id", "embeddings"]
+    assert out.schema.field("embeddings").type == pa.list_(pa.float32())

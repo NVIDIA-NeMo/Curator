@@ -215,6 +215,14 @@ class AegisModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
+        if len(df_cpu) == 0:
+            dtypes = (
+                {self.score_field: "float64", self.label_field: "bool"}
+                if self.add_instruction_data_guard
+                else {self.label_field: object}
+            )
+            return self._assign_empty_columns(df_cpu, dtypes)
+
         if self.add_instruction_data_guard:
             df_cpu[self.score_field] = collected_output[self.label_field].tolist()
             df_cpu[self.label_field] = (collected_output[self.label_field] >= 0.5).tolist()  # noqa: PLR2004
@@ -241,10 +249,8 @@ class FormatAegisPromptStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         return ["data"], [HIDDEN_TEXT_FIELD]
 
     def _wrap_in_prompt(self, df: pd.DataFrame) -> pd.DataFrame:
-        documents = df[self.text_field].tolist()
-        prompts = [format_aegis(doc[: self.max_chars]) for doc in documents]
-        df[HIDDEN_TEXT_FIELD] = prompts
-        return df
+        prompts = [format_aegis(doc[: self.max_chars]) for doc in df[self.text_field]]
+        return df.assign(**{HIDDEN_TEXT_FIELD: pd.Series(prompts, dtype="str", index=df.index)})
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()
@@ -329,30 +335,22 @@ class PostProcessAegisResponsesStage(ProcessingStage[DocumentBatch, DocumentBatc
             return "unknown"
 
     def _postprocess_responses(self, df: pd.DataFrame) -> pd.DataFrame:
-        generated_tokens = df[self.raw_output_field].tolist()
-
-        generated_tokens = self.tokenizer.batch_decode(
-            generated_tokens,
-            skip_special_tokens=True,
-        )
-
-        original_lengths = df[self.aegis_prompt_field].str.len().tolist()
-        generated_tokens = [
-            chars[original_length:] for chars, original_length in zip(generated_tokens, original_lengths, strict=False)
-        ]
+        generated_tokens: list[str] = []
+        if len(df) > 0:
+            decoded = self.tokenizer.batch_decode(df[self.raw_output_field].tolist(), skip_special_tokens=True)
+            original_lengths = df[self.aegis_prompt_field].str.len().tolist()
+            generated_tokens = [
+                chars[original_length:] for chars, original_length in zip(decoded, original_lengths, strict=False)
+            ]
         parsed_response = [self._parse_response(response) for response in generated_tokens]
 
+        drop_cols = ([] if self.keep_raw_output else [self.raw_output_field]) + (
+            [] if self.keep_aegis_prompt_field else [self.aegis_prompt_field]
+        )
+        out = df.drop(columns=drop_cols)
         if self.keep_raw_output:
-            df[self.raw_output_field] = pd.Series(generated_tokens)
-        else:
-            df = df.drop(columns=[self.raw_output_field])
-
-        df[self.label_field] = pd.Series(parsed_response)
-
-        if not self.keep_aegis_prompt_field:
-            df = df.drop(columns=[self.aegis_prompt_field])
-
-        return df
+            out = out.assign(**{self.raw_output_field: pd.Series(generated_tokens, dtype="str", index=out.index)})
+        return out.assign(**{self.label_field: pd.Series(parsed_response, dtype="str", index=out.index)})
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         df = batch.to_pandas()

@@ -44,6 +44,7 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         duplicate_id_field: Field to use for deduplication within the removal dataframe. Defaults to "id".
         read_kwargs: Additional arguments for reading parquet files
         drop_id_field: Whether to drop the deduplication ID field from the output batch.
+        drop_empty_batches: If True, return None instead of an empty DocumentBatch when no rows remain.
     """
 
     ids_to_remove_path: str
@@ -53,6 +54,7 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
     # Optional parameters
     read_kwargs: dict[str, Any] | None = None
     drop_id_field: bool = False
+    drop_empty_batches: bool = False
 
     def __post_init__(self):
         """Initialize parent class after dataclass initialization."""
@@ -60,7 +62,7 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         self.name = "DuplicatesRemovalStage"
         self.read_kwargs = self.read_kwargs.copy() if self.read_kwargs else {}
 
-    def process(self, task: DocumentBatch) -> DocumentBatch:
+    def process(self, task: DocumentBatch) -> DocumentBatch | None:
         """
         Our deduplicator should've written out a parquet file with the IDs to remove.
         We read that file, filter the input dataframe to only include the IDs to remove,
@@ -68,6 +70,18 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         We optimize by not loading the whole ids to remove into memory, but only loading the ids that are in the range of the input dataframe.
         """
         df = task.to_pandas()
+        if df.empty:
+            if self.drop_empty_batches:
+                return None
+            if self.drop_id_field and self.id_field in df.columns:
+                df = df.drop(columns=[self.id_field])
+            return DocumentBatch(
+                dataset_name=task.dataset_name,
+                data=df.reset_index(drop=True),
+                _metadata={**task._metadata, "num_removed": 0},
+                _stage_perf=task._stage_perf,
+            )
+
         input_df_t0 = time.perf_counter()
         min_id = df[self.id_field].min()
         max_id = df[self.id_field].max()
@@ -97,10 +111,13 @@ class TextDuplicatesRemovalStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             }
         )
 
+        if df.empty and self.drop_empty_batches:
+            return None
+
         # Create output batch with filtered data
         return DocumentBatch(
             dataset_name=task.dataset_name,
-            data=df,
+            data=df.reset_index(drop=True),
             _metadata={**task._metadata, "num_removed": len(removal_ids)},
             _stage_perf=task._stage_perf,
         )

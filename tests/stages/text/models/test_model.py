@@ -204,9 +204,10 @@ class TestModelStage:
 
         result = stage.process(batch).to_pandas()
 
-        # Check that the tokenized inputs were truncated on the left side
+        # Check that the tokenized inputs were truncated on the left side without mutating input df
         assert result[INPUT_ID_FIELD].tolist() == [[3, 0], [0, 0], [8, 9], [0, 0]]
         assert result[ATTENTION_MASK_FIELD].tolist() == [[1, 0], [0, 0], [1, 1], [0, 0]]
+        assert len(df[INPUT_ID_FIELD].iloc[0]) == 4
 
     def test_process_without_seq_order(self):
         stage = MockModelStage(model_identifier="test/model", has_seq_order=False, model_inference_batch_size=10)
@@ -248,6 +249,16 @@ class TestModelStage:
         _args, kwargs = stage.model.call_args
         assert INPUT_ID_FIELD in kwargs
         assert ATTENTION_MASK_FIELD in kwargs
+
+    @pytest.mark.parametrize("has_seq_order", [True, False])
+    def test_process_empty_batch(self, has_seq_order: bool):
+        stage = MockModelStage(model_identifier="test/model", has_seq_order=has_seq_order)
+        stage.setup()
+        df = self.create_sample_dataframe(0, include_seq_order=has_seq_order)
+        result = stage.process(DocumentBatch("test_dataset", df)).to_pandas()
+        assert stage.collect_outputs([]) == {}
+        assert result.empty
+        assert result.columns.tolist() == ["text", "predictions"]
 
     @patch("nemo_curator.stages.text.models.model.torch.cuda.empty_cache")
     @patch("nemo_curator.stages.text.models.model.gc.collect")

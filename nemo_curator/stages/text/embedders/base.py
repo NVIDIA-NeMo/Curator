@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import pandas as pd
+import pyarrow as pa
 import torch
 import torch.nn.functional as F  # noqa: N812
 from loguru import logger
@@ -26,7 +27,7 @@ from nemo_curator.backends.base import WorkerMetadata
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
 from nemo_curator.stages.text.models.model import ModelStage
 from nemo_curator.stages.text.models.tokenizer import TokenizerStage
-from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -91,10 +92,32 @@ class EmbeddingModelStage(ModelStage):
             return self._get_last_token(outputs, model_input_batch[ATTENTION_MASK_FIELD]).cpu()
 
     def collect_outputs(self, processed_outputs: list[torch.Tensor]) -> list[list[float]]:
+        if not processed_outputs:
+            return []
         return torch.cat(processed_outputs, dim=0).numpy().tolist()
+
+    def process(self, batch: DocumentBatch) -> DocumentBatch:
+        out = super().process(batch)
+        if out.num_items == 0:
+            table = out.to_pyarrow()
+            for col, item_type in (
+                (self.embedding_field, pa.float64()),
+                (INPUT_ID_FIELD, pa.int64()),
+                (ATTENTION_MASK_FIELD, pa.int64()),
+            ):
+                if col in table.column_names and pa.types.is_null(table.schema.field(col).type):
+                    table = table.set_column(
+                        table.schema.get_field_index(col), col, pa.array([], type=pa.list_(item_type))
+                    )
+            return DocumentBatch(
+                dataset_name=out.dataset_name, data=table, _metadata=out._metadata, _stage_perf=out._stage_perf
+            )
+        return out
 
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: list[list[float]]) -> pd.DataFrame:
         """Create output dataframe with embeddings."""
+        if len(df_cpu) == 0:
+            return self._assign_empty_columns(df_cpu, {self.embedding_field: object})
         return df_cpu.assign(**{self.embedding_field: collected_output})
 
     def _mean_pooling(self, model_output: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:

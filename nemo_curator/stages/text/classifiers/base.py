@@ -151,6 +151,14 @@ class ClassifierModelStage(ModelStage):
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
 
+        if len(df_cpu) == 0:
+            dtypes = (
+                {self.label_field: "str", self.score_field: object}
+                if self.keep_score_field
+                else {self.label_field: "str"}
+            )
+            return self._assign_empty_columns(df_cpu, dtypes)
+
         df_cpu[self.label_field] = collected_output[self.label_field]
 
         if self.keep_score_field:

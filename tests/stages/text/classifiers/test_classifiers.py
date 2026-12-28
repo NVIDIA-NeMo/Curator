@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import os
+from typing import Any
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -30,6 +32,20 @@ from nemo_curator.stages.text.classifiers import (
     PromptTaskComplexityClassifier,
     QualityClassifier,
 )
+from nemo_curator.stages.text.classifiers.aegis import (
+    AegisModelStage,
+    FormatAegisPromptStage,
+    PostProcessAegisResponsesStage,
+)
+from nemo_curator.stages.text.classifiers.base import ClassifierModelStage
+from nemo_curator.stages.text.classifiers.fineweb_edu import FineWebModelStage
+from nemo_curator.stages.text.classifiers.prompt_task_complexity import (
+    OUTPUT_FIELDS as PTC_OUTPUT_FIELDS,
+)
+from nemo_curator.stages.text.classifiers.prompt_task_complexity import (
+    PromptTaskComplexityModelStage,
+)
+from nemo_curator.stages.text.models.utils import ATTENTION_MASK_FIELD, INPUT_ID_FIELD, SEQ_ORDER_FIELD
 from nemo_curator.tasks import DocumentBatch
 
 CACHE_DIR = "./hf_cache"
@@ -451,3 +467,93 @@ def test_prompt_task_complexity_classifier(filter_by: list[str] | None) -> None:
     assert result_batch.data["task_type_1"][0] == expected_pred["task_type_1"]
     assert result_batch.data["task_type_2"][0] == expected_pred["task_type_2"]
     assert round(result_batch.data["task_type_prob"][0], 2) == round(expected_pred["task_type_prob"], 2)
+
+
+_DTYPE_CHECKS = {
+    "str": pd.api.types.is_string_dtype,
+    "float": pd.api.types.is_float_dtype,
+    "int": pd.api.types.is_integer_dtype,
+    "bool": pd.api.types.is_bool_dtype,
+    "object": pd.api.types.is_object_dtype,
+}
+_PTC_DTYPES = {col: ("str" if col in {"task_type_1", "task_type_2"} else "float") for col in PTC_OUTPUT_FIELDS}
+
+
+@pytest.mark.parametrize("has_seq_order", [False, True])
+@pytest.mark.parametrize(
+    ("stage_cls", "kwargs", "expected_dtypes"),
+    [
+        (
+            ClassifierModelStage,
+            {"model_identifier": "d", "label_field": "preds", "score_field": "probs"},
+            {"preds": "str", "probs": "object"},
+        ),
+        (FineWebModelStage, {"model_identifier": "d"}, {"float_score": "float", "int_score": "int", "preds": "str"}),
+        (
+            AegisModelStage,
+            {"model_identifier": "d", "add_instruction_data_guard": True},
+            {"probs": "float", "preds": "bool"},
+        ),
+        (AegisModelStage, {"model_identifier": "d", "add_instruction_data_guard": False}, {"preds": "object"}),
+        (PromptTaskComplexityModelStage, {}, _PTC_DTYPES),
+    ],
+)
+def test_classifier_model_stages_empty_batch(
+    has_seq_order: bool, stage_cls: type, kwargs: dict[str, Any], expected_dtypes: dict[str, str]
+) -> None:
+    cols: dict[str, pd.Series] = {
+        "id": pd.Series(dtype="int64"),
+        "text": pd.Series(dtype="str"),
+        INPUT_ID_FIELD: pd.Series(dtype=object),
+        ATTENTION_MASK_FIELD: pd.Series(dtype=object),
+    }
+    if has_seq_order:
+        cols[SEQ_ORDER_FIELD] = pd.Series(dtype="int64")
+
+    stage = stage_cls(has_seq_order=has_seq_order, **kwargs)
+    stage.model = Mock(side_effect=AssertionError("model should not run on empty batch"))
+    out = stage.process(DocumentBatch("d", pd.DataFrame(cols))).to_pandas()
+    assert out.empty
+    assert out.columns.tolist() == ["id", "text", *expected_dtypes]
+    for col, kind in expected_dtypes.items():
+        assert _DTYPE_CHECKS[kind](out[col].dtype), f"unexpected dtype {out[col].dtype} for {col}"
+
+
+@pytest.mark.parametrize("keep_aegis_prompt_field", [False, True])
+def test_aegis_postprocess_sparse_index_alignment(keep_aegis_prompt_field: bool) -> None:
+    stage = PostProcessAegisResponsesStage(keep_raw_output=True, keep_aegis_prompt_field=keep_aegis_prompt_field)
+    stage.tokenizer = Mock(batch_decode=Mock(return_value=["PROMPT_Asafe", "PROMPT_Bunsafe\nO1"]))
+    sparse_df = pd.DataFrame(
+        {"_aegis_raw_pred": [[1], [2]], "_curator_hidden_text": ["PROMPT_A", "PROMPT_B"]}, index=[1, 3]
+    )
+    out = stage.process(DocumentBatch("d", sparse_df)).to_pandas()
+    assert out["aegis_pred"].tolist() == ["safe", "O1"]
+    assert out["_aegis_raw_pred"].tolist() == ["safe", "unsafe\nO1"]
+    assert ("_curator_hidden_text" in out.columns) is keep_aegis_prompt_field
+    assert "_curator_hidden_text" in sparse_df.columns
+    assert "aegis_pred" not in sparse_df.columns
+
+
+@pytest.mark.parametrize("keep_raw_output", [False, True])
+@pytest.mark.parametrize("keep_aegis_prompt_field", [False, True])
+def test_aegis_prompt_and_postprocess_empty_batch(keep_raw_output: bool, keep_aegis_prompt_field: bool) -> None:
+    empty_text = DocumentBatch("d", pd.DataFrame({"text": pd.Series(dtype="str")}))
+    prompted = FormatAegisPromptStage(text_field="text", max_chars=100).process(empty_text).to_pandas()
+    assert prompted.empty
+    assert pd.api.types.is_string_dtype(prompted["_curator_hidden_text"].dtype)
+
+    prompted["_aegis_raw_pred"] = pd.Series(dtype=object)
+    stage = PostProcessAegisResponsesStage(
+        keep_raw_output=keep_raw_output, keep_aegis_prompt_field=keep_aegis_prompt_field
+    )
+    stage.tokenizer = Mock(batch_decode=Mock(side_effect=AssertionError("batch_decode should not run on empty batch")))
+    out = stage.process(DocumentBatch("d", prompted)).to_pandas()
+    expected_cols = (
+        ["text"]
+        + (["_curator_hidden_text"] if keep_aegis_prompt_field else [])
+        + (["_aegis_raw_pred"] if keep_raw_output else [])
+        + ["aegis_pred"]
+    )
+    assert out.empty
+    assert out.columns.tolist() == expected_cols
+    assert all(pd.api.types.is_string_dtype(out[col].dtype) for col in expected_cols[1:])

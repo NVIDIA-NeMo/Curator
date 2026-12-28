@@ -24,6 +24,8 @@ class DocumentFilter(ABC):
     define custom filtering behavior.
     """
 
+    score_type: str | type | None = None
+
     def __init__(self):
         super().__init__()
         self._name = self.__class__.__name__

@@ -39,7 +39,7 @@ class DocumentBatch(Task[pa.Table | pd.DataFrame]):
         if isinstance(self.data, pa.Table):
             return self.data
         elif isinstance(self.data, pd.DataFrame):
-            return pa.Table.from_pandas(self.data)
+            return pa.Table.from_pandas(self.data, preserve_index=False)
         else:
             msg = f"Cannot convert {type(self.data)} to PyArrow table"
             raise TypeError(msg)
