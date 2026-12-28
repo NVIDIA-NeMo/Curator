@@ -93,7 +93,7 @@ def _ray_temp_root() -> str:
     usable = [r for r in _temp_root_candidates() if os.path.isdir(r) and os.access(r, os.W_OK)]
     if not usable:
         return tempfile.gettempdir()
-    short_enough = [r for r in usable if len(r) <= _AF_UNIX_ROOT_BUDGET]
+    short_enough = [r for r in usable if len(os.fsencode(r)) <= _AF_UNIX_ROOT_BUDGET]
     return (short_enough or usable)[0]
 
 

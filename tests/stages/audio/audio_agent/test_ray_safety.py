@@ -20,7 +20,7 @@ import os
 import shutil
 import socket
 import sys
-from pathlib import Path  # noqa: TC003
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -568,6 +568,17 @@ def test_the_socket_budget_leaves_room_for_the_path_ray_actually_binds() -> None
 
     # The platform's default root must still fit, or the fallback has nothing usable.
     assert len(os.path.realpath("/tmp")) <= _ray._AF_UNIX_ROOT_BUDGET  # noqa: S108
+
+
+def test_the_socket_budget_counts_bytes_not_characters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The AF_UNIX limit is in bytes, so a non-ASCII root that fits by characters must be skipped."""
+    root = Path(os.path.realpath(tmp_path)) / "\u00e9"
+    root.mkdir()
+    monkeypatch.setenv("RAY_TMPDIR", str(root))
+    monkeypatch.delenv("TMPDIR", raising=False)
+    monkeypatch.setattr(_ray, "_AF_UNIX_ROOT_BUDGET", len(str(root)))
+
+    assert _ray._ray_temp_root() != str(root)
 
 
 def test_the_reuse_probe_agrees_with_the_module_on_ipv6_addresses() -> None:
