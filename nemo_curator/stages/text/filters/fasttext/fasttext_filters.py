@@ -58,8 +58,11 @@ class FastTextQualityFilter(DocumentFilter):
 
         return document_score
 
+    def set_batch_key(self, key: str) -> None:
+        self._rng = np.random.default_rng([self._seed, *key.encode()])
+
     def keep_document(self, score: float) -> bool:
-        """Pareto-sample a score; reproducible for the same partitioning and batch order per worker."""
+        """Pareto-sample a score; reproducible for the same seed, batch ``task_id`` and row order."""
         return self._rng.pareto(self._alpha) > 1 - score
 
 

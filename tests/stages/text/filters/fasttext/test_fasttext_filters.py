@@ -87,6 +87,10 @@ def _keep_decisions_in_fresh_process(pickled_filter: bytes) -> list[bool]:
     return [bool(quality_filter.keep_document(score)) for score in _QUALITY_SCORES]
 
 
+def _half_score(_text: str) -> float:
+    return 0.5
+
+
 def list_to_dataset(documents: list[str]) -> DocumentBatch:
     return DocumentBatch(data=pd.DataFrame({"text": documents}), dataset_name="test_1")
 
@@ -168,6 +172,30 @@ def test_quality_filter_seed_reproducible_across_workers() -> None:
 
     assert first == second
     assert 0 < sum(first) < len(_QUALITY_SCORES)
+
+
+@pytest.mark.parametrize("stage_type", [Filter, ScoreFilter])
+def test_quality_filter_seed_draws_differ_across_batches(stage_type: type) -> None:
+    quality_filter = FastTextQualityFilter(model_path="model.bin", seed=42)
+    quality_filter.score_document = _half_score
+    if stage_type is Filter:
+        stage = Filter(filter_fn=quality_filter, filter_field="score")
+    else:
+        stage = ScoreFilter(filter_obj=quality_filter)
+    pickled_stage = pickle.dumps(stage)
+
+    def kept_batches() -> list[int]:
+        kept = []
+        for i in range(40):
+            batch = DocumentBatch(data=pd.DataFrame({"text": ["a"], "score": [0.5]}), dataset_name="test_1")
+            batch._set_task_id("", i)
+            # Ray Data task stages unpickle a fresh copy of the stage for every batch
+            kept.append(len(pickle.loads(pickled_stage).process(batch).data))  # noqa: S301
+        return kept
+
+    first = kept_batches()
+    assert first == kept_batches()
+    assert 0 < sum(first) < len(first)
 
 
 def test_fake_langid_filter_pipeline() -> None:
