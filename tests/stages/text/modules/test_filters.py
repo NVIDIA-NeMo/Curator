@@ -578,6 +578,14 @@ class TestHeuristicFilters:
 
         assert regex_url.findall(text) == ["https://A.B-C_D+E&f!*(g),h/i%2F"]
 
+    def test_url_regex_matches_uppercase_scheme(self) -> None:
+        # URL schemes are case-insensitive; an uppercase or mixed-case
+        # scheme is still a URL and must not slip past the URL filters.
+        assert regex_url.findall("see HTTPS://www.example.com/x end") == ["HTTPS://www.example.com/x"]
+        assert regex_url.findall("see Http://example.com end") == ["Http://example.com"]
+        assert PornographicUrlsFilter().score_document("bad HTTPS://www.pornhub.com/") == 1
+        assert UrlsFilter().score_document("HTTPS://www.example.com/x") == 1.0
+
     def test_urls_filter_accepts_custom_regex(self) -> None:
         # Per the discussion on #1601, the URL regex should be
         # customizable on the filter so callers can swap in a stricter or
