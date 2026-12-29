@@ -160,12 +160,8 @@ class BulletsFilter(DocumentFilter):
         sentences = self._sentences
         if sentences is None:
             sentences = get_sentences(text)
-        num_bullet_lines = 0
-        for sentence in sentences:
-            for bullet in bullet_list:
-                if sentence.strip().startswith(bullet):
-                    num_bullet_lines += 1
-                    break
+        bullets = tuple(bullet_list)
+        num_bullet_lines = sum(sentence.strip().startswith(bullets) for sentence in sentences)
         return num_bullet_lines / len(sentences) if sentences else 1.0
 
     def keep_document(self, score: float) -> bool:
