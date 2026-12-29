@@ -113,6 +113,12 @@ def untracked_audio_input(recipe: Recipe) -> tuple[int, str] | None:  # noqa: C9
             contract = foundation.build_contract(leaf.stage)
         except Exception:  # noqa: BLE001 - unreadable I/O is unproven, not an empty dependency set
             return leaf.recipe_index, "configured input dependencies could not be resolved"
+        nested = getattr(leaf.stage, "UNTRACKED_FILE_INPUTS", ())
+        if nested:
+            return leaf.recipe_index, (
+                f"{type(leaf.stage).__name__} reads file(s) {list(nested)} "
+                "not covered by the source fingerprint or generated-asset provenance; run this suffix fresh"
+            )
 
         auto = getattr(leaf.stage, "input_residency", None) == "auto"
         reads = [

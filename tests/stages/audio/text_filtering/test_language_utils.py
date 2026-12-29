@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: INP001
 
 import pytest
 
@@ -34,6 +33,10 @@ from nemo_curator.stages.audio.text_filtering.language_utils import (
         ("Maithili", "mai"),
         ("Filipino", "fil"),
         ("Tagalog", "tl"),
+        ("Meitei", "mni"),
+        ("Meetei", "mni"),
+        ("Malay", "ms"),
+        ("Bahasa Melayu", "ms"),
         (None, None),
         ("", None),
         ("unrecognized", None),
@@ -91,6 +94,12 @@ def test_parse_primary_and_unique_languages(prediction: str, expected: tuple[str
             "Wrong language:LLMLanguageVerification",
             "wrong language (predicted=English-en, expected=Hindi-hi)",
         ),
+        ("Filipino", "tl", None, "passed (Filipino-fil)"),
+        ("Tagalog", "fil", None, "passed (Filipino-fil)"),
+        ("Primary: Tagalog\nLanguages: Filipino, Tagalog", "tl", None, "passed (Filipino-fil)"),
+        ("Primary: Meitei\nLanguages: Meitei, Manipuri", "mni", None, "passed (Manipuri-mni)"),
+        ("Primary: Malaysian\nLanguages: Malaysian", "ms", None, "passed (Malay-ms)"),
+        ("Indonesian", "ms", None, "passed (Malay-ms)"),
         ("English", "unknown", None, "skipped (unknown source_lang='unknown')"),
         ("", "hi", None, "skipped (empty prediction)"),
         (None, "hi", None, "skipped (empty prediction)"),

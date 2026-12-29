@@ -27,10 +27,10 @@ from nemo_curator.stages.audio._agent._agent_ready import (
 from nemo_curator.stages.audio.audio_agent.semantic_review import build_semantic_review
 from nemo_curator.stages.audio.common import GetAudioDurationStage, PreserveByValueStage
 from nemo_curator.stages.audio.filtering.band import BandFilterStage
-from nemo_curator.stages.audio.filtering.sigmos import SIGMOSFilterStage
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
+from nemo_curator.stages.audio.filtering.sigmos import MOSDimensionsFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
 from nemo_curator.stages.audio.metrics.bandwidth import BandwidthEstimationStage
-from nemo_curator.stages.audio.metrics.squim import TorchSquimQualityMetricsStage
+from nemo_curator.stages.audio.metrics.squim import SpeechQualityMetricsStage
 from nemo_curator.stages.audio.metrics.wer import ComputeWERStage, GetPairwiseWerStage
 from nemo_curator.stages.audio.postprocessing.timestamp_mapper import TimestampMapperStage
 from nemo_curator.stages.audio.preprocessing.concatenation import SegmentConcatenationStage
@@ -81,8 +81,8 @@ def test_conditional_write_is_additive_and_json_safe() -> None:
 @pytest.mark.parametrize(
     ("stage_cls", "key_param"),
     [
-        pytest.param(UTMOSFilterStage, "score_key", id="utmos"),
-        pytest.param(SIGMOSFilterStage, "noise_key", id="sigmos"),
+        pytest.param(MOSFilterStage, "score_key", id="utmos"),
+        pytest.param(MOSDimensionsFilterStage, "noise_key", id="sigmos"),
         pytest.param(BandFilterStage, "prediction_key", id="band"),
     ],
 )
@@ -100,7 +100,7 @@ def test_auto_quality_scope_writes_are_conditional(stage_cls: type, key_param: s
 
 @pytest.mark.parametrize("mode", ["task", "segments"])
 def test_explicit_quality_scope_still_labels_assignment_as_conditional(mode: str) -> None:
-    contract = UTMOSFilterStage(mode=mode).describe()
+    contract = MOSFilterStage(mode=mode).describe()
     score_writes = [
         conditional
         for conditional in contract.conditional_writes
@@ -132,7 +132,7 @@ def test_wer_contracts_label_actual_data_dependent_writes() -> None:
     "contract",
     [
         pytest.param(BandwidthEstimationStage(metrics_key="quality").describe(), id="bandwidth"),
-        pytest.param(TorchSquimQualityMetricsStage(metrics_key="quality").describe(), id="squim"),
+        pytest.param(SpeechQualityMetricsStage(metrics_key="quality").describe(), id="squim"),
     ],
 )
 def test_optional_segment_metric_stages_label_both_runtime_scopes(contract: StageContract) -> None:
@@ -156,7 +156,7 @@ def test_timestamp_mapper_declares_conditional_same_key_passthrough() -> None:
 
 def test_semantic_review_labels_auto_scope_writes_as_conditional() -> None:
     packet = build_semantic_review(
-        [UTMOSFilterStage(mode="auto", action="annotate", score_key="quality")],
+        [MOSFilterStage(mode="auto", action="annotate", score_key="quality")],
         initial_keys=["audio_filepath", "segments"],
     )
     quality_writes = [write for write in packet["stages"][0]["writes"] if write["key"] == "quality"]
@@ -199,7 +199,7 @@ def test_timestamp_passthrough_keeps_original_producer_lineage() -> None:
 def test_mapping_augmentation_keeps_same_key_upstream_evidence() -> None:
     packet = build_semantic_review(
         [
-            TorchSquimQualityMetricsStage(
+            SpeechQualityMetricsStage(
                 audio_filepath_key="audio_filepath",
                 metrics_key="metrics",
             ),
@@ -215,7 +215,7 @@ def test_mapping_augmentation_keeps_same_key_upstream_evidence() -> None:
 
     assert producer["stage"] == "BandwidthEstimationStage"
     assert producer["write"]["certainty"] == "conditional"
-    assert producer["same_key_upstream"]["producer"]["stage"] == "TorchSquimQualityMetricsStage"
+    assert producer["same_key_upstream"]["producer"]["stage"] == "SpeechQualityMetricsStage"
     assert {item["value_origin"] for item in producer["same_key_upstream"]["relationships"]} == {
         "augments_upstream_same_key"
     }

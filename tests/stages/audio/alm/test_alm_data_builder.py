@@ -183,7 +183,7 @@ class TestALMDataBuilder:
         result = stage.process(AudioTask(data=copy.deepcopy(sample_entry)))
         assert {"windows", "stats", "truncation_events"} <= set(result.data)
 
-    def test_renamed_segments_key_uses_legacy_default_drop(self, sample_entry: dict) -> None:
+    def test_renamed_segments_key_uses_the_default_drop(self, sample_entry: dict) -> None:
         entry = copy.deepcopy(sample_entry)
         entry["turns"] = entry.pop("segments")
         stage = ALMDataBuilderStage(segments_key="turns")

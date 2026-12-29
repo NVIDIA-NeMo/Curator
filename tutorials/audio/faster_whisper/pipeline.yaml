@@ -156,7 +156,7 @@ stages:
 
   - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
     name: FasterWhisper_inference
-    adapter_target: nemo_curator.models.asr.faster_whisper.FasterWhisperASR
+    adapter_target: nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR
     model_id: ${model_id}
     default_language: ${default_language}
     supported_language_codes: ${supported_language_codes}
@@ -175,7 +175,8 @@ stages:
       cpu_compute_type: int8
       beam_size: 5
       vad_filter: true
-      without_timestamps: true
+      without_timestamps: false
+      timestamps_min_duration_s: 30.0
 
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_path}

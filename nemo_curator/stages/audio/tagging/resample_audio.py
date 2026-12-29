@@ -16,9 +16,6 @@
 Resample Audio Stage
 
 Resamples audio files to a target sample rate and format.
-Follows the exact pattern from NeMo Curator:
-https://github.com/NVIDIA-NeMo/Curator/blob/main/nemo_curator/stages/audio/common.py
-
 """
 
 import hashlib
@@ -29,7 +26,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import soundfile
 from fsspec.core import url_to_fs
@@ -103,6 +100,14 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     ``target_codec="pcm_f32le"`` preserves floating-point samples in WAV
     intermediates; the default remains signed 16-bit PCM.
 
+    A row whose ``read_error_key`` is true has no audio to convert (a reader's
+    placeholder for an unreadable recording) and passes through unchanged.
+
+    ``original_sampling_rate_key`` and ``original_channels_key``, when set, keep
+    the input's own sample rate and channel count, read from its header before
+    the conversion. A value already in the row stays, and an input whose header
+    libsndfile cannot read gets neither.
+
     """
 
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
@@ -113,25 +118,28 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             per_row_independent=False,
         )
     )
+    INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {"read_error_key", "original_sampling_rate_key", "original_channels_key"}
+    )
 
-    # Processing parameters (legacy positional order preserved)
+    # Processing parameters (positional)
     resampled_audio_dir: str
     input_format: str = "wav"
     target_sample_rate: int = 16000
     target_format: str = "wav"
     target_nchannels: int = 1
 
-    # Key names (legacy positional slots)
+    # Key names (positional)
     audio_filepath_key: str = "audio_filepath"
     resampled_audio_filepath_key: str = "resampled_audio_filepath"
     duration_key: str = "duration"
     audio_item_id_key: str = "audio_item_id"
 
-    # Stage metadata (legacy positional slot)
+    # Stage metadata (positional)
     name: str = "ResampleAudio"
 
-    # Agent-added knobs are keyword-only (KW_ONLY sentinel) so the legacy positional
-    # slots above keep their historical order and meaning.
+    # Codec, resident-audio and sink knobs are keyword-only (KW_ONLY sentinel) so they never
+    # shift the positional fields above.
     _: KW_ONLY
     target_codec: Literal["pcm_s16le", "pcm_f32le"] = "pcm_s16le"
     waveform_key: str = "waveform"
@@ -141,6 +149,9 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     keep_waveform_in_task: bool = False
     write_to_disk: bool = True
     update_audio_filepath: bool = False
+    read_error_key: str = "read_error"
+    original_sampling_rate_key: str | None = None
+    original_channels_key: str | None = None
 
     def __post_init__(self) -> None:
         if self.target_codec not in {"pcm_s16le", "pcm_f32le"}:
@@ -154,8 +165,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             },
             output_keys={},
         )
-        # New resident/provenance roles cannot overwrite legacy metadata or paths.
-        legacy_keys = {
+        # Resident/provenance keys cannot overwrite the metadata or path keys.
+        metadata_keys = {
             self.audio_filepath_key,
             self.resampled_audio_filepath_key,
             self.duration_key,
@@ -164,15 +175,30 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if (self.keep_waveform_in_task or self.input_residency != "file") and {
             self.waveform_key,
             self.sample_rate_key,
-        } & legacy_keys:
+        } & metadata_keys:
             msg = "waveform_key and sample_rate_key must be distinct from metadata and path keys"
             raise ValueError(msg)
         if self.update_audio_filepath and self.original_audio_filepath_key in {
-            *legacy_keys,
+            *metadata_keys,
             self.waveform_key,
             self.sample_rate_key,
         }:
             msg = "original_audio_filepath_key must be distinct from active output keys"
+            raise ValueError(msg)
+        source_format_keys = self._source_format_keys()
+        if (
+            any(not isinstance(key, str) or not key.strip() for key in source_format_keys)
+            or len(set(source_format_keys)) != len(source_format_keys)
+            or set(source_format_keys)
+            & {
+                *metadata_keys,
+                self.waveform_key,
+                self.sample_rate_key,
+                self.original_audio_filepath_key,
+                self.read_error_key,
+            }
+        ):
+            msg = "original_sampling_rate_key and original_channels_key must be non-empty and distinct from other keys"
             raise ValueError(msg)
         validate_input_residency(self.input_residency, stage_name=type(self).__name__)
         reject_sinkless_conversion(
@@ -181,6 +207,23 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             write_to_disk=self.write_to_disk,
             update_audio_filepath=self.update_audio_filepath,
         )
+
+    def _source_format_keys(self) -> list[str]:
+        """The optional source-format keys that are set."""
+        return [key for key in (self.original_sampling_rate_key, self.original_channels_key) if key is not None]
+
+    def _record_source_format(self, data_entry: dict[str, Any], input_audio_path: str) -> None:
+        """Keep the input's own sample rate and channel count under the configured keys."""
+        if not self._source_format_keys():
+            return
+        try:
+            source = soundfile.info(input_audio_path)
+        except Exception:  # noqa: BLE001 - libsndfile cannot read it; ffmpeg may still convert it
+            return
+        if self.original_sampling_rate_key is not None:
+            data_entry.setdefault(self.original_sampling_rate_key, source.samplerate)
+        if self.original_channels_key is not None:
+            data_entry.setdefault(self.original_channels_key, source.channels)
 
     def setup_on_node(
         self, _node_info: NodeInfo | None = None, _worker_metadata: WorkerMetadata | None = None
@@ -212,6 +255,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         )
 
     def validate_input(self, task: AudioTask) -> bool:
+        if task.data.get(self.read_error_key):
+            return True
         if not super().validate_input(task):
             return False
         if self.input_residency == "waveform":
@@ -221,9 +266,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return bool(task.data.get(self.audio_filepath_key))
 
     def outputs(self) -> tuple[list[str], list[str]]:
-        # Keep the pre-PR public tuple (audio_filepath, audio_item_id, resampled_audio_filepath,
-        # duration) for the default/file-compatible route, since the runtime preserves those
-        # keys, and extend it for the newer resident/rename sink modes.
+        # The file route outputs (audio_filepath, audio_item_id, resampled_audio_filepath,
+        # duration), which the runtime preserves; the resident/rename sink modes extend it.
         outputs = [self.audio_filepath_key, self.audio_item_id_key]
         if self.write_to_disk:
             outputs.append(self.resampled_audio_filepath_key)
@@ -255,16 +299,26 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     ),
                 )
             )
+        if self._source_format_keys():
+            conditional_writes.append(
+                ConditionalWrite(
+                    writes=IOSpec(data_keys=self._source_format_keys()),
+                    condition="the input's header is readable and the row does not already have the key",
+                )
+            )
         return StageContract(
-            reads_one_of=residency_read_specs(
-                self.input_residency,
-                audio_filepath_key=self.audio_filepath_key,
-                waveform_key=self.waveform_key,
-                sample_rate_key=self.sample_rate_key,
-            ),
+            reads_one_of=[
+                *residency_read_specs(
+                    self.input_residency,
+                    audio_filepath_key=self.audio_filepath_key,
+                    waveform_key=self.waveform_key,
+                    sample_rate_key=self.sample_rate_key,
+                ),
+                IOSpec(data_keys=[self.read_error_key]),
+            ],
             writes=IOSpec(data_keys=writes, produces=produces),
             # Only a resident-source config (waveform/auto) supersedes and drops the resident
-            # pair. The legacy file route never touches it, so its contract stays empty.
+            # pair. The file route never touches it, so its contract stays empty.
             removes_keys=(
                 [self.waveform_key, self.sample_rate_key]
                 if self.write_to_disk and not self.keep_waveform_in_task and self.input_residency != "file"
@@ -314,15 +368,15 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         return _bounded_output_stem(f"{stem}_{self._audio_digest(local_audio_path)}", self.target_format)
 
     def _claim_inherited_stem(self, output_stem: str, local_audio_path: str) -> str:
-        """Claim the legacy stem durably, suffixing it when another source owns it."""
+        """Claim the inherited stem durably, suffixing it when another source owns it."""
         os.makedirs(self.resampled_audio_dir, exist_ok=True)
         output_stem = _bounded_output_stem(output_stem, self.target_format)
         owner_name = hashlib.sha256(output_stem.encode("utf-8")).hexdigest()
         owner_path = os.path.join(self.resampled_audio_dir, f".resample-owner-{owner_name}")
-        legacy_path = os.path.join(self.resampled_audio_dir, f"{output_stem}.{self.target_format}")
+        inherited_path = os.path.join(self.resampled_audio_dir, f"{output_stem}.{self.target_format}")
         source_token = hashlib.sha256(os.path.abspath(local_audio_path).encode("utf-8")).hexdigest()
 
-        if os.path.exists(legacy_path) and not os.path.exists(owner_path):
+        if os.path.exists(inherited_path) and not os.path.exists(owner_path):
             owner = None
         else:
             try:
@@ -397,6 +451,8 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         Returns:
             AudioTask with updated metadata
         """
+        if task.data.get(self.read_error_key):
+            return task
         t0 = time.perf_counter()
         temp_paths: list[str] = []
         try:
@@ -518,6 +574,9 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 str(self.target_sample_rate),
                 "-ac",
                 str(self.target_nchannels),
+                # Cap the downmix gain at 1: float output then gets the channel average that integer output gets.
+                "-rematrix_maxval",
+                "1.0",
                 "-acodec",
                 self.target_codec,
                 temporary_audio_path,
@@ -532,6 +591,7 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             finally:
                 cleanup_temp_files([temporary_audio_path])
 
+        self._record_source_format(data_entry, input_audio_path)
         # Update metadata — preserve original URL for cloud paths.
         if original_audio_filepath is not None:
             data_entry[self.audio_filepath_key] = original_audio_filepath
@@ -550,7 +610,7 @@ class ResampleAudioStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             data_entry[self.sample_rate_key] = sample_rate
         elif self.write_to_disk and self.input_residency != "file":
             # Auto fallback may leave an incomplete resident pair. Disk-only non-file routes
-            # remove it too; the legacy file route preserves its upstream fields.
+            # remove it too; the file route preserves its upstream fields.
             drop_resident_audio(
                 data_entry,
                 waveform_key=self.waveform_key,

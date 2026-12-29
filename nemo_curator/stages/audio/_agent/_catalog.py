@@ -20,7 +20,7 @@ no new registry is introduced. ``_ensure_audio_stages_imported`` triggers the
 audio stage modules so their registration is populated before discovery.
 
     list_agent_ready_stages()         # -> ["MonoConversionStage", ...]
-    describe_stage("UTMOSFilterStage")  # -> StageContract (static, instance-free)
+    describe_stage("MOSFilterStage")  # -> StageContract (static, instance-free)
     catalog_as_json()                 # -> JSON an agent/UI can consume
 """
 
@@ -193,8 +193,8 @@ def _dummy_for_param(type_str: str | None) -> Any:  # noqa: ANN401 - placeholder
 def _default_contract(cls: type) -> StageContract | None:
     """Best-effort dynamic contract. Tries progressively: a no-arg instance, then
     a probe filling required args with harmless dummies, then also filling
-    ``None``-default args (to satisfy "one-of" ``__post_init__`` guards, e.g. ASR
-    needs ``model_name`` OR ``asr_model``). Only ``describe()`` is called, and
+    ``None``-default args (to satisfy "one-of" ``__post_init__`` guards). Only
+    ``describe()`` is called, and
     ``*_key`` fields keep their real defaults, so produced/consumed roles stay
     correct. ``None`` only if every probe fails (e.g. needs a live model object)."""
     try:

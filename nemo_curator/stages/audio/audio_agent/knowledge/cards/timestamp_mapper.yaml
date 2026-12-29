@@ -15,7 +15,7 @@ use_cases:
   good_for: ["producing a clean, consistent output-manifest schema before writing/extracting"]
   avoid_for: ["mid-pipeline (place it near the output boundary)"]
 composition:
-  typical_upstream: [MergeAlignmentDiarizationStage, InferenceSortformerStage, UTMOSFilterStage]
+  typical_upstream: [MergeAlignmentDiarizationStage, InferenceDiarizationStage, MOSFilterStage]
   typical_downstream: [SegmentExtractionStage, AudioToDocumentStage, ManifestWriterStage]
 params_of_note:
   passthrough_keys: "extra input keys to copy beyond the core fields; known audio/tensor carriers are blocked, but arbitrary non-JSON values are preserved unless sanitize_output=True"

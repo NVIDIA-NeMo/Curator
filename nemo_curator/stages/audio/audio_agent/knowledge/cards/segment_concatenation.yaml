@@ -18,7 +18,7 @@ use_cases:
   avoid_for: ["fan-out (non-nested) VAD output", "when per-segment granularity should be kept"]
 composition:
   typical_upstream: [VADSegmentationStage]   # nested=True
-  typical_downstream: [UTMOSFilterStage, SIGMOSFilterStage, AudioToDocumentStage]
+  typical_downstream: [MOSFilterStage, MOSDimensionsFilterStage, AudioToDocumentStage]
 params_of_note:
   silence_duration_sec: "silence gap inserted between segments (default 0.5)"
   segments_key: "key holding the nested segments (default segments)"

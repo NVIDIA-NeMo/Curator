@@ -12,32 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import re
+import unicodedata
 from dataclasses import dataclass, field
-from typing import Any
 
 from nemo_curator.stages.audio.text_filtering.scriptio_continua import is_scriptio_continua
 from nemo_curator.stages.audio.text_filtering.text_metrics import (
     character_error_rate_percent,
     word_error_rate_percent,
 )
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
-_PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
-
-
-def _set_note(data: dict[str, Any], stage: str, value: str, notes_key: str) -> None:
-    notes = data.get(notes_key)
-    if not isinstance(notes, dict):
-        notes = {}
-        data[notes_key] = notes
-    notes[stage] = value
-
 
 def _normalize_for_error_rate(text: str) -> str:
-    return _PUNCTUATION.sub("", text).lower()
+    # Drop punctuation, symbols and format characters only: a [^\w\s] pattern also drops Indic vowel signs and viramas.
+    return "".join(c for c in text if not unicodedata.category(c).startswith(("P", "S", "Cf"))).lower()
 
 
 @dataclass
@@ -49,7 +40,15 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
     sub-second hallucinations, and ``force_reference`` can make reference text
     authoritative for datasets whose model output is not trusted. Otherwise,
     the stage handles unsupported languages, recovered fallback predictions,
-    reference recovery, cross-model agreement, and the normal primary result.
+    reference recovery, cross-model agreement, an empty primary (a non-empty
+    fallback is used), and the normal primary result. That result is unflagged
+    when the primary passed its own hallucination check (the note of
+    ``primary_check_name`` is ``passed``): only the recovery was flagged.
+    A fallback used because the primary does not support the language stays
+    flagged when its own check failed (the note of ``fallback_check_name``
+    starts with ``hallucination``).
+    A fallback counts as recovered only when another stage's note starts with
+    ``recovered``.
     Cross-model agreement uses character error rate (CER) for languages written
     without word-separating spaces and word error rate (WER) otherwise. The
     selected metric is recorded in ``metric_key``.
@@ -79,6 +78,8 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
     primary_model_type: str | None = None
     reference_source_label: str = "reference"
     ground_truth_source_label: str = "ground_truth"
+    primary_check_name: str = field(default="WhisperHallucination_primary", kw_only=True)
+    fallback_check_name: str = field(default="WhisperHallucination_asr", kw_only=True)
     name: str = "SelectBestPrediction"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
 
@@ -118,7 +119,7 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
                     task.data[self.output_key] = reference
                     task.data[self.source_key] = self.ground_truth_source_label
                     task.data[self.skip_me_key] = ""
-                    _set_note(
+                    set_note(
                         task.data,
                         self.name,
                         f"Ground Truth (short audio {duration:.2f}s < {self.short_audio_threshold}s)",
@@ -138,7 +139,7 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
             task.data[self.output_key] = reference
             task.data[self.source_key] = self.ground_truth_source_label
             task.data[self.skip_me_key] = ""
-            _set_note(task.data, self.name, "forced:ground_truth", self.notes_key)
+            set_note(task.data, self.name, "forced:ground_truth", self.notes_key)
             return task
 
         primary_unsupported = "lang_not_supported" in str(notes.get(self.primary_text_key, ""))
@@ -150,21 +151,23 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
                 task.data[self.output_key] = reference
                 task.data[self.source_key] = self.ground_truth_source_label
                 task.data[self.skip_me_key] = ""
-                _set_note(task.data, self.name, "Ground Truth", self.notes_key)
+                set_note(task.data, self.name, "Ground Truth", self.notes_key)
                 return task
 
         if primary_unsupported and fallback_unsupported:
             task.data[self.output_key] = ""
             task.data[self.source_key] = "none"
             task.data[self.skip_me_key] = "not_supported"
-            _set_note(task.data, self.name, "skipped:both_models_lang_not_supported", self.notes_key)
+            set_note(task.data, self.name, "skipped:both_models_lang_not_supported", self.notes_key)
             return task
 
         if primary_unsupported and fallback:
             task.data[self.output_key] = fallback
             task.data[self.source_key] = self.fallback_source_label
-            task.data[self.skip_me_key] = ""
-            _set_note(
+            # The primary's language flag no longer applies; a failed check on the fallback transcript still does.
+            fallback_flagged = str(notes.get(self.fallback_check_name, "")).startswith("hallucination")
+            task.data[self.skip_me_key] = f"Hallucination:{self.fallback_check_name}" if fallback_flagged else ""
+            set_note(
                 task.data,
                 self.name,
                 f"used {self.fallback_source_label} (primary lang unsupported)",
@@ -172,11 +175,15 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
             )
             return task
 
-        recovered = any("recovered" in str(value).lower() for value in notes.values())
+        # This stage's own note is from an earlier pass, not a recovery seen in this one. A recovery note starts
+        # with the word; one that only contains it, such as an ASR stage's model path, is not a recovery.
+        recovered = any(
+            str(value).lower().startswith("recovered") for stage, value in notes.items() if stage != self.name
+        )
         if recovered and fallback:
             task.data[self.output_key] = fallback
             task.data[self.source_key] = self.fallback_source_label
-            _set_note(task.data, self.name, f"used {self.fallback_source_label}", self.notes_key)
+            set_note(task.data, self.name, f"used {self.fallback_source_label}", self.notes_key)
             return task
 
         if self.use_reference_on_hallucination and self.reference_text_key and skip_reason.startswith("Hallucination"):
@@ -185,7 +192,7 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
                 task.data[self.output_key] = reference
                 task.data[self.source_key] = self.reference_source_label
                 task.data[self.skip_me_key] = ""
-                _set_note(
+                set_note(
                     task.data,
                     self.name,
                     f"recovered:reference_text (hallucination_detected, fallback={self.reference_text_key})",
@@ -206,7 +213,7 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
                 task.data[self.output_key] = primary
                 task.data[self.source_key] = self.primary_source_label
                 task.data[self.skip_me_key] = ""
-                _set_note(
+                set_note(
                     task.data,
                     self.name,
                     f"recovered:cross_model_agreement ({metric_name}={error_rate:.1f}%)",
@@ -214,7 +221,17 @@ class SelectBestPredictionStage(ProcessingStage[AudioTask, AudioTask]):
                 )
                 return task
 
+        if not primary.strip() and fallback.strip():
+            # An empty primary yields to a non-empty recovery; flags set by earlier checks stay.
+            task.data[self.output_key] = fallback
+            task.data[self.source_key] = self.fallback_source_label
+            set_note(task.data, self.name, f"used {self.fallback_source_label} (empty primary)", self.notes_key)
+            return task
+
+        # Only the recovery looked hallucinated: the primary passed its own check, so it is kept unflagged.
+        if skip_reason.startswith("Hallucination") and notes.get(self.primary_check_name) == "passed":
+            task.data[self.skip_me_key] = ""
         task.data[self.output_key] = primary
         task.data[self.source_key] = self.primary_source_label
-        _set_note(task.data, self.name, f"used {self.primary_source_label}", self.notes_key)
+        set_note(task.data, self.name, f"used {self.primary_source_label}", self.notes_key)
         return task

@@ -79,17 +79,19 @@ top_p: 1.0
 normalize_audio: true
 normalize_level: -20.0
 max_reference_duration: 60.0
+drop_unsynthesized: false
 
 stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${input_manifest}
 
-  - _target_: nemo_curator.stages.audio.tts.chatterbox_tts.ChatterboxTTSStage
+  - _target_: nemo_curator.stages.audio.tts.chatterbox_tts.TextToSpeechStage
     output_audio_dir: ${output_dir}/audio
     reference_voices_dataset: ${reference_voices_dataset}
     language: ${language}
-    device: ${device}
-    cache_dir: ${cache_dir}
+    adapter_kwargs:
+      device: ${device}
+      cache_dir: ${cache_dir}
     sample_rate: ${sample_rate}
     cfg_weight: ${cfg_weight}
     exaggeration: ${exaggeration}
@@ -100,6 +102,7 @@ stages:
     normalize_audio: ${normalize_audio}
     normalize_level: ${normalize_level}
     max_reference_duration: ${max_reference_duration}
+    drop_unsynthesized: ${drop_unsynthesized}
 
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_dir}/result.jsonl

@@ -5,10 +5,16 @@ This tutorial reads a NeMo-style audio manifest, normalizes each file to a
 results to JSONL. It composes `ManifestReader`, `ResampleAudioStage`, the generic
 `ASRStage` configured with `FasterWhisperASR`, and `ManifestWriterStage`.
 
-The defaults reproduce the eligible-sample inference contract in
-[`nkoluguri/integration-test`](https://github.com/nithinraok/Curator/tree/1e2d639946f28dfd289a0a9456480385d4480c28):
-beam size 5, built-in VAD enabled, timestamps disabled, and one forced language
-code per sample.
+The defaults follow the eligible-sample inference contract in
+[`nkoluguri/integration-test`](https://github.com/nithinraok/Curator/tree/1e2d639946f28dfd289a0a9456480385d4480c28)
+(beam size 5, built-in VAD enabled, one forced language code per sample) with
+one deliberate change: audio with more than `timestamps_min_duration_s` (30 s,
+one Whisper window) of speech after VAD is decoded with timestamps, while the
+reference disables them. Longer audio is decoded window by window, and without
+timestamps Faster-Whisper jumps a fixed 30 s after each window, dropping words
+that were not finished before the boundary. Shorter audio stays without
+timestamps: in a single window they can finish a sentence cut off at the clip's
+end with words that were never spoken.
 
 ## Requirements
 
@@ -22,13 +28,17 @@ Install the audio stack from the Curator repository root:
 
 ```bash
 # GPU (default tutorial configuration)
-uv sync --extra audio_cuda12
+uv sync --extra audio_cuda13
 
 # Or CPU only
 uv sync --extra audio_cpu
 
 source .venv/bin/activate
 ```
+
+`audio_cuda13` includes CUDA 12 cuBLAS because the published CTranslate2 wheels
+used by Faster-Whisper require it. The adapter loads these libraries for GPU
+inference; the remaining GPU dependencies use CUDA 13.
 
 `ResampleAudioStage` invokes `ffmpeg`, so input audio may use any format
 supported by the installed build. It writes PCM 16-bit, 16 kHz, mono WAV files
@@ -67,7 +77,7 @@ revision for node prefetch and worker model loading.
 | CPU compute type | `int8` |
 | Beam size | `5` |
 | Faster-Whisper VAD | Enabled |
-| Timestamps | Disabled |
+| Timestamp decoding | Audio with more than `30` seconds of speech after VAD (only text is written) |
 | Prediction field | `asr_prediction` |
 | Adapter extras field | `asr_extras` |
 

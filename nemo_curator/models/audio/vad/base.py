@@ -22,7 +22,7 @@ the canonical time-in-seconds result below.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 from typing import Any, Protocol, runtime_checkable
 
@@ -56,10 +56,15 @@ def _validate_detection_options(  # noqa: PLR0913
 
 @dataclass(frozen=True)
 class VADSegment:
-    """One half-open speech interval in seconds."""
+    """One half-open speech interval in seconds.
+
+    ``spans`` lists the ``(start, end)`` speech intervals, in seconds, that an
+    adapter merged into this segment; it is empty when the adapter merges none.
+    """
 
     start: float
     end: float
+    spans: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass
@@ -69,10 +74,13 @@ class VADResult:
     ``error`` is reserved for a failure attributable to this recording after a
     provider accepted the batch. Batch-wide inference failures should still be
     raised by the adapter because they cannot be assigned to one input safely.
+    ``exception`` keeps the exception behind ``error``, so a stage that fails on
+    VAD errors raises it unchanged.
     """
 
     segments: list[VADSegment]
     error: str | None = None
+    exception: BaseException | None = field(default=None, repr=False, compare=False)
 
 
 @runtime_checkable
@@ -82,6 +90,7 @@ class VADAdapter(Protocol):
     ``detect_batch`` receives stage-normalized items in input order.  Every
     item contains a contiguous mono waveform and its original ``sample_rate``.
     The adapter must return exactly one result per item in the same order.
+    Each item's result must not depend on the other items in the batch.
     """
 
     def download_weights_on_node(self) -> None:

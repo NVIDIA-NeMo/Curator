@@ -74,18 +74,14 @@ def test_start_copies_run_refreshes_and_check_does_not_modify_sources(
         "from pathlib import Path\nprint(Path(__file__).with_name('config.yaml').read_text())\n"
     )
     (source / "docker/common").mkdir(parents=True)
-    pip_log = tmp_path / "pip.log"
-    python = tmp_path / "python"
-    python.write_text(
-        '#!/bin/bash\nif [ "$1" = "-m" ]; then\n'
-        f'  printf "%s\\n" "$*" >> {shlex.quote(str(pip_log))}\n'
-        "  exit 0\nfi\n"
-        f'exec {shlex.quote(sys.executable)} "$@"\n'
-    )
-    python.chmod(0o755)
+    uv_log = tmp_path / "uv.log"
+    uv = tmp_path / "uv"
+    uv.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {shlex.quote(str(uv_log))}\n')
+    uv.chmod(0o755)
     env = {
         **os.environ,
-        "PYTHON": str(python),
+        "PYTHON": sys.executable,
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
         "CURATOR_BENCHMARK_SOURCE_MOUNT_DIR": str(source),
         "CURATOR_BENCHMARK_SOURCE_DIR": str(runtime),
         "CURATOR_BENCHMARK_CURATOR_REPO_DIR": str(source),
@@ -95,7 +91,11 @@ def test_start_copies_run_refreshes_and_check_does_not_modify_sources(
         if cmd[:2] == ["docker", "run"]:
             return subprocess.CompletedProcess(cmd, 0)
         assert cmd[:3] == ["docker", "exec", "test-container"]
-        return subprocess.run(cmd[3:], env=env, capture_output=True, text=True, check=check)  # noqa: S603
+        command = cmd[3:]
+        if command[:2] == ["bash", "-lc"]:
+            # Host login profiles must not override the simulated container's PATH.
+            command = ["bash", "-c", command[2]]
+        return subprocess.run(command, env=env, capture_output=True, text=True, check=check)  # noqa: S603
 
     monkeypatch.setattr(container_tool, "HOST_REPO_ROOT", source)
     monkeypatch.setattr(container_tool, "CONTAINER_BENCHMARK_SOURCE_MOUNT_DIR", source)
@@ -109,7 +109,7 @@ def test_start_copies_run_refreshes_and_check_does_not_modify_sources(
         == 0
     )
     assert (runtime / "benchmarking/config.yaml").read_text() == "original"
-    assert pip_log.exists() is (setup == "yes")
+    assert uv_log.exists() is (setup == "yes")
     assert not (runtime / "nemo_curator").exists()
 
     (source / "benchmarking/config.yaml").write_text("updated")
@@ -122,6 +122,6 @@ def test_start_copies_run_refreshes_and_check_does_not_modify_sources(
     assert (runtime / "benchmarking/config.yaml").read_text() == "updated"
     assert (runtime / "tutorials/example.py").read_text() == "updated tutorial"
     assert not (runtime / "benchmarking/obsolete.py").exists()
-    assert pip_log.exists() is (setup == "yes")
-    if pip_log.exists():
-        assert len(pip_log.read_text().splitlines()) == 1
+    assert uv_log.exists() is (setup == "yes")
+    if uv_log.exists():
+        assert len(uv_log.read_text().splitlines()) == 1

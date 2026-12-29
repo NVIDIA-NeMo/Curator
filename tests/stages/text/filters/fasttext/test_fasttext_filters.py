@@ -12,13 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from nemo_curator.stages.text.filters import DocumentFilter, ScoreFilter
+from nemo_curator.stages.text.filters import DocumentFilter, Filter, ScoreFilter
 from nemo_curator.stages.text.filters.fasttext import FastTextLangId
 from nemo_curator.tasks import DocumentBatch
 
@@ -101,7 +102,9 @@ def test_score_document_preserves_complete_fasttext_label(label: str, expected_l
     lang_id._fasttext_langid_model = Mock()
     lang_id._fasttext_langid_model.predict.return_value = ([[label]], [np.array([0.9])])
 
-    assert lang_id.score_document("Hello, world!") == str([0.9, expected_language])
+    metadata = lang_id.score_document("Hello, world!")
+    assert metadata == str([0.9, expected_language])
+    assert lang_id.keep_document(metadata)
 
 
 @pytest.mark.parametrize(
@@ -115,10 +118,13 @@ def test_score_document_preserves_complete_fasttext_label(label: str, expected_l
         ("ENG_LATN", "eng_Latn", True),
         ("eng_Cyrl", "eng_Latn", False),
         ("deu", "eng_Latn", False),
+        (None, "en-US", True),
+        ("en-US", "en-US", True),
+        ("en-US", "de-DE", False),
     ],
 )
 def test_keep_document_filters_language_or_language_script(
-    language_filter: str, prediction: str, expected: bool
+    language_filter: str | None, prediction: str, expected: bool
 ) -> None:
     lang_id = FastTextLangId(model_path="model.bin", lang=language_filter)
 
@@ -147,3 +153,71 @@ def test_fake_langid_filter_pipeline() -> None:
 
     expected_data = list_to_dataset(["a", "b", "d"])
     assert_datasets_equal(expected_data, filtered_data)
+
+
+@pytest.mark.parametrize("score", [0, 0.3, 0.9, 1, 1.00001])
+def test_keep_document_accepts_producer_metadata(score: float) -> None:
+    lang_id = FastTextLangId(model_path="model.bin")
+    assert lang_id.keep_document(str([score, "eng_Latn"])) is (score >= 0.3)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "",
+        "not metadata",
+        "None",
+        "{}",
+        "[]",
+        "[0.9]",
+        "[0.9, 'en', 'extra']",
+        "(0.9, 'en')",
+        "[True, 'en']",
+        "['0.9', 'en']",
+        "[1j, 'en']",
+        "[" + "9" * 900 + ", 'en']",
+        "[-0.1, 'en']",
+        "[2, 'en']",
+        "[1e999, 'en']",
+        "[0.9, None]",
+        "[0.9, {[]: 0}]",
+        "[0.9, {[]}]",
+        str([0.9, "e" * 129]),
+        "[" * 500 + "]" * 500,
+        " " * 1025,
+    ],
+)
+def test_keep_document_rejects_invalid_metadata(metadata: str) -> None:
+    with pytest.raises(ValueError, match="metadata"):
+        FastTextLangId(model_path="model.bin").keep_document(metadata)
+
+
+@pytest.mark.parametrize("metadata", [None, 0.9, [0.9, "en"]])
+def test_keep_document_rejects_non_string_metadata(metadata: object) -> None:
+    with pytest.raises(TypeError, match="score must be a string"):
+        FastTextLangId(model_path="model.bin").keep_document(metadata)
+
+
+def test_keep_document_does_not_execute_metadata(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    metadata = f"[__import__('pathlib').Path({str(marker)!r}).touch(), 'en']"
+    with pytest.raises(ValueError, match="metadata"):
+        FastTextLangId(model_path="model.bin").keep_document(metadata)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("executable", [False, True])
+def test_filter_reads_serialized_language_metadata(tmp_path: Path, executable: bool) -> None:
+    marker = tmp_path / "marker"
+    metadata = ["[0.9, 'eng_Latn']", "[0.2, 'eng_Latn']", "[0.9, 'deu_Latn']"]
+    if executable:
+        metadata[1] = f"[__import__('pathlib').Path({str(marker)!r}).touch(), 'eng_Latn']"
+    batch = DocumentBatch(data=pd.DataFrame({"language": metadata}), dataset_name="test")
+    stage = Filter(FastTextLangId(model_path="model.bin", lang="eng"), filter_field="language")
+    if executable:
+        with pytest.raises(ValueError, match="metadata"):
+            stage.process(batch)
+    else:
+        result = stage.process(batch)
+        assert result.to_pandas()["language"].tolist() == metadata[:1]
+    assert not marker.exists()

@@ -87,7 +87,7 @@ from nemo_curator.stages.audio.common import PreserveByValueStage
 
 # Filter by quality thresholds
 quality_filters = [
-    # Keep samples with WER &lt;= 50%
+    # Keep samples with WER <= 50%
     PreserveByValueStage(
         input_value_key="wer_pct",
         target_value=50.0,

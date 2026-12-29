@@ -54,6 +54,7 @@ class ImageWriterStage(ProcessingStage[ImageBatch, FileGroupTask]):
     name: str = "image_writer"
 
     def __post_init__(self) -> None:
+        self.output_dir = os.path.expanduser(self.output_dir)
         os.makedirs(self.output_dir, exist_ok=True)
         self._warned_images_per_tar: bool = False
 

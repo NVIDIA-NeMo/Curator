@@ -4,7 +4,7 @@
 #   {"audio_filepath": "/absolute/path/to/audio.wav"}
 #
 # Usage from the Curator repository root:
-#   uv run --extra audio_cuda12 python nemo_curator/config/run.py \
+#   uv run --extra audio_cuda13 python nemo_curator/config/run.py \
 #     --config-path ../../tutorials/audio/sed \
 #     --config-name pipeline \
 #     manifest_path=/absolute/path/to/input.jsonl \
@@ -47,7 +47,6 @@ stages:
     checkpoint_path: ${checkpoint_path}
     # Match the published Cnn14_DecisionLevelMax checkpoint frontend.
     sample_rate: 32000
-    waveform_key: null
     audio_filepath_key: audio_filepath
     save_npz: true
     output_dir: ${output_dir}

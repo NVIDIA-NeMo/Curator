@@ -85,7 +85,7 @@ output_format: long_textgrid
 silence_markers: ["", "sp", "sil", "spn", "<eps>"]
 create_rttm: true
 create_ctm: true
-# Files aligned per `mfa align` invocation (also MFAAlignmentStage.batch_size).
+# Files aligned per `mfa align` invocation (also ForcedAlignmentStage.batch_size).
 batch_size: 256
 
 stages:
@@ -93,7 +93,7 @@ stages:
     manifest_path: ${input_manifest}
     files_per_partition: 1
 
-  - _target_: nemo_curator.stages.audio.alignment.MFAAlignmentStage
+  - _target_: nemo_curator.stages.audio.alignment.ForcedAlignmentStage
     output_dir: ${output_dir}
     mfa_command: ${mfa_command}
     mfa_root_dir: ${mfa_root_dir}

@@ -1,0 +1,19 @@
+stage_id: DiarizationJobManifestStage
+category: preprocess
+summary: "Pair a text catalog with eligible voice clips and write the utterance jobs for TTS."
+tags: [writes_disk]
+domain: {language: any, style: single-speaker reference clips}
+resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: io}
+params_of_note:
+  strategy: "direct matches narrator and reference speaker; cross-lingual and target-domain sample texts for each reference speaker."
+  include_test_references: "By default, target-domain preparation excludes every speaker found in the test split before applying the language filter."
+io:
+  dependency_params: [texts, references]
+  outputs:
+    output: {kind: manifest}
+notes:
+  - "Inputs are paths to two JSONL catalogs. Reference clips must be at least five seconds long."
+  - "One EmptyTask produces one FileGroupTask containing the absolute path of the configured output manifest. Open the manifest to read the text, reference path and speaker for each synthesis job."
+  - "Choose a new output file for each run."
+verified: {params: mechanical, tags: mechanical, io: mechanical, resource: best_guess, domain: best_guess}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2026-12-07"}

@@ -40,7 +40,7 @@ def main() -> None:
         print("Build checks passed; native TensorRT-LLM still requires the GPU smoke check.")
         return
 
-    from nemo_curator.stages.audio.inference.indic_transcribe_trtllm_runtime import _require_tensorrt_llm
+    from nemo_curator.models.audio.asr.indic_transcribe_trtllm_runtime import _require_tensorrt_llm
 
     _require_tensorrt_llm()
     from cuda.bindings import runtime as cuda_runtime
@@ -53,18 +53,17 @@ def main() -> None:
     for name in (
         "nemo.collections.asr.models",
         "nemo_text_processing.text_normalization",
-        "nemo_curator.models.asr.indic_parakeet_rnnt_tensorrt",
+        "nemo_curator.models.audio.asr.indic_transcribe",
+        "nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt",
+        "nemo_curator.stages.audio.inference.asr.stage",
         "nemo_curator.stages.audio.metrics.wer",
         "nemo_curator.stages.audio.preprocessing.indic_asr",
-        "nemo_curator.stages.audio.inference.indic_transcribe",
         "nemo_curator.stages.audio.inference.lid.stage",
-        "nemo_curator.stages.audio.inference.parakeet",
         "nemo_curator.models.audio.lid.speechbrain",
         "nemo_curator.models.audio.lid.indic_transcribe",
         "nemo_curator.models.audio.lid.whisper",
         "nemo_curator.stages.audio.text_filtering",
         "nemo_curator.config.run",
-        "benchmarking.scripts.audio_indic_asr_benchmark",
         "benchmarking.scripts.utils",
         "torchcodec.decoders",
         "onnxruntime",

@@ -1,6 +1,6 @@
 # Single-Speaker Filtering with Streaming Sortformer
 
-Filter an ASR manifest to keep only audio files containing exactly one speaker, using [Streaming Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) for diarization with NeMo Curator's adapter-backed `InferenceSortformerStage`.
+Filter an ASR manifest to keep only audio files containing exactly one speaker, using [Streaming Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1) for diarization with NeMo Curator's adapter-backed `InferenceDiarizationStage`.
 
 The pipeline checkpoints each completed stage. If a run is interrupted,
 re-running with the same inputs, options, and `--output-dir` starts at the
@@ -73,7 +73,7 @@ python tutorials/audio/single_speaker_filter/run.py \
 ## Pipeline Stages
 
 1. **ManifestReader** — Reads the JSONL manifest and emits one `AudioTask` per entry.
-2. **InferenceSortformerStage** — The task-facing stage loads and normalizes each whole recording, then calls `NeMoSortformerAdapter` on the GPU. It adds `diar_segments` and `num_speakers` to each task.
+2. **InferenceDiarizationStage** — The task-facing stage loads and normalizes each whole recording, then calls `NeMoSortformerAdapter` on the GPU. It adds `diar_segments` and `num_speakers` to each task.
 3. **SingleSpeakerFilterStage** — Counts unique speakers from `diar_segments`. Keeps only entries with exactly 1 speaker; multi-speaker or zero-speaker entries produce an empty task (no output rows).
 4. **ManifestWriterStage** — Writes the surviving entries to the output JSONL manifest.
 
