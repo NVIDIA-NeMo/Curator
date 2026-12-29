@@ -1,5 +1,5 @@
 # Capability card: model/semantic facts a stage's Python source cannot reveal.
-stage_id: UTMOSFilterStage
+stage_id: MOSFilterStage
 category: quality
 summary: "Predict UTMOS mean-opinion-score (MOS) and filter/annotate audio by overall perceptual quality."
 tags: [produces_score, is_filter, needs_internet_first_run]
@@ -8,7 +8,7 @@ model_version: "utmos22_strong"   # torch.hub entrypoint; no immutable repositor
 domain: {language: any, style: speech}
 constraints:
   # No supported_sample_rates constraint: the stage accepts ANY input rate and resamples
-  # internally to 16 kHz (the `sample_rate` param) for inference, so no upstream resample is needed.
+  # internally to 16 kHz (adapter_kwargs.sample_rate) for inference, so no upstream resample is needed.
   input_duration_sweetspot_sec: {min: 1.0, max: 30.0}
 resource:
   cpus: 1.0
@@ -24,16 +24,17 @@ use_cases:
   avoid_for:
     - "music or non-speech"
     - "very short (<1s) clips"
-    - "separate quality dimensions -- use SIGMOSFilterStage; neither model guarantees detection of a particular defect"
+    - "separate quality dimensions -- use MOSDimensionsFilterStage; neither model guarantees detection of a particular defect"
 composition:
   typical_upstream: [MonoConversionStage, ResampleAudioStage, VADSegmentationStage]
-  typical_downstream: [SIGMOSFilterStage, AudioToDocumentStage]
+  typical_downstream: [MOSDimensionsFilterStage, AudioToDocumentStage]
 params_of_note:
   mos_threshold: "minimum score to keep (default 3.5); None disables gating. Outcome labels resolve to studio=4.0, general=3.4, lenient=2.5; these are policy starting points, not quality guarantees."
   action: "'annotate' keeps every clip and writes utmos_mos only when inference succeeds; an unscorable clip is retained without that key. Use this FIRST to audit scores. 'filter' drops unscorable clips and clips below mos_threshold. Default 'filter'."
   mode: "'task' (score the whole file), 'segments' (score each nested segment), or 'auto' (segments if a segments list is present, else task)."
   input_residency: "'waveform' requires a complete resident waveform/rate pair and never falls back; 'file' loads audio_filepath without persisting resident fields; 'auto' prefers a complete resident pair and otherwise loads the file, atomically replacing both resident fields only when exactly one was present. Ordinary file-only auto rows remain file-only."
-  sample_rate: "Internal UTMOS inference rate in Hz (default 16000). Input of ANY sample rate is resampled to this automatically, so this stage does NOT require an upstream ResampleAudioStage."
+  adapter_target: "MOS adapter class path (default nemo_curator.models.audio.utmos.UTMOSAdapter, which runs on CUDA when it is available, else on CPU)."
+  adapter_kwargs: "UTMOSAdapter options. sample_rate is the internal inference rate in Hz (default 16000); input of ANY sample rate is resampled to it automatically, so this stage does NOT require an upstream ResampleAudioStage."
 metrics:
   utmos_mos:                                    # the score_key this stage writes
     scale: {min: 0.0, max: 5.0, direction: higher_better}
@@ -94,7 +95,7 @@ semantic_facts:
   utmos_mos:
     meaning: "When scoring succeeds, the UTMOS-predicted overall perceptual speech naturalness/quality for the audio item that was scored; it is not a direct measurement of one specific defect."
     unit: "predicted MOS on a 0-5 scale (float, higher is better)"
-    provenance: "Predicted by utmos22_strong after the selected task/segment audio is internally resampled to sample_rate (default 16 kHz)."
+    provenance: "Predicted by utmos22_strong after the selected task/segment audio is internally resampled to adapter_kwargs.sample_rate (default 16 kHz)."
     scope: "mode='task' writes one top-level score for the current AudioTask; mode='segments' writes one score inside each nested segment; mode='auto' chooses segment scope whenever segments_key is present, otherwise task scope"
     propagation: "action='annotate' always retains the task/segment and adds the score only when scoring succeeds with a finite MOS; an input/model/inference failure or NaN/Inf output leaves the retained item without score_key. action='filter' removes the task or individual nested segments that fail the threshold or cannot be scored."
     counterexamples:
@@ -111,9 +112,9 @@ comparison:
   latency_hint: "lighter than SIGMOS (one small model)"
   config_complexity: "low (one threshold)"
   known_limitations: "predictor of human MOS, not a ground-truth measurement; speech-only; trained on synthetic (TTS/VC) speech, so treat it as a naturalness proxy"
-  choose_when: "you need ONE overall 'is this clip good enough' gate. For separate quality dimensions use SIGMOSFilterStage; for objective PESQ/STOI/SI-SDR estimates use TorchSquimQualityMetricsStage."
+  choose_when: "you need ONE overall 'is this clip good enough' gate. For separate quality dimensions use MOSDimensionsFilterStage; for objective PESQ/STOI/SI-SDR estimates use SpeechQualityMetricsStage."
 notes:
-  - "Sample rate: accepts any input rate and resamples internally to 16 kHz (the `sample_rate` param); no upstream ResampleAudioStage is required for this stage."
+  - "Sample rate: accepts any input rate and resamples internally to 16 kHz (adapter_kwargs.sample_rate); no upstream ResampleAudioStage is required for this stage."
   - "Workflow: run once with action='annotate' to inspect the utmos_mos distribution on YOUR data, then set mos_threshold (or a preset) and re-run with action='filter'."
   - "UTMOS vs SIGMOS vs SQUIM: UTMOS = one cheap overall MOS (use first, or when a single bar suffices); SIGMOS = 7 P.804 quality dimensions (use to accept/reject a specific degradation); SQUIM = objective PESQ/STOI/SI-SDR estimates (a different, non-MOS family)."
 caveats:

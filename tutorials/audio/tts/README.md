@@ -4,7 +4,7 @@ Synthesise multi-speaker conversation audio from text using Chatterbox TTS with 
 
 ## Overview
 
-This tutorial runs the `ChatterboxTTSStage` over a JSONL manifest of conversation turns and produces one WAV file per turn, with speaker voices cloned from a reference audio dataset and kept consistent within each conversation. It supports both the English-only model (`ChatterboxTTS`) and the multilingual model (`ChatterboxMultilingualTTS`, 23 languages), and caches outputs so re-runs reuse existing files.
+This tutorial runs the `TextToSpeechStage` over a JSONL manifest of conversation turns and produces one WAV file per turn, with speaker voices cloned from a reference audio dataset and kept consistent within each conversation. It supports both the English-only model (`ChatterboxTTS`) and the multilingual model (`ChatterboxMultilingualTTS`, 23 languages), and caches outputs so re-runs reuse existing files.
 
 Each cached `<hash>.wav` is written alongside a `<hash>.json` sidecar recording every setting that affected it (language, voice, sampling params, etc.). A cache hit is only trusted if the sidecar matches the current run's settings exactly, so changing any generation setting (e.g. switching `language`) always produces fresh audio instead of silently reusing a previous, differently-configured run's file. Cache entries are written atomically, so a crash mid-write can never leave a corrupt file that looks like a valid cache hit.
 
@@ -42,7 +42,7 @@ uv sync --extra audio_cuda13
 `chatterbox-tts` is **not** part of the `audio_common`/`audio_cuda13` extras. It
 hard-pins `transformers==5.2.0` and `torch==2.6.0`, which are incompatible with
 Curator's pinned stack (`transformers>=4.56,<5.0`, `torch==2.11.0`) and would
-make the audio extras unresolvable. Instead, `ChatterboxTTSStage` declares a Ray
+make the audio extras unresolvable. Instead, `TextToSpeechStage` declares a Ray
 `runtime_env` that pip-installs `chatterbox-tts` (plus `setuptools<81`, which
 still provides the `pkg_resources` its watermarker needs) into an **isolated
 virtualenv** at runtime, so its conflicting pins never touch the main
@@ -57,7 +57,7 @@ Curator's main environment.
 
 If you have already provisioned chatterbox in a dedicated environment and want
 to reuse it instead of the auto-managed one, disable the isolated runtime with
-`ChatterboxTTSStage(...).with_(runtime_env={})`.
+`TextToSpeechStage(...).with_(runtime_env={})`.
 
 ## Dataset
 
@@ -78,7 +78,7 @@ This tutorial needs two inputs you provide: a **turn manifest** and a **referenc
 {"conversation_id": "conv001", "speaker": "Bob", "utterance": "I'm doing well, thanks!"}
 ```
 
-`text` is read when `utterance` is empty. All input and output key names are configurable on `ChatterboxTTSStage` (`conversation_id_key`, `speaker_key`, `utterance_key`, `text_key`, `audio_filepath_key`, `duration_key`, `reference_voice_key`).
+`text` is read when `utterance` is empty. All input and output key names are configurable on `TextToSpeechStage` (`conversation_id_key`, `speaker_key`, `utterance_key`, `text_key`, `audio_filepath_key`, `duration_key`, `reference_voice_key`).
 
 **Reference voices dataset** — one of two layouts:
 
@@ -122,8 +122,8 @@ Results are written to `/data/tts_output/result.jsonl`.
 | `reference_voices_dataset` | *(required)* | Root directory of reference audio |
 | `output_dir` | *(required)* | Root output directory; result manifest is `${output_dir}/result.jsonl` |
 | `language` | `null` (English) | ISO 639-1 code for the multilingual model |
-| `device` | `cuda` | Torch device for inference |
-| `cache_dir` | `null` | HuggingFace cache for Chatterbox weights |
+| `device` | `cuda` | Torch device for inference (passed to the stage as `adapter_kwargs.device`) |
+| `cache_dir` | `null` | HuggingFace cache for Chatterbox weights (passed as `adapter_kwargs.cache_dir`) |
 | `sample_rate` | `24000` | Output WAV sample rate. Chatterbox always synthesises at 24000 Hz; a different value here is honored by resampling the output before writing |
 | `cfg_weight` | `0.5` | Classifier-free guidance weight |
 | `exaggeration` | `0.5` | Emotion exaggeration (float, or `[min, max]` to randomise per conversation) |
@@ -169,7 +169,7 @@ Supported languages: `ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`,
 
 Reads the JSONL turn manifest line-by-line and emits one `AudioTask` per turn (no Pandas; ~1x file-size memory).
 
-### Stage 2: `ChatterboxTTSStage`
+### Stage 2: `TextToSpeechStage`
 
 Loads the English or multilingual Chatterbox model, assigns each speaker a reference voice (consistent within a conversation), and synthesises audio for each turn. Output filenames are deterministic (hash of conversation/speaker/text/reference), so existing files are reused on re-runs. Runs on GPU with `batch_size=1` (turns are synthesised serially) — both are declared on the stage itself, not the tutorial.
 
@@ -209,18 +209,18 @@ Results are written to `${output_dir}/result.jsonl`. Each line is the input turn
 
 ## Composability
 
-`ChatterboxTTSStage` is a regular `AudioTask` stage, so it drops into any custom pipeline alongside other audio stages, e.g. computing duration for each generated turn:
+`TextToSpeechStage` is a regular `AudioTask` stage, so it drops into any custom pipeline alongside other audio stages, e.g. computing duration for each generated turn:
 
 ```python
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio.common import GetAudioDurationStage, ManifestReader
-from nemo_curator.stages.audio.tts import ChatterboxTTSStage
+from nemo_curator.stages.audio.tts import TextToSpeechStage
 
 pipeline = Pipeline(
     name="custom",
     stages=[
         ManifestReader(manifest_path="turns.jsonl"),
-        ChatterboxTTSStage(
+        TextToSpeechStage(
             output_audio_dir="out/audio",
             reference_voices_dataset="reference_voices",
         ),

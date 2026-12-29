@@ -224,7 +224,7 @@ def test_mcp_checkpoint_planner_fails_closed_for_compound_scalar_feedback(
                 "params": {"manifest_path": str(tmp_path / "input.jsonl")},
             },
             {
-                "ref": "SIGMOSFilterStage",
+                "ref": "MOSDimensionsFilterStage",
                 "params": {
                     "action": "annotate",
                     "mode": "task",
@@ -254,7 +254,7 @@ def test_mcp_checkpoint_planner_fails_closed_for_compound_scalar_feedback(
 
     result = tool(
         recipe=recipe,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_value=4.1,
     )
 
@@ -274,7 +274,7 @@ def test_mcp_checkpoint_planner_accepts_complete_compound_conditions(
                 "params": {"manifest_path": str(tmp_path / "input.jsonl")},
             },
             {
-                "ref": "SIGMOSFilterStage",
+                "ref": "MOSDimensionsFilterStage",
                 "params": {
                     "action": "annotate",
                     "mode": "task",
@@ -304,7 +304,7 @@ def test_mcp_checkpoint_planner_accepts_complete_compound_conditions(
 
     result = tool(
         recipe=recipe,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_conditions={"sigmos_ovrl": 3.8, "sigmos_sig": 3.6},
     )
 

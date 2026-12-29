@@ -12,12 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Observational resource metrics for audio pipeline execution."""
+"""Torch-free audio stage helpers: per-row notes and observational resource metrics."""
 
 from __future__ import annotations
 
 import sys
 from typing import Any
+
+
+def set_note(data: dict[str, Any], key: str, value: Any, notes_key: str) -> None:  # noqa: ANN401
+    """Write ``data[notes_key][key] = value``, replacing a missing or non-mapping notes field."""
+    notes = data.get(notes_key)
+    if not isinstance(notes, dict):
+        notes = {}
+        data[notes_key] = notes
+    notes[key] = value
 
 
 def begin_resource_probe(stage: Any) -> bool:  # noqa: ANN401

@@ -238,12 +238,9 @@ def _isolate_smoke_outputs(bound: _SmokeBound, rpt: SmokeReport) -> _SmokeBound:
                     aliases,
                 )
 
-            if stage.ref == "PyAnnoteDiarizationStage" and stage.params.get(
-                "write_rttm",
-                True,
-            ):
-                stage.params["write_rttm"] = False
-                rpt.notes.append("disabled source-adjacent PyAnnote RTTM side output for smoke")
+            if stage.ref == "InferenceDiarizationStage" and stage.params.get("rttm_next_to_audio", False):
+                stage.params["rttm_next_to_audio"] = False
+                rpt.notes.append("disabled source-adjacent RTTM side output (rttm_next_to_audio) for smoke")
 
             if stage.ref in {"SplitLongAudioStage", "SplitASRAlignJoinStage"}:
                 stage.params["output_dir"] = _smoke_output_path(

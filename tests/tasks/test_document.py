@@ -36,3 +36,15 @@ def test_to_pandas_preserves_arrow_string_storage(string_type: pa.DataType) -> N
     assert dataframe["text"].tolist()[::2] == ["first", "third"]
     assert pd.isna(dataframe["text"].iloc[1])
     assert dataframe["score"].dtype == "int64"
+
+
+def test_to_pyarrow_drops_pandas_index_after_filtering() -> None:
+    """A filtered DataFrame keeps a sparse index; it must not become a data column."""
+    dataframe = pd.DataFrame({"id": [0, 1, 2, 3], "text": ["a", "b", "c", "d"]})
+    filtered = dataframe[dataframe["id"] != 1]
+    assert list(filtered.index) == [0, 2, 3]
+
+    table = DocumentBatch(dataset_name="test", data=filtered).to_pyarrow()
+
+    assert table.column_names == ["id", "text"]
+    assert table.to_pydict() == {"id": [0, 2, 3], "text": ["a", "c", "d"]}

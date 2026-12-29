@@ -13,7 +13,7 @@ No model in this stage takes a prompt.
 | Languages | Indic Transcribe (primary) | Recovery |
 | --- | --- | --- |
 | Hindi (`hi`) | The language code, `hi` | Parakeet-Riva, a Hindi model on the TensorRT engine of the Indic Parakeet bundle that [../README.md](../README.md) builds |
-| Assamese (`as`), Bengali (`bn`), Bodo (`brx`), Dogri (`doi`), Gujarati (`gu`), Kannada (`kn`), Konkani (`kok`), Kashmiri (`ks`), Maithili (`mai`), Malayalam (`ml`), Manipuri (`mni`), Marathi (`mr`), Nepali (`ne`), Odia (`or`), Punjabi (`pa`), Sanskrit (`sa`), Santali (`sat`), Sindhi (`sd`), Tamil (`ta`), Telugu (`te`), Urdu (`ur`) | The language code, e.g. `ta` | IndicConformer: the language's own checkpoint, `ai4bharat/indicconformer_stt_<code>_hybrid_ctc_rnnt_large`, at the revision `pipeline.yaml` pins for it |
+| Assamese (`as`), Bengali (`bn`), Bodo (`brx`), Dogri (`doi`), Gujarati (`gu`), Kannada (`kn`), Konkani (`kok`), Kashmiri (`ks`), Maithili (`mai`), Malayalam (`ml`), Manipuri (`mni`), Marathi (`mr`), Nepali (`ne`), Odia (`or`), Punjabi (`pa`), Sanskrit (`sa`), Santali (`sat`), Sindhi (`sd`), Tamil (`ta`), Telugu (`te`), Urdu (`ur`) | The language code, e.g. `ta` | IndicConformer: the language's own checkpoint, `ai4bharat/indicconformer_stt_<code>_hybrid_ctc_rnnt_large`, at the revision `pipeline.yaml` pins for it, on the TensorRT encoder bundle that [../README.md](../README.md) builds from it |
 
 ## Stages
 
@@ -30,7 +30,8 @@ No model in this stage takes a prompt.
 6. `ParakeetRiva_recovery` transcribes the Hindi clips into `fallback_model_prediction`; clips in other languages pass
    through it unchanged.
 7. `IndicConformer_recovery` transcribes the clips in the other 21 languages into `fallback_model_prediction`, one
-   checkpoint per language on a whole GPU, then releases the clips' samples.
+   checkpoint and TensorRT encoder per language on a whole GPU (Malayalam and Tamil keep the PyTorch encoder), then
+   releases the clips' samples.
 8. `WhisperHallucination_asr` checks the recovery transcript the same way; a clean one clears the primary's
    hallucination flag (note `recovered:asr`).
 9. `SelectBestPredictionStage` writes `best_prediction`: the primary, or the recovery when it cleared the primary's flag

@@ -29,20 +29,19 @@ shared:
     original_channels_key: original_channels
 
   inference_sortformer_stage:
-    _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceSortformerStage
+    _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceDiarizationStage
     model_id: ${model_dir}/sortformer.nemo
-    model_path: ${model_dir}/sortformer.nemo
     waveform_key: waveform
     rttm_out_dir: ${output_dir}/rttm
-    # null keeps the checkpoint's own streaming settings.
-    chunk_len: null
-    chunk_left_context: null
-    chunk_right_context: null
-    fifo_len: null
-    spkcache_update_period: null
-    spkcache_len: null
     fail_on_audio_error: true
     adapter_kwargs:
+      # null keeps the checkpoint's own streaming settings.
+      chunk_len: null
+      chunk_left_context: null
+      chunk_right_context: null
+      fifo_len: null
+      spkcache_update_period: null
+      spkcache_len: null
       precision: fp32
       compile_encoder: false
     resources:
@@ -139,7 +138,7 @@ shared:
       kv_cache_free_gpu_memory_fraction: 0.1
       cross_kv_cache_fraction: 0.1
     resources:
-      gpu_memory_gb: 40  # the encoder's TensorRT context needs about 40 GB whatever the batch
+      gpu_memory_gb: 48  # the encoder's TensorRT context needs about 40 GB whatever the batch: one actor per GPU
 
   whisper_lang_i_d_tertiary:
     <<: *whisper_lid

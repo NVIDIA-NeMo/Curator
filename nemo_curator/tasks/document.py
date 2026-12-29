@@ -39,7 +39,9 @@ class DocumentBatch(Task[pa.Table | pd.DataFrame]):
         if isinstance(self.data, pa.Table):
             return self.data
         elif isinstance(self.data, pd.DataFrame):
-            return pa.Table.from_pandas(self.data)
+            # The pandas index carries no document data. Filters leave a sparse index behind, which
+            # pyarrow would otherwise store as an extra "__index_level_0__" column on only some batches.
+            return pa.Table.from_pandas(self.data, preserve_index=False)
         else:
             msg = f"Cannot convert {type(self.data)} to PyArrow table"
             raise TypeError(msg)

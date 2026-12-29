@@ -1172,7 +1172,7 @@ def _reachable_conditional_writes(walk: _Walk, contract: StageContract) -> list[
     ``requires_keys`` names literal keys, in the write's own scope, that must already exist for
     the branch to run. A file-hydration branch that only REPLACES an incomplete resident pair
     cannot fire on a plain manifest, so its tensor write must neither seed residency (a
-    spurious ``tensor_into_sink`` on ``UTMOSFilterStage() -> ManifestWriterStage``) nor be
+    spurious ``tensor_into_sink`` on ``MOSFilterStage() -> ManifestWriterStage``) nor be
     credited as a possible output. A write with no ``requires_keys`` is always reachable.
     Reachability is judged against guaranteed AND possible keys -- a possible key can enable a
     possible branch -- which is the conservative direction for the tensor gate.

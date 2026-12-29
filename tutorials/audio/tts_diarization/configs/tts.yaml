@@ -15,12 +15,13 @@ device: cuda
 stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${input_manifest}
-  - _target_: nemo_curator.stages.audio.tts.ChatterboxTTSStage
+  - _target_: nemo_curator.stages.audio.tts.TextToSpeechStage
     reference_audio_key: reference_audio
     output_audio_dir: ${output_dir}/audio
     min_reference_duration: 5.0
     language: null
-    device: ${device}
+    adapter_kwargs:
+      device: ${device}
     sample_rate: 24000
     temperature: 0.8
     cfg_weight: 0.5

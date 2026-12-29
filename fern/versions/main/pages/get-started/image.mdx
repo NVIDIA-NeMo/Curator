@@ -159,7 +159,7 @@ pipeline.add_stage(ImageEmbeddingStage(
     verbose=True,
 ))
 
-# Stage 4: Filter by aesthetic quality (keep images with score &gt;= 0.5)
+# Stage 4: Filter by aesthetic quality (keep images with score >= 0.5)
 pipeline.add_stage(ImageAestheticFilterStage(
     model_dir="~/nemo_curator/models",
     score_threshold=0.5,
@@ -168,7 +168,7 @@ pipeline.add_stage(ImageAestheticFilterStage(
     verbose=True,
 ))
 
-# Stage 5: Filter NSFW content (remove images with score &gt;= 0.5)
+# Stage 5: Filter NSFW content (remove images with score >= 0.5)
 pipeline.add_stage(ImageNSFWFilterStage(
     model_dir="~/nemo_curator/models",
     score_threshold=0.5,

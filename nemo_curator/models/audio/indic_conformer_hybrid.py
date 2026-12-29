@@ -59,8 +59,8 @@ from typing import Any, Literal
 import numpy as np
 from loguru import logger
 
-from nemo_curator.models.asr.base import ASRResult
-from nemo_curator.stages.audio.inference.audio_chunking import (
+from nemo_curator.models.audio.asr.base import ASRResult
+from nemo_curator.models.audio.audio_chunking import (
     engine_chunk_duration,
     has_audio_longer_than,
     merge_chunk_texts,
@@ -69,6 +69,18 @@ from nemo_curator.stages.audio.inference.audio_chunking import (
 
 _TARGET_SR = 16_000
 _MAX_CHUNK_DURATION_SEC = 40.0
+
+
+def load_engine_metadata(engine_dir: str | Path) -> dict[str, Any]:
+    """Load and validate an IndicConformer TensorRT bundle manifest."""
+    from nemo_curator.models.audio.tensorrt_encoder import load_engine_metadata as _load_engine_metadata
+
+    return _load_engine_metadata(
+        engine_dir,
+        model_type="indic_conformer_hybrid",
+        required_positive_ints=("sample_rate", "feature_count", "subsampling_factor", "encoder_dim"),
+    )
+
 
 # Set once ``_apply_multisoftmax_patches`` has run.
 _PATCHED = False
@@ -346,7 +358,7 @@ def _apply_multisoftmax_patches() -> None:  # noqa: C901, PLR0915
 
 
 class IndicConformerHybridASR:
-    """AI4Bharat IndicConformer hybrid adapter for #1967's generic ASR stage."""
+    """AI4Bharat IndicConformer hybrid adapter for ``ASRStage``."""
 
     def __init__(
         self,
@@ -458,8 +470,7 @@ class IndicConformerHybridASR:
 
     def _resolve_tensorrt_bundle(self) -> tuple[dict[str, Any], Path, Path]:
         """Validate and resolve the three local TensorRT bundle artifacts."""
-        from nemo_curator.stages.audio.inference.indic_conformer_tensorrt import load_engine_metadata
-        from nemo_curator.stages.audio.inference.tensorrt_encoder import ENGINE_FILENAME, MODEL_FILENAME
+        from nemo_curator.models.audio.tensorrt_encoder import ENGINE_FILENAME, MODEL_FILENAME
 
         engine_dir = self.tensorrt_engine_dir
         if engine_dir is None:
@@ -540,7 +551,7 @@ class IndicConformerHybridASR:
 
     def _enable_tensorrt_encoder(self, engine_path: Path) -> None:
         """Replace only the bundled NeMo model's encoder with TensorRT."""
-        from nemo_curator.stages.audio.inference.tensorrt_encoder import TensorRTEncoder
+        from nemo_curator.models.audio.tensorrt_encoder import TensorRTEncoder
 
         metadata = self._trt_metadata
         if metadata is None:
@@ -666,7 +677,7 @@ class IndicConformerHybridASR:
         if not chunks:
             return [""] * len(waveforms), original_languages
         chunk_languages = [original_languages[owner] for owner in owners]
-        texts, _ = self._generate_chunks(chunks, chunk_sample_rates, chunk_languages, mode)
+        texts = self._generate_chunks(chunks, chunk_sample_rates, chunk_languages, mode)
 
         if requires_merge:
             return merge_chunk_texts(texts, owners, len(original_languages)), original_languages
@@ -681,7 +692,7 @@ class IndicConformerHybridASR:
         sample_rates: list[int],
         lang_codes: list[str],
         mode: str,
-    ) -> tuple[list[str], list[str]]:
+    ) -> list[str]:
         """Batch already bounded chunks by duration and restore chunk order."""
         import torch
 
@@ -715,7 +726,7 @@ class IndicConformerHybridASR:
             original_indices = [original_indices[index] for index in duration_order]
 
             if not prepared:
-                return texts, langs_out
+                return texts
             max_rows = len(prepared)
             if self._trt_encoder is not None:
                 max_rows = self._trt_encoder.max_input_shape("audio_signal")[0]
@@ -731,7 +742,7 @@ class IndicConformerHybridASR:
                 batch_texts = self._decode_encoded_batch(encoded, encoded_len, group_languages, mode)
                 for original_index, text in zip(group_indices, batch_texts, strict=True):
                     texts[original_index] = text
-        return texts, langs_out
+        return texts
 
     def _decode_encoded_batch(
         self,

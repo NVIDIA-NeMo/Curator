@@ -54,13 +54,12 @@ runs:
         done
 
     - name: Normalize repo name to lowercase
+      id: repo
       shell: bash
       env:
         REPO: ${{ inputs.repo-name }}
-        REGISTRY: ${{ inputs.container-registry }}
       run: |
-        echo "REPO_LOWER=${REPO,,}" >> "$GITHUB_ENV"
-        echo "container-registry=${REGISTRY}" >> "$GITHUB_ENV"
+        echo "lower=${REPO,,}" >> "$GITHUB_OUTPUT"
 
     - name: Get last merged PR
       shell: bash
@@ -68,8 +67,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         REPO_NAME: ${{ inputs.repo-name }}
-        REGISTRY: ${{ env.container-registry }}
-        REPO_LOWER: ${{ env.REPO_LOWER }}
+        REGISTRY: ${{ inputs.container-registry }}
+        REPO_LOWER: ${{ steps.repo.outputs.lower }}
       run: |
         LAST_PRS=$(gh api graphql \
           -F owner="NVIDIA-NeMo" \
@@ -101,14 +100,14 @@ runs:
         push: true
         context: .
         cache-from: |
-          type=registry,ref=${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}-buildcache,mode=max
-          type=registry,ref=${{ env.container-registry }}/${{ env.REPO_LOWER }}:main-buildcache,mode=max
+          type=registry,ref=${{ inputs.container-registry }}/${{ steps.repo.outputs.lower }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}-buildcache,mode=max
+          type=registry,ref=${{ inputs.container-registry }}/${{ steps.repo.outputs.lower }}:main-buildcache,mode=max
           ${{ steps.cache_from.outputs.LAST_PRS }}
         cache-to: |
-          type=registry,ref=${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}-buildcache,mode=max
+          type=registry,ref=${{ inputs.container-registry }}/${{ steps.repo.outputs.lower }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}-buildcache,mode=max
         build-args: |
           CURATOR_EXTRA=
         no-cache: false
         tags: |
-          ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}
-          ${{ env.container-registry }}/${{ env.REPO_LOWER }}:${{ github.sha }}
+          ${{ inputs.container-registry }}/${{ steps.repo.outputs.lower }}:${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number || 0 }}
+          ${{ inputs.container-registry }}/${{ steps.repo.outputs.lower }}:${{ github.sha }}

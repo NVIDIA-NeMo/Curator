@@ -40,9 +40,7 @@ from .base import (
 
 _TARGET_SAMPLE_RATE = 16_000
 _MIN_MODEL_SAMPLES = 400
-_DEFAULT_RUNTIME_CLASS_PATH = (
-    "nemo_curator.stages.audio.inference.indic_transcribe_trtllm_runtime.IndicTranscribeTRTLLM"
-)
+_DEFAULT_RUNTIME_CLASS_PATH = "nemo_curator.models.audio.asr.indic_transcribe_trtllm_runtime.IndicTranscribeTRTLLM"
 _ENGINE_FILES = (
     "encoder/encoder.plan",
     "encoder/config.json",
@@ -134,10 +132,9 @@ class IndicTranscribeLIDAdapter:
     max_new_tokens: int = 1
     prompt_text: str | None = None
     max_duration_sec: float = 40.0
-    # The reference prebuilt engine profiles at least 32 encoder frames. A
-    # one-second floor matches the reference stage and keeps direct adapter use
-    # comfortably inside that profile instead of relying on a wrapping stage to
-    # reject sub-profile clips first.
+    # The prebuilt engine profiles at least 32 encoder frames. A one-second
+    # floor keeps direct adapter use comfortably inside that profile instead
+    # of relying on a wrapping stage to reject sub-profile clips first.
     min_duration_sec: float = 1.0
     candidate_languages: list[str] | None = None
     model_batch_size: int = 32
@@ -278,7 +275,8 @@ class IndicTranscribeLIDAdapter:
         for start in range(0, len(waveforms), batch_size):
             chunk = waveforms[start : start + batch_size]
             lengths = [min(waveform.numel(), self.max_samples) for waveform in chunk]
-            pad_length = min(max(lengths), self.max_samples)
+            # Pad to at least the model minimum, as ASR does, so a short clip reads the same in any batch.
+            pad_length = min(max(*lengths, _MIN_MODEL_SAMPLES), self.max_samples)
             padded = [_pad_or_trim(waveform, pad_length) for waveform in chunk]
             feature_lengths = [min(max(length, _MIN_MODEL_SAMPLES), pad_length) for length in lengths]
 

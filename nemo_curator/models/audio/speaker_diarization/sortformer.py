@@ -249,19 +249,17 @@ def _bounded_nemo_process_signal(
 class NeMoSortformerAdapter:
     """Run NeMo Streaming Sortformer on stage-prepared mono waveforms.
 
-    ``model_path`` takes precedence over ``model_id``. If neither denotes a
-    local ``.nemo`` file, ``model_id`` is resolved as a Hugging Face repository
-    and its first lexically sorted ``.nemo`` file is used.
+    ``model_id`` is a local ``.nemo`` file, a directory holding one, a Hugging
+    Face repository (its first lexically sorted ``.nemo`` file is used), or a
+    NeMo catalog name without ``/``, which NeMo's ``from_pretrained`` resolves.
 
     Streaming fields default to Curator's maintained v2.1 preset. Set an
     individual field to ``None`` to retain that checkpoint value.
     """
 
     model_id: str = _DEFAULT_MODEL_ID
-    model_path: str | None = None
     cache_dir: str | None = None
     sample_rate: int = _DEFAULT_SAMPLE_RATE
-    preloaded_model: Any = field(default=None, repr=False)
 
     chunk_len: int | None = 340
     chunk_left_context: int | None = 1
@@ -282,8 +280,8 @@ class NeMoSortformerAdapter:
     _device: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.model_id, str) or (not self.model_id.strip() and self.model_path is None):
-            msg = "NeMoSortformerAdapter.model_id must be non-empty when model_path is not set"
+        if not isinstance(self.model_id, str) or not self.model_id.strip():
+            msg = "NeMoSortformerAdapter.model_id must be a non-empty string"
             raise ValueError(msg)
         if isinstance(self.sample_rate, bool) or not isinstance(self.sample_rate, Integral) or self.sample_rate <= 0:
             msg = f"NeMoSortformerAdapter.sample_rate must be a positive integer, got {self.sample_rate!r}"
@@ -358,8 +356,6 @@ class NeMoSortformerAdapter:
         return nemo_files[0]
 
     def _local_model_path(self) -> Path | None:
-        if self.model_path is not None:
-            return Path(self.model_path).expanduser()
         candidate = Path(self.model_id).expanduser()
         if candidate.is_file() or candidate.suffix == ".nemo":
             return candidate
@@ -375,13 +371,15 @@ class NeMoSortformerAdapter:
                 raise FileNotFoundError(msg)
             return local_path.resolve()
 
+        if "/" not in self.model_id:
+            # A NeMo catalog name: NeMo's own lookup downloads (or reuses) the checkpoint it names.
+            model_cls = _sortformer_model_class()
+            return Path(model_cls.from_pretrained(self.model_id, return_model_file=True))
         repo_dir = Path(_snapshot_download(self.model_id, self.cache_dir))
         return self._find_nemo_file(repo_dir, source=f"model_id={self.model_id!r}")
 
     def download_weights_on_node(self) -> None:
         """Resolve the local checkpoint without constructing a NeMo model."""
-        if self.preloaded_model is not None:
-            return
         self._resolve_model_path()
 
     def _restore_model(self, model_path: Path, device: Any) -> Any:  # noqa: ANN401
@@ -392,26 +390,6 @@ class NeMoSortformerAdapter:
             strict=self.strict,
         )
 
-    @staticmethod
-    def _preloaded_model_device(model: Any, torch: Any, *, fallback: Any) -> Any:  # noqa: ANN401
-        """Infer an injected model's placement without moving caller-owned state."""
-        for accessor_name in ("parameters", "buffers"):
-            accessor = getattr(model, accessor_name, None)
-            if not callable(accessor):
-                continue
-            try:
-                tensor = next(iter(accessor()))
-            except StopIteration:
-                continue
-            device = getattr(tensor, "device", None)
-            if device is not None:
-                return torch.device(device)
-
-        model_device = getattr(model, "device", None)
-        if isinstance(model_device, (str, torch.device)):
-            return torch.device(model_device)
-        return torch.device(fallback)
-
     def load_model(self, *, num_gpus: int) -> None:
         """Load and configure one worker-local Sortformer checkpoint."""
         if self._model is not None:
@@ -421,36 +399,19 @@ class NeMoSortformerAdapter:
             raise ValueError(msg)
 
         torch = _torch_module()
-        model = self.preloaded_model
-        if model is None:
-            if num_gpus and not torch.cuda.is_available():
-                msg = "NeMoSortformerAdapter received num_gpus=1, but CUDA is not available"
-                raise RuntimeError(msg)
-            if not num_gpus and self.precision != "fp32":
-                msg = f"NeMoSortformerAdapter precision={self.precision!r} requires one GPU"
-                raise ValueError(msg)
-            self._device = torch.device("cuda" if num_gpus else "cpu")
-            model = self._restore_model(self._resolve_model_path(), self._device)
-            move_model = True
-        else:
-            self._device = self._preloaded_model_device(
-                model,
-                torch,
-                fallback="cuda" if num_gpus else "cpu",
-            )
-            if self.precision != "fp32" and self._device.type != "cuda":
-                msg = (
-                    f"NeMoSortformerAdapter precision={self.precision!r} requires the preloaded model "
-                    f"to be on CUDA; found {self._device}"
-                )
-                raise ValueError(msg)
-            move_model = False
+        if num_gpus and not torch.cuda.is_available():
+            msg = "NeMoSortformerAdapter received num_gpus=1, but CUDA is not available"
+            raise RuntimeError(msg)
+        if not num_gpus and self.precision != "fp32":
+            msg = f"NeMoSortformerAdapter precision={self.precision!r} requires one GPU"
+            raise ValueError(msg)
+        self._device = torch.device("cuda" if num_gpus else "cpu")
+        model = self._restore_model(self._resolve_model_path(), self._device)
         self._model = model
         try:
-            if move_model:
-                move = getattr(model, "to", None)
-                if callable(move):
-                    move(self._device)
+            move = getattr(model, "to", None)
+            if callable(move):
+                move(self._device)
             model.eval()
             self._configure_streaming(model)
             self._extend_positional_encoding(model)
@@ -682,6 +643,3 @@ class NeMoSortformerAdapter:
                 msg = "NeMo Sortformer could not read one or more file inputs"
                 raise DiarizationInputError(msg) from exc
         return results
-
-
-_parse_sortformer_segments = parse_sortformer_segments

@@ -8,7 +8,7 @@ shared:
     sample_rate_key: sample_rate
     keep_waveform: true
     name: QwenOmni_primary
-    adapter_target: nemo_curator.models.asr.qwen_omni.QwenOmniASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.qwen_omni.QwenOmniASRAdapter
     model_id: ${model_id}
     default_language: en
     supported_language_codes: [en, zh, ko, ja, de, ru, it, fr, es, pt, ms, nl, id, tr, vi, yue, ar, ur]
@@ -50,7 +50,7 @@ shared:
     sample_rate_key: sample_rate
     keep_waveform: false
     name: QwenASR_recovery
-    adapter_target: nemo_curator.models.asr.qwen_asr.QwenASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.qwen_asr.QwenASRAdapter
     model_id: ${recovery_model_id}
     default_language: en
     supported_language_codes: [en]
