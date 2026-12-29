@@ -28,7 +28,7 @@ This tutorial requires at least one NVIDIA CUDA GPU (the local SNS and EEE stage
 | **Parallel** (`1_2_parallel.py`) | **2× GPUs, ≥ 24 GiB VRAM each** (or **2× 46+ GiB** for packed SNS workers) | Runs SNS and EEE concurrently. On 24 GiB GPUs, set `sns_workers: 1` and `sns_gpus_per_worker: 1.0`. The default `configs/omni_fuse_hybrid.yaml` packs 2 SNS workers onto one 46 GiB GPU (`sns_gpus_per_worker: 0.5`) and reserves a second GPU for EEE. |
 | **Optional self-hosted API models** | **+3× 46+ GiB GPUs** | `serve_models.py` (NeMo Curator `InferenceServer`) serving `Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16` (`--describer-tp 2`; or `1` on 80+ GiB GPUs) + `Nemotron-3.5-Embed-1B-BF16` (1 GPU), isolated from pipeline GPUs via `CUDA_VISIBLE_DEVICES`. |
 
-- **Storage & RAM**: ~35 GB free disk for Hugging Face model caches and ≥ 32 GiB system RAM.
+- **Storage & RAM**: ~35 GB free disk for Hugging Face model caches (~100 GB if self-hosting both API models via `serve_models.py`, which adds ~62 GB for `Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16` and ~3 GB for `Nemotron-3.5-Embed-1B-BF16`) and ≥ 32 GiB system RAM.
 - **Development & test environment**: Developed and tested on NVIDIA A40 GPUs (46 GiB VRAM each, 8-GPU node with 128 CPU cores / 1 TiB RAM) — using 1 A40 for sequential runs, 2 A40s for `1_2_parallel.py`, and 3 additional A40s when self-hosting via `serve_models.py`.
 
 ## Setup
@@ -80,7 +80,7 @@ docker run --gpus all --ipc=host --shm-size=16g --rm -it \
   omnifuse-tutorial
 ```
 
-Inside the container, run `hf auth login` once if your host `~/.cache/huggingface` is not already authenticated.
+Inside the container, run `hf auth login` once if your host `~/.cache/huggingface` is not already authenticated. The image installs the default API-first dependencies; if you plan to run `serve_models.py` inside the container, run `uv sync --extra serve` first.
 
 ### Optional: Self-Hosting the API Models
 
@@ -169,6 +169,8 @@ CONFIG=configs/omni_fuse_hybrid.yaml
 ```
 
 ### Step-by-Step Reference
+
+Local GPU stages pre-download required Hugging Face weights once per node via Curator's `setup_on_node()` lifecycle before workers load models locally in `setup()`.
 
 - **Step 0 — Validate (`0_validate_inputs.py`)**: Checks data manifests, API key availability, LanguageBind checkout, and the CG-DETR checkpoint path, and prints a resolved summary.
 - **Step 1 — SNS (`1_sns.py`)**: Runs forward and/or backward SNS (both starting from the original pair in `bidirectional` mode). Audio descriptions use inline `input_audio` payloads and automatically fall back to an opening preview if the endpoint rejects the full file size. Writes `sns/manifest.jsonl` and JSONL records under `sns/records/` via Curator's `JsonlWriter`.
