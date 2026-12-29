@@ -1236,3 +1236,24 @@ class TestMergeFaithScoresStage:
         result_df = result.to_pandas()
         assert len(result_df) == 0
         assert "translation_metadata" in result_df.columns
+
+    @pytest.mark.parametrize(
+        ("output_mode", "column"),
+        [("raw", "translation_metadata"), ("both", "translation_metadata"), ("replaced", "translated_messages")],
+    )
+    def test_empty_and_retained_batches_share_parquet_schema(
+        self, tmp_path: Path, output_mode: str, column: str
+    ) -> None:
+        """Parquet shards from an empty and a non-empty batch can be read back as one directory."""
+        stage = FormatTranslationOutputStage(target_lang="de", output_mode=output_mode, reconstruct_messages=True)
+        df = pd.DataFrame(
+            {"translated_text": ["Hallo."], "messages": [json.dumps([{"role": "user", "content": "Hello."}])]}
+        )
+        # the empty shard sorts first, so its schema is the one the directory read uses
+        for name, shard in (("0.parquet", df.iloc[:0]), ("1.parquet", df)):
+            result = stage.process(DocumentBatch(data=shard, dataset_name="test"))
+            result.to_pandas().to_parquet(tmp_path / name, index=False)
+
+        read_back = pd.read_parquet(tmp_path)
+        assert len(read_back) == 1
+        assert "Hallo." in read_back[column].iloc[0]
