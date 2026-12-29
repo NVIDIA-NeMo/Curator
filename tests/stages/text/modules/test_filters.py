@@ -487,6 +487,10 @@ class TestHeuristicFilters:
         )
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
 
+    def test_nonalpha_counts_non_ascii_as_symbols(self) -> None:
+        # Accented and CJK characters take several bytes but count once each
+        assert NonAlphaNumericFilter().score_document("aé中!") == 0.5
+
     def test_symbolswords(self) -> None:
         dataset = list_to_dataset(
             [
