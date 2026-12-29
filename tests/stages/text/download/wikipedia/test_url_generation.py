@@ -296,6 +296,35 @@ class TestWikipediaUrlGenerator:
         assert urls == expected_urls
 
     @patch("requests.get")
+    def test_get_wikipedia_urls_hyphenated_language(self, mock_get: Mock):
+        """Hyphenated language codes map to underscored dump directories (zh-yue -> zh_yuewiki)."""
+        mock_dump_data = {
+            "jobs": {
+                "articlesmultistreamdump": {
+                    "status": "done",
+                    "files": {
+                        "zh_yuewiki-20230501-pages-articles-multistream.xml.bz2": {},
+                    },
+                }
+            }
+        }
+        mock_response = Mock()
+        mock_response.content = json.dumps(mock_dump_data).encode("utf-8")
+        mock_get.return_value = mock_response
+
+        generator = WikipediaUrlGenerator(language="zh-yue", dump_date="20230501")
+        urls = generator._get_wikipedia_urls()
+
+        mock_get.assert_called_once_with(
+            "https://dumps.wikimedia.org/zh_yuewiki/20230501/dumpstatus.json",
+            headers=WIKIMEDIA_REQUEST_HEADERS,
+            timeout=30,
+        )
+        assert urls == [
+            "https://dumps.wikimedia.org/zh_yuewiki/20230501/zh_yuewiki-20230501-pages-articles-multistream.xml.bz2",
+        ]
+
+    @patch("requests.get")
     def test_get_wikipedia_urls_custom_prefix(self, mock_get: Mock):
         """Test URL generation with custom wikidumps prefix."""
         mock_dump_data = {
