@@ -970,6 +970,10 @@ class TestHeuristicFilters:
         )
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
 
+    def test_wordswithoutalphabets_non_ascii_words(self) -> None:
+        # "\u0345" is alphabetic for the regex but not for str.isalpha()
+        assert WordsWithoutAlphabetsFilter().score_document("été 中文 abc1 \u0345 123 --") == 4 / 6
+
     def test_wordswithoutalphabets(self) -> None:
         dataset = list_to_dataset(["totally fine", "good good good good !", "@"])
         filters = ScoreFilter(WordsWithoutAlphabetsFilter())
