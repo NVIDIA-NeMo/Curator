@@ -922,6 +922,11 @@ class TestHeuristicFilters:
         )
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
 
+    def test_repeatingduplicatengrams_overlap(self) -> None:
+        # Overlapping repeats count each character once: "a bb", " cc", " dd"
+        text = "a bb cc dd a bb cc dd"
+        assert RepeatingDuplicateNGramsFilter(n=2).score_document(text) == 10 / len(text)
+
     def test_repeatingduplicatengrams(self) -> None:
         dataset = list_to_dataset(["a a b b a a b b", "totally fine", "a a a a this should be fine as well"])
         filters = ScoreFilter(RepeatingDuplicateNGramsFilter())

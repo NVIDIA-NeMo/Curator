@@ -203,19 +203,21 @@ class RepeatingDuplicateNGramsFilter(DocumentFilter):
         if not ngrams:
             return self._max_ratio
 
-        counts = {}
+        seen = set()
         duplicated_nchar = 0
         overlapping_ngrams = 0
         for ngram in ngrams:
-            counts[ngram] = counts.get(ngram, 0) + 1
-            if counts[ngram] > 1:
+            if ngram in seen:
                 # Count the number of characters in this ngram that haven't been counted already
-                duplicated_ngrams = sum(len(gram) for gram in ngram[overlapping_ngrams:])
+                duplicated_ngrams = sum(map(len, ngram[overlapping_ngrams:]))
                 # Count the spaces between the ngrams
                 nspaces = min(self._n - overlapping_ngrams, self._n - 1)
                 duplicated_nchar += duplicated_ngrams + nspaces
-                overlapping_ngrams = self._n
-            overlapping_ngrams = max(overlapping_ngrams - 1, 0)
+                overlapping_ngrams = self._n - 1
+            else:
+                seen.add(ngram)
+                if overlapping_ngrams:
+                    overlapping_ngrams -= 1
 
         nchar = len(text)
         # Remove if the document is empty
