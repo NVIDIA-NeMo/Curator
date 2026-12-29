@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import bz2
 import gzip
 import json
+import lzma
+from collections.abc import Callable
 from pathlib import Path
 
 import fsspec
@@ -176,11 +179,25 @@ class TestJsonlReaderWithoutIdGenerator:
         with pytest.raises(pa.ArrowInvalid, match="changed from"):
             JsonlReaderStage(read_kwargs={"engine": "pyarrow_direct"}).process(task)
 
-    @pytest.mark.parametrize("suffix", [".gz", ".GZ", ".Gz", ".gZ"])
-    def test_pyarrow_direct_infers_gzip_case_insensitively(self, tmp_path: Path, suffix: str) -> None:
+    @pytest.mark.parametrize(
+        ("suffix", "compress"),
+        [
+            (".gz", gzip.compress),
+            (".GZ", gzip.compress),
+            (".Gz", gzip.compress),
+            (".gZ", gzip.compress),
+            (".bz2", bz2.compress),
+            (".BZ2", bz2.compress),
+            (".xz", lzma.compress),
+            (".XZ", lzma.compress),
+        ],
+    )
+    def test_pyarrow_direct_infers_compression(
+        self, tmp_path: Path, suffix: str, compress: Callable[[bytes], bytes]
+    ) -> None:
         file_path = tmp_path / f"data.jsonl{suffix}"
         rows = [{"text": "compressed"}]
-        file_path.write_bytes(gzip.compress(json.dumps(rows[0]).encode() + b"\n"))
+        file_path.write_bytes(compress(json.dumps(rows[0]).encode() + b"\n"))
         task = FileGroupTask(dataset_name="ds", data=[str(file_path)], _metadata={})
 
         assert JsonlReaderStage().process(task).data.to_pylist() == rows
