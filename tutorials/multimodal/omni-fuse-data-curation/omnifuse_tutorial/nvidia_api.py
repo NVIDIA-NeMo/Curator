@@ -154,7 +154,16 @@ class NvidiaApi:
         request_id = headers_in.get("NVCF-REQID") or headers_in.get("x-request-id") or headers_in.get("requestId")
         if not request_id:
             try:
-                request_id = _first_string(response.json(), ("requestId", "request_id", "id"))
+                payload = response.json()
+                if isinstance(payload, dict):
+                    request_id = next(
+                        (
+                            value
+                            for key in ("requestId", "request_id", "id")
+                            if isinstance(value := payload.get(key), str) and value
+                        ),
+                        None,
+                    )
             except ValueError:
                 request_id = None
         if not request_id:
@@ -243,8 +252,3 @@ def _response_text(payload: object, model: str, url: str) -> str:
         return content.strip()
     msg = f"NVIDIA API response missing text content: model={model} url={url} body={str(payload)[:1000]}"
     raise RuntimeError(msg)
-
-
-def _first_string(payload: object, keys: tuple[str, ...]) -> str | None:
-    values = [payload.get(key) for key in keys] if isinstance(payload, dict) else []
-    return next((value for value in values if isinstance(value, str) and value), None)

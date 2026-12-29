@@ -39,14 +39,15 @@ EVAL_RECALL_K = 10
 LOG_EVERY_N_EPOCHS = 100
 
 
-def train_projection(
+def train_projection(  # noqa: PLR0913
     config: ProjectionConfig,
     experts: list[str],
-    interleaved: dict[str, np.ndarray],
+    raw_embeddings: dict[str, np.ndarray],
+    annotation_embeddings: dict[str, np.ndarray],
     modalities: list[str],
     weights_path: Path | None = None,
 ) -> dict[str, Any]:
-    """MLP on per-expert interleaved (raw, annotation) rows: symmetric contrastive plus modality-bias losses."""
+    """MLP on per-expert raw and annotation embeddings: symmetric contrastive plus modality-bias losses."""
     import torch
     from torch.nn import functional
 
@@ -58,9 +59,9 @@ def train_projection(
     device, gpu_count = _torch_device(config)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(0)
-    raw = np.concatenate([interleaved[expert][0::2] for expert in experts], axis=1)
+    raw = np.concatenate([raw_embeddings[expert] for expert in experts], axis=1)
     inputs = torch.tensor(raw, dtype=torch.float32)
-    targets = torch.tensor(interleaved[anchor][1::2], dtype=torch.float32)
+    targets = torch.tensor(annotation_embeddings[anchor], dtype=torch.float32)
     layers, width = [], inputs.shape[1]
     for _ in range(max(0, NUM_LAYERS - 1)):
         layers += [torch.nn.Linear(width, config.hidden_layer_size), torch.nn.ReLU(), torch.nn.Dropout(DROPOUT)]
@@ -70,7 +71,8 @@ def train_projection(
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
     batch_size, epochs, count = max(1, min(config.batch_size, len(inputs))), max(1, config.num_epochs), len(inputs)
     print(
-        f"Projection training: {count} records, {epochs} epochs, batch size {batch_size}, device {device}, GPUs {gpu_count}",
+        f"Projection training: {count} records, {epochs} epochs, batch size {batch_size}, "
+        f"device {device}, GPUs {gpu_count}",
         flush=True,
     )
     started, losses = time.monotonic(), []
@@ -111,7 +113,7 @@ def train_projection(
         "type": "torch_mlp_projection",
         "experts": experts,
         "input_dim": int(inputs.shape[1]),
-        "embedding_dim": int(interleaved[experts[0]].shape[1]),
+        "embedding_dim": int(raw_embeddings[experts[0]].shape[1]),
         "hidden_layer_size": config.hidden_layer_size,
         "num_layers": NUM_LAYERS,
         "dropout": DROPOUT,

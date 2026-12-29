@@ -16,29 +16,36 @@
 
 from __future__ import annotations
 
-from omnifuse_tutorial.data import task_records, write_jsonl
-from omnifuse_tutorial.stages import PairManifestReaderStage, ProjectionTrainingStage
-from utils import parse_config, print_result
+import json
+
+from omnifuse_tutorial.stages import ProjectionTrainingStage
+from utils import parse_config
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.text.io.reader import ParquetReader
+from nemo_curator.stages.text.io.writer import ParquetWriter
 
 
 def main() -> None:
     config = parse_config(__doc__)
 
-    embedding_records = config.run_dir / "embeddings" / "records.jsonl"
-    if not embedding_records.exists():
-        msg = f"Missing {embedding_records}. Run 2_embed.py first."
+    embeddings_data_dir = config.run_dir / "embeddings" / "data"
+    parquet_files = sorted(embeddings_data_dir.glob("*.parquet")) if embeddings_data_dir.exists() else []
+    if not parquet_files:
+        msg = f"Missing embedding Parquet files under {embeddings_data_dir}. Run 2_embed.py or 1_2_parallel.py first."
         raise FileNotFoundError(msg)
 
-    # Train the projection MLP over Step 2's expert embeddings and save projected vectors.
+    projection_data_dir = config.run_dir / "projection" / "data"
+
+    # Read Step 2's expert embeddings from Parquet, train the projection MLP, and write projected Parquet.
     pipeline = Pipeline(
         name=f"{config.experiment_id}-3-project",
         description="Omni-Fuse step 3: Projection training",
         stages=[
-            PairManifestReaderStage(config, records_path=embedding_records),
+            ParquetReader(file_paths=str(embeddings_data_dir), files_per_partition=len(parquet_files)),
             ProjectionTrainingStage(config),
+            ParquetWriter(path=str(projection_data_dir), mode="overwrite"),
         ],
     )
     tasks = pipeline.run(executor=RayDataExecutor())
@@ -46,18 +53,15 @@ def main() -> None:
         msg = f"Curator pipeline {pipeline.name} produced no output tasks"
         raise RuntimeError(msg)
 
-    # Save the record list for Step 4 (4_datablend.py).
     final_task = tasks[-1]
-    records_path = write_jsonl(config.run_dir / "projection" / "records.jsonl", task_records(final_task))
-    print_result(
-        {
-            "run_dir": str(config.run_dir),
-            "projected_embeddings_path": final_task._metadata.get("projected_embeddings_path"),
-            "projection_metrics_path": final_task._metadata.get("projection_metrics_path"),
-            "projection_model_path": final_task._metadata.get("projection_model_path"),
-            "projection_records_path": str(records_path),
-        }
-    )
+    result = {
+        "run_dir": str(config.run_dir),
+        "projection_metrics_path": final_task._metadata.get("projection_metrics_path"),
+        "projection_model_path": final_task._metadata.get("projection_model_path"),
+        "projection_parquet_dir": str(projection_data_dir),
+        "projection_parquet_files": list(final_task.data),
+    }
+    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

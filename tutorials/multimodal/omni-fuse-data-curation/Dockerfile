@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+FROM nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
@@ -46,7 +46,7 @@ COPY pyproject.toml README.md ./
 COPY omnifuse_tutorial ./omnifuse_tutorial
 RUN uv sync --no-cache
 
-COPY 0_validate_inputs.py 1_sns.py 1_2_parallel.py 2_embed.py 3_project.py 4_datablend.py utils.py .env.example .rayignore ./
+COPY 0_validate_inputs.py 1_sns.py 1_2_parallel.py 2_embed.py 3_project.py 4_datablend.py serve_models.py utils.py .env.example .rayignore ./
 COPY configs ./configs
 
 CMD ["bash"]

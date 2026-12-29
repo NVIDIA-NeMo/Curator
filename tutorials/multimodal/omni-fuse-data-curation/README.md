@@ -26,10 +26,10 @@ This tutorial requires at least one NVIDIA CUDA GPU (the local SNS and EEE stage
 | --- | --- | --- |
 | **Sequential** (`1_sns.py` → `2_embed.py` → `3_project.py` → `4_datablend.py`) | **1× GPU, ≥ 24 GiB VRAM** | Stages run one at a time. An SNS worker uses ~10–14 GiB (`omni-embed-nemotron-3b` + forward extractors); an EEE worker uses ~14–18 GiB (`omni-embed-nemotron-3b` + LanguageBind towers). |
 | **Parallel** (`1_2_parallel.py`) | **2× GPUs, ≥ 24 GiB VRAM each** (or **2× 46+ GiB** for packed SNS workers) | Runs SNS and EEE concurrently. On 24 GiB GPUs, set `sns_workers: 1` and `sns_gpus_per_worker: 1.0`. The default `configs/omni_fuse_hybrid.yaml` packs 2 SNS workers onto one 46 GiB GPU (`sns_gpus_per_worker: 0.5`) and reserves a second GPU for EEE. |
-| **Optional self-hosted API models** | **+3× 46+ GiB GPUs** | `Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16` (`--tensor-parallel-size 2`) + `Nemotron-3.5-Embed-1B-BF16` (1 GPU), isolated from pipeline GPUs via `CUDA_VISIBLE_DEVICES`. |
+| **Optional self-hosted API models** | **+3× 46+ GiB GPUs** | `serve_models.py` (NeMo Curator `InferenceServer`) serving `Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16` (`--describer-tp 2`; or `1` on 80+ GiB GPUs) + `Nemotron-3.5-Embed-1B-BF16` (1 GPU), isolated from pipeline GPUs via `CUDA_VISIBLE_DEVICES`. |
 
 - **Storage & RAM**: ~35 GB free disk for Hugging Face model caches and ≥ 32 GiB system RAM.
-- **Development & test environment**: Developed and tested on NVIDIA A40 GPUs (46 GiB VRAM each, 8-GPU node with 128 CPU cores / 1 TiB RAM) — using 1 A40 for sequential runs, 2 A40s for `1_2_parallel.py`, and 3 additional A40s when testing self-hosted `vllm serve` endpoints.
+- **Development & test environment**: Developed and tested on NVIDIA A40 GPUs (46 GiB VRAM each, 8-GPU node with 128 CPU cores / 1 TiB RAM) — using 1 A40 for sequential runs, 2 A40s for `1_2_parallel.py`, and 3 additional A40s when self-hosting via `serve_models.py`.
 
 ## Setup
 
@@ -84,19 +84,31 @@ Inside the container, run `hf auth login` once if your host `~/.cache/huggingfac
 
 ### Optional: Self-Hosting the API Models
 
-Instead of `build.nvidia.com`, you can serve the describer and embedder locally with any OpenAI-compatible server (such as vLLM or NIM). Pin the servers to separate GPUs from the pipeline via `CUDA_VISIBLE_DEVICES`:
+Instead of `build.nvidia.com`, you can self-host the describer and embedder locally using NeMo Curator's `InferenceServer` (`serve_models.py`, backed by Ray Serve + vLLM). First install the optional `serve` extra:
 
 ```bash
-CUDA_VISIBLE_DEVICES=2,3 vllm serve nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16 \
-  --served-model-name nvidia/nemotron-3-nano-omni-30b-a3b-reasoning \
-  --trust-remote-code --tensor-parallel-size 2 --max-model-len 32768 --port 8000
-
-CUDA_VISIBLE_DEVICES=4 vllm serve nvidia/Nemotron-3.5-Embed-1B-BF16 \
-  --served-model-name nvidia/nemotron-3.5-embed-1b \
-  --dtype bfloat16 --max-model-len 32768 --port 8001
+uv sync --extra serve
 ```
 
-Then set `NVIDIA_API_BASE_URL=http://localhost:8000/v1` and `NVIDIA_EMBEDDING_BASE_URL=http://localhost:8001/v1` in `.env` (no API key is required for non-NVIDIA URLs unless your server enforces one).
+Then launch both models behind a single OpenAI-compatible endpoint in a separate terminal, pinned to GPUs reserved for serving via `CUDA_VISIBLE_DEVICES` (`serve_models.py` uses an isolated Ray temp directory so pipeline runs do not collide with it):
+
+```bash
+# Serve both models on one endpoint (2 GPUs for the 30B describer + 1 GPU for the 1B embedder)
+CUDA_VISIBLE_DEVICES=2,3,4 python serve_models.py --port 8000
+
+# On 80+ GiB GPUs (e.g., H100 / B200), you can run the describer with TP=1:
+# CUDA_VISIBLE_DEVICES=2,3 python serve_models.py --port 8000 --describer-tp 1
+```
+
+You can also serve only one model at a time with `--models describer` or `--models embedder` (for example on separate ports or machines). Once ready, point `.env` at the server (no API key is required for non-NVIDIA URLs unless your server enforces one):
+
+```dotenv
+NVIDIA_API_BASE_URL=http://localhost:8000/v1
+# Optional when serving both models on one port (defaults to NVIDIA_API_BASE_URL):
+NVIDIA_EMBEDDING_BASE_URL=http://localhost:8000/v1
+```
+
+`serve_models.py` automatically isolates `transformers` v5 in the embedder's Ray actor `runtime_env` (keeping the tutorial's `transformers<5` environment intact for LanguageBind and GroundingDINO) and disables FlashInfer's JIT sampler when `nvcc` is unavailable (such as inside the `cuda-runtime` Docker image). You can also point `.env` at any external OpenAI-compatible server (e.g. standalone vLLM or NIM).
 
 ## Data Preparation
 
@@ -159,9 +171,9 @@ CONFIG=configs/omni_fuse_hybrid.yaml
 ### Step-by-Step Reference
 
 - **Step 0 — Validate (`0_validate_inputs.py`)**: Checks data manifests, API key availability, LanguageBind checkout, and the CG-DETR checkpoint path, and prints a resolved summary.
-- **Step 1 — SNS (`1_sns.py`)**: Runs forward and/or backward SNS (both starting from the original pair in `bidirectional` mode). Audio descriptions use inline `input_audio` payloads and automatically fall back to an opening preview if the endpoint rejects the full file size. Writes `sns/manifest.jsonl` and `sns/records.jsonl`.
-- **Step 2 — EEE (`2_embed.py`)**: Computes `interleaved`, `raw`, and `annotation` `.npy` embeddings per expert under `embeddings/`, plus `metadata.json`, `errors.json`, and `records.jsonl`.
-- **Parallel Steps 1–2 (`1_2_parallel.py`)**: Streams record shards from SNS workers directly into EEE workers while keeping each worker's model stack resident, then merges shard outputs into the same canonical `sns/` and `embeddings/` layout for Step 3 (plus `parallelism/summary.json`). With the default two-A40 profile:
+- **Step 1 — SNS (`1_sns.py`)**: Runs forward and/or backward SNS (both starting from the original pair in `bidirectional` mode). Audio descriptions use inline `input_audio` payloads and automatically fall back to an opening preview if the endpoint rejects the full file size. Writes `sns/manifest.jsonl` and JSONL records under `sns/records/` via Curator's `JsonlWriter`.
+- **Step 2 — EEE (`2_embed.py`)**: Reads `sns/records/` with Curator's `JsonlReader`, computes `raw` and `annotation` embeddings per expert, and writes Parquet files under `embeddings/data/` via `ParquetWriter` alongside `metadata.json` and `errors.json`.
+- **Parallel Steps 1–2 (`1_2_parallel.py`)**: Streams record shards from SNS workers directly into EEE workers while keeping each worker's model stack resident, writes per-shard Parquet outputs into `embeddings/data/` via `ParquetWriter`, and merges shard manifests/errors into the same canonical `sns/` and `embeddings/` layout for Step 3 (plus `parallelism/summary.json`). With the default two-A40 profile:
 
   ```text
   GPU 0: SNS worker A: shard 0 -> shard 2 -> shard 4 -> ...
@@ -169,8 +181,8 @@ CONFIG=configs/omni_fuse_hybrid.yaml
   GPU 1: EEE:                    shard 0 -> shard 1 -> ...
   ```
 
-- **Step 3 — Projection (`3_project.py`)**: Trains the projection MLP over all merged expert embeddings (global barrier) and writes `model.json`, `model.pt`, `loss_history.json`, `metrics.json`, `projected_embeddings.npy`, `annotation_embeddings.npy`, and `records.jsonl`.
-- **Step 4 — Datablend (`4_datablend.py`)**: Embeds `datablend.query` with the projection's anchor expert (`text-based`, or the first configured expert), ranks projected records by cosine similarity, and writes `datablend_ranked.jsonl` and `datablend_topk.jsonl` (text rows include the SNS-refined `raw_text` alongside the original `raw_path`).
+- **Step 3 — Projection (`3_project.py`)**: Reads `embeddings/data/` with Curator's `ParquetReader`, trains the projection MLP over all expert embeddings (global barrier), and writes `model.json`, `model.pt`, `loss_history.json`, `metrics.json`, and projected Parquet records under `projection/data/` via `ParquetWriter`.
+- **Step 4 — Datablend (`4_datablend.py`)**: Reads `projection/data/` with Curator's `ParquetReader`, embeds `datablend.query` with the projection's anchor expert (`text-based`, or the first configured expert), ranks projected records by cosine similarity, and writes `datablend_ranked.jsonl` plus the selected blend under `datablend/topk/` via `JsonlWriter` (text rows include the SNS-refined `raw_text` alongside the original `raw_path`).
 
 ## Output Layout
 
@@ -179,16 +191,13 @@ outputs/<experiment_id>/
   config.resolved.json
   sns/
     manifest.jsonl
-    records.jsonl
+    records/*.jsonl
     media/
     shards/
   embeddings/
     metadata.json
     errors.json
-    records.jsonl
-    *_interleaved.npy
-    *_raw.npy
-    *_annotation.npy
+    data/*.parquet
     shards/
   parallelism/
     summary.json
@@ -197,12 +206,10 @@ outputs/<experiment_id>/
     model.pt
     loss_history.json
     metrics.json
-    projected_embeddings.npy
-    annotation_embeddings.npy
-    records.jsonl
+    data/*.parquet
   datablend/
     datablend_ranked.jsonl
-    datablend_topk.jsonl
+    topk/*.jsonl
 ```
 
 ## Configuration Reference

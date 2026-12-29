@@ -17,11 +17,11 @@
 from __future__ import annotations
 
 import argparse
-import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from omnifuse_tutorial.config import load_config
-from omnifuse_tutorial.data import write_json
+
+from nemo_curator.utils.atomic_io import write_json_atomically
 
 if TYPE_CHECKING:
     from omnifuse_tutorial.config import ExperimentConfig
@@ -32,10 +32,5 @@ def parse_config(description: str | None) -> ExperimentConfig:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--config", required=True, help="Path to the Omni-Fuse tutorial YAML config")
     config = load_config(parser.parse_args().config)
-    write_json(config.run_dir / "config.resolved.json", config.to_dict())
+    write_json_atomically(config.run_dir / "config.resolved.json", config.to_dict(), indent=2, sort_keys=True)
     return config
-
-
-def print_result(result: dict[str, Any]) -> None:
-    """Print a step's output paths and summary metrics as formatted JSON."""
-    print(json.dumps(result, indent=2, sort_keys=True))

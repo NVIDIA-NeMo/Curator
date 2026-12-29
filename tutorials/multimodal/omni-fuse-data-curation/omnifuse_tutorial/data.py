@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Paired-record loading, artifact I/O, vector helpers, and NeMo Curator task helpers."""
+"""Paired-record loading, artifact I/O, and vector helpers."""
 
 from __future__ import annotations
 
@@ -23,9 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import pandas as pd
 
-from nemo_curator.tasks import DocumentBatch
+from nemo_curator.stages.text.io.reader.jsonl import JsonlReaderStage
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike
@@ -34,59 +33,6 @@ if TYPE_CHECKING:
 
 # Mapping columns the loader consumes; every other column is kept as record metadata.
 MAPPING_KEYS = {"id", "data_path", "annotation_path", "annotation"}
-
-
-def make_batch(dataset_name: str, records: list[dict[str, Any]], metadata: dict[str, Any]) -> DocumentBatch:
-    return DocumentBatch(dataset_name=dataset_name, data=pd.DataFrame.from_records(records), _metadata=metadata)
-
-
-def with_records(task: DocumentBatch, records: list[dict[str, Any]], metadata: dict[str, Any]) -> DocumentBatch:
-    task.data, task._metadata = pd.DataFrame.from_records(records), metadata
-    return task
-
-
-def task_records(task: DocumentBatch) -> list[dict[str, Any]]:
-    return task.data.to_dict(orient="records")
-
-
-def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
-    with Path(path).open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
-
-
-def write_json(path: Path, payload: object) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return path
-
-
-def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
-    return path
-
-
-def write_npy(path: Path, rows: ArrayLike) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.save(path, np.asarray(rows, dtype=np.float64))
-    return path
-
-
-def expert_file(directory: Path, expert: str, kind: str) -> Path:
-    """Per-expert array; `interleaved` rows alternate raw and annotation embeddings."""
-    return directory / f"{expert.replace('-', '_')}_{kind}.npy"
-
-
-def text_or_none(value: object) -> str | None:
-    return (value.strip() or None) if isinstance(value, str) else None
-
-
-def raw_text(record: dict[str, Any]) -> str | None:
-    return text_or_none(record.get("sns_raw_text")) or text_or_none(record.get("raw_text"))
-
-
-def annotation_text(record: dict[str, Any]) -> str:
-    return text_or_none(record.get("sns_annotation")) or text_or_none(record.get("annotation")) or ""
 
 
 def unit(vector: ArrayLike, dim: int, dtype: type = np.float32) -> np.ndarray:
@@ -114,13 +60,14 @@ def fingerprint(path: Path) -> str:
 
 def load_records(pools: list[DataPoolConfig]) -> list[dict[str, Any]]:
     """Read every pool's JSONL mapping file into normalized pair records."""
+    reader = JsonlReaderStage()
     records = []
     for pool in pools:
         mapping = pool.root_dir / pool.mapping_file
         if not mapping.exists():
             msg = f"Mapping file not found: {mapping}"
             raise FileNotFoundError(msg)
-        rows = read_jsonl(mapping)
+        rows = reader.read_data([str(mapping)]).to_pylist() if mapping.read_text(encoding="utf-8").strip() else []
         pool_records = [record for index, row in enumerate(rows) if (record := _record(pool, row, index))]
         if pool.shuffle:
             random.Random(0).shuffle(pool_records)  # noqa: S311 - deterministic tutorial sampling, not security.
@@ -133,13 +80,19 @@ def _record(pool: DataPoolConfig, row: dict[str, Any], index: int) -> dict[str, 
     if not raw_rel:
         msg = f"Mapping row missing data_path in pool {pool.name}: {row}"
         raise ValueError(msg)
-    raw_path = _resolve(pool.root_dir, raw_rel)
+    raw_path = Path(str(raw_rel))
+    if not raw_path.is_absolute():
+        raw_path = (pool.root_dir / raw_path).resolve()
     if not raw_path.exists():
         msg = f"Raw data file not found for pool {pool.name}: {raw_path}"
         raise FileNotFoundError(msg)
     if pool.max_file_size_mb is not None and raw_path.stat().st_size > pool.max_file_size_mb * 1024 * 1024:
         return None
-    annotation_path = _resolve(pool.root_dir, ann_rel) if ann_rel else None
+    annotation_path = None
+    if ann_rel:
+        annotation_path = Path(str(ann_rel))
+        if not annotation_path.is_absolute():
+            annotation_path = (pool.root_dir / annotation_path).resolve()
     if annotation is None and annotation_path:
         annotation = annotation_path.read_text(encoding="utf-8").strip()
     if annotation is None:
@@ -155,10 +108,8 @@ def _record(pool: DataPoolConfig, row: dict[str, Any], index: int) -> dict[str, 
         "annotation_path": str(annotation_path) if annotation_path else None,
         "annotation": str(annotation).strip(),
         "raw_text": raw_path.read_text(encoding="utf-8").strip() if pool.modality == "text" else None,
-        "metadata": {key: value for key, value in row.items() if key not in MAPPING_KEYS},
+        "metadata": json.dumps(
+            {key: value for key, value in row.items() if key not in MAPPING_KEYS and value is not None},
+            sort_keys=True,
+        ),
     }
-
-
-def _resolve(root: Path, value: object) -> Path:
-    path = Path(str(value))
-    return path if path.is_absolute() else (root / path).resolve()

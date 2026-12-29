@@ -16,29 +16,36 @@
 
 from __future__ import annotations
 
-from omnifuse_tutorial.data import task_records, write_jsonl
-from omnifuse_tutorial.stages import EEEEmbeddingStage, PairManifestReaderStage
-from utils import parse_config, print_result
+import json
+
+from omnifuse_tutorial.stages import EEEEmbeddingStage
+from utils import parse_config
 
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.text.io.reader import JsonlReader
+from nemo_curator.stages.text.io.writer import ParquetWriter
 
 
 def main() -> None:
     config = parse_config(__doc__)
 
-    sns_records = config.run_dir / "sns" / "records.jsonl"
-    if not sns_records.exists():
-        msg = f"Missing {sns_records}. Run 1_sns.py first."
+    sns_records_dir = config.run_dir / "sns" / "records"
+    jsonl_files = sorted(sns_records_dir.glob("*.jsonl")) if sns_records_dir.exists() else []
+    if not jsonl_files:
+        msg = f"Missing SNS JSONL files under {sns_records_dir}. Run 1_sns.py first."
         raise FileNotFoundError(msg)
 
-    # Read Step 1's SNS-refined records and compute raw + annotation embeddings for each expert.
+    embeddings_data_dir = config.run_dir / "embeddings" / "data"
+
+    # Read Step 1's SNS-refined records, compute per-expert embeddings, and write Parquet.
     pipeline = Pipeline(
         name=f"{config.experiment_id}-2-embed",
         description="Omni-Fuse step 2: Expert Embedding Engine",
         stages=[
-            PairManifestReaderStage(config, records_path=sns_records),
+            JsonlReader(file_paths=str(sns_records_dir), files_per_partition=len(jsonl_files)),
             EEEEmbeddingStage(config),
+            ParquetWriter(path=str(embeddings_data_dir), mode="overwrite"),
         ],
     )
     tasks = pipeline.run(executor=RayDataExecutor())
@@ -46,16 +53,14 @@ def main() -> None:
         msg = f"Curator pipeline {pipeline.name} produced no output tasks"
         raise RuntimeError(msg)
 
-    # Save the embedded record list for Step 3 (3_project.py).
     final_task = tasks[-1]
-    records_path = write_jsonl(config.run_dir / "embeddings" / "records.jsonl", task_records(final_task))
-    print_result(
-        {
-            "run_dir": str(config.run_dir),
-            "embedding_metadata_path": final_task._metadata.get("embedding_metadata_path"),
-            "embedding_records_path": str(records_path),
-        }
-    )
+    result = {
+        "run_dir": str(config.run_dir),
+        "embedding_metadata_path": final_task._metadata.get("embedding_metadata_path"),
+        "embeddings_parquet_dir": str(embeddings_data_dir),
+        "embeddings_parquet_files": list(final_task.data),
+    }
+    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -16,18 +16,22 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import torch
 
-from omnifuse_tutorial.config import EMBEDDING_DIM
-from omnifuse_tutorial.data import annotation_text, fingerprint, raw_text, unit
-from omnifuse_tutorial.models import LanguageBind, OmniEmbed, resolve_device
+from omnifuse_tutorial.config import EMBEDDING_DIM, MODALITIES
+from omnifuse_tutorial.data import fingerprint, unit
+from omnifuse_tutorial.models import LANGUAGEBIND_REPOS, LanguageBind, OmniEmbed
 from omnifuse_tutorial.nvidia_api import NvidiaApi
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from omnifuse_tutorial.config import EEEConfig
 
 EEE_PROMPTS = {
@@ -42,9 +46,39 @@ class EEEBackend:
 
     def __init__(self, eee: EEEConfig):
         self.eee, self.dim, self.api = eee, EMBEDDING_DIM, None
-        self.device = resolve_device()
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.omni = OmniEmbed(self.device)
-        self.languagebind = self.adapter = None
+        self.languagebind: LanguageBind | None = None
+        self.adapter = None
+
+    def download(
+        self,
+        modalities: Iterable[str] = MODALITIES,
+        experts: Iterable[str] | None = None,
+    ) -> None:
+        """Download local EEE model weights needed for the active experts and modalities."""
+        active_experts = set(self.eee.experts if experts is None else experts)
+        if "e2e" in active_experts:
+            self.omni.download()
+        if "fusion" in active_experts:
+            LanguageBind.download(modalities)
+
+    def load(
+        self,
+        modalities: Iterable[str] = MODALITIES,
+        experts: Iterable[str] | None = None,
+    ) -> None:
+        """Load local EEE tokenizers/processors and models onto the target device from local cache."""
+        active_experts = set(self.eee.experts if experts is None else experts)
+        if "e2e" in active_experts:
+            self.omni.load_processor()
+            self.omni.load_model()
+        if "fusion" in active_experts:
+            if self.languagebind is None:
+                self.languagebind = LanguageBind(self.device)
+            self.languagebind.load_tokenizer()
+            for modality in sorted({"video", *(m for m in modalities if m in LANGUAGEBIND_REPOS)}):
+                self.languagebind.load_modality(modality)
 
     def embed_raw(self, record: dict[str, Any], expert: str) -> np.ndarray:
         if expert == "text-based":
@@ -54,37 +88,44 @@ class EEEBackend:
         if modality == "text":
             return self.embed_query(value, expert)
         if expert == "fusion":
-            return self._adapt(self._languagebind().encode_media(value, modality))
+            if self.languagebind is None:
+                msg = "EEEBackend.load() must be called before using the fusion expert."
+                raise RuntimeError(msg)
+            return self._adapt(self.languagebind.encode_media(value, modality))
         return unit(self.omni.encode_media(value, modality), self.dim)
 
     def embed_annotation(self, record: dict[str, Any], expert: str) -> np.ndarray:
-        return self.embed_query(annotation_text(record), expert)
+        text = next(
+            (v.strip() for k in ("sns_annotation", "annotation") if isinstance(v := record.get(k), str) and v.strip()),
+            "",
+        )
+        return self.embed_query(text, expert)
 
     def embed_query(self, text: str, expert: str = "text-based") -> np.ndarray:
         if expert == "text-based":
-            return unit(self._api().embed([text], "query")[0], self.dim, np.float64)
+            if self.api is None:
+                self.api = NvidiaApi(self.eee)
+            return unit(self.api.embed([text], "query")[0], self.dim, np.float64)
         if expert == "fusion":
-            return self._adapt(self._languagebind().encode_text(text))
+            if self.languagebind is None:
+                msg = "EEEBackend.load() must be called before using the fusion expert."
+                raise RuntimeError(msg)
+            return self._adapt(self.languagebind.encode_text(text))
         return unit(self.omni.encode_texts([text], batch_size=1)[0], self.dim)
 
     def _describe(self, record: dict[str, Any]) -> str:
-        if text := raw_text(record):
+        if text := next(
+            (v.strip() for k in ("sns_raw_text", "raw_text") if isinstance(v := record.get(k), str) and v.strip()),
+            None,
+        ):
             return text
         modality = record.get("modality") or "text"
         path = Path(record["raw_path"]) if record.get("raw_path") else None
         if modality not in EEE_PROMPTS or path is None or not path.exists():
             return feature_text(record)
-        return self._api().describe(path, modality, EEE_PROMPTS[modality])
-
-    def _api(self) -> NvidiaApi:
         if self.api is None:
             self.api = NvidiaApi(self.eee)
-        return self.api
-
-    def _languagebind(self) -> LanguageBind:
-        if self.languagebind is None:
-            self.languagebind = LanguageBind(self.device)
-        return self.languagebind
+        return self.api.describe(path, modality, EEE_PROMPTS[modality])
 
     def _adapt(self, vector: np.ndarray) -> np.ndarray:
         """Project LanguageBind features to `embedding_dim` with a fixed-seed random matrix."""
@@ -100,7 +141,10 @@ class EEEBackend:
 def raw_value(record: dict[str, Any], modality: str) -> str:
     """Raw text for text records (from the record or its file); otherwise the media path."""
     if modality == "text":
-        if text := raw_text(record):
+        if text := next(
+            (v.strip() for k in ("sns_raw_text", "raw_text") if isinstance(v := record.get(k), str) and v.strip()),
+            None,
+        ):
             return text
         path = Path(record["raw_path"]) if record.get("raw_path") else None
         if path and path.exists():
@@ -118,6 +162,14 @@ def feature_text(record: dict[str, Any]) -> str:
     ]
     if path:
         parts += [fingerprint(path), *re.findall(r"[a-zA-Z0-9]+", path.stem)]
-    metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+    raw_meta = record.get("metadata")
+    if isinstance(raw_meta, str) and raw_meta:
+        metadata = json.loads(raw_meta)
+    else:
+        metadata = raw_meta if isinstance(raw_meta, dict) else {}
     parts += [f"{key}:{value}" for key, value in sorted(metadata.items()) if value is not None and value != ""]
-    return " ".join(parts + ([text] if (text := raw_text(record)) else []))
+    text = next(
+        (v.strip() for k in ("sns_raw_text", "raw_text") if isinstance(v := record.get(k), str) and v.strip()),
+        None,
+    )
+    return " ".join(parts + ([text] if text else []))

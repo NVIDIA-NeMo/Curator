@@ -32,14 +32,6 @@ MODALITIES = ("text", "image", "audio", "video")
 T = TypeVar("T")
 
 
-def languagebind_root() -> Path:
-    return (
-        Path(os.environ.get("LANGUAGEBIND_ROOT") or TUTORIAL_DIR / "third_party" / "LanguageBind")
-        .expanduser()
-        .resolve()
-    )
-
-
 def _at_least_one(section: str, config: object, *names: str) -> None:
     for name in names:
         if getattr(config, name) < 1:
@@ -248,12 +240,11 @@ def load_config(path: str | Path) -> ExperimentConfig:
         msg = f"Config must be a mapping: {path}"
         raise TypeError(msg)
     config = ExperimentConfig.from_dict(data)
-
-    def resolve(item: Path) -> Path:
-        return item if item.is_absolute() else (path.parent / item).resolve()
-
-    config.output_dir = resolve(config.output_dir)
-    config.sns.cg_detr_checkpoint = resolve(config.sns.cg_detr_checkpoint)
+    if not config.output_dir.is_absolute():
+        config.output_dir = (path.parent / config.output_dir).resolve()
+    if not config.sns.cg_detr_checkpoint.is_absolute():
+        config.sns.cg_detr_checkpoint = (path.parent / config.sns.cg_detr_checkpoint).resolve()
     for pool in config.data_pools:
-        pool.root_dir = resolve(pool.root_dir)
+        if not pool.root_dir.is_absolute():
+            pool.root_dir = (path.parent / pool.root_dir).resolve()
     return config

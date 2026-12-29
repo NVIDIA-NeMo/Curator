@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
-from omnifuse_tutorial.config import languagebind_root
+import json
+import os
+from pathlib import Path
+
+from omnifuse_tutorial.config import TUTORIAL_DIR
 from omnifuse_tutorial.data import load_records
-from utils import parse_config, print_result
+from utils import parse_config
 
 
 def main() -> None:
@@ -31,7 +35,12 @@ def main() -> None:
     missing: list[str] = []
     if config.needs_api_key:
         missing.append("NV_BUILD_API_KEY")
-    if "fusion" in config.eee.experts and not languagebind_root().exists():
+    lb_root = (
+        Path(os.environ.get("LANGUAGEBIND_ROOT") or TUTORIAL_DIR / "third_party" / "LanguageBind")
+        .expanduser()
+        .resolve()
+    )
+    if "fusion" in config.eee.experts and not lb_root.exists():
         missing.append("LANGUAGEBIND_ROOT")
 
     needs_video_forward = config.sns.enabled and config.sns.direction in {"forward", "bidirectional"}
@@ -43,20 +52,19 @@ def main() -> None:
         raise RuntimeError("Missing required API keys or local assets: " + ", ".join(missing))
 
     parallel = config.parallelism
-    print_result(
-        {
-            "experiment_id": config.experiment_id,
-            "run_dir": str(config.run_dir),
-            "records": len(records),
-            "modalities": sorted({record["modality"] for record in records}),
-            "experts": config.eee.experts,
-            "parallelism": {
-                "records_per_shard": parallel.records_per_shard,
-                "sns_workers": parallel.sns_workers,
-                "eee_workers": parallel.eee_workers,
-            },
-        }
-    )
+    result = {
+        "experiment_id": config.experiment_id,
+        "run_dir": str(config.run_dir),
+        "records": len(records),
+        "modalities": sorted({record["modality"] for record in records}),
+        "experts": config.eee.experts,
+        "parallelism": {
+            "records_per_shard": parallel.records_per_shard,
+            "sns_workers": parallel.sns_workers,
+            "eee_workers": parallel.eee_workers,
+        },
+    }
+    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
