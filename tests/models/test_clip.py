@@ -399,3 +399,25 @@ class TestModelIntegration:
 
         # Both should use same CLIP model
         assert clip_model.model_id_names == aesthetic_scorer.model_id_names
+
+
+def test_embeddings_from_a_real_clip_model() -> None:
+    """The mocks above return tensors; a real ``CLIPModel`` returns a model output on transformers 5."""
+    from transformers import CLIPConfig, CLIPModel
+
+    tiny = {"hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2}
+    config = CLIPConfig(
+        vision_config={**tiny, "image_size": 32, "patch_size": 16},
+        text_config={**tiny, "vocab_size": 64, "max_position_embeddings": 8, "bos_token_id": 1, "eos_token_id": 2},
+        projection_dim=8,
+    )
+    model = CLIPImageEmbeddings(model_dir="unused")
+    model.device = "cpu"
+    model.clip = CLIPModel(config).eval()
+    model.transforms = lambda images: images.float() / 255
+    model.processor = lambda text, **_: {"input_ids": torch.tensor([[1, 5, 2]] * len(text))}
+
+    images = np.random.default_rng(0).integers(0, 255, (2, 32, 32, 3), dtype=np.uint8)
+    for embed in (model(images), model.encode_text(["a", "b"])):
+        assert embed.shape == (2, 8)
+        torch.testing.assert_close(torch.linalg.vector_norm(embed, dim=-1), torch.ones(2))
