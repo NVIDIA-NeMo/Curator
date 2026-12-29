@@ -65,8 +65,6 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         """Apply output formatting to the batch."""
         df = batch.to_pandas().copy()
-        if df.empty:
-            return batch
 
         if self.output_mode in ("raw", "both"):
             self._build_metadata_column(df)

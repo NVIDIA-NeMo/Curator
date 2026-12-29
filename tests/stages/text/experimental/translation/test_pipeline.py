@@ -1208,3 +1208,31 @@ class TestMergeFaithScoresStage:
         result = stage.process(batch)
         # Should return the batch unmodified
         assert result.to_pandas()["translation_metadata"].iloc[0] == metadata
+
+    @pytest.mark.parametrize("output_mode", ["raw", "both"])
+    def test_merge_scores_batch_emptied_by_faith_filter(
+        self, mock_client: MockAsyncLLMClient, output_mode: str
+    ) -> None:
+        """A batch emptied by the FAITH filter passes MergeFaithScoresStage validation and yields 0 rows."""
+        pipeline = TranslationStage(
+            source_lang="en",
+            target_lang="de",
+            client=mock_client,
+            model_name="test-model",
+            output_mode=output_mode,
+            enable_faith_eval=True,
+            merge_scores=True,
+            faith_threshold=5.1,  # above the 1-5 FAITH scale, so every row is dropped
+        )
+        result = DocumentBatch(data=pd.DataFrame({"text": ["Hello world."], "id": [1]}), dataset_name="test")
+
+        stages = pipeline.decompose()
+        assert isinstance(stages[-1], MergeFaithScoresStage)
+        for stage in stages:
+            stage.setup()
+            # process_batch validates inputs before process, as the executors do
+            result = stage.process_batch([result])[0]
+
+        result_df = result.to_pandas()
+        assert len(result_df) == 0
+        assert "translation_metadata" in result_df.columns
