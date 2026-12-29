@@ -45,7 +45,7 @@ For pipelines that already have WARC metadata (such as `warc_filename`, `warc_re
 
 Choose your download method and ensure you have the prerequisites:
 
-- HTTPS downloads (default): No AWS account required.
+- HTTPS downloads (default): No AWS account required. Curator uses `wget` for HTTPS downloads, so you must have `wget` installed on your system.
 - S3 downloads (set `use_aws_to_download=True`):
   - An AWS account with credentials configured (profile, environment, or instance role).
   - Common Crawl's S3 access uses Requester Pays; you incur charges for requests and data transfer.
