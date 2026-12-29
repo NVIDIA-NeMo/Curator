@@ -188,7 +188,8 @@ class WhiteSpaceFilter(DocumentFilter):
         # include leading and trailing whitepsaces as well.
         nchar = len(text)
         # Remove if the document is empty
-        return len([x for x in text if x in white_space_list]) / nchar if nchar > 0 else 1.0
+        # str.count scans in C, once per whitespace character
+        return sum(map(text.count, white_space_list)) / nchar if nchar > 0 else 1.0
 
     def keep_document(self, score: float) -> bool:
         return score <= self._cutoff
