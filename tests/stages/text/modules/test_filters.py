@@ -14,6 +14,7 @@
 
 import os
 import re
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -1369,6 +1370,22 @@ class TestCodeFilters:
         )
 
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
+
+    @pytest.mark.parametrize("extension", [".py", "py"])
+    def test_per_extension_filter_extension_with_or_without_dot(
+        self, per_extension_filter: PerExtensionFilter, extension: str
+    ) -> None:
+        good_py = "import os\n\n\ndef main():\n    print(os.getcwd())\n"
+        filt = PerExtensionFilter("python", extension, metadata_file=per_extension_filter._metadata_file)
+        assert filt.keep_document(filt.score_document(good_py))
+
+    @pytest.mark.parametrize("kwargs", [{}, {"metadata_file": "code_meta.csv"}])
+    def test_per_extension_filter_default_metadata_from_any_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        filt = PerExtensionFilter(lang="python", extension=".py", **kwargs)
+        assert filt.keep_document(filt.score_document("import os\n\n\ndef main():\n    print(os.getcwd())\n"))
 
     @pytest.mark.parametrize(
         "content,expected",  # noqa: PT006
