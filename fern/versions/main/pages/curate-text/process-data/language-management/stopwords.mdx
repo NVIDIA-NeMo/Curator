@@ -116,7 +116,7 @@ from nemo_curator.stages.text.download.html_extractors.trafilatura import Trafil
 
 # Resiliparse with custom stop word density
 resiliparse = ResiliparseExtractor(
-    required_stopword_density=0.32  # Only keep paragraphs with &gt;= 32% stop words
+    required_stopword_density=0.32  # Only keep paragraphs with >= 32% stop words
 )
 
 # Trafilatura with custom stop word density
@@ -155,7 +155,7 @@ custom_stop_lists = {
 # Create Common Crawl processing stage with custom stop lists
 cc_stage = CommonCrawlDownloadExtractStage(
     start_snapshot="2023-06",
-    end_snapshot="2023-10", 
+    end_snapshot="2023-10",
     download_dir="/output/folder",
     stop_lists=custom_stop_lists
 )

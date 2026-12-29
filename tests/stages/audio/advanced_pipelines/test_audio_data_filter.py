@@ -29,7 +29,7 @@ from nemo_curator.stages.audio.advanced_pipelines.audio_data_filter.config impor
     get_enabled_stages,
     load_config,
 )
-from nemo_curator.stages.audio.filtering import BandFilterStage, SIGMOSFilterStage, UTMOSFilterStage
+from nemo_curator.stages.audio.filtering import BandFilterStage, MOSDimensionsFilterStage, MOSFilterStage
 from nemo_curator.stages.audio.postprocessing import TimestampMapperStage
 from nemo_curator.stages.audio.preprocessing import MonoConversionStage, SegmentConcatenationStage
 from nemo_curator.stages.audio.segmentation import SpeakerSeparationStage, VADSegmentationStage
@@ -251,18 +251,18 @@ class TestDecomposeStageCount:
         stage_types = [type(s) for s in stages]
         assert stage_types.count(VADSegmentationStage) == 1
         assert stage_types.count(BandFilterStage) == 1
-        assert stage_types.count(UTMOSFilterStage) == 1
-        assert stage_types.count(SIGMOSFilterStage) == 1
+        assert stage_types.count(MOSFilterStage) == 1
+        assert stage_types.count(MOSDimensionsFilterStage) == 1
         assert SegmentConcatenationStage not in stage_types
         assert SpeakerSeparationStage not in stage_types
 
 
-def test_static_contract_defers_adapter_independence_to_configured_contract() -> None:
+def test_static_and_configured_contracts_are_per_row_independent() -> None:
     static = static_contract(AudioDataFilterStage)
     configured = build_contract(AudioDataFilterStage())
 
     assert static.wrappable is False
-    assert static.gates.per_row_independent is False
+    assert static.gates.per_row_independent is True
     assert configured.wrappable == static.wrappable
     assert configured.gates.per_row_independent is True
 
@@ -273,7 +273,7 @@ def test_static_contract_defers_adapter_independence_to_configured_contract() ->
     "adapter_target",
     ["nemo_curator.models.audio.vad.silero.SileroVADAdapter", "package.CustomVADAdapter"],
 )
-def test_configured_contract_respects_enabled_vad_adapter(
+def test_configured_contract_is_per_row_independent_for_any_vad_adapter(
     vad_enabled: bool, speaker_enabled: bool, adapter_target: str
 ) -> None:
     stage = AudioDataFilterStage(
@@ -282,11 +282,12 @@ def test_configured_contract_respects_enabled_vad_adapter(
             "speaker_separation": {"enable": speaker_enabled},
         }
     )
-    leaves = stage.decompose()
-    vad_stages = [leaf for leaf in leaves if isinstance(leaf, VADSegmentationStage)]
-    expected = all(vad.describe().gates.per_row_independent is True for vad in vad_stages)
+    leaf_gates = {type(leaf).__name__: build_contract(leaf).gates.per_row_independent for leaf in stage.decompose()}
 
-    assert build_contract(stage).gates.per_row_independent is expected
+    # The composite always declares True, so every leaf it runs must be independent too.
+    assert build_contract(stage).gates.per_row_independent is True
+    assert leaf_gates == dict.fromkeys(leaf_gates, True)
+    assert ("VADSegmentationStage" in leaf_gates) is vad_enabled
 
 
 @pytest.mark.parametrize(
@@ -346,7 +347,7 @@ class TestDecomposeConfig:
     def test_decompose_custom_thresholds(self) -> None:
         stage = AudioDataFilterStage(config={"utmos": {"mos_threshold": 4.2}})
         stages = stage.decompose()
-        utmos_stages = [s for s in stages if isinstance(s, UTMOSFilterStage)]
+        utmos_stages = [s for s in stages if isinstance(s, MOSFilterStage)]
         assert len(utmos_stages) == 2
         for s in utmos_stages:
             assert s.mos_threshold == 4.2
@@ -403,7 +404,7 @@ class TestDecomposeEdgeCases:
             config={"utmos": {"mos_threshold": 4.5}},
         )
         stages = stage.decompose()
-        utmos_stages = [s for s in stages if isinstance(s, UTMOSFilterStage)]
+        utmos_stages = [s for s in stages if isinstance(s, MOSFilterStage)]
         assert utmos_stages[0].mos_threshold == 4.5
 
 

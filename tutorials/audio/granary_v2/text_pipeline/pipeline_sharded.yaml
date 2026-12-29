@@ -1,0 +1,48 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 text enrichment with sharded input and output; see "Sharded text example" in ../README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/text_sharded
+
+documentation: |
+  The eight text operations of pipeline.yaml between a reader that takes a NeMo input_cfg listing the shard manifests
+  of the sharded ASR example and a writer that keeps one manifest per shard and leaves the clips where they are.
+  After the run, finalize_nemo_speech_output(output_dir) publishes each shard's manifest and .done marker; a rerun
+  with the same output_dir skips every shard that has a marker.
+
+input_cfg_path: ???
+manifest_path: null  # unused: the input comes from input_cfg_path
+output_path: null  # unused: the writer names each manifest after its shard
+
+shared:
+  # The reader decodes each clip to check that it is readable; the text operations need no audio, so it is dropped.
+  nemo_speech_audio_reader:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_reader.NeMoSpeechAudioReader
+    yaml_path: ${input_cfg_path}
+    output_dir: ${output_dir}
+    resume_mode: done_markers
+    keep_waveform: false
+
+  nemo_speech_writer_stage:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_writer.NeMoSpeechWriterStage
+    output_dir: ${output_dir}
+    save_audio: false
+
+stages:
+  - ${shared.nemo_speech_audio_reader}
+  - ${shared.pn_c_restoration}
+  - ${shared.language_id}
+  - ${shared.text_normalization}
+  - ${shared.fused_text_l_l_m}
+  - ${shared.i_t_n_restoration}
+  - ${shared.disfluency_removal}
+  - ${shared.nemo_speech_writer_stage}

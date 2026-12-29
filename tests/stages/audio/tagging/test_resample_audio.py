@@ -449,9 +449,8 @@ def _fake_ffmpeg_convert(cmd: list[str], **_: Any) -> SimpleNamespace:  # noqa: 
 class TestSkippingExistingOutput:
     """Re-running is idempotent on disk, but an in-memory run must never wrongly skip.
 
-    Lifted from tests/stages/audio/test_agent_simulation_pipelines.py: it drives only
-    ResampleAudioStage, and counts ffmpeg invocations -- a property the naming tests above
-    do not cover, since they count output FILES rather than conversions.
+    Counts ffmpeg invocations -- a property the naming tests above do not cover, since
+    they count output FILES rather than conversions.
     """
 
     def test_disk_output_is_converted_once_but_memory_output_every_time(
@@ -498,7 +497,7 @@ class TestSkippingExistingOutput:
 
 
 class TestResampleReviewFixes:
-    """Regressions for the PR #2339 re-review safety fixes."""
+    """Regressions for residency and sample-rate validation and the public signature."""
 
     def test_constructor_rejects_unknown_residency(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="input_residency"):
@@ -572,7 +571,7 @@ class TestResampleReviewFixes:
             ["audio_filepath", "audio_item_id", "resampled_audio_filepath", "duration"],
         )
 
-    def test_legacy_positional_signature_still_binds(self) -> None:
+    def test_positional_signature_binds(self) -> None:
         stage = ResampleAudioStage(
             "dir",
             "flac",
@@ -583,7 +582,7 @@ class TestResampleReviewFixes:
             "resampled_key",
             "dur_key",
             "item_key",
-            "LegacyName",
+            "CustomName",
         )
         assert stage.resampled_audio_dir == "dir"
         assert stage.input_format == "flac"
@@ -594,7 +593,7 @@ class TestResampleReviewFixes:
         assert stage.resampled_audio_filepath_key == "resampled_key"
         assert stage.duration_key == "dur_key"
         assert stage.audio_item_id_key == "item_key"
-        assert stage.name == "LegacyName"
+        assert stage.name == "CustomName"
 
 
 class TestExistingOutputIsVerifiedBeforeReuse:
@@ -877,3 +876,57 @@ def test_local_protocol_conversion_preserves_source_url(tmp_path: Path, protocol
         assert task.data[stage.sample_rate_key] == 16000
         assert stage.resampled_audio_filepath_key not in task.data
         assert not destination.exists()
+
+
+@pytest.mark.parametrize("residency", ["file", "waveform", "auto"])
+def test_a_read_error_row_passes_through_unchanged(tmp_path: Path, residency: str) -> None:
+    stage = ResampleAudioStage(
+        resampled_audio_dir=str(tmp_path / "unused"),
+        input_residency=residency,
+        write_to_disk=False,
+        keep_waveform_in_task=True,
+    )
+    data = {"audio_filepath": "unreadable.wav", "read_error": True}
+    task = AudioTask(dataset_name="d", data=dict(data))
+
+    assert stage.process_batch([task]) == [task]
+    assert task.data == data
+
+
+def test_float_downmix_averages_the_channels(tmp_path: Path) -> None:
+    source = tmp_path / "stereo.wav"
+    sf.write(source, np.tile(np.float32([0.5, 0.25]), (1600, 1)), 16000, subtype="FLOAT")
+    stage = ResampleAudioStage(
+        resampled_audio_dir=str(tmp_path / "unused"),
+        target_codec="pcm_f32le",
+        write_to_disk=False,
+        keep_waveform_in_task=True,
+    )
+
+    result = stage.process(AudioTask(data={"audio_filepath": str(source)}))
+
+    # Without the gain cap ffmpeg mixes float output as (L + R) / sqrt(2), about 0.53 here.
+    np.testing.assert_allclose(np.asarray(result.data["waveform"]).ravel(), 0.375, atol=1e-6)
+
+
+def test_source_format_columns_keep_the_input_rate_and_channel_count(tmp_path: Path) -> None:
+    source = tmp_path / "stereo_48k.wav"
+    sf.write(source, np.zeros((4800, 2), dtype=np.float32), 48000, subtype="FLOAT")
+    options = {"resampled_audio_dir": str(tmp_path / "unused"), "write_to_disk": False, "keep_waveform_in_task": True}
+    stage = ResampleAudioStage(
+        **options,
+        original_sampling_rate_key="original_sampling_rate",
+        original_channels_key="original_channels",
+    )
+
+    data = stage.process(AudioTask(data={"audio_filepath": str(source)})).data
+
+    assert (data["original_sampling_rate"], data["original_channels"]) == (48000, 2)
+    assert (data["sample_rate"], np.asarray(data["waveform"]).shape[0]) == (16000, 1)
+    # A value an earlier stage recorded is the original one; a later conversion keeps it.
+    earlier = stage.process(AudioTask(data={"audio_filepath": str(source), "original_channels": 6})).data
+    assert earlier["original_channels"] == 6
+    default = ResampleAudioStage(**options).process(AudioTask(data={"audio_filepath": str(source)})).data
+    assert not {"original_sampling_rate", "original_channels"} & set(default)
+    with pytest.raises(ValueError, match="original_sampling_rate_key"):
+        ResampleAudioStage(**options, original_channels_key="duration")

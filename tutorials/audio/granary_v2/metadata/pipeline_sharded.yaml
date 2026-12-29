@@ -1,0 +1,57 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 metadata with sharded input and output; see "Sharded metadata example" in ../README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/metadata
+
+documentation: |
+  The metadata stages of pipeline.yaml between a reader that takes a NeMo input_cfg (plain or tarred manifests,
+  one task per shard) and a writer that keeps one manifest per input shard. After the run,
+  finalize_nemo_speech_output(output_dir) publishes each shard's manifest and .done marker; a rerun with the same
+  output_dir skips every shard that has a marker.
+
+input_cfg_path: ???
+manifest_path: null  # unused: the input comes from input_cfg_path
+
+shared:
+  nemo_speech_audio_reader:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_reader.NeMoSpeechAudioReader
+    yaml_path: ${input_cfg_path}
+    output_dir: ${output_dir}
+    resume_mode: done_markers
+
+  # The reader decodes each recording at its own rate; resample that waveform, not the file, to 16 kHz mono.
+  # The reader has already mixed the channels down, so the resampler cannot see the recording's channel count.
+  resample_audio_stage:
+    input_residency: waveform
+    original_channels_key: null
+
+  # The shard writer keeps read_error rows, so a recording that cannot be prepared for segmentation becomes one
+  # instead of stopping the run.
+  v_a_d_segmentation_stage:
+    fail_on_audio_error: false
+
+  nemo_speech_writer_stage:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_writer.NeMoSpeechWriterStage
+    output_dir: ${output_dir}
+
+stages:
+  - ${shared.nemo_speech_audio_reader}
+  - ${shared.resample_audio_stage}
+  - ${shared.inference_sortformer_stage}
+  - ${shared.v_a_d_segmentation_stage}
+  - ${shared.s_e_d_inference_stage}
+  - ${shared.s_e_d_postprocessing_stage}
+  - ${shared.speech_brain_lang_i_d}
+  - ${shared.whisper_lang_i_d}
+  - ${shared.select_audio_language_stage}
+  - ${shared.nemo_speech_writer_stage}

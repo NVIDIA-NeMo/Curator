@@ -38,9 +38,6 @@ inputs:
   HF_TOKEN:
     description: "Hugging Face Token"
     required: true
-  PAT:
-    description: "GitHub Personal Access Token"
-    required: true
   test-data-path:
     description: "Test data path"
     required: true
@@ -51,7 +48,7 @@ inputs:
     description: "Container image to use for test"
     required: true
   gpu-test-extras:
-    description: "Space-separated UV extras to install for GPU tests (e.g. deduplication_cuda12 text_cpu)"
+    description: "Space-separated UV extras to install for GPU tests (e.g. deduplication_cuda13 text_cpu)"
     required: false
     default: ""
   gpu-test-paths:
@@ -75,11 +72,19 @@ runs:
       shell: bash
       env:
         HF_TOKEN: ${{ inputs.HF_TOKEN }}
+        CPU_ONLY: ${{ inputs.cpu-only }}
+        TEST_DATA_PATH: ${{ inputs.test-data-path }}
+        CONTAINER_IMAGE: ${{ inputs.container-image }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout }}
       run: |
+        [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::timeout must be an integer"; exit 1; }
         ARG=("")
-        if [[ "${{ inputs.cpu-only }}" == "false" ]]; then
+        if [[ "$CPU_ONLY" == "false" ]]; then
           ARG=("--runtime=nvidia --gpus all")
         fi
+
+        TEST_DATA_PATH_Q=$(printf %q "$TEST_DATA_PATH")
+        CONTAINER_IMAGE_Q=$(printf %q "$CONTAINER_IMAGE")
 
         cmd=$(cat <<RUN_TEST_EOF
         #!/bin/bash
@@ -93,9 +98,9 @@ runs:
           --env RUN_ID=${{ github.run_id }} \
           --env UV_HTTP_TIMEOUT=${UV_HTTP_TIMEOUT:-60} \
           --workdir /opt/Curator \
-          --volume ${{ inputs.test-data-path }}:/home/TestData \
-          ${{ inputs.container-image }} \
-          bash -c "sleep $(( ${{ inputs.timeout }} * 60 + 60 ))"
+          --volume ${TEST_DATA_PATH_Q}:/home/TestData \
+          ${CONTAINER_IMAGE_Q} \
+          bash -c "sleep $(( ${TIMEOUT_MINUTES} * 60 + 60 ))"
         RUN_TEST_EOF
         )
 
@@ -105,26 +110,37 @@ runs:
     - name: Create run-script
       id: create
       shell: bash
+      env:
+        IS_UNIT_TEST: ${{ inputs.is_unit_test }}
+        GPU_TEST_EXTRAS: ${{ inputs.gpu-test-extras }}
+        GPU_TEST_PATHS: ${{ inputs.gpu-test-paths }}
+        TEST_SCRIPT: ${{ inputs.script }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout }}
       run: |
-        COVERAGE_PREFIX=$([[ "${{ inputs.is_unit_test }}" == "true" ]] && echo "unit-test" || echo "e2e")
+        [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::timeout must be an integer"; exit 1; }
+        COVERAGE_PREFIX=$([[ "$IS_UNIT_TEST" == "true" ]] && echo "unit-test" || echo "e2e")
         echo "coverage-prefix=$COVERAGE_PREFIX" | tee -a "$GITHUB_OUTPUT"
 
-        cmd=$(cat <<'RUN_TEST_EOF'
+        GPU_TEST_EXTRAS_Q=$(printf '%s' "$GPU_TEST_EXTRAS" | sed -e 's/[\\"$`]/\\&/g' -e "s/'/'\\\\''/g")
+        GPU_TEST_PATHS_Q=$(printf '%s' "$GPU_TEST_PATHS" | sed -e 's/[\\"$`]/\\&/g' -e "s/'/'\\\\''/g")
+        TEST_SCRIPT_Q=$(printf %q "$TEST_SCRIPT" | sed -e "s/'/'\\\\''/g")
+
+        cmd=$(cat <<RUN_TEST_EOF
         #!/bin/bash
 
         docker exec -t nemo_container_${{ github.run_id }} bash -c '
           set -e
 
           . /opt/venv/env.sh
-          GPU_TEST_EXTRAS="${{ inputs.gpu-test-extras }}" \
-          GPU_TEST_PATHS="${{ inputs.gpu-test-paths }}" \
-          bash tests/${{ inputs.script }}.sh
+          GPU_TEST_EXTRAS="${GPU_TEST_EXTRAS_Q}" \\
+          GPU_TEST_PATHS="${GPU_TEST_PATHS_Q}" \\
+          bash tests/${TEST_SCRIPT_Q}.sh
         '
 
         RUN_TEST_EOF
         )
 
-        echo "timeout_in_seconds=$(( ${{ inputs.timeout }} * 60 ))" | tee -a "$GITHUB_OUTPUT"
+        echo "timeout_in_seconds=$(( ${TIMEOUT_MINUTES} * 60 ))" | tee -a "$GITHUB_OUTPUT"
         echo "$cmd" | tee "job.sh"
 
     - name: Run main script
@@ -141,19 +157,23 @@ runs:
     - name: Check result
       id: check
       shell: bash
+      env:
+        COVERAGE_PREFIX: ${{ steps.create.outputs.coverage-prefix }}
+        MAIN_EXIT_CODE: ${{ steps.run-main-script.outputs.exit_code }}
+        IS_OPTIONAL: ${{ inputs.is_optional }}
       run: |
         docker exec nemo_container_${{ github.run_id }} bash -c 'cd /opt/Curator && coverage combine' || true
         docker exec nemo_container_${{ github.run_id }} bash -c 'cd /opt/Curator && coverage xml' || true
         docker cp nemo_container_${{ github.run_id }}:/opt/Curator/.coverage .coverage
         docker cp nemo_container_${{ github.run_id }}:/opt/Curator/coverage.xml coverage.xml
 
-        coverage_report=coverage-${{ steps.create.outputs.coverage-prefix }}-${{ github.run_id }}-$(uuidgen)
+        coverage_report=coverage-${COVERAGE_PREFIX}-${{ github.run_id }}-$(uuidgen)
         echo "coverage_report=$coverage_report" >> "$GITHUB_OUTPUT"
 
-        EXIT_CODE=${{ steps.run-main-script.outputs.exit_code }}
+        EXIT_CODE=$MAIN_EXIT_CODE
         IS_SUCCESS=$([[ "$EXIT_CODE" -eq 0 ]] && echo "true" || echo "false")
 
-        if [[ "$IS_SUCCESS" == "false" && "${{ inputs.is_optional }}" == "true" ]]; then
+        if [[ "$IS_SUCCESS" == "false" && "$IS_OPTIONAL" == "true" ]]; then
           echo "::warning:: Test failed, but displayed as successful because it is marked as optional."
           IS_SUCCESS=true
         fi

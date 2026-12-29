@@ -45,7 +45,7 @@ def _import_whisper() -> ModuleType:
     try:
         import whisper
     except ImportError as exc:
-        msg = "WhisperLIDAdapter requires an audio extra: uv sync --extra audio_cpu or --extra audio_cuda12"
+        msg = "WhisperLIDAdapter requires an audio extra: uv sync --extra audio_cpu or --extra audio_cuda13"
         raise ImportError(msg) from exc
     return whisper
 
@@ -59,7 +59,7 @@ class WhisperTensorRTEncoder:
     def __init__(self, engine_path: str | Path, session: Any = None) -> None:  # noqa: ANN401
         with ExitStack() as cleanup:
             if session is None:
-                from nemo_curator.stages.audio.inference.tensorrt_encoder import TensorRTEncoderSession
+                from nemo_curator.models.audio.tensorrt_encoder import TensorRTEncoderSession
 
                 session = TensorRTEncoderSession(engine_path)
                 cleanup.callback(session.close)

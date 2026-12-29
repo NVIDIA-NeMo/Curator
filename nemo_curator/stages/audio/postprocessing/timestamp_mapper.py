@@ -73,9 +73,9 @@ def _segment_bounds(seg: Any) -> tuple[Any, Any] | None:  # noqa: ANN401 - shape
     """``(start_sec, end_sec)`` from either segment shape, or ``None`` if unreadable.
 
     Two producers, two shapes. VAD and SpeakerSep emit ``[start, end]`` pairs; the diarizers
-    emit ``{start, end, speaker}`` dicts (``InferenceSortformerStage.diarize`` is typed
-    ``list[list[dict[str, Any]]]``). Reading only pairs raised ``KeyError: 0`` on real
-    diarizer output, so a diarize->map pipeline died where it should merely have worked.
+    emit ``{start, end, speaker}`` dicts (``InferenceDiarizationStage`` writes ``diar_segments``
+    in that shape). Reading only pairs raised ``KeyError: 0`` on real diarizer output, so a
+    diarize->map pipeline died where it should merely have worked.
 
     Unreadable segments return ``None`` rather than raising: one malformed entry should be
     skipped, not take down a whole batch.
@@ -261,8 +261,8 @@ class TimestampMapperStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             metadata keys.  Override to include custom fields or
             restrict the output schema.
         sanitize_output: Convert the complete output to JSON-compatible
-            values and drop unsupported nested values. Disabled by default
-            to preserve legacy passthrough values and types.
+            values and drop unsupported nested values. Disabled by default,
+            so passthrough values keep their original types.
         start_key: Input start-time field inside dictionary diarization turns.
         end_key: Input end-time field inside dictionary diarization turns.
         speaker_key: Input speaker-label field inside dictionary diarization turns.

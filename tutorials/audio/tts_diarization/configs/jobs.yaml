@@ -1,0 +1,28 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+backend: ray_data
+execution_mode: batch
+texts: ???
+references: ???
+output: ???
+strategy: ???
+seed: 42
+utterances_per_speaker: null
+languages: null
+include_test_references: false
+stages:
+  - _target_: nemo_curator.stages.audio.preprocessing.diarization.DiarizationJobManifestStage
+    texts: ${texts}
+    references: ${references}
+    output: ${output}
+    strategy: ${strategy}
+    seed: ${seed}
+    utterances_per_speaker: ${utterances_per_speaker}
+    languages: ${languages}
+    include_test_references: ${include_test_references}

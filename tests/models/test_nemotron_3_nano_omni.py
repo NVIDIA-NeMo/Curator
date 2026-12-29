@@ -77,9 +77,33 @@ class TestNemotron3NanoOmni:
             tensor_parallel_size=1,
             gpu_memory_utilization=0.9,
             max_model_len=131072,
+            max_num_seqs=model.caption_batch_size,
             limit_mm_per_prompt={"video": 1},
             video_pruning_rate=0,
             mamba_ssm_cache_dtype="float32",
+        )
+
+    @patch("nemo_curator.models.nemotron_3_nano_omni.VLLM_AVAILABLE", True)
+    @patch("nemo_curator.models.nemotron_3_nano_omni.multiprocessing")
+    @patch("nemo_curator.models.nemotron_3_nano_omni.SamplingParams")
+    @patch("nemo_curator.models.nemotron_3_nano_omni.LLM")
+    def test_setup_max_num_seqs_follows_caption_batch_size_and_forwards_vllm_kwargs(
+        self, mock_llm_cls: Mock, mock_sp_cls: Mock, mock_mp: Mock
+    ) -> None:
+        mock_mp.get_start_method.return_value = "spawn"
+        model = Nemotron3NanoOmni(model_dir=self.MODEL_DIR, caption_batch_size=16, enforce_eager=True)
+        model.setup()
+        mock_llm_cls.assert_called_once_with(
+            model=model.weight_file,
+            trust_remote_code=True,
+            tensor_parallel_size=1,
+            gpu_memory_utilization=0.9,
+            max_model_len=131072,
+            max_num_seqs=16,
+            limit_mm_per_prompt={"video": 1},
+            video_pruning_rate=0,
+            mamba_ssm_cache_dtype="float32",
+            enforce_eager=True,
         )
 
     @patch("nemo_curator.models.nemotron_3_nano_omni.VLLM_AVAILABLE", True)

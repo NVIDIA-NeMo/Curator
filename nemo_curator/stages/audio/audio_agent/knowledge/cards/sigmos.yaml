@@ -1,4 +1,4 @@
-stage_id: SIGMOSFilterStage
+stage_id: MOSDimensionsFilterStage
 category: quality
 summary: "SIGMOS (ITU-T P.804) neural MOS across 7 quality dimensions; filter/annotate."
 tags: [produces_score, is_filter, needs_internet_first_run]
@@ -22,9 +22,9 @@ use_cases:
     - "keeping clips acceptable on one axis while rejecting another (e.g. keep slightly-reverberant but reject noisy)"
   avoid_for:
     - "non-speech audio"
-    - "when a single overall 'good enough' bar is sufficient -- use UTMOSFilterStage (cheaper)"
+    - "when a single overall 'good enough' bar is sufficient -- use MOSFilterStage (cheaper)"
 composition:
-  typical_upstream: [MonoConversionStage, VADSegmentationStage, UTMOSFilterStage]
+  typical_upstream: [MonoConversionStage, VADSegmentationStage, MOSFilterStage]
   typical_downstream: [AudioToDocumentStage, ManifestWriterStage]
 params_of_note:
   noise_threshold: "minimum NOISE score (default 4.0); None disables this dimension"
@@ -37,6 +37,8 @@ params_of_note:
   action: "filter (default) requires all enabled thresholds and drops unscorable items; annotate retains items and writes all seven scores only when scoring succeeds with finite values"
   mode: "task scores the whole item; segments scores nested items; auto (default) selects segment scope when segments_key is present"
   input_residency: "waveform requires a complete resident pair; file loads the configured path; auto prefers a complete pair and otherwise loads the file, replacing a partial resident pair. File-only auto rows remain file-only."
+  adapter_target: "SIGMOS adapter class path (default nemo_curator.models.audio.sigmos.SIGMOSAdapter, which runs on CUDA when it is available, else on CPU)"
+  adapter_kwargs: "SIGMOSAdapter options: model_dir (download directory, default ~/.cache/nemo_curator/sigmos_model) and model_path (local ONNX file that replaces the download)"
 metrics:
   sigmos_ovrl:
     scale: {min: 0.0, max: 5.0, direction: higher_better}
@@ -134,7 +136,7 @@ comparison:
   accuracy_hint: "seven predicted quality dimensions, rather than UTMOS's single overall score"
   config_complexity: "up to seven independently enabled minimum thresholds"
   known_limitations: "predicted scores are not measurements of particular defects or guarantees of transcript accuracy"
-  choose_when: "you need separate quality dimensions. Use UTMOSFilterStage for one overall MOS, or TorchSquimQualityMetricsStage for reference-free PESQ/STOI/SI-SDR estimates."
+  choose_when: "you need separate quality dimensions. Use MOSFilterStage for one overall MOS, or SpeechQualityMetricsStage for reference-free PESQ/STOI/SI-SDR estimates."
 notes:
   - "Input is internally resampled to 48 kHz; an upstream resampler is not required for this stage."
   - "Default filtering requires BOTH noise>=4.0 AND ovrl>=3.5. To use one dimension, explicitly set the other enabled thresholds to None; omitting a parameter keeps its default. low_noise disables the default overall gate."
@@ -142,6 +144,6 @@ notes:
   - "For scorable items, all seven finite scores are written. If any dimension is NaN/Inf, filter drops the item and annotate retains it without new scores."
   - "Exact annotate-then-selector equivalence requires explicit task or segments mode, every enabled threshold with ge, AND logic, and missing-score drop. Segment scope additionally binds items_key to segments_key and drops empty parents; auto scope remains native."
 caveats:
-  - "Downloads the ONNX model on first run unless it is already available locally."
+  - "Downloads the ONNX model on first run unless it is already available locally or adapter_kwargs.model_path is set."
 verified: {params: mechanical, tags: mechanical, model_version: best_guess, resource: best_guess, constraints: best_guess, domain: best_guess, use_cases: best_guess, comparison: best_guess, metrics: best_guess, decision: mechanical}
 provenance: {model_card_url: "https://github.com/microsoft/SIG-Challenge", card_version: 10, last_validated: "2026-10-19"}

@@ -20,7 +20,7 @@ use_cases:
     - "task.data containing waveform tensors or any other non-JSON value"
     - "DocumentBatch input (this stage accepts AudioTask only)"
 composition:
-  typical_upstream: [ComputeWERStage, GetAudioDurationStage, UTMOSFilterStage, SIGMOSFilterStage]
+  typical_upstream: [ComputeWERStage, GetAudioDurationStage, MOSFilterStage, MOSDimensionsFilterStage]
   typical_downstream: [PreserveByValueStage, PreserveByValueConditionsStage]
 params_of_note:
   output_path: "required local checkpoint JSONL path; collision and workspace safety are checked by the strategy layer"

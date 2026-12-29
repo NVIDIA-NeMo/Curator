@@ -12,9 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pathlib
 import re
-from pathlib import Path
 from typing import Any, Final
 
 from loguru import logger
@@ -101,7 +99,7 @@ class QwenVL(ModelInterface):
         self.vllm_kwargs = vllm_kwargs
         self.stage2_prompt = stage2_prompt_text or "Please refine this caption: "
         self.verbose = verbose
-        self.weight_file = str(pathlib.Path(model_dir) / _QWEN_VARIANTS_INFO[model_variant])
+        self.weight_file = str(self.weights_dir(model_dir, _QWEN_VARIANTS_INFO[model_variant]))
         # Default pattern for stage2 caption generation - matches (.*)(user_prompt)(.*)
         self.pattern = r"(.*)(user_prompt)(.*)"
 
@@ -181,7 +179,7 @@ class QwenVL(ModelInterface):
         """Download the weights for the QwenVL model on the node."""
         model_id = _QWEN_VARIANTS_INFO[variant]
         revision = _QWEN_REVISION_INFO[variant]
-        model_dir_path = Path(model_dir) / model_id
+        model_dir_path = cls.weights_dir(model_dir, model_id)
         model_dir_path.mkdir(parents=True, exist_ok=True)
         if _weights_complete(model_dir_path):
             logger.info(f"QwenVL weights already present at: {model_dir_path}")

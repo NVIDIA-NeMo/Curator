@@ -219,7 +219,7 @@ def match_corpus_for_record(record: Any, recipe: Recipe | None = None) -> str:  
 
 
 def _match_tokens(text: str) -> set[str]:
-    """Alphanumeric tokens plus CamelCase splits so ``UTMOSFilterStage`` yields ``filter``."""
+    """Alphanumeric tokens plus CamelCase splits so ``MOSFilterStage`` yields ``filter``."""
     lower = text.lower()
     tokens = {t for t in re.findall(r"[a-z0-9]+", lower) if len(t) >= _MIN_MATCH_TOKEN_LEN}
     for piece in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", text):

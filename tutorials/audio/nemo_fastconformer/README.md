@@ -22,7 +22,7 @@ transcript.
 From the Curator repository root:
 
 ```bash
-uv sync --extra audio_cuda12
+uv sync --extra audio_cuda13
 source .venv/bin/activate
 ```
 
@@ -115,7 +115,7 @@ guidance for other audio inference stages.
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 
 asr = ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_en_fastconformer_ctc_large",
     max_audio_sec_per_actor=240,
     max_inference_duration_s=120,
@@ -136,6 +136,6 @@ audio to the configured `target_sample_rate` before calling the adapter.
 |---|---|
 | `ffmpeg` is not found | Install `ffmpeg` and ensure it is on `PATH` |
 | CUDA out of memory | Reduce `max_audio_sec_per_actor`; keep it at least as large as `max_inference_duration_s` |
-| Model import fails | Install `audio_cuda12` or `audio_cpu` for your platform |
+| Model import fails | Install `audio_cuda13` or `audio_cpu` for your platform |
 | First run appears idle | Wait for the NeMo checkpoint download and inspect the Ray logs |
 | Local-attention conversion fails | Disable it or use a FastConformer checkpoint exposing the required conversion APIs |

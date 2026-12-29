@@ -238,12 +238,9 @@ def _isolate_smoke_outputs(bound: _SmokeBound, rpt: SmokeReport) -> _SmokeBound:
                     aliases,
                 )
 
-            if stage.ref == "PyAnnoteDiarizationStage" and stage.params.get(
-                "write_rttm",
-                True,
-            ):
-                stage.params["write_rttm"] = False
-                rpt.notes.append("disabled source-adjacent PyAnnote RTTM side output for smoke")
+            if stage.ref == "InferenceDiarizationStage" and stage.params.get("rttm_next_to_audio", False):
+                stage.params["rttm_next_to_audio"] = False
+                rpt.notes.append("disabled source-adjacent RTTM side output (rttm_next_to_audio) for smoke")
 
             if stage.ref in {"SplitLongAudioStage", "SplitASRAlignJoinStage"}:
                 stage.params["output_dir"] = _smoke_output_path(
@@ -356,8 +353,8 @@ def _smoke_write_issues(  # noqa: C901
             continue
         for param in adapter:
             value = getattr(stage, param, None)
-            if not isinstance(value, str) or not _inside_smoke_root(
-                value,
+            if not isinstance(value, (str, os.PathLike)) or not _inside_smoke_root(
+                os.fspath(value),
                 output_root,
             ):
                 issues.append(f"{name}.{param}: output is not inside temporary smoke storage")

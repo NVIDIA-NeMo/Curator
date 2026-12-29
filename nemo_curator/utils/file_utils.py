@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import tarfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -30,7 +31,6 @@ from nemo_curator.utils.atomic_io import write_json_atomically
 from nemo_curator.utils.client_utils import is_remote_url
 
 if TYPE_CHECKING:
-    import tarfile
     from collections.abc import Iterable
 
     import pandas as pd
@@ -211,7 +211,12 @@ def _gather_file_records(  # noqa: PLR0913
     records = []
 
     for root in roots:
-        if fs.isdir(root):
+        # One lookup per root: on object stores isdir(), exists() and info() are each a separate round trip.
+        try:
+            root_info = fs.info(root)
+        except (FileNotFoundError, NotADirectoryError):  # NotADirectoryError: a path below a file
+            continue
+        if root_info.get("type") == "directory":
             listing = fs.find(
                 root,
                 maxdepth=None if recurse_subdirectories else 1,
@@ -223,10 +228,8 @@ def _gather_file_records(  # noqa: PLR0913
             else:
                 entries = [(p, None) for p in listing]
 
-        elif fs.exists(root):
-            entries = [(root, fs.info(root).get("size") if include_size else None)]
         else:
-            entries = []
+            entries = [(root, root_info.get("size") if include_size else None)]
 
         for raw_path, raw_size in entries:
             if (allowed_exts is None) or (_gather_extention(raw_path) in allowed_exts):
@@ -445,6 +448,14 @@ def _is_safe_path(path: str, base_path: str) -> bool:
     return os.path.commonpath([full_path, base_path]) == base_path
 
 
+def _checked_tar_data_filter(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo | None:
+    try:
+        return tarfile.data_filter(member, destination)
+    except tarfile.FilterError as exc:
+        # ValueError cannot be suppressed by TarFile.errorlevel=0.
+        raise ValueError(str(exc)) from exc
+
+
 def tar_safe_extract(tar: tarfile.TarFile, path: str) -> None:
     """
     Safely extract a tar file, preventing path traversal attacks.
@@ -454,8 +465,14 @@ def tar_safe_extract(tar: tarfile.TarFile, path: str) -> None:
         path: The destination path for extraction
 
     Raises:
-        ValueError: If any member has an unsafe path
+        ValueError: If any member has an unsafe path, link, or file type
+        RuntimeError: If the interpreter lacks patched tarfile data filters
     """
+    # LinkFallbackError identifies security backports that also filter link fallback extraction.
+    if not hasattr(tarfile, "data_filter") or not hasattr(tarfile, "LinkFallbackError"):
+        msg = "Safe tar extraction requires patched tarfile.data_filter and LinkFallbackError support"
+        raise RuntimeError(msg)
+
     for member in tar.getmembers():
         # Check for absolute paths
         if os.path.isabs(member.name):
@@ -481,8 +498,8 @@ def tar_safe_extract(tar: tarfile.TarFile, path: str) -> None:
                 msg = f"Symlink target outside extraction directory: {member.name} -> {member.linkname}"
                 raise ValueError(msg)
 
-        # Extract the member
-        tar.extract(member, path)
+        # extractall also propagates the filter to link fallback extraction.
+        tar.extractall(path, members=[member], filter=_checked_tar_data_filter)  # noqa: S202
 
 
 def parse_bytes_string_to_int(size: float | str) -> int:

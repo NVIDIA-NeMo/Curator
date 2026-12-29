@@ -12,14 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import subprocess
 from pathlib import Path
 from unittest import mock
 
+import pandas as pd
 import pytest
+import requests
 
-from nemo_curator.stages.text.download.common_crawl.download import CommonCrawlWARCDownloader
+from nemo_curator.stages.text.download.common_crawl.download import CommonCrawlWARCDownloader, CommonCrawlWARCReader
 from nemo_curator.stages.text.download.utils import check_s5cmd_installed
+from nemo_curator.tasks import DocumentBatch
 
 
 class TestCommonCrawlWARCDownloader:
@@ -146,3 +150,117 @@ class TestCommonCrawlWARCDownloader:
 
         result = downloader._get_output_filename(url)
         assert result == expected_name
+
+
+@pytest.mark.parametrize("use_s3", [False, True])
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "https://example.invalid/file",
+        "//example.invalid/file",
+        "/file",
+        "s3://other/file",
+        "../file",
+        "a/../../file",
+        "a/./file",
+        "a//file",
+        "a/",
+        "",
+        "a?key=value",
+        "a#fragment",
+        "a%2f..%2ffile",
+        "a\\file",
+        "a\nfile",
+        "a\tfile",
+        " file",
+        None,
+        123,
+    ],
+)
+def test_reader_rejects_destination_overrides(filename: object, use_s3: bool) -> None:
+    reader = CommonCrawlWARCReader(use_s3=use_s3)
+    row = pd.Series({"warc_filename": filename, "warc_record_offset": 0, "warc_record_length": 10})
+    with mock.patch.object(reader, "_get_session") as session, mock.patch.object(reader, "_get_s3_client") as client:
+        fetch = reader._read_warc_record_s3 if use_s3 else reader._read_warc_record
+        assert fetch(row) is None
+    session.assert_not_called()
+    client.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_reader_does_not_follow_redirects(status: int) -> None:
+    reader = CommonCrawlWARCReader(use_s3=False)
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Location"] = "https://example.invalid/redirected"
+    response._content = b"redirect body"
+    adapter = mock.Mock(spec=requests.adapters.HTTPAdapter)
+    adapter.send.return_value = response
+    session = requests.Session()
+    session.mount("https://", adapter)
+    reader._session = session
+    row = pd.Series({"warc_filename": "crawl-data/file.warc.gz", "warc_record_offset": 5, "warc_record_length": 10})
+    assert reader._read_warc_record(row) is None
+    adapter.send.assert_called_once()
+    request = adapter.send.call_args.args[0]
+    assert request.url == "https://data.commoncrawl.org/crawl-data/file.warc.gz"
+    assert request.headers["Range"] == "bytes=5-14"
+
+
+@pytest.mark.parametrize("use_s3", [False, True])
+def test_reader_retains_valid_range_content(use_s3: bool) -> None:
+    reader = CommonCrawlWARCReader(use_s3=use_s3)
+    row = pd.Series({"warc_filename": "crawl-data/file.warc.gz", "warc_record_offset": 2, "warc_record_length": 5})
+    if use_s3:
+        reader._s3_client = mock.Mock()
+        reader._s3_client.get_object.return_value = {"Body": io.BytesIO(b"hello")}
+        assert reader._read_warc_record_s3(row) == b"hello"
+        reader._s3_client.get_object.assert_called_once_with(
+            Bucket="commoncrawl",
+            Key="crawl-data/file.warc.gz",
+            Range="bytes=2-6",
+        )
+    else:
+        reader._session = mock.Mock()
+        reader._session.get.return_value.status_code = 200
+        reader._session.get.return_value.content = b"xxhellotail"
+        assert reader._read_warc_record(row) == b"hello"
+        reader._session.get.assert_called_once_with(
+            "https://data.commoncrawl.org/crawl-data/file.warc.gz",
+            headers={"Range": "bytes=2-6"},
+            timeout=30,
+            allow_redirects=False,
+        )
+
+
+@pytest.mark.parametrize("prefix", ["crawl-data", "crawl-data/file.warc.gz"])
+def test_reader_rejects_invalid_stripped_s3_key(prefix: str) -> None:
+    reader = CommonCrawlWARCReader(use_s3=True, s3_key_prefix=prefix)
+    row = pd.Series({"warc_filename": "crawl-data/file.warc.gz", "warc_record_offset": 0, "warc_record_length": 5})
+    with mock.patch.object(reader, "_get_s3_client") as client:
+        assert reader._read_warc_record_s3(row) is None
+    client.assert_not_called()
+
+
+@pytest.mark.parametrize("drop_failed", [False, True])
+@pytest.mark.parametrize("use_s3", [False, True])
+def test_reader_process_handles_rejected_keys(drop_failed: bool, use_s3: bool) -> None:
+    reader = CommonCrawlWARCReader(use_s3=use_s3, drop_failed=drop_failed)
+    batch = DocumentBatch(
+        data=pd.DataFrame(
+            {
+                "warc_filename": ["//example.invalid/file"],
+                "warc_record_offset": [0],
+                "warc_record_length": [10],
+            }
+        ),
+        dataset_name="test",
+    )
+    with mock.patch.object(reader, "_get_session") as session, mock.patch.object(reader, "_get_s3_client") as client:
+        result = reader.process(batch).to_pandas()
+    if drop_failed:
+        assert result.empty
+    else:
+        assert result["binary_content"].tolist() == [None]
+    session.assert_not_called()
+    client.assert_not_called()

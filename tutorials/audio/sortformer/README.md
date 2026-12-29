@@ -6,20 +6,20 @@ NeMo Curator's task-facing diarization stage and NeMo model adapter.
 From the repository root:
 
 ```bash
-uv sync --extra audio_cuda12
+uv sync --extra audio_cuda13
 source .venv/bin/activate
 
 python - <<'PY'
 from nemo_curator.backends.ray_data import RayDataExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio import ManifestReader, ManifestWriterStage
-from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 from nemo_curator.stages.resources import Resources
 
 pipeline = Pipeline(name="sortformer_diarization")
 pipeline.add_stage(ManifestReader(manifest_path="tests/fixtures/audio/tagging/sample_input.jsonl"))
 pipeline.add_stage(
-    InferenceSortformerStage().with_(
+    InferenceDiarizationStage().with_(
         resources=Resources(gpus=1),
         batch_size=2,
     )

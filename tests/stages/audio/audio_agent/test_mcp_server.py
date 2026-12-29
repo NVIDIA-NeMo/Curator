@@ -224,7 +224,7 @@ def test_mcp_checkpoint_planner_fails_closed_for_compound_scalar_feedback(
                 "params": {"manifest_path": str(tmp_path / "input.jsonl")},
             },
             {
-                "ref": "SIGMOSFilterStage",
+                "ref": "MOSDimensionsFilterStage",
                 "params": {
                     "action": "annotate",
                     "mode": "task",
@@ -254,7 +254,7 @@ def test_mcp_checkpoint_planner_fails_closed_for_compound_scalar_feedback(
 
     result = tool(
         recipe=recipe,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_value=4.1,
     )
 
@@ -274,7 +274,7 @@ def test_mcp_checkpoint_planner_accepts_complete_compound_conditions(
                 "params": {"manifest_path": str(tmp_path / "input.jsonl")},
             },
             {
-                "ref": "SIGMOSFilterStage",
+                "ref": "MOSDimensionsFilterStage",
                 "params": {
                     "action": "annotate",
                     "mode": "task",
@@ -304,7 +304,7 @@ def test_mcp_checkpoint_planner_accepts_complete_compound_conditions(
 
     result = tool(
         recipe=recipe,
-        decision_stage="SIGMOSFilterStage",
+        decision_stage="MOSDimensionsFilterStage",
         decision_conditions={"sigmos_ovrl": 3.8, "sigmos_sig": 3.6},
     )
 
@@ -475,3 +475,11 @@ def test_calibrate_result_is_forwarded_as_an_accepted_wrapper(monkeypatch) -> No
     calibrate_docs = inspect.getdoc(tools["calibrate"])
     assert "Pass that complete" in calibrate_docs
     assert "result unchanged" in calibrate_docs
+
+
+def test_main_names_the_audio_extra_when_mcp_is_missing(monkeypatch, capsys) -> None:  # noqa: ANN001
+    for name in ("mcp", "mcp.server", "mcp.server.fastmcp"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+    assert mcp_server.main() == 1
+    assert "--extra audio_cpu" in capsys.readouterr().out

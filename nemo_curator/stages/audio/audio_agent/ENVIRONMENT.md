@@ -80,11 +80,11 @@ Fix (any one):
 
 - **Upgrade the NVIDIA driver** to one that supports the CUDA version torch was built for.
 - **Install a torch built for the driver's CUDA** (a matching `+cuXXX` wheel, e.g. `+cu126`).
-- **Sidestep the JIT path** for ASR *alignment*: set `decoder_type='ctc'` on
-  `NeMoASRAlignerStage` / `SplitASRAlignJoinStage` (the hybrid `tdt_ctc` checkpoint has a CTC
-  head, so no CUDA graphs and no model change). Note: plain `InferenceAsrNemoStage` with a
-  pure-TDT checkpoint has no CTC head — there the env fix (or a CTC-capable model) is the only
-  option.
+- **Sidestep the JIT path** for ASR *alignment*: set `decoder_type='ctc'` inside `adapter_kwargs` (keeping its other entries) on
+  `SplitASRAlignJoinStage` (or on an aligning `ASRStage` with `NeMoASRAdapter`; the hybrid
+  `tdt_ctc` checkpoint has a CTC head, so no CUDA graphs and no model change). Note: a plain
+  `ASRStage` on a pure-TDT checkpoint has no CTC head — there the env fix (or a CTC-capable
+  model) is the only option.
 
 The recipe-aware packet filters these options: CTC is never offered for an
 unrelated metric such as UTMOS or for pure-TDT transcription, and a CPU variant
@@ -100,7 +100,7 @@ Needed for resample/convert and compressed formats (mp3/opus/…). Install with
 `apt-get install ffmpeg`, `conda install -c conda-forge ffmpeg`, or `brew install ffmpeg`.
 
 ### `audio_extras` — importable audio dependencies
-Install an audio dependency profile: `audio_cuda12` (GPU) or `audio_cpu` (CPU). In a
+Install an audio dependency profile: `audio_cuda13` (GPU) or `audio_cpu` (CPU). In a
 source checkout that is `uv sync --extra <profile>`; for an installed package the
 command differs (and carries release-specific details), so take the current one from
 the project's audio setup guide rather than from this file:
@@ -125,7 +125,7 @@ That reads like a broken install, but the install is fine — it is a **launch-f
 Fix (either one):
 
 - Launch the interpreter directly: `.venv/bin/python -m nemo_curator.stages.audio.audio_agent …`
-- Or carry the extra through: `uv run --extra audio_cuda12 python -m nemo_curator.stages.audio.audio_agent …`
+- Or carry the extra through: `uv run --extra audio_cuda13 python -m nemo_curator.stages.audio.audio_agent …`
 
 ### `disk` — free space
 Model downloads (hundreds of MB to several GB) and intermediate WAVs need room; point caches at

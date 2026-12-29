@@ -15,26 +15,22 @@
 import importlib.abc
 import importlib.machinery
 import inspect
-import json
-import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import hydra
 import pytest
 from hydra import compose, initialize, initialize_config_dir
-from omegaconf import OmegaConf
+from omegaconf import ListConfig, OmegaConf
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, main
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.text.io.reader import JsonlReader, ParquetReader
 from nemo_curator.stages.text.io.writer import JsonlWriter, ParquetWriter
-from nemo_curator.tasks import FileGroupTask
 
 
 def test_pipeline_with_jsonl_reader_stage():
@@ -514,73 +510,6 @@ def test_qwen_tutorial_yaml_matches_reference_runner_config():
     assert executor.config == {}
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required for audio resampling")
-@pytest.mark.parametrize("transcript_key", ["text", "draft_text"])
-@pytest.mark.parametrize("language", ["en", "fr"])
-def test_qwen_omni_asr_yaml_uses_audio_only_prompts_and_recovers_hallucinations(
-    tmp_path: Path, transcript_key: str, language: str
-) -> None:
-    repo_root = Path(__file__).parents[2]
-    config_dir = repo_root / "tutorials/audio/granary_v2/qwen_omni_asr"
-    fixture = repo_root / "tests/fixtures/audio/qwen_omni/audio_1_5s_16khz_mono.wav"
-    labels = ["The original label.", "Another human label."]
-    rows = []
-    for index, label in enumerate(labels):
-        audio_path = tmp_path / f"sample_{index}.wav"
-        shutil.copyfile(fixture, audio_path)
-        rows.append({"audio_filepath": str(audio_path), transcript_key: label, "source_lang": language})
-    manifest = tmp_path / "input.jsonl"
-    manifest.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-    output_path = tmp_path / "output.jsonl"
-    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
-        cfg = compose(
-            config_name="pipeline",
-            overrides=[
-                f"manifest_path={manifest}",
-                f"output_path={output_path}",
-                f"workspace_dir={tmp_path / 'workspace'}",
-                f"transcript_key={transcript_key}",
-            ],
-        )
-    pipeline = create_pipeline_from_yaml(cfg, log_config=False)
-    reader, resample, asr, *postprocessing = pipeline.stages
-    tasks = reader.decompose()[-1].process(FileGroupTask(dataset_name="test", data=[str(manifest)]))
-    resample.setup_on_node()
-    tasks = resample.process_batch(tasks)
-    adapter = asr._create_adapter()
-    adapter._processor = MagicMock()
-    adapter._processor.apply_chat_template.side_effect = lambda messages, **_: messages[-1]["content"][0]["text"]
-    adapter._sampling_params = object()
-    adapter._llm = MagicMock()
-    prediction = "I was go- going\u2014\u2014 twenty-five."
-    cleaned_prediction = "I was go- going- twenty-five."
-    adapter._llm.generate.return_value = [
-        SimpleNamespace(outputs=[SimpleNamespace(text=text)]) for text in [prediction, "hello hello hello hello"]
-    ]
-    asr._adapter = adapter
-    with patch("nemo_curator.models.asr.qwen_omni.process_mm_info", return_value=([object()], None, None)):
-        tasks = asr.process_batch(tasks)
-    prompts = adapter._llm.generate.call_args.args[0]
-    expected_prompt = cfg.stages[2].adapter_kwargs["en_prompt_text" if language == "en" else "prompt_text"]
-    assert len(prompts) == len(labels)
-    assert all(prompt["prompt"] == expected_prompt for prompt in prompts)
-    assert all(label not in prompt["prompt"] for prompt in prompts for label in labels)
-    assert "{transcript}" not in expected_prompt
-    assert "reference" not in expected_prompt.lower()
-    for stage in postprocessing:
-        stage.setup()
-        tasks = stage.process_batch(tasks)
-        stage.teardown()
-    output = [json.loads(line) for line in output_path.read_text(encoding="utf-8").splitlines()]
-    assert [row[transcript_key] for row in output] == labels
-    assert [row["best_prediction"] for row in output] == [prediction, labels[1]]
-    assert [row["best_prediction_source"] for row in output] == ["primary", "reference"]
-    assert [row["abbreviated_text"] for row in output] == [cleaned_prediction, labels[1]]
-    assert all(row["_skipme"] == "" for row in output)
-    assert all("waveform" not in row for row in output)
-    assert [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()] == rows
-
-
 def test_qwen_asr_tutorial_yaml_uses_generic_adapter_contract():
     config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "qwen_asr"
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):
@@ -662,6 +591,101 @@ def test_qwen_asr_tutorial_yaml_uses_generic_adapter_contract():
     assert executor.config == {}
 
 
+def test_chatterbox_tts_tutorial_yaml_matches_reference_runner_config():
+    config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "tts"
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
+        cfg = compose(
+            config_name="pipeline",
+            overrides=[
+                "input_manifest=tests/fixtures/audio/tts/sample_turns.jsonl",
+                "reference_voices_dataset=/data/reference_voices",
+                "output_dir=/data/tts_output",
+                "cfg_weight=0.3",
+            ],
+        )
+
+    pipeline = create_pipeline_from_yaml(cfg, log_config=False)
+    reader, stage, writer = pipeline.stages
+    executor = create_executor_from_yaml(cfg)
+
+    assert reader.__class__.__name__ == "ManifestReader"
+    assert reader.manifest_path == "tests/fixtures/audio/tts/sample_turns.jsonl"
+
+    assert stage.__class__.__name__ == "TextToSpeechStage"
+    assert stage.output_audio_dir == "/data/tts_output/audio"
+    assert stage.reference_voices_dataset == "/data/reference_voices"
+    assert stage.language is None
+    assert stage.adapter_target == "nemo_curator.models.audio.chatterbox_tts.ChatterboxTTSAdapter"
+    assert stage.adapter_kwargs == {"device": "cuda", "cache_dir": None}
+    assert stage.sample_rate == 24000
+    assert stage.cfg_weight == 0.3
+    assert stage.exaggeration == 0.5
+    assert stage.temperature == 0.8
+    # English model (language=None) default penalty, not the multilingual 2.0.
+    assert stage.repetition_penalty == 1.2
+    assert stage.min_p == 0.05
+    assert stage.top_p == 1.0
+    assert stage.normalize_audio is True
+    assert stage.normalize_level == -20.0
+    assert stage.max_reference_duration == 60.0
+    # Declared on the stage itself, not the tutorial: no runner-side .with_() hook needed.
+    assert stage.batch_size == 1
+    assert stage.resources.gpus == 1
+
+    assert writer.__class__.__name__ == "ManifestWriterStage"
+    assert writer.output_path == "/data/tts_output/result.jsonl"
+
+    # ray_data is the tutorial default; both Ray Data and Xenna honor the same
+    # isolated Chatterbox runtime_env (see README "Choosing a backend").
+    assert executor.__class__.__name__ == "RayDataExecutor"
+    assert executor.config == {}
+
+    from nemo_curator.backends.ray_data.adapter import RayDataStageAdapter
+    from nemo_curator.backends.xenna.adapter import XennaStageAdapter
+
+    class _Dataset:
+        def map_batches(self, _fn: object, **kwargs: object) -> "_Dataset":
+            self.kwargs = kwargs
+            return self
+
+    dataset = _Dataset()
+    RayDataStageAdapter(stage).process_dataset(dataset)
+    assert dataset.kwargs["runtime_env"]["pip"] == stage.runtime_env["pip"]
+
+    xenna_env = XennaStageAdapter(stage).env_info
+    assert xenna_env is not None
+    assert xenna_env.to_ray_runtime_env().get("pip") == stage.runtime_env["pip"]
+
+
+@pytest.mark.parametrize("backend", ["ray_data", "xenna"])
+def test_chatterbox_tts_tutorial_yaml_accepts_exaggeration_range(backend: str, tmp_path: Path) -> None:
+    config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "tts"
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
+        cfg = compose(
+            config_name="pipeline",
+            overrides=[
+                "input_manifest=tests/fixtures/audio/tts/sample_turns.jsonl",
+                "reference_voices_dataset=/data/reference_voices",
+                f"output_dir={tmp_path}/tts_output",
+                f"backend={backend}",
+                "exaggeration=[0.25,0.75]",
+            ],
+        )
+
+    assert isinstance(cfg.exaggeration, ListConfig)
+    pipeline = create_pipeline_from_yaml(cfg, log_config=False)
+    stage = pipeline.stages[1]
+    executor = create_executor_from_yaml(cfg)
+
+    assert stage.exaggeration_range == (0.25, 0.75)
+    assert stage.exaggeration == 0.25
+    value = stage._get_exaggeration("conv001")
+    assert 0.25 <= value <= 0.75
+    assert stage._get_exaggeration("conv001") == value
+    expected_executor = "RayDataExecutor" if backend == "ray_data" else "XennaExecutor"
+    assert executor.__class__.__name__ == expected_executor
+
+
 def test_faster_whisper_tutorial_yaml_matches_reference_contract():
     config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "faster_whisper"
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):
@@ -691,7 +715,7 @@ def test_faster_whisper_tutorial_yaml_matches_reference_contract():
 
     assert stage.__class__.__name__ == "ASRStage"
     assert stage.name == "FasterWhisper_inference"
-    assert stage.adapter_target == "nemo_curator.models.asr.faster_whisper.FasterWhisperASR"
+    assert stage.adapter_target == "nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR"
     assert stage.model_id == "large-v3"
     assert stage.audio_filepath_key == "resampled_audio_filepath"
     assert stage.inputs()[1] == ["resampled_audio_filepath"]
@@ -824,7 +848,8 @@ def test_faster_whisper_tutorial_yaml_matches_reference_contract():
         "cpu_compute_type": "int8",
         "beam_size": 5,
         "vad_filter": True,
-        "without_timestamps": True,
+        "without_timestamps": False,
+        "timestamps_min_duration_s": 30.0,
     }
 
     assert writer.__class__.__name__ == "ManifestWriterStage"
@@ -858,7 +883,7 @@ def test_nemo_fastconformer_tutorial_yaml_uses_shared_adapter_contract():
         "audio_resampled",
     )
     assert stage.__class__.__name__ == "ASRStage"
-    assert stage.adapter_target == "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter"
+    assert stage.adapter_target == "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter"
     assert stage.model_id == "nvidia/stt_en_fastconformer_ctc_large"
     assert stage.audio_filepath_key == "resampled_audio_filepath"
     assert stage.target_sample_rate == 16000
@@ -915,7 +940,7 @@ def test_run_cli_defaults_to_pipeline_config_for_fastconformer() -> None:
         text=True,
     )
 
-    assert "adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter" in result.stdout
+    assert "adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter" in result.stdout
 
 
 SHIPPED_TEXT_CONFIG_DIR = Path(__file__).parents[2] / "nemo_curator" / "config" / "text"
@@ -1023,3 +1048,58 @@ def test_shipped_config_passes_only_arguments_its_targets_accept(config_name: st
                 unaccepted.append(f"{target}: {error}")
 
     assert not unaccepted, f"{config_name} passes arguments nothing accepts: " + "; ".join(unaccepted)
+
+
+@pytest.mark.parametrize("backend", ["ray_data", "xenna"])
+def test_mfa_alignment_tutorial_yaml_matches_reference_runner_config(backend: str):
+    config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "alignment"
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
+        cfg = compose(
+            config_name="pipeline",
+            overrides=[
+                "input_manifest=tests/fixtures/audio/alignment/sample_manifest.jsonl",
+                "output_dir=/data/aligned",
+                "num_jobs=4",
+                "batch_size=17",
+                "mfa_root_dir=/data/mfa",
+                "duration_key=seconds",
+                f"backend={backend}",
+            ],
+        )
+
+    pipeline = create_pipeline_from_yaml(cfg, log_config=False)
+    reader, stage, writer = pipeline.stages
+    executor = create_executor_from_yaml(cfg)
+
+    assert reader.__class__.__name__ == "ManifestReader"
+    assert reader.manifest_path == "tests/fixtures/audio/alignment/sample_manifest.jsonl"
+
+    assert stage.__class__.__name__ == "ForcedAlignmentStage"
+    assert stage.output_dir == "/data/aligned"
+    assert stage.mfa_command == "mfa"
+    assert stage.acoustic_model == "english_us_arpa"
+    assert stage.dictionary == "english_us_arpa"
+    assert stage.g2p_model == "english_us_arpa"
+    assert stage.audio_filepath_key == "audio_filepath"
+    assert stage.text_key == "text"
+    assert stage.speaker_key == "speaker"
+    assert stage.num_jobs == 4
+    assert stage.beam == 100
+    assert stage.retry_beam == 400
+    assert stage.align_timeout_seconds == 3600.0
+    assert stage.create_rttm is True
+    assert stage.create_ctm is True
+    assert stage.batch_size == 17
+    assert stage.resources.cpus == 4
+    assert stage.mfa_root_dir == "/data/mfa"
+    assert stage.duration_key == "seconds"
+
+    assert writer.__class__.__name__ == "ManifestWriterStage"
+    assert writer.output_path == "/data/aligned/result.jsonl"
+
+    if backend == "ray_data":
+        assert executor.__class__.__name__ == "RayDataExecutor"
+        assert executor.config == {}
+    else:
+        assert executor.__class__.__name__ == "XennaExecutor"
+        assert executor.config == {"execution_mode": "streaming"}
