@@ -370,12 +370,8 @@ class EllipsisFilter(DocumentFilter):
         sentences = self._sentences
         if sentences is None:
             sentences = get_sentences(text)
-        num_lines_ending_with_ellipsis = 0
-        for sentence in sentences:
-            for ellipsis in ellipsis_marks:
-                if sentence.strip().lower().endswith(ellipsis):
-                    num_lines_ending_with_ellipsis += 1
-                    break
+        marks = tuple(ellipsis_marks)
+        num_lines_ending_with_ellipsis = sum(sentence.strip().lower().endswith(marks) for sentence in sentences)
         return num_lines_ending_with_ellipsis / len(sentences) if sentences else 1.0
 
     def keep_document(self, score: float) -> bool:
