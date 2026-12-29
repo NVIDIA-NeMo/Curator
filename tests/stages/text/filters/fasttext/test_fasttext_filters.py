@@ -174,20 +174,27 @@ def test_quality_filter_seed_reproducible_across_workers() -> None:
     assert 0 < sum(first) < len(_QUALITY_SCORES)
 
 
-@pytest.mark.parametrize("stage_type", [Filter, ScoreFilter])
-def test_quality_filter_seed_draws_differ_across_batches(stage_type: type) -> None:
+def _quality_stage(kind: str) -> Filter | ScoreFilter:
     quality_filter = FastTextQualityFilter(model_path="model.bin", seed=42)
     quality_filter.score_document = _half_score
-    if stage_type is Filter:
-        stage = Filter(filter_fn=quality_filter, filter_field="score")
-    else:
-        stage = ScoreFilter(filter_obj=quality_filter)
-    pickled_stage = pickle.dumps(stage)
+    if kind == "score_filter":
+        return ScoreFilter(filter_obj=quality_filter)
+    filter_fn = quality_filter if kind == "filter" else quality_filter.keep_document
+    return Filter(filter_fn=filter_fn, filter_field="score")
+
+
+def _one_row_batch() -> DocumentBatch:
+    return DocumentBatch(data=pd.DataFrame({"text": ["a"], "score": [0.5]}), dataset_name="test_1")
+
+
+@pytest.mark.parametrize("kind", ["filter", "bound_method", "score_filter"])
+def test_quality_filter_seed_draws_differ_across_batches(kind: str) -> None:
+    pickled_stage = pickle.dumps(_quality_stage(kind))
 
     def kept_batches() -> list[int]:
         kept = []
         for i in range(40):
-            batch = DocumentBatch(data=pd.DataFrame({"text": ["a"], "score": [0.5]}), dataset_name="test_1")
+            batch = _one_row_batch()
             batch._set_task_id("", i)
             # Ray Data task stages unpickle a fresh copy of the stage for every batch
             kept.append(len(pickle.loads(pickled_stage).process(batch).data))  # noqa: S301
@@ -196,6 +203,15 @@ def test_quality_filter_seed_draws_differ_across_batches(stage_type: type) -> No
     first = kept_batches()
     assert first == kept_batches()
     assert 0 < sum(first) < len(first)
+
+
+@pytest.mark.parametrize("kind", ["filter", "bound_method", "score_filter"])
+def test_quality_filter_batches_without_task_id_draw_differently(kind: str) -> None:
+    stage = _quality_stage(kind)
+
+    kept = [len(stage.process(_one_row_batch()).data) for _ in range(40)]
+
+    assert 0 < sum(kept) < len(kept)
 
 
 def test_fake_langid_filter_pipeline() -> None:
