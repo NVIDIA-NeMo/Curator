@@ -240,9 +240,7 @@ class ProjectionTrainingStage(ProcessingStage[DocumentBatch, DocumentBatch]):
         table = task.to_pyarrow()
         records = table.to_pylist()
         raw_embeddings = {
-            expert: np.asarray(
-                table.column(f"{expert.replace('-', '_')}_raw_embedding").to_pylist(), dtype=np.float64
-            )
+            expert: np.asarray(table.column(f"{expert.replace('-', '_')}_raw_embedding").to_pylist(), dtype=np.float64)
             for expert in experts
         }
         annotation_embeddings = {

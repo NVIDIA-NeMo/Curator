@@ -220,16 +220,21 @@ def _jsonable(value: object) -> object:
     return str(value) if isinstance(value, Path) else value
 
 
+def _load_dotenv(*env_files: Path) -> None:
+    for env_file in env_files:
+        if not env_file.exists():
+            continue
+        for raw in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            key, sep, item = line.partition("=")
+            if sep and key.strip() and not line.startswith("#"):
+                os.environ.setdefault(key.strip(), item.strip().strip('"').strip("'"))
+
+
 def load_config(path: str | Path) -> ExperimentConfig:
     """Load a YAML/JSON config; `.env` files in the cwd and config directory fill unset variables."""
     path = Path(path)
-    for env_file in (Path.cwd() / ".env", path.parent / ".env"):
-        if env_file.exists():
-            for raw in env_file.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                key, sep, item = line.partition("=")
-                if sep and key.strip() and not line.startswith("#"):
-                    os.environ.setdefault(key.strip(), item.strip().strip('"').strip("'"))
+    _load_dotenv(Path.cwd() / ".env", path.parent / ".env")
     suffix = path.suffix.lower()
     if suffix not in {".json", ".yaml", ".yml"}:
         msg = f"Unsupported config suffix: {path.suffix}"

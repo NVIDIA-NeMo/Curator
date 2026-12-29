@@ -351,11 +351,11 @@ class ForwardExtractor:
         if "video" in modality_set and not self.config.cg_detr_checkpoint.exists():
             raise FileNotFoundError(self.config.cg_detr_checkpoint)
 
-    def load_grounding_dino_processor(self) -> Any:
+    def load_grounding_dino_processor(self) -> object:
         """Load the Grounding-DINO processor/tokenizer from the local cache."""
         return AutoProcessor.from_pretrained(GROUNDING_DINO_MODEL_ID, local_files_only=True)
 
-    def load_grounding_dino_model(self) -> Any:
+    def load_grounding_dino_model(self) -> torch.nn.Module:
         """Load the Grounding-DINO model onto the target device from the local cache."""
         model = AutoModelForZeroShotObjectDetection.from_pretrained(GROUNDING_DINO_MODEL_ID, local_files_only=True)
         return model.to(self.device).eval()

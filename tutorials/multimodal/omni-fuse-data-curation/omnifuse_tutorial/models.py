@@ -64,14 +64,13 @@ class OmniEmbed:
         snapshot_download(self.model_name, allow_patterns=OMNI_PROCESSOR_FILES)
         snapshot_download(self.model_name)
 
-    def load_processor(self) -> Any:
+    def load_processor(self) -> None:
         """Load the Omni-Embed processor/tokenizer from the local cache."""
         if self.processor is None:
             local = snapshot_download(self.model_name, allow_patterns=OMNI_PROCESSOR_FILES, local_files_only=True)
             self.processor = AutoProcessor.from_pretrained(local, trust_remote_code=True, local_files_only=True)
-        return self.processor
 
-    def load_model(self) -> Any:
+    def load_model(self) -> None:
         """Load the Omni-Embed model weights onto the target device from the local cache."""
         if self.model is None:
             dtype = torch.float32
@@ -85,7 +84,6 @@ class OmniEmbed:
                 local_files_only=True,
             )
             self.model = self.model.to(self.device).eval()
-        return self.model
 
     def encode_texts(self, texts: list[str], batch_size: int = 16) -> np.ndarray:
         if self.processor is None or self.model is None:
@@ -220,11 +218,10 @@ class LanguageBind:
         for repo_id in sorted(repos):
             snapshot_download(repo_id)
 
-    def load_tokenizer(self) -> Any:
+    def load_tokenizer(self) -> None:
         """Load the shared LanguageBind tokenizer from the local cache."""
         if self.tokenizer is None:
             self.tokenizer = self.tokenizer_class.from_pretrained(LANGUAGEBIND_REPOS["image"], local_files_only=True)
-        return self.tokenizer
 
     def load_modality(self, modality: str) -> tuple[Any, Any]:
         """Load a LanguageBind modality tower and its processor from the local cache."""
