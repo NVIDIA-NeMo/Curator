@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
+import pickle
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -20,7 +22,7 @@ import pandas as pd
 import pytest
 
 from nemo_curator.stages.text.filters import DocumentFilter, Filter, ScoreFilter
-from nemo_curator.stages.text.filters.fasttext import FastTextLangId
+from nemo_curator.stages.text.filters.fasttext import FastTextLangId, FastTextQualityFilter
 from nemo_curator.tasks import DocumentBatch
 
 
@@ -75,6 +77,14 @@ class FakeLangId(DocumentFilter):
             score = eval(score)  # noqa: S307
 
         return score[0] >= self._cutoff
+
+
+_QUALITY_SCORES = [round(0.1 + 0.02 * i, 2) for i in range(40)]
+
+
+def _keep_decisions_in_fresh_process(pickled_filter: bytes) -> list[bool]:
+    quality_filter = pickle.loads(pickled_filter)  # noqa: S301
+    return [bool(quality_filter.keep_document(score)) for score in _QUALITY_SCORES]
 
 
 def list_to_dataset(documents: list[str]) -> DocumentBatch:
@@ -144,6 +154,20 @@ def test_fake_quality_filter_pipeline() -> None:
 
     expected_data = list_to_dataset(["b", "c", "d"])
     assert_datasets_equal(expected_data, filtered_data)
+
+
+def test_quality_filter_seed_reproducible_across_workers() -> None:
+    global_state = np.random.get_state()  # noqa: NPY002
+    pickled_filter = pickle.dumps(FastTextQualityFilter(model_path="model.bin", seed=42))
+    after_state = np.random.get_state()  # noqa: NPY002
+    assert global_state[0] == after_state[0]
+    np.testing.assert_array_equal(global_state[1], after_state[1])
+
+    with multiprocessing.get_context("spawn").Pool(2) as pool:
+        first, second = pool.map(_keep_decisions_in_fresh_process, [pickled_filter, pickled_filter])
+
+    assert first == second
+    assert 0 < sum(first) < len(_QUALITY_SCORES)
 
 
 def test_fake_langid_filter_pipeline() -> None:
