@@ -34,6 +34,13 @@ from .utils import batched
 _INDEX_HEADER = b"MMIDIDX\x00\x00"
 
 
+def _write_exact(handle: BinaryIO, data: bytes) -> None:
+    written = handle.write(data)
+    if written != len(data):
+        msg = f"Short write: expected {len(data)} bytes, wrote {written}"
+        raise OSError(msg)
+
+
 @dataclass
 class MegatronTokenizerWriter(BaseWriter):
     """Write a Megatron binary and index, staging both before publishing the index last.
@@ -233,7 +240,7 @@ class MegatronTokenizerWriter(BaseWriter):
             tokens_batch = [[*tokens, eod_token_id] for tokens in tokens_batch]
         sequence_lengths.extend([len(tokens) for tokens in tokens_batch])
         tokens_batch = np.concatenate([np.array(tokens, dtype=token_dtype) for tokens in tokens_batch])
-        bin_file.write(tokens_batch.tobytes(order="C"))
+        _write_exact(bin_file, tokens_batch.tobytes(order="C"))
 
     def write_idx_data(
         self,
@@ -263,31 +270,31 @@ class MegatronTokenizerWriter(BaseWriter):
         try:
             with self.fs.open(file_prefix + ".idx" + suffix, "wb") as idx_file:
                 # Index Header
-                idx_file.write(_INDEX_HEADER)
+                _write_exact(idx_file, _INDEX_HEADER)
                 # Version
-                idx_file.write(struct.pack("<Q", 1))
+                _write_exact(idx_file, struct.pack("<Q", 1))
                 # Numeric code for the DType
-                idx_file.write(struct.pack("<B", token_dtype_code))
+                _write_exact(idx_file, struct.pack("<B", token_dtype_code))
 
                 # Number of sequences in the dataset
                 sequence_count = len(sequence_lengths)
-                idx_file.write(struct.pack("<Q", sequence_count))
+                _write_exact(idx_file, struct.pack("<Q", sequence_count))
 
                 document_indices = np.arange(len(sequence_lengths) + 1, dtype=np.int64)
                 # Number of documents in the dataset
                 document_count = len(document_indices)
-                idx_file.write(struct.pack("<Q", document_count))
+                _write_exact(idx_file, struct.pack("<Q", document_count))
 
                 # Number of tokens per sequence
                 sequence_lengths = np.array(sequence_lengths, dtype=np.int32)
-                idx_file.write(sequence_lengths.tobytes(order="C"))
+                _write_exact(idx_file, sequence_lengths.tobytes(order="C"))
 
                 # Byte offsets for all sequences
                 sequence_pointers = np.array(self._sequence_pointers(sequence_lengths, token_size), dtype=np.int64)
-                idx_file.write(sequence_pointers.tobytes(order="C"))
+                _write_exact(idx_file, sequence_pointers.tobytes(order="C"))
 
                 # Sequence indices marking the end of each document
-                idx_file.write(document_indices.tobytes(order="C"))
+                _write_exact(idx_file, document_indices.tobytes(order="C"))
         except Exception:
             if not suffix:
                 self._remove_if_present(file_prefix + ".idx")

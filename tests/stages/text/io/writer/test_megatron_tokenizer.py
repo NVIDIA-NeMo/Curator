@@ -565,3 +565,33 @@ def test_literal_output_directory_on_memory_filesystem(pandas_document_batch: Do
         assert fs.cat_file(index) != previous[index]
     finally:
         fs.rm(root, recursive=True)
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("extension", [".bin", ".idx"])
+def test_short_write_does_not_publish(
+    tmp_path: Path, pandas_document_batch: DocumentBatch, overwrite: bool, extension: str
+):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    batch = pandas_document_batch
+    batch._metadata["source_files"] = ["input.jsonl"]
+    if overwrite:
+        writer.process(batch)
+    previous = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    batch.data.loc[0, "text"] = "a longer replacement document"
+    original_open = writer.fs.open
+
+    @contextmanager
+    def short_open(path: str, mode: str, **kwargs: Any) -> Iterator[BinaryIO]:  # noqa: ANN401
+        with original_open(path, mode, **kwargs) as handle:
+            if mode == "wb" and extension in Path(path).suffixes:
+                write = handle.write
+                with patch.object(handle, "write", side_effect=lambda data: write(data[:-1])):
+                    yield handle
+            else:
+                yield handle
+
+    with patch.object(writer.fs, "open", side_effect=short_open), pytest.raises(OSError, match="Short write"):
+        writer.process(batch)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
