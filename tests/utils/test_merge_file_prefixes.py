@@ -88,6 +88,29 @@ def _expected_idx_size(total_sequences: int) -> int:
     )
 
 
+def _write_index_pair(
+    prefix: str, lengths: np.ndarray, documents: np.ndarray, dtype_code: int, token_size: int
+) -> None:
+    """Write a synthetic .idx/.bin pair for merge tests.
+
+    Args:
+        prefix: Path prefix of the pair to write.
+        lengths: int32 sequence lengths.
+        documents: int64 document indices, starting at 0.
+        dtype_code: dtype code for the .idx header, 4 for int32 and 8 for uint16.
+        token_size: Bytes per token, 4 for int32 and 2 for uint16.
+    """
+    pointers = (np.cumsum(lengths, dtype=np.int64) - lengths) * token_size
+    with open(prefix + ".idx", "wb") as stream:
+        stream.write(_INDEX_HEADER)
+        stream.write(struct.pack("<QBQQ", 1, dtype_code, len(lengths), len(documents)))
+        stream.write(lengths.tobytes())
+        stream.write(pointers.tobytes())
+        stream.write(documents.tobytes())
+    with open(prefix + ".bin", "wb") as stream:
+        stream.write(b"\0" * (int(lengths.sum()) * token_size))
+
+
 class TestMergeFilePrefixes:
     """End-to-end tests covering merge_file_prefixes against MegatronTokenizerWriter output."""
 
@@ -433,40 +456,28 @@ class TestMergeFilePrefixes:
         large_lengths = np.ones(large_sequence_count, dtype=np.int32)
         large_documents = np.arange(large_sequence_count + 1, dtype=np.int64)  # one document per sequence
 
-        prefixes = [os.path.join(input_dir, name) for name in ("a_small", "b_large")]
-        lengths_per_prefix = [small_lengths, large_lengths]
-        documents_per_prefix = [small_documents, large_documents]
-
-        for prefix, lengths, documents in zip(prefixes, lengths_per_prefix, documents_per_prefix, strict=True):
-            with open(prefix + ".idx", "wb") as stream:
-                stream.write(_INDEX_HEADER)
-                stream.write(struct.pack("<Q", 1))
-                stream.write(struct.pack("<B", dtype_code))
-                stream.write(struct.pack("<Q", len(lengths)))
-                stream.write(struct.pack("<Q", len(documents)))
-                stream.write(lengths.tobytes())
-                stream.write(((np.cumsum(lengths, dtype=np.int64) - lengths) * token_size).tobytes())
-                stream.write(documents.tobytes())
-            with open(prefix + ".bin", "wb") as stream:
-                stream.write(b"\0" * (int(lengths.sum()) * token_size))
+        for name, lengths, documents in (
+            ("a_small", small_lengths, small_documents),
+            ("b_large", large_lengths, large_documents),
+        ):
+            _write_index_pair(os.path.join(input_dir, name), lengths, documents, dtype_code, token_size)
 
         sequence_offset = len(small_lengths)
         assert len(large_documents) - 1 > chunk_size, "the second prefix must roll over a document write chunk"
 
-        merged_lengths = np.concatenate(lengths_per_prefix)
+        merged_lengths = np.concatenate([small_lengths, large_lengths])
         merged_documents = np.concatenate(
             [np.zeros(1, dtype=np.int64), small_documents[1:], large_documents[1:] + sequence_offset]
         )
         merged_pointers = (np.cumsum(merged_lengths, dtype=np.int64) - merged_lengths) * token_size
 
-        expected = bytearray(_INDEX_HEADER)
-        expected.extend(struct.pack("<Q", 1))
-        expected.extend(struct.pack("<B", dtype_code))
-        expected.extend(struct.pack("<Q", len(merged_lengths)))
-        expected.extend(struct.pack("<Q", len(merged_documents)))
-        expected.extend(merged_lengths.tobytes())
-        expected.extend(merged_pointers.tobytes())
-        expected.extend(merged_documents.tobytes())
+        expected = (
+            _INDEX_HEADER
+            + struct.pack("<QBQQ", 1, dtype_code, len(merged_lengths), len(merged_documents))
+            + merged_lengths.tobytes()
+            + merged_pointers.tobytes()
+            + merged_documents.tobytes()
+        )
 
         output_prefix = os.path.join(tmpdir, "merged")
         merge_file_prefixes(input_dir, output_prefix)
