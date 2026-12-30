@@ -60,6 +60,7 @@ The head/worker split is determined automatically from `SLURM_NODEID`. Workers s
 | `SLURM_NODEID` | Yes (set by SLURM) | Identifies the head node (`SLURM_NODEID=0`) vs workers. |
 | `RAY_PORT_BROADCAST_DIR` | Recommended | Directory used to broadcast the head GCS port to workers. **Must be on a shared filesystem when `/tmp` is node-local.** Defaults to `${CURATOR_DIR}/logs` in the bundled submit scripts. |
 | `RAY_TMPDIR` | Optional | Per-job Ray temp directory. The bundled scripts set this to `/tmp/ray_${SLURM_JOB_ID}` to isolate concurrent jobs on the same node. |
+| `RAY_AUTH_MODE` | Optional | Ray 2.61 and later enable token authentication by default. The bundled scripts default this to `disabled` unless you set it; with authentication disabled, anyone who can reach the Ray ports on the allocated nodes can run code there. To keep token authentication, set `token` plus `RAY_AUTH_TOKEN_PATH` (a token file readable on every node and, for container jobs, inside the container mounts) or `RAY_AUTH_TOKEN`. Refer to the `tutorials/slurm/README.md` section "Ray token authentication" and the [Ray token authentication guide](https://docs.ray.io/en/latest/ray-security/token-auth.html). |
 
 ---
 
@@ -93,6 +94,8 @@ CONTAINER_IMAGE="/shared/containers/nemo-curator.sqsh"
 # Shared filesystem path for Ray's port broadcast
 export RAY_PORT_BROADCAST_DIR="${CURATOR_DIR}/logs"
 export RAY_TMPDIR="/tmp/ray_${SLURM_JOB_ID}"
+# Ray 2.61+ turns on token authentication by default; see the README to keep it on.
+export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 
 mkdir -p logs
 
@@ -137,6 +140,8 @@ CURATOR_DIR="${CURATOR_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 export RAY_PORT_BROADCAST_DIR="${CURATOR_DIR}/logs"
 export RAY_TMPDIR="/tmp/ray_${SLURM_JOB_ID}"
+# Ray 2.61+ turns on token authentication by default; see the README to keep it on.
+export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-${HOME}/.cache/uv}"
 
 mkdir -p logs
@@ -222,6 +227,7 @@ The first line of each node's log identifies its role:
 | Head node crashes with `Permission denied` writing the port file | Job UID can't write to the configured directory | Pick a `RAY_PORT_BROADCAST_DIR` your job's UID can write to (the default `${CURATOR_DIR}/logs` works once the directory exists). |
 | Pipeline runs on only one node | `--nodes=1` or the script wasn't `srun`-launched on every node | Confirm your job has `--nodes>1` and that `srun` is launched on every node. |
 | `ray start --head` crashes with port conflict | Concurrent Ray jobs on the same node share `/tmp/ray` | Set `RAY_TMPDIR=/tmp/ray_${SLURM_JOB_ID}` per job (the bundled scripts already do this). |
+| `ray start --head` exits with `Token authentication is enabled but no authentication token was found` | Ray 2.61 and later enable token authentication by default and no token is configured | Set `RAY_AUTH_MODE=disabled` (the bundled scripts do this unless `RAY_AUTH_MODE` is already set), or keep authentication on with `RAY_AUTH_MODE=token` and a token available on every node through `RAY_AUTH_TOKEN_PATH` or `RAY_AUTH_TOKEN`. |
 | Container image cannot be found or loaded by Pyxis | The registry reference is unreachable, credentials are missing, or the configured image path is not visible to the nodes | Check the registry credentials and connectivity, or use the site's documented image import workflow and a shared image path. |
 
 ## Performance Considerations

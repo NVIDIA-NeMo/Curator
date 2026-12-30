@@ -60,6 +60,8 @@ CONTAINER_MOUNTS="${CONTAINER_MOUNTS:-/lustre:/lustre}"
 # On most clusters /tmp is node-local, so we use a Lustre path here.
 # Adjust to any shared filesystem path accessible from every compute node.
 export RAY_PORT_BROADCAST_DIR="${CURATOR_DIR}/logs"
+# Ray 2.61+ turns on token authentication by default; see the README to keep it on.
+export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 
 echo "=================================================="
 echo "  NeMo Curator — SLURM Demo (container)"
