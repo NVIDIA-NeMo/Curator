@@ -28,6 +28,28 @@ from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask
 
 
+def test_direct_executor_prepares_writer_once_on_driver():
+    from nemo_curator.backends.ray_actor_pool.executor import _validate_and_prepare_stages
+
+    class Writer:
+        def __init__(self):
+            self.validations = 0
+            self.preparations = 0
+
+        def _validate_pipeline_run(self, *, checkpoint_path):
+            assert checkpoint_path is None
+            self.validations += 1
+
+        def _prepare_pipeline_run(self):
+            self.preparations += 1
+
+    writer = Writer()
+    _validate_and_prepare_stages([writer])
+
+    assert writer.validations == 1
+    assert writer.preparations == 1
+
+
 class TestRayActorPoolExecutor:
     def test_generate_task_batches_balances_weights(self) -> None:
         executor = RayActorPoolExecutor()
