@@ -210,5 +210,5 @@ class SileroVADAdapter:
                 except (MemoryError, torch.cuda.OutOfMemoryError):
                     raise
                 except Exception as exc:  # noqa: BLE001
-                    results.append(VADResult(segments=[], error=f"{type(exc).__name__}: {exc}"))
+                    results.append(VADResult(segments=[], error=f"{type(exc).__name__}: {exc}", exception=exc))
         return results

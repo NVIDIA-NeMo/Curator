@@ -9,9 +9,9 @@ resource:
   cpus: 1.0
   gpu_mem_gb: null   # TODO(fill): depends on which sub-stages the config enables
   gpu_optional: true
-  # gpu, paired with gpu_optional -- the same combination PyAnnoteDiarizationStage,
-  # SIGMOSFilterStage, TorchSquimQualityMetricsStage, UTMOSFilterStage and WhisperXVADStage
-  # already use for "runs on GPU when there is one, falls back to CPU when there is not".
+  # gpu, paired with gpu_optional -- the same combination MOSDimensionsFilterStage,
+  # SpeechQualityMetricsStage and MOSFilterStage
+  # already use for "runs on GPU when resources request one, on CPU with gpus=0".
   # It was `null`, which reads to every consumer as "not GPU" rather than "nobody has said":
   # `stage_is_costly` then rated this composite CHEAP, so a reuse scan could serve a prefix
   # containing it without asking, under a threshold written for milliseconds -- while the

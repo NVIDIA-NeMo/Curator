@@ -63,7 +63,7 @@ def test_unknown_rewrite_forgets_only_its_own_rate_evidence(
                 },
             ),
             StageRef("FutureResidentRewrite", {"waveform_key": waveform_key}),
-            StageRef("UTMOSFilterStage", {"input_residency": "waveform", "waveform_key": waveform_key}),
+            StageRef("MOSFilterStage", {"input_residency": "waveform", "waveform_key": waveform_key}),
         ]
     )
     built, errors = build_stages(recipe)
@@ -115,7 +115,7 @@ def test_card_declared_rejoiner_requires_the_configured_mode(monkeypatch: pytest
         stages=[
             StageRef("VADSegmentationStage"),
             StageRef("FutureTimelineRestore"),
-            StageRef("InferenceSortformerStage"),
+            StageRef("InferenceDiarizationStage"),
         ]
     )
     ctx = CheckContext(recipe, [], None, None, set(), set(), 0)
@@ -214,6 +214,118 @@ def test_source_paths_must_match_the_configured_consumer(tmp_path: Path, columns
     assert _missing_source_audio_keys(stages, columns) == (set() if "recording" in columns else {"recording"})
     result = aa.validate(recipe)
     assert any(issue["code"] == "source_schema_mismatch" for issue in result["issues"]) is ("recording" not in columns)
+
+
+def test_invalidated_path_identifies_the_handoff(tmp_path: Path) -> None:
+    consumer = "GetAudioDurationStage"
+    params = {"input_residency": "file"}
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": consumer, "params": params},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    verdict = aa.validate(recipe)
+    assert not verdict["runnable"]
+    issue = next(i for i in verdict["issues"] if i["code"] == "upstream_path_unavailable")
+    assert issue["stage"] == consumer
+    assert issue["stage_index"] == 2
+    assert "VADSegmentationStage invalidated 'audio_filepath'" in issue["message"]
+    assert "original_file" in issue["message"]
+    assert "waveform" in issue["message"]
+    assert not issue.get("escalate_to")
+    assert not any(i["code"] == "source_schema_mismatch" for i in verdict["issues"])
+
+
+def test_folder_path_loss_preserves_clip_scope(tmp_path: Path) -> None:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": "GetAudioDurationStage", "params": {"input_residency": "file"}},
+        ],
+        {},
+    )
+    recipe["stages"][0] = {"ref": "CreateInitialManifestAudioFolderStage", "params": {"data_dir": str(tmp_path)}}
+    verdict = aa.validate(recipe)
+    issue = next(i for i in verdict["issues"] if i["code"] == "key_removed_upstream")
+    assert "clip waveform" in issue["fix"]
+    assert not verdict["runnable"]
+
+
+def _clip_duration_recipe(tmp_path: Path, path: str, mode: str) -> dict:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {
+                "ref": "ResampleAudioStage",
+                "params": {
+                    "resampled_audio_dir": str(tmp_path / "pcm"),
+                    "keep_waveform_in_task": True,
+                    "resampled_audio_filepath_key": path,
+                },
+            },
+            {
+                "ref": "VADSegmentationStage",
+                "params": {
+                    "nested": False,
+                    "keep_segment_waveform_in_task": True,
+                    "input_residency": "waveform",
+                },
+            },
+            {"ref": "GetAudioDurationStage", "params": {"audio_filepath_key": path, "input_residency": mode}},
+            {"ref": "AudioToDocumentStage", "params": {"strict_json": True}},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    recipe["stages"][-1]["ref"] = "DocumentBatchJsonlWriterStage"
+    return recipe
+
+
+@pytest.mark.parametrize("path", ["resampled_audio_filepath", "work_path"])
+def test_parent_file_cannot_measure_clip_duration(tmp_path: Path, path: str) -> None:
+    recipe = _clip_duration_recipe(tmp_path, path, "file")
+    verdict = aa.validate(recipe)
+    assert not verdict["runnable"]
+    issue = next(i for i in verdict["issues"] if i["code"] == "upstream_path_unavailable")
+    assert issue["stage"] == "GetAudioDurationStage"
+    assert path in issue["message"]
+    assert "parent recording" in issue["message"]
+    assert "VADSegmentationStage" in issue["message"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "waveform"])
+def test_resident_clip_can_keep_parent_path(tmp_path: Path, mode: str) -> None:
+    recipe = _clip_duration_recipe(tmp_path, "work_path", mode)
+    assert aa.validate(recipe)["runnable"]
+
+
+def test_writer_can_replace_parent_path_before_file_read(tmp_path: Path) -> None:
+    recipe = _clip_duration_recipe(tmp_path, "work_path", "file")
+    recipe["stages"].insert(
+        3,
+        {
+            "ref": "AudioSegmentWriterStage",
+            "params": {"output_dir": str(tmp_path / "clips"), "audio_filepath_key": "work_path"},
+        },
+    )
+    assert aa.validate(recipe)["runnable"]
+
+
+def test_resident_alternative_after_path_invalidation(tmp_path: Path) -> None:
+    recipe = _recipe(
+        tmp_path,
+        [
+            {"ref": "VADSegmentationStage", "params": {"nested": False, "keep_segment_waveform_in_task": True}},
+            {"ref": "GetAudioDurationStage", "params": {"input_residency": "auto"}},
+        ],
+        {"audio_filepath": "recording.wav"},
+    )
+    stages, errors = build_stages(Recipe.from_dict(recipe))
+    assert not errors
+    assert not _missing_source_audio_keys(stages, {"audio_filepath"})
 
 
 @pytest.mark.parametrize("rebuild", [False, True])

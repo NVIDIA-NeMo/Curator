@@ -20,7 +20,7 @@ use_cases:
     - "data already mono at the target rate"
 composition:
   typical_upstream: [ManifestReader, CreateInitialManifestReadSpeechStage, ResampleAudioStage]
-  typical_downstream: [VADSegmentationStage, BandFilterStage, UTMOSFilterStage, SIGMOSFilterStage]
+  typical_downstream: [VADSegmentationStage, BandFilterStage, MOSFilterStage, MOSDimensionsFilterStage]
 params_of_note:
   audio_filepath_key: "file input key (default audio_filepath); after ResampleAudioStage, point this at resampled_audio_filepath unless the resampler updated the canonical path"
   input_residency: "'file' (default), 'waveform', or 'auto'; selects the configured path, a complete resident waveform/rate pair, or either source"

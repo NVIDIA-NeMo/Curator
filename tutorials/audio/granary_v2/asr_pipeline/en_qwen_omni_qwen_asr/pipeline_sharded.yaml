@@ -1,0 +1,65 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 ASR for English with sharded input and output; see "Sharded ASR example" in ../../README.md.
+defaults:
+  - common
+  - prompts/omni_asr_english
+  - models
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/en_qwen_omni_qwen_asr_sharded
+  searchpath:
+    - file://tutorials/audio/granary_v2/asr_pipeline
+
+documentation: |
+  The English ASR stages of pipeline.yaml between a reader that takes a NeMo input_cfg listing the shard manifests
+  of the sharded metadata example and a writer that keeps one manifest per shard and leaves the clips where they
+  are. After the run, finalize_nemo_speech_output(output_dir) publishes each shard's manifest and .done marker; a
+  rerun with the same output_dir skips every shard that has a marker.
+
+input_cfg_path: ???
+manifest_path: null  # unused: the input comes from input_cfg_path
+output_path: null  # unused: the writer names each manifest after its shard
+
+shared:
+  nemo_speech_audio_reader:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_reader.NeMoSpeechAudioReader
+    yaml_path: ${input_cfg_path}
+    output_dir: ${output_dir}
+    resume_mode: done_markers
+
+  # The reader has decoded each clip; bring that waveform, not the file, to 16 kHz mono.
+  resample_clip:
+    input_residency: waveform
+
+  # A shard is complete only when every one of its rows reaches the writer, so no row is dropped here. Only rows
+  # with source_lang en are transcribed; the others pass through with _skipme set and no transcript.
+  qwen_omni_primary:
+    default_language: null
+    supported_language_codes: [en]
+    unsupported_language_marks_skip: true
+  qwen_asr_recovery:
+    default_language: null
+
+  nemo_speech_writer_stage:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_writer.NeMoSpeechWriterStage
+    output_dir: ${output_dir}
+    save_audio: false
+
+stages:
+  - ${shared.nemo_speech_audio_reader}
+  - ${shared.resample_clip}
+  - ${shared.qwen_omni_primary}
+  - ${shared.whisper_hallucination_primary}
+  - ${shared.qwen_asr_recovery}
+  - ${shared.whisper_hallucination_asr}
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.nemo_speech_writer_stage}

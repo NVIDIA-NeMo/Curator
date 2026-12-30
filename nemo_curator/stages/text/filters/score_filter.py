@@ -203,6 +203,9 @@ class Filter(ProcessingStage[DocumentBatch, DocumentBatch]):
 
         input_count = len(df)
         for filter_fn_i, filter_field_i, invert_i in zip(self.filter_fn, self.filter_field, self.invert, strict=True):
+            owner = getattr(filter_fn_i, "__self__", filter_fn_i)  # filter_fn may be a bound keep_document
+            if hasattr(owner, "set_batch_key"):
+                owner.set_batch_key(batch.task_id)
             bool_mask = self.compute_filter_mask(df, filter_fn_i, filter_field_i, invert_i)
             df = df[bool_mask]
 
@@ -338,6 +341,8 @@ class ScoreFilter(ProcessingStage[DocumentBatch, DocumentBatch]):
         for filter_obj_i, text_field_i, score_field_i, invert_i in zip(
             self.filter_obj, self.text_field, self.score_field, self.invert, strict=True
         ):
+            if hasattr(filter_obj_i, "set_batch_key"):
+                filter_obj_i.set_batch_key(batch.task_id)
             bool_mask = self.compute_filter_mask(df, filter_obj_i, text_field_i, score_field_i, invert_i)
             df = df[bool_mask]
 

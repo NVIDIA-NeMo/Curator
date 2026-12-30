@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from nemo_curator.tasks.tasks import Task
 
 
-@dataclass
+@dataclass(repr=False)  # keep Task.__repr__: Ray Data stringifies every stage output
 class SentinelTask(Task[None]):
     """Base for payload-less marker tasks: no data, framework-assigned ``task_id``."""
 
@@ -50,7 +50,7 @@ class SentinelTask(Task[None]):
         return True
 
 
-@dataclass
+@dataclass(repr=False)
 class EmptyTask(SentinelTask):
     """Seeds a pipeline with ``task_id="0"`` — the implicit root every task
     descends from (so all ids share the ``"0"`` prefix)."""
@@ -59,14 +59,14 @@ class EmptyTask(SentinelTask):
     task_id: str = field(init=False, default="0")
 
 
-@dataclass
+@dataclass(repr=False)
 class NoneTask(SentinelTask):
     """Marks a slot as intentionally filtered (resumability counter decrements)."""
 
     dataset_name: str = "none"
 
 
-@dataclass
+@dataclass(repr=False)
 class FailedTask(SentinelTask):
     """Marks a slot as failed → retried on resume (counter does NOT decrement)."""
 

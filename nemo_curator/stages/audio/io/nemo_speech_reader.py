@@ -168,7 +168,7 @@ def _parse_input_cfg(
     return descriptors
 
 
-@dataclass
+@dataclass(repr=False)  # keep Task.__repr__: Ray Data stringifies every stage output
 class _NeMoSpeechShardTask(FileGroupTask):
     """File group whose source ID also includes its logical output shard."""
 

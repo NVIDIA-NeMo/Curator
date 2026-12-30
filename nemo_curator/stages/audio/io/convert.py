@@ -58,6 +58,7 @@ def _is_tensor(v: object) -> bool:
     return type(v).__name__ == "Tensor" and type(v).__module__.startswith("torch")
 
 
+@dataclass(eq=False, repr=False)  # keep ProcessingStage's identity eq/hash and class-name repr
 class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]):
     """Convert AudioTask entries into DocumentBatch DataFrames.
 
@@ -84,31 +85,19 @@ class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]
             for datetime, Decimal, pathlib paths, tuples, and custom scalars.
     """
 
-    name = "AudioToDocumentStage"
+    name = "AudioToDocumentStage"  # a class attribute, not a field, so a subclass can override it
     BATCH_ONLY = True  # process() raises; only process_batch is implemented (agent-discovery hint)
-    batch_size: int = 64
+    batch_size: int = _DEFAULT_BATCH_SIZE
     keep_keys: list[str] | None = None
     drop_keys: tuple[str, ...] = ()
     serialize_segments: bool = False
     segments_key: str = "segments"
     strict_json: bool = False
 
-    def __init__(  # noqa: PLR0913
-        self,
-        batch_size: int = _DEFAULT_BATCH_SIZE,
-        keep_keys: list[str] | None = None,
-        drop_keys: tuple[str, ...] = (),
-        serialize_segments: bool = False,
-        segments_key: str = "segments",
-        strict_json: bool = False,
-    ) -> None:
-        if batch_size is not _DEFAULT_BATCH_SIZE:
-            self.batch_size = batch_size
-        self.keep_keys = keep_keys
-        self.drop_keys = drop_keys
-        self.serialize_segments = serialize_segments
-        self.segments_key = segments_key
-        self.strict_json = strict_json
+    def __post_init__(self) -> None:
+        # An unset batch_size falls back to the class attribute, so a subclass's batch_size still applies.
+        if self.batch_size is _DEFAULT_BATCH_SIZE:
+            del self.batch_size
 
     def process(self, task: AudioTask) -> DocumentBatch:
         msg = "AudioToDocumentStage only supports process_batch"
@@ -276,6 +265,10 @@ class AudioToDocumentStage(AgentReady, ProcessingStage[AudioTask, DocumentBatch]
                 _stage_perf=perf,
             )
         ]
+
+
+# dataclass() stores the sentinel default as the class attribute; class-level reads get a plain int.
+AudioToDocumentStage.batch_size = int(_DEFAULT_BATCH_SIZE)
 
 
 @dataclass

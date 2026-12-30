@@ -1,0 +1,28 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+backend: ray_data
+execution_mode: batch
+corpus_dir: ???
+output_dir: ???
+musan_root: null
+count_unit: 4000
+duration: 90
+seed: 42
+augment: true
+min_utterances: 5
+stages:
+  - _target_: nemo_curator.stages.audio.preprocessing.diarization.DiarizationRecipesStage
+    corpus_dir: ${corpus_dir}
+    output_dir: ${output_dir}
+    musan_root: ${musan_root}
+    count_unit: ${count_unit}
+    duration: ${duration}
+    seed: ${seed}
+    augment: ${augment}
+    min_utterances: ${min_utterances}

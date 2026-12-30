@@ -85,14 +85,14 @@ Filter audio samples based on transcription accuracy:
 ```python
 from nemo_curator.stages.audio.common import PreserveByValueStage
 
-# Keep samples with WER &lt;= 30% (high quality)
+# Keep samples with WER <= 30% (high quality)
 high_quality_filter = PreserveByValueStage(
     input_value_key="wer_pct",
     target_value=30.0,
     operator="le"  # less than or equal
 )
 
-# Remove samples with WER &gt;= 80% (very poor quality)
+# Remove samples with WER >= 80% (very poor quality)
 poor_quality_filter = PreserveByValueStage(
     input_value_key="wer_pct",
     target_value=80.0,
@@ -141,9 +141,9 @@ quality_pipeline.add_stage(GetAudioDurationStage(
 
 # Apply filters in sequence
 filters = [
-    PreserveByValueStage("wer_pct", 50.0, "le"),    # WER &lt;= 50%
-    PreserveByValueStage("duration", 1.0, "ge"),     # Duration &gt;= 1s
-    PreserveByValueStage("duration", 20.0, "le"),    # Duration &lt;= 20s
+    PreserveByValueStage("wer_pct", 50.0, "le"),    # WER <= 50%
+    PreserveByValueStage("duration", 1.0, "ge"),     # Duration >= 1s
+    PreserveByValueStage("duration", 20.0, "le"),    # Duration <= 20s
 ]
 
 for filter_stage in filters:
@@ -190,7 +190,7 @@ pipeline.add_stage(CreateInitialManifestFleursStage(
 
 # 2. ASR inference
 pipeline.add_stage(ASRStage(
-    adapter_target="nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+    adapter_target="nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
     model_id="nvidia/stt_hy_fastconformer_hybrid_large_pc",
     max_audio_sec_per_actor=240.0,
     max_inference_duration_s=120.0,
@@ -209,19 +209,19 @@ pipeline.add_stage(GetAudioDurationStage(
 pipeline.add_stage(PreserveByValueStage(
     input_value_key="wer_pct",
     target_value=75.0,
-    operator="le"  # Keep WER &lt;= 75%
+    operator="le"  # Keep WER <= 75%
 ))
 
 pipeline.add_stage(PreserveByValueStage(
     input_value_key="duration",
     target_value=1.0,
-    operator="ge"  # Keep duration &gt;= 1s
+    operator="ge"  # Keep duration >= 1s
 ))
 
 pipeline.add_stage(PreserveByValueStage(
     input_value_key="duration",
     target_value=30.0,
-    operator="le"  # Keep duration &lt;= 30s
+    operator="le"  # Keep duration <= 30s
 ))
 
 # 5. Export high-quality results

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-ARG CUDA_VER=12.9.1
+ARG CUDA_VER=13.0.2
 ARG LINUX_VER=ubuntu24.04
 
 FROM nvidia/cuda:${CUDA_VER}-cudnn-devel-${LINUX_VER} AS cuda
@@ -99,6 +99,12 @@ WORKDIR /opt/Curator
 # Selective file copying before dependency installation for better layer caching
 COPY pyproject.toml uv.lock /opt/Curator/
 COPY nemo_curator/__init__.py nemo_curator/package_info.py /opt/Curator/nemo_curator/
+
+# ARM Pynini has no wheel; prepare its native prerequisites before uv resolves audio.
+COPY docker/common/install_openfst.sh /tmp/install_openfst.sh
+RUN case "${CURATOR_EXTRA}" in \
+        all|audio*) bash /tmp/install_openfst.sh ;; \
+    esac && rm /tmp/install_openfst.sh
 
 # Install Curator
 RUN if [ -n "${CURATOR_EXTRA}" ]; then \

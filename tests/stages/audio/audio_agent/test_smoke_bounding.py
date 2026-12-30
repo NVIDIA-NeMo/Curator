@@ -433,8 +433,8 @@ def test_output_isolation_covers_aliases_implicit_paths_and_hidden_writes(
                 "params": {"write_to_disk": True},
             },
             {
-                "ref": "PyAnnoteDiarizationStage",
-                "params": {"hf_token": "secret"},
+                "ref": "InferenceDiarizationStage",
+                "params": {"rttm_next_to_audio": True},
             },
             {
                 "ref": "CreateInitialManifestReadSpeechStage",
@@ -461,7 +461,8 @@ def test_output_isolation_covers_aliases_implicit_paths_and_hidden_writes(
     assert stages[2].params["output_audio_tar_path"].endswith(".tar")
     assert _verb_smoke_inputs._inside_smoke_root(stages[2].params["output_dir"], root)
     assert _verb_smoke_inputs._inside_smoke_root(stages[3].params["output_dir"], root)
-    assert stages[4].params["write_rttm"] is False
+    assert stages[4].params["rttm_next_to_audio"] is False
+    assert "disabled source-adjacent RTTM side output (rttm_next_to_audio) for smoke" in report.notes
     assert stages[5].params["raw_data_dir"] == str(tmp_path / "readspeech")
     assert stages[5].params["auto_download"] is False
     assert _verb_smoke_inputs._inside_smoke_root(stages[6].params["output_dir"], root)
@@ -505,6 +506,32 @@ def test_direct_and_composite_split_writers_are_isolated(
 
     assert result["ran"] is True
     assert captured and all(not os.path.exists(path) for path in captured)  # noqa: PT018
+
+
+def test_merging_writer_is_isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "source.jsonl"
+    source.write_text('{"conversation_id":"c1","turns":[]}\n', encoding="utf-8")
+    final = tmp_path / "merged"
+    captured: list[str] = []
+    _stub_smoke_runtime(
+        monkeypatch,
+        lambda _source: None,
+        lambda stages: captured.append(os.fspath(stages[1].output_conversations_dir)),
+    )
+    result = _verb_smoke.smoke(
+        {
+            "stages": [
+                {"ref": "ManifestReader", "params": {"manifest_path": str(source)}},
+                {"ref": "MergeConversationStage", "params": {"output_conversations_dir": str(final)}},
+            ]
+        },
+        sample=1,
+    )
+
+    assert result.get("ran") is True, result
+    assert captured
+    assert not Path(captured[0]).is_relative_to(final)
+    assert not final.exists()
 
 
 def test_unknown_disk_writer_fails_the_future_stage_guard(

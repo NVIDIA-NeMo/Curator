@@ -16,17 +16,17 @@ The Audio Language Model (ALM) pipeline curates training data for audio language
 
 Audio language models require training windows that contain multiple speakers, meet duration targets, and maintain audio quality thresholds. The ALM pipeline automates this extraction process with four stages:
 
-1. **Read**: Stream JSONL manifests line-by-line without loading entire files into memory
+1. **Read**: Parse JSONL manifests line-by-line, one partition of manifest files at a time
 2. **Build**: Create candidate windows from consecutive segments, filtering by sample rate, bandwidth, and speaker count
 3. **Filter**: Remove overlapping windows, keeping those closest to the target duration
 4. **Write**: Output filtered windows as JSONL for downstream training
 
 ```mermaid
 graph TD
-    A[JSONL Manifests] --> B[ALMManifestReader]
+    A[JSONL Manifests] --> B[ManifestReader]
     B --> C[ALMDataBuilderStage]
     C --> D[ALMDataOverlapStage]
-    D --> E[ALMManifestWriterStage]
+    D --> E[ManifestWriterStage]
     E --> F[Filtered JSONL Output]
 
     B -- "1 AudioTask per manifest line" --> C
@@ -70,16 +70,16 @@ The `overlap_percentage` parameter controls filtering aggressiveness:
 
 ### Reading
 
-`ALMManifestReader` is a composite stage that decomposes into two sub-stages:
+`ManifestReader` is a composite stage that decomposes into two sub-stages:
 
 1. **`FilePartitioningStage`**: Discovers and partitions manifest files from a path or list of paths
-2. **`ALMManifestReaderStage`**: Reads each partition line-by-line using fsspec, producing one `AudioTask` per JSONL line
+2. **`ManifestReaderStage`**: Reads each partition line-by-line using fsspec, producing one `AudioTask` per JSONL line
 
-This approach avoids loading entire manifests into memory with Pandas, keeping memory usage proportional to a single line rather than three to five times the file size.
+This approach avoids loading manifests with Pandas. The reader keeps every task of a partition in memory until the whole partition is read, so memory use is proportional to partition size.
 
 ### Writing
 
-`ALMManifestWriterStage` appends each `AudioTask` as a JSON line to the output file. It uses a single-writer constraint (`num_workers=1`) to prevent concurrent write conflicts. The stage truncates the output file on setup to ensure clean results across reruns.
+`ManifestWriterStage` appends each `AudioTask` as a JSON line to the output file. It uses a single-writer constraint (`num_workers=1`) to prevent concurrent write conflicts. The stage truncates the output file on setup to ensure clean results across reruns.
 
 Both reader and writer stages support local and cloud paths (S3, GCS) through fsspec.
 

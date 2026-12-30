@@ -67,7 +67,7 @@ class AudioLIDAdapter(Protocol):
     ``identify_batch`` receives one dictionary per eligible task. Each item
     contains a contiguous mono 1-D float32 NumPy ``waveform`` at
     ``sample_rate``. The adapter must return exactly one result per item in the
-    same order.
+    same order. Each item's result must not depend on the other items in the batch.
     """
 
     sample_rate: int

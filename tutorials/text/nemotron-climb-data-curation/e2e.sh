@@ -74,7 +74,6 @@ else
         --output-path ${OUTPUT_PATH}/clusters \
         --text-field ${TEXT_FIELD} \
         --id-field ${ID_FIELD} \
-        --embedding-dim 3072 \
         --centroids-path ${OUTPUT_PATH}/centroids
 fi
 

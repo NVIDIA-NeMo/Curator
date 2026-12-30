@@ -54,12 +54,15 @@ _API_LIMIT = "40000"
 
 
 # Ray validates its own socket path, so an over-long root aborts ``ray start`` with an AF_UNIX
-# length error rather than failing at bind time. The fixed suffix is 89 bytes (our mkdtemp
-# component plus Ray's session dir and socket, worst-cased on a 7-digit pid), so the root must
-# be budgeted by what is left. A flat 60 was three times too permissive and let exactly the long
-# scratch paths this exists to honour fail inside ray start.
+# length error rather than failing at bind time. The fixed suffix is our mkdtemp component plus
+# Ray's session dir and its longest socket, worst-cased on the pid width (7 digits on Linux, 5 on
+# macOS): 93 bytes on Linux, 91 on macOS. The longest socket is a dashboard module's
+# (``sockets/dash_MetricsHead``, 4 bytes longer than ``plasma_store``): ``ray start`` launches the
+# dashboard even with ``include_dashboard=False``, and when that socket overflows the dashboard
+# dies and the pipeline later fails with "Could not read 'dashboard' from GCS". The root is
+# budgeted by what is left.
 _AF_UNIX_MAX = 103 if sys.platform.startswith("darwin") else 107
-_RAY_SESSION_SUFFIX = 89
+_RAY_SESSION_SUFFIX = 91 if sys.platform.startswith("darwin") else 93
 _AF_UNIX_ROOT_BUDGET = _AF_UNIX_MAX - _RAY_SESSION_SUFFIX
 
 
@@ -90,7 +93,7 @@ def _ray_temp_root() -> str:
     usable = [r for r in _temp_root_candidates() if os.path.isdir(r) and os.access(r, os.W_OK)]
     if not usable:
         return tempfile.gettempdir()
-    short_enough = [r for r in usable if len(r) <= _AF_UNIX_ROOT_BUDGET]
+    short_enough = [r for r in usable if len(os.fsencode(r)) <= _AF_UNIX_ROOT_BUDGET]
     return (short_enough or usable)[0]
 
 

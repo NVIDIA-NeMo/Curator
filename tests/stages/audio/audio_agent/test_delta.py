@@ -238,13 +238,13 @@ class TestNarrowingIsNotInvisible:
 
 
 @pytest.mark.parametrize(("naming", "depth"), [("legacy", 1), ("source_hash", 2)])
-def test_sortformer_rttm_policy_controls_agent_delta_region(naming: str, depth: int, tmp_path: Path) -> None:
+def test_diarization_rttm_policy_controls_agent_delta_region(naming: str, depth: int, tmp_path: Path) -> None:
     recipe = Recipe.from_dict(
         {
             "stages": [
                 {"ref": "ManifestReader", "params": {"manifest_path": str(tmp_path / "input.jsonl")}},
                 {
-                    "ref": "InferenceSortformerStage",
+                    "ref": "InferenceDiarizationStage",
                     "params": {"rttm_out_dir": str(tmp_path / "rttm"), "rttm_naming": naming},
                 },
             ]
@@ -253,7 +253,7 @@ def test_sortformer_rttm_policy_controls_agent_delta_region(naming: str, depth: 
     actual_depth, reason = delta.region(recipe, upto=2)
     assert actual_depth == depth
     if naming == "legacy":
-        assert "InferenceSortformerStage" in reason
+        assert "InferenceDiarizationStage" in reason
     else:
         assert reason == ""
 
@@ -473,7 +473,7 @@ class TestRegion:
             {
                 "stages": [
                     {"ref": "ManifestReader", "params": {"manifest_path": str(tmp_path / "m.jsonl")}},
-                    {"ref": "TorchSquimQualityMetricsStage", "params": {}},
+                    {"ref": "SpeechQualityMetricsStage", "params": {}},
                 ]
             }
         ).freeze()
@@ -496,7 +496,7 @@ class TestRegion:
                     {
                         "ref": "ASRStage",
                         "params": {
-                            "adapter_target": "nemo_curator.models.asr.nemo_asr.NeMoASRAdapter",
+                            "adapter_target": "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter",
                             "model_id": "stt_en_conformer_ctc_small",
                             "max_audio_sec_per_actor": 2400.0,
                             "audio_filepath_key": "audio_filepath",
@@ -781,7 +781,7 @@ class TestPlan:
                         "ref": "ResampleAudioStage",
                         "params": {"target_sample_rate": 16000, "resampled_audio_dir": str(tmp_path / "rs")},
                     },
-                    {"ref": "TorchSquimQualityMetricsStage", "params": {}},
+                    {"ref": "SpeechQualityMetricsStage", "params": {}},
                     {"ref": "ManifestWriterStage", "params": {"output_path": str(tmp_path / "out.jsonl")}},
                 ]
             }

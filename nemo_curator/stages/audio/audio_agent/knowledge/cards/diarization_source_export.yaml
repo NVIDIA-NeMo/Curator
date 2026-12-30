@@ -1,0 +1,20 @@
+stage_id: DiarizationSourceExportStage
+category: preprocess
+summary: "Export mono 16 kHz sources with word timings for meeting simulation."
+tags: [writes_disk, needs_ffmpeg]
+domain: {language: any, style: aligned utterances}
+resource: {cpus: 1.0, gpu_mem_gb: 0.0, gpu_optional: false, bound: io}
+params_of_note:
+  synthetic: "Required aligned JSONL with a speaker, transcript, mono recording and nonempty CTM word timings per utterance."
+  real: "Optional aligned real-speech JSONL using the same fields."
+  real_audio_base_dir: "Directory where MFA was launched if real WAV paths are relative to it."
+io:
+  dependency_params: [synthetic, real]
+  outputs:
+    output_dir: {kind: unknown}
+notes:
+  - "One EmptyTask produces one FileGroupTask pointing to paper_train.jsonl.gz inside output_dir."
+  - "The directory also holds sources.json and any resampled WAVs under audio_16k. Existing 16 kHz audio is referenced directly; word times remain in seconds."
+  - "Requires FFmpeg and Lhotse. Use a fresh export destination."
+verified: {params: mechanical, tags: mechanical, io: mechanical, resource: best_guess, domain: best_guess}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2026-12-07"}
