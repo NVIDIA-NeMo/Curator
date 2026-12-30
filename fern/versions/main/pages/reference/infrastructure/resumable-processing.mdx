@@ -55,6 +55,12 @@ Only completed source IDs are persisted. Pending counters disappear when a run e
 Checkpointing provides at-least-once processing for incomplete sources, not transactional exactly-once side effects. If a writer commits output and the process stops before completion is recorded, that source runs again. Make sinks idempotent, use deterministic output names, or write atomically before relying on resume behavior.
 </Warning>
 
+## Writer Output Modes and Resume
+
+A text writer configured with `mode="overwrite"` clears its output directory during writer initialization. Do not combine this mode with a checkpointed resume: completed source partitions may be skipped on the next run, so deleting the output can permanently remove rows that will not be written again.
+
+Use the default `mode="ignore"` when resuming so existing output is preserved and replayed partitions can be written again. To intentionally start over, use both a fresh `checkpoint_path` and a fresh output path. Reserve `mode="overwrite"` for runs that are not resuming from existing checkpoint state.
+
 ## Interrupt and Resume Example
 
 Create several JSONL input files so each source partition can complete independently. Save this script as `resume_demo.py`:
