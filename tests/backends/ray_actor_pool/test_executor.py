@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -36,11 +37,11 @@ def test_direct_executor_prepares_writer_once_on_driver():
             self.validations = 0
             self.preparations = 0
 
-        def _validate_pipeline_run(self, *, checkpoint_path):
+        def _validate_pipeline_run(self, *, checkpoint_path: Path | None) -> None:
             assert checkpoint_path is None
             self.validations += 1
 
-        def _prepare_pipeline_run(self):
+        def _prepare_pipeline_run(self) -> None:
             self.preparations += 1
 
     writer = Writer()
