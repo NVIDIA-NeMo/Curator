@@ -502,6 +502,7 @@ class SlurmRayClient(RayClient):
 
         Returns the exit code of ``ray start --block`` so the caller can pass it to ``sys.exit``.
         Exit code 0 means the cluster was torn down cleanly; non-zero indicates an error.
+        A non-zero exit after the head removed its port file in :meth:`stop` is a clean teardown and returns 0.
         """
         ray_bin = _find_ray_binary()
         cmd = [
@@ -522,6 +523,10 @@ class SlurmRayClient(RayClient):
         logger.info(f"Ray worker starting: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)  # noqa: S603
         logger.info(f"Ray worker exited with code {result.returncode}")
+        slurm_job_id = os.environ.get("SLURM_JOB_ID")
+        if result.returncode != 0 and slurm_job_id and not os.path.exists(self._head_port_file(slurm_job_id)):
+            logger.info("SlurmRayClient worker: head removed its port file, treating the teardown as clean")
+            return 0
         return result.returncode
 
     def _cleanup_local_ray(self) -> None:
