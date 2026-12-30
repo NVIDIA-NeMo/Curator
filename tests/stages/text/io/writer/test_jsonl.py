@@ -417,6 +417,26 @@ class TestJsonlWriterPipelineLifecycle:
 
         assert os.path.exists(marker)
 
+    def test_error_mode_is_revalidated_before_any_writer_prepares(self, tmpdir: str):
+        overwrite_path = os.path.join(tmpdir, "overwrite")
+        error_path = os.path.join(tmpdir, "error")
+        os.makedirs(overwrite_path)
+        marker = os.path.join(overwrite_path, "previous.jsonl")
+        with open(marker, "w", encoding="utf-8") as output:
+            output.write('{"id": "previous"}\\n')
+
+        writers = [
+            JsonlWriter(path=overwrite_path, mode="overwrite"),
+            JsonlWriter(path=error_path, mode="error"),
+        ]
+        os.makedirs(error_path)
+        pipeline = Pipeline(name="all-writer-preflight", stages=writers)
+
+        with pytest.raises(FileExistsError, match="already exists"):
+            pipeline.run(executor=mock.Mock())
+
+        assert os.path.exists(marker), "No writer may mutate output until every writer passes preflight"
+
     def test_ignore_preserves_output_when_resuming(self, tmpdir: str):
         output_path = os.path.join(tmpdir, "output")
         checkpoint_path = os.path.join(tmpdir, "checkpoints", "resume")
