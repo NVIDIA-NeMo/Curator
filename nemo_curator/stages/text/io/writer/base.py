@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fsspec.core import url_to_fs
+from fsspec.implementations.local import LocalFileSystem
 from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
@@ -64,6 +65,27 @@ class BaseWriter(ProcessingStage[DocumentBatch, FileGroupTask], ABC):
             return
 
         if checkpoint_path is not None and self.mode.strip().lower() == "overwrite":
+            # Checkpoint state is local even when writer outputs may use a remote
+            # filesystem. An overwrite of a local output directory must never
+            # encompass the checkpoint directory, because Pipeline.run may create
+            # Slurm run metadata there before writer preparation.
+            if isinstance(self.fs, LocalFileSystem):
+                output_path = Path(self._fs_path).resolve()
+                resolved_checkpoint_path = checkpoint_path.resolve()
+                try:
+                    resolved_checkpoint_path.relative_to(output_path)
+                except ValueError:
+                    pass
+                else:
+                    msg = (
+                        f"Cannot use mode='overwrite' for writer '{self.name}' because "
+                        f"checkpoint_path={str(checkpoint_path)!r} is inside writer output "
+                        f"path={str(output_path)!r}. Overwrite would delete checkpoint "
+                        "metadata (including Slurm array run settings). Keep checkpoint_path "
+                        "outside the writer output directory or use mode='ignore'."
+                    )
+                    raise ValueError(msg)
+
             from nemo_curator.utils.resumability_actor import METADATA_DIRNAME
 
             metadata_dir = checkpoint_path / METADATA_DIRNAME
