@@ -68,8 +68,6 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         """Apply output formatting to the batch."""
         df = batch.to_pandas().copy()
-        if df.empty:
-            return batch
 
         if self.output_mode in ("raw", "both"):
             self._build_metadata_column(df)
@@ -117,6 +115,8 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
             )
 
         df["translation_metadata"] = metadata_values
+        # explicit dtype: an empty column is otherwise float64 and clashes with other Parquet shards
+        df["translation_metadata"] = df["translation_metadata"].astype("string")
 
     def _build_translated_messages(self, df: pd.DataFrame) -> None:
         """Construct the ``translated_messages`` column from original messages."""
@@ -151,6 +151,8 @@ class FormatTranslationOutputStage(ProcessingStage[DocumentBatch, DocumentBatch]
             translated_msgs.append(json.dumps(reconstructed, ensure_ascii=False))
 
         df["translated_messages"] = translated_msgs
+        # explicit dtype: an empty column is otherwise float64 and clashes with other Parquet shards
+        df["translated_messages"] = df["translated_messages"].astype("string")
 
     @staticmethod
     def _parse_optional_json_object(value: object) -> dict[str, object] | None:

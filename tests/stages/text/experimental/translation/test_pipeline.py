@@ -1281,3 +1281,52 @@ class TestMergeFaithScoresStage:
         result = stage.process(batch)
         # Should return the batch unmodified
         assert result.to_pandas()["translation_metadata"].iloc[0] == metadata
+
+    @pytest.mark.parametrize("output_mode", ["raw", "both"])
+    def test_merge_scores_batch_emptied_by_faith_filter(
+        self, mock_client: MockAsyncLLMClient, output_mode: str
+    ) -> None:
+        """A batch emptied by the FAITH filter passes MergeFaithScoresStage validation and yields 0 rows."""
+        pipeline = TranslationStage(
+            source_lang="en",
+            target_lang="de",
+            client=mock_client,
+            model_name="test-model",
+            output_mode=output_mode,
+            enable_faith_eval=True,
+            merge_scores=True,
+            faith_threshold=5.1,  # above the 1-5 FAITH scale, so every row is dropped
+        )
+        result = DocumentBatch(data=pd.DataFrame({"text": ["Hello world."], "id": [1]}), dataset_name="test")
+
+        stages = pipeline.decompose()
+        assert isinstance(stages[-1], MergeFaithScoresStage)
+        for stage in stages:
+            stage.setup()
+            # process_batch validates inputs before process, as the executors do
+            result = stage.process_batch([result])[0]
+
+        result_df = result.to_pandas()
+        assert len(result_df) == 0
+        assert "translation_metadata" in result_df.columns
+
+    @pytest.mark.parametrize(
+        ("output_mode", "column"),
+        [("raw", "translation_metadata"), ("both", "translation_metadata"), ("replaced", "translated_messages")],
+    )
+    def test_empty_and_retained_batches_share_parquet_schema(
+        self, tmp_path: Path, output_mode: str, column: str
+    ) -> None:
+        """Parquet shards from an empty and a non-empty batch can be read back as one directory."""
+        stage = FormatTranslationOutputStage(target_lang="de", output_mode=output_mode, reconstruct_messages=True)
+        df = pd.DataFrame(
+            {"translated_text": ["Hallo."], "messages": [json.dumps([{"role": "user", "content": "Hello."}])]}
+        )
+        # the empty shard sorts first, so its schema is the one the directory read uses
+        for name, shard in (("0.parquet", df.iloc[:0]), ("1.parquet", df)):
+            result = stage.process(DocumentBatch(data=shard, dataset_name="test"))
+            result.to_pandas().to_parquet(tmp_path / name, index=False)
+
+        read_back = pd.read_parquet(tmp_path)
+        assert len(read_back) == 1
+        assert "Hallo." in read_back[column].iloc[0]
