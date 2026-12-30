@@ -897,6 +897,7 @@ def test_nemo_fastconformer_tutorial_yaml_uses_shared_adapter_contract():
         "num_workers": 0,
         "verbose": False,
         "enable_local_attention": False,
+        "local_attention_context_size": [128, 128],
     }
     assert writer.__class__.__name__ == "ManifestWriterStage"
     assert executor.__class__.__name__ == "RayDataExecutor"
