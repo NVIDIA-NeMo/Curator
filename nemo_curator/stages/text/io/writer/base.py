@@ -59,25 +59,38 @@ class BaseWriter(ProcessingStage[DocumentBatch, FileGroupTask], ABC):
         self._output_mode_prepared = False
 
     def _validate_pipeline_run(self, *, checkpoint_path: Path | None) -> None:
-        """Reject destructive overwrite before touching output from a resumed run."""
-        if checkpoint_path is None or self.mode.strip().lower() != "overwrite":
+        """Validate this writer before any pipeline writer mutates its output."""
+        if self._output_mode_prepared:
             return
 
-        from nemo_curator.utils.resumability_actor import METADATA_DIRNAME
+        if checkpoint_path is not None and self.mode.strip().lower() == "overwrite":
+            from nemo_curator.utils.resumability_actor import METADATA_DIRNAME
 
-        metadata_dir = checkpoint_path / METADATA_DIRNAME
-        if metadata_dir.is_dir() and any(metadata_dir.glob("*.mdb")):
-            msg = (
-                f"Cannot use mode='overwrite' for writer '{self.name}' while resuming from "
-                f"checkpoint_path={str(checkpoint_path)!r}: checkpoint metadata already exists, "
-                "so completed source partitions may be skipped after the output is cleared. "
-                "Use mode='ignore' to preserve existing output, or use a fresh checkpoint_path "
-                "and output path to start a new run."
-            )
-            raise ValueError(msg)
+            metadata_dir = checkpoint_path / METADATA_DIRNAME
+            if metadata_dir.is_dir() and any(metadata_dir.glob("*.mdb")):
+                msg = (
+                    f"Cannot use mode='overwrite' for writer '{self.name}' while resuming from "
+                    f"checkpoint_path={str(checkpoint_path)!r}: checkpoint metadata already exists, "
+                    "so completed source partitions may be skipped after the output is cleared. "
+                    "Use mode='ignore' to preserve existing output, or use a fresh checkpoint_path "
+                    "and output path to start a new run."
+                )
+                raise ValueError(msg)
+
+        # Re-check state at run time: for example, an output directory may have
+        # appeared after a writer with mode="error" was constructed.
+        check_output_mode(
+            self.mode,
+            self.fs,
+            self._fs_path,
+            append_mode_implemented=self.append_mode_implemented,
+            validate_only=True,
+        )
 
     def _prepare_pipeline_run(self) -> None:
         """Apply the configured output mode once the pipeline has passed preflight."""
+        if self._output_mode_prepared:
+            return
         check_output_mode(self.mode, self.fs, self._fs_path, append_mode_implemented=self.append_mode_implemented)
         self._output_mode_prepared = True
 
