@@ -375,6 +375,25 @@ class TestJsonlWriterPipelineLifecycle:
             assert output.read() == '{"id": "previous"}\n'
         executor.execute.assert_not_called()
 
+    def test_overwrite_rejects_checkpoint_nested_in_output(self, tmpdir: str):
+        output_path = os.path.join(tmpdir, "output")
+        checkpoint_path = os.path.join(output_path, "checkpoints", "fresh")
+        os.makedirs(output_path)
+        marker = os.path.join(output_path, "previous.jsonl")
+        with open(marker, "w", encoding="utf-8") as output:
+            output.write('{"id": "previous"}\\n')
+
+        pipeline = Pipeline(
+            name="nested-checkpoint-overwrite",
+            stages=[JsonlWriter(path=output_path, mode="overwrite")],
+        )
+
+        with pytest.raises(ValueError, match=r"checkpoint_path=.*inside writer output path"):
+            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
+
+        assert os.path.exists(marker), "Overwrite must not delete output containing checkpoint state"
+        assert os.path.isdir(checkpoint_path), "Checkpoint directory should remain available"
+
     def test_overwrite_is_allowed_with_fresh_checkpoint(self, tmpdir: str):
         output_path = os.path.join(tmpdir, "output")
         checkpoint_path = os.path.join(tmpdir, "checkpoints", "fresh")
