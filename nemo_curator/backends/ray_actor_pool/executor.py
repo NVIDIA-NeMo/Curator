@@ -71,6 +71,24 @@ def _get_actor_options(stage: "ProcessingStage") -> dict:
     return options
 
 
+def _validate_and_prepare_stages(stages: list["ProcessingStage"]) -> None:
+    """Preflight and prepare writer stages once on the driver.
+
+    Pipeline.run() normally performs these hooks itself. Keeping the same
+    lifecycle here also makes direct executor.execute() calls safe and avoids
+    each Ray worker independently applying a destructive output mode.
+    """
+    for stage in stages:
+        validate = getattr(stage, "_validate_pipeline_run", None)
+        if callable(validate):
+            validate(checkpoint_path=None)
+
+    for stage in stages:
+        prepare = getattr(stage, "_prepare_pipeline_run", None)
+        if callable(prepare):
+            prepare()
+
+
 class RayActorPoolExecutor(BaseExecutor):
     """Ray-based executor using ActorPool for better resource management.
 
@@ -136,6 +154,9 @@ class RayActorPoolExecutor(BaseExecutor):
 
             # Execute setup on node for all stages BEFORE processing begins
             execute_setup_on_node(stages, ignore_head_node=self.ignore_head_node)
+            # Prepare writer output modes once on the driver, never independently
+            # in each actor. Pipeline.run() may already have prepared them.
+            _validate_and_prepare_stages(stages)
             logger.info(
                 f"Setup on node complete for all stages. Starting Ray Actor Pool pipeline with {len(stages)} stages"
             )
