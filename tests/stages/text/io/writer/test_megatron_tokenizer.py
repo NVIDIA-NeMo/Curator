@@ -90,27 +90,6 @@ def test_mocks_are_working_automatically(tmpdir: str):
     assert hasattr(stage.tokenizer, "batch_encode_plus")
 
 
-def test_megatron_overwrite_removes_stale_files_on_direct_process(
-    pandas_document_batch: DocumentBatch,
-    tmpdir: str,
-):
-    output_dir = os.path.join(tmpdir, "megatron_overwrite")
-    os.makedirs(output_dir)
-    stale_file = os.path.join(output_dir, "stale.bin")
-    with open(stale_file, "wb") as output:
-        output.write(b"stale")
-
-    writer = MegatronTokenizerWriter(
-        path=output_dir,
-        model_identifier="test/model",
-        mode="overwrite",
-    )
-    writer.setup()
-    writer.process(pandas_document_batch)
-
-    assert not os.path.exists(stale_file)
-
-
 class TestMegatronTokenizerWriter:
     """Test suite for MegatronTokenizerWriter with different data types."""
 

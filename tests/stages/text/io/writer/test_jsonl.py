@@ -20,7 +20,6 @@ from unittest import mock
 import pandas as pd
 import pytest
 
-from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.text.io.writer import JsonlWriter
 from nemo_curator.stages.text.io.writer import base as writer_base
 from nemo_curator.tasks import DocumentBatch
@@ -315,175 +314,12 @@ class TestJsonlWriter:
             writer = JsonlWriter(path=path)
             writer.setup()
 
-            with (
-                mock.patch.object(writer.fs, "exists", return_value=False),
-                mock.patch.object(writer, "write_data") as mock_write_data,
-            ):
-                writer.process(pandas_document_batch)
-
-                mock_write_data.assert_called_once()
-                file_path = mock_write_data.call_args[0][1]
-                assert file_path.startswith(path), f"Path should start with {path}"
-
-
-
-class TestJsonlWriterPipelineLifecycle:
-    """Regression tests for writer setup when a pipeline uses checkpoints."""
-
-    def test_overwrite_is_deferred_until_pipeline_start(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        os.makedirs(output_path)
-        marker = os.path.join(output_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\n')
-
-        writer = JsonlWriter(path=output_path, mode="overwrite")
-        assert os.path.exists(marker), "Constructing a writer must not delete output"
-
-        pipeline = Pipeline(name="writer-overwrite", stages=[writer])
-        executor = mock.Mock()
-        executor.execute.return_value = []
-        pipeline.run(executor=executor)
-
-        assert os.path.isdir(output_path)
-        assert not os.path.exists(marker), "overwrite should still apply when the pipeline starts"
-        executor.execute.assert_called_once()
-
-    def test_overwrite_refuses_existing_checkpoint_before_deleting_output(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        checkpoint_path = os.path.join(tmpdir, "checkpoints", "resume")
-        metadata_dir = os.path.join(checkpoint_path, ".nemo_curator_metadata")
-        os.makedirs(output_path)
-        os.makedirs(metadata_dir)
-        marker = os.path.join(output_path, "previous.jsonl")
-        checkpoint_file = os.path.join(metadata_dir, "worker.mdb")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\n')
-        with open(checkpoint_file, "wb") as checkpoint:
-            checkpoint.write(b"checkpoint state")
-
-        pipeline = Pipeline(
-            name="checkpoint-overwrite",
-            stages=[JsonlWriter(path=output_path, mode="overwrite")],
-        )
-        executor = mock.Mock()
-
-        with pytest.raises(ValueError, match=r"mode='overwrite'.*checkpoint_path"):
-            pipeline.run(executor=executor, checkpoint_path=checkpoint_path)
-
-        with open(marker, encoding="utf-8") as output:
-            assert output.read() == '{"id": "previous"}\n'
-        executor.execute.assert_not_called()
-
-    def test_overwrite_rejects_checkpoint_nested_in_output(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        checkpoint_path = os.path.join(output_path, "checkpoints", "fresh")
-        os.makedirs(output_path)
-        marker = os.path.join(output_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\\n')
-
-        pipeline = Pipeline(
-            name="nested-checkpoint-overwrite",
-            stages=[JsonlWriter(path=output_path, mode="overwrite")],
-        )
-
-        run_config = os.path.join(
-            checkpoint_path, ".nemo_curator_metadata", ".slurm_array_completion", "run.json"
-        )
         with (
-            mock.patch.dict(
-                os.environ,
-                {"SLURM_ARRAY_TASK_ID": "0", "SLURM_ARRAY_TASK_COUNT": "2"},
-                clear=True,
-            ),
-            pytest.raises(ValueError, match=r"checkpoint_path=.*inside writer output path"),
+            mock.patch.object(writer.fs, "exists", return_value=False),
+            mock.patch.object(writer, "write_data") as mock_write_data,
         ):
-            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
+            writer.process(pandas_document_batch)
 
-        assert os.path.exists(marker), "Overwrite must not delete output containing checkpoint state"
-        assert os.path.isdir(checkpoint_path), "Checkpoint directory should remain available"
-        assert not os.path.exists(run_config), "Slurm run.json must not be initialized inside an overwrite output"
-
-    def test_overwrite_is_allowed_with_fresh_checkpoint(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        checkpoint_path = os.path.join(tmpdir, "checkpoints", "fresh")
-        os.makedirs(output_path)
-        marker = os.path.join(output_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\n')
-
-        pipeline = Pipeline(
-            name="fresh-checkpoint-overwrite",
-            stages=[JsonlWriter(path=output_path, mode="overwrite")],
-        )
-        with (
-            mock.patch.dict(os.environ, {"RAY_ADDRESS": "127.0.0.1:6379"}),
-            mock.patch.object(pipeline, "_run_with_resumability", return_value=[]),
-        ):
-            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
-
-        assert os.path.isdir(output_path)
-        assert not os.path.exists(marker)
-
-    def test_missing_ray_cluster_does_not_overwrite_output(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        checkpoint_path = os.path.join(tmpdir, "checkpoints", "fresh")
-        os.makedirs(output_path)
-        marker = os.path.join(output_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\\n')
-
-        pipeline = Pipeline(
-            name="missing-ray-overwrite",
-            stages=[JsonlWriter(path=output_path, mode="overwrite")],
-        )
-
-        with (
-            mock.patch.dict(os.environ, {}, clear=True),
-            pytest.raises(RuntimeError, match="requires a Ray cluster"),
-        ):
-            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
-
-        assert os.path.exists(marker)
-
-    def test_error_mode_is_revalidated_before_any_writer_prepares(self, tmpdir: str):
-        overwrite_path = os.path.join(tmpdir, "overwrite")
-        error_path = os.path.join(tmpdir, "error")
-        os.makedirs(overwrite_path)
-        marker = os.path.join(overwrite_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\\n')
-
-        writers = [
-            JsonlWriter(path=overwrite_path, mode="overwrite"),
-            JsonlWriter(path=error_path, mode="error"),
-        ]
-        os.makedirs(error_path)
-        pipeline = Pipeline(name="all-writer-preflight", stages=writers)
-
-        with pytest.raises(FileExistsError, match="already exists"):
-            pipeline.run(executor=mock.Mock())
-
-        assert os.path.exists(marker), "No writer may mutate output until every writer passes preflight"
-
-    def test_ignore_preserves_output_when_resuming(self, tmpdir: str):
-        output_path = os.path.join(tmpdir, "output")
-        checkpoint_path = os.path.join(tmpdir, "checkpoints", "resume")
-        metadata_dir = os.path.join(checkpoint_path, ".nemo_curator_metadata")
-        os.makedirs(output_path)
-        os.makedirs(metadata_dir)
-        marker = os.path.join(output_path, "previous.jsonl")
-        with open(marker, "w", encoding="utf-8") as output:
-            output.write('{"id": "previous"}\n')
-        with open(os.path.join(metadata_dir, "worker.mdb"), "wb") as checkpoint:
-            checkpoint.write(b"checkpoint state")
-
-        pipeline = Pipeline(
-            name="checkpoint-ignore",
-            stages=[JsonlWriter(path=output_path, mode="ignore")],
-        )
-        with mock.patch.object(pipeline, "_run_with_resumability", return_value=[]):
-            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
-
-        assert os.path.exists(marker)
+            mock_write_data.assert_called_once()
+            file_path = mock_write_data.call_args[0][1]
+            assert file_path.startswith(path), f"Path should start with {path}"

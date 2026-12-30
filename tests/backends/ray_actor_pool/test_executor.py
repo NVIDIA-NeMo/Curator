@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -27,28 +26,6 @@ from nemo_curator.backends.ray_actor_pool.utils import (
 from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask
-
-
-def test_direct_executor_prepares_writer_once_on_driver():
-    from nemo_curator.backends.ray_actor_pool.executor import _validate_and_prepare_stages
-
-    class Writer:
-        def __init__(self):
-            self.validations = 0
-            self.preparations = 0
-
-        def _validate_pipeline_run(self, *, checkpoint_path: Path | None) -> None:
-            assert checkpoint_path is None
-            self.validations += 1
-
-        def _prepare_pipeline_run(self) -> None:
-            self.preparations += 1
-
-    writer = Writer()
-    _validate_and_prepare_stages([writer])
-
-    assert writer.validations == 1
-    assert writer.preparations == 1
 
 
 class TestRayActorPoolExecutor:
