@@ -61,14 +61,17 @@ class ParquetReaderStage(BaseFileReader):
         if "dtype_backend" not in read_kwargs:
             update_kwargs["dtype_backend"] = "pyarrow"
         read_kwargs.update(update_kwargs)
+        columns = read_kwargs.get("columns")
         if (
             len(paths) > 1
+            # With no projected columns, pandas can still recover rows from stored index metadata.
+            and (columns is None or len(columns) > 0)
             and all("://" not in path or path.startswith("file://") for path in paths)
             and read_kwargs.get("engine") == "pyarrow"
             and read_kwargs.get("dtype_backend") == "pyarrow"
             and set(read_kwargs) <= {"engine", "dtype_backend", "columns"}
         ):
-            tables = [pq.read_table(path, columns=read_kwargs.get("columns")) for path in paths]
+            tables = [pq.read_table(path, columns=columns) for path in paths]
             # Arrow promotion can turn strings into bytes or add missing struct keys.
             # Metadata also matters: a stored index can be data in another file.
             schema = tables[0].schema

@@ -333,6 +333,19 @@ def test_arrow_promotion_preserves_pandas_values(tmp_path: Path, left: object, r
     pd.testing.assert_frame_equal(ParquetReaderStage().read_data(paths), expected, check_exact=True)
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_empty_projection_preserves_pandas_row_count(tmp_path: Path, mixed: bool):
+    paths = [str(tmp_path / f"{i}.parquet") for i in range(2)]
+    df = pd.DataFrame({"x": [1, 2, 3]}, index=pd.Index([0, 2, 3], name="id"))
+    df.to_parquet(paths[0])
+    df.to_parquet(paths[1], index=not mixed)
+    expected = pd.concat(
+        [pd.read_parquet(path, columns=[], engine="pyarrow", dtype_backend="pyarrow") for path in paths],
+        ignore_index=True,
+    )
+    pd.testing.assert_frame_equal(ParquetReaderStage().read_data(paths, fields=[]), expected)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_stored_index_is_data_in_another_file(tmp_path: Path, reverse: bool):
     paths = [str(tmp_path / f"{i}.parquet") for i in range(2)]
