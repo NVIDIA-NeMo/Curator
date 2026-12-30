@@ -32,7 +32,7 @@ The experimental translation package is centered on `TranslationStage`, which co
 - Install translation extras as needed:
   - `translation_common` for basic translation support
   - `translation_metrics` for `TextQualityMetricStage`
-  - `translation_segmentation` for `segmentation_mode="fine"`
+  - `translation_segmentation` for `segmentation_mode="fine"`. Fine mode also needs a spaCy model, which the extra does not install. Download the model for your source language (for example, `python -m spacy download en_core_web_sm`) or the multilingual fallback model with `python -m spacy download xx_sent_ud_sm`, which is used for languages without a dedicated model.
   - `translation_aws`, `translation_google`, or `translation_nmt` for those backends
   - `translation_all` for the full translation feature set
 - For `backend_type="llm"`, configure an OpenAI-compatible async client. Refer to [LLM Client Setup](/curate-text/synthetic/llm-client).
