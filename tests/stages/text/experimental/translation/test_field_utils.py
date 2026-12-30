@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 
+import pyarrow as pa
+
 from nemo_curator.stages.text.experimental.translation.utils.field_paths import (
     extract_nested_fields,
     is_wildcard_path,
@@ -25,6 +27,18 @@ from nemo_curator.stages.text.experimental.translation.utils.field_paths import 
     parse_structured_value,
     set_nested_fields,
 )
+
+
+def _arrow_cell(value: object) -> object:
+    """Return ``value`` as pandas sees it after an Arrow round trip (lists become numpy arrays)."""
+    return pa.Table.from_pylist([{"cell": value}]).to_pandas()["cell"].iloc[0]
+
+
+ARROW_MESSAGES = [
+    {"role": "user", "content": "Hello", "tags": ["greeting"]},
+    {"role": "assistant", "content": "Hi there", "tags": ["reply", "short"]},
+]
+
 
 # ---------------------------------------------------------------------------
 # extract_nested_fields tests
@@ -126,6 +140,12 @@ class TestExtractNestedFields:
         result = extract_nested_fields(record, "count")
         assert result == []
 
+    def test_arrow_list_cells(self) -> None:
+        """Numpy array cells produced by Arrow-backed readers are walked like lists."""
+        record = {"messages": _arrow_cell(ARROW_MESSAGES)}
+        assert extract_nested_fields(record, "messages.*.content") == ["Hello", "Hi there"]
+        assert extract_nested_fields(record, "messages.*.tags.*") == ["greeting", "reply", "short"]
+
     def test_empty_record(self) -> None:
         """An empty dict returns empty list."""
         result = extract_nested_fields({}, "text")
@@ -180,6 +200,17 @@ class TestSetNestedFields:
         result = set_nested_fields(record, "messages.*", ["Hallo", "Guten Tag"])
         assert result["messages"] == ["Hallo", "Guten Tag"]
         assert record["messages"] == ["Hello", "Hi there"]
+
+    def test_arrow_list_cells_round_trip(self) -> None:
+        """Values are written back into numpy array cells and returned as JSON-serializable lists."""
+        cell = _arrow_cell(ARROW_MESSAGES)
+        result = set_nested_fields({"messages": cell}, "messages.*.content", ["Hola", "Que tal"])
+        assert result["messages"] == [
+            {"role": "user", "content": "Hola", "tags": ["greeting"]},
+            {"role": "assistant", "content": "Que tal", "tags": ["reply", "short"]},
+        ]
+        assert json.loads(json.dumps(result)) == result
+        assert [m["content"] for m in cell] == ["Hello", "Hi there"]
 
     def test_original_not_mutated(self) -> None:
         """set_nested_fields makes a deep copy; original is unchanged."""
@@ -302,6 +333,12 @@ class TestParseStructuredValue:
         s = "[1, 2, 3]"
         result = parse_structured_value(s)
         assert result == [1, 2, 3]
+
+    def test_arrow_list_cell_returns_list(self) -> None:
+        """A numpy array cell from an Arrow-backed reader is returned as plain Python lists."""
+        result = parse_structured_value(_arrow_cell(ARROW_MESSAGES))
+        assert isinstance(result, list)
+        assert result == ARROW_MESSAGES
 
     def test_integer_returns_none(self) -> None:
         result = parse_structured_value(42)
