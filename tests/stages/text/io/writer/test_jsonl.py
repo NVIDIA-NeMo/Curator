@@ -368,7 +368,7 @@ class TestJsonlWriterPipelineLifecycle:
         )
         executor = mock.Mock()
 
-        with pytest.raises(ValueError, match="mode='overwrite'.*checkpoint_path"):
+        with pytest.raises(ValueError, match=r"mode='overwrite'.*checkpoint_path"):
             pipeline.run(executor=executor, checkpoint_path=checkpoint_path)
 
         with open(marker, encoding="utf-8") as output:
@@ -387,11 +387,35 @@ class TestJsonlWriterPipelineLifecycle:
             name="fresh-checkpoint-overwrite",
             stages=[JsonlWriter(path=output_path, mode="overwrite")],
         )
-        with mock.patch.object(pipeline, "_run_with_resumability", return_value=[]):
+        with (
+            mock.patch.dict(os.environ, {"RAY_ADDRESS": "127.0.0.1:6379"}),
+            mock.patch.object(pipeline, "_run_with_resumability", return_value=[]),
+        ):
             pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
 
         assert os.path.isdir(output_path)
         assert not os.path.exists(marker)
+
+    def test_missing_ray_cluster_does_not_overwrite_output(self, tmpdir: str):
+        output_path = os.path.join(tmpdir, "output")
+        checkpoint_path = os.path.join(tmpdir, "checkpoints", "fresh")
+        os.makedirs(output_path)
+        marker = os.path.join(output_path, "previous.jsonl")
+        with open(marker, "w", encoding="utf-8") as output:
+            output.write('{"id": "previous"}\\n')
+
+        pipeline = Pipeline(
+            name="missing-ray-overwrite",
+            stages=[JsonlWriter(path=output_path, mode="overwrite")],
+        )
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            pytest.raises(RuntimeError, match="requires a Ray cluster"),
+        ):
+            pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
+
+        assert os.path.exists(marker)
 
     def test_ignore_preserves_output_when_resuming(self, tmpdir: str):
         output_path = os.path.join(tmpdir, "output")
