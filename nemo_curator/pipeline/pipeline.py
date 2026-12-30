@@ -282,6 +282,21 @@ class Pipeline:
             checkpoint_path = Path(checkpoint_path).absolute()
             checkpoint_path.mkdir(parents=True, exist_ok=True)
 
+        # Validate all stages before any writer applies a potentially destructive
+        # output mode. A resumed checkpoint can skip completed sources, so those
+        # sources' output must remain available.
+        for stage in self.stages:
+            validate_pipeline_run = getattr(stage, "_validate_pipeline_run", None)
+            if callable(validate_pipeline_run):
+                validate_pipeline_run(checkpoint_path=checkpoint_path)
+
+        # Prepare output modes on the driver, before stages are serialized to
+        # workers. Runs without checkpointing retain the existing overwrite behavior.
+        for stage in self.stages:
+            prepare_pipeline_run = getattr(stage, "_prepare_pipeline_run", None)
+            if callable(prepare_pipeline_run):
+                prepare_pipeline_run()
+
         if executor is None:
             from nemo_curator.backends.xenna import XennaExecutor
 

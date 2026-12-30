@@ -340,6 +340,7 @@ def check_output_mode(
     fs: fsspec.AbstractFileSystem,
     path: str,
     append_mode_implemented: bool = False,
+    validate_only: bool = False,
 ) -> None:
     """
     Validate and act on the write mode for an output directory.
@@ -349,6 +350,8 @@ def check_output_mode(
     - "append": no-op here; raises if append is not implemented.
     - "error": raise FileExistsError if `output_dir` already exists.
     - "ignore": no-op.
+
+    Set `validate_only=True` to validate the mode without changing the filesystem.
     """
     normalized = mode.strip().lower()
     allowed = {"overwrite", "append", "error", "ignore"}
@@ -363,6 +366,9 @@ def check_output_mode(
     if normalized == "error" and fs.exists(path):
         msg = f"Output directory {path} already exists"
         raise FileExistsError(msg)
+
+    if validate_only:
+        return
 
     if normalized == "overwrite":
         if fs.exists(path):

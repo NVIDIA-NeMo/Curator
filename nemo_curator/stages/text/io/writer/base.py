@@ -15,6 +15,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from fsspec.core import url_to_fs
@@ -44,10 +45,41 @@ class BaseWriter(ProcessingStage[DocumentBatch, FileGroupTask], ABC):
     append_mode_implemented: bool = False
 
     def __post_init__(self):
-        # Use fsspec's url_to_fs to get both filesystem and normalized path
+        # Resolve the filesystem and validate the mode, but defer filesystem
+        # mutations until Pipeline.run knows whether this is a checkpoint resume.
         self.storage_options = (self.write_kwargs or {}).get("storage_options", {})
         self.fs, self._fs_path = url_to_fs(self.path, **self.storage_options)
+        check_output_mode(
+            self.mode,
+            self.fs,
+            self._fs_path,
+            append_mode_implemented=self.append_mode_implemented,
+            validate_only=True,
+        )
+        self._output_mode_prepared = False
+
+    def _validate_pipeline_run(self, *, checkpoint_path: Path | None) -> None:
+        """Reject destructive overwrite before touching output from a resumed run."""
+        if checkpoint_path is None or self.mode.strip().lower() != "overwrite":
+            return
+
+        from nemo_curator.utils.resumability_actor import METADATA_DIRNAME
+
+        metadata_dir = checkpoint_path / METADATA_DIRNAME
+        if metadata_dir.is_dir() and any(metadata_dir.glob("*.mdb")):
+            msg = (
+                f"Cannot use mode='overwrite' for writer '{self.name}' while resuming from "
+                f"checkpoint_path={str(checkpoint_path)!r}: checkpoint metadata already exists, "
+                "so completed source partitions may be skipped after the output is cleared. "
+                "Use mode='ignore' to preserve existing output, or use a fresh checkpoint_path "
+                "and output path to start a new run."
+            )
+            raise ValueError(msg)
+
+    def _prepare_pipeline_run(self) -> None:
+        """Apply the configured output mode once the pipeline has passed preflight."""
         check_output_mode(self.mode, self.fs, self._fs_path, append_mode_implemented=self.append_mode_implemented)
+        self._output_mode_prepared = True
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return ["data"], []
@@ -72,6 +104,11 @@ class BaseWriter(ProcessingStage[DocumentBatch, FileGroupTask], ABC):
         Returns:
             FileGroupTask: Task containing paths to written files
         """
+        # Direct stage use (outside Pipeline.run) still applies the output mode
+        # before the first write. Pipeline runs prepare the writer on the driver.
+        if not self._output_mode_prepared:
+            self._prepare_pipeline_run()
+
         # Get source files from metadata for deterministic naming
         if source_files := task._metadata.get("source_files"):
             filename = get_deterministic_hash(source_files, task.task_id)
