@@ -1,0 +1,41 @@
+name: PR 2761 Ubuntu validation
+
+on:
+  push:
+    branches:
+      - fix/checkpoint-overwrite-safety-2759
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  writer-regressions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Install text CPU and test dependencies
+        run: uv sync --extra text_cpu --group test
+      - name: Run writer and executor regression tests
+        run: |
+          uv run pytest -q \
+            tests/stages/text/io/writer/test_jsonl.py \
+            tests/stages/text/io/writer/test_parquet.py \
+            tests/stages/text/io/writer/test_megatron_tokenizer.py \
+            tests/backends/ray_actor_pool/test_executor.py
+      - name: Run Ruff on changed Python files
+        run: |
+          uv run ruff check \
+            nemo_curator/pipeline/pipeline.py \
+            nemo_curator/stages/text/io/writer/base.py \
+            nemo_curator/stages/text/io/writer/megatron_tokenizer.py \
+            nemo_curator/utils/file_utils.py \
+            nemo_curator/backends/ray_actor_pool/executor.py \
+            tests/stages/text/io/writer/test_jsonl.py \
+            tests/stages/text/io/writer/test_parquet.py \
+            tests/stages/text/io/writer/test_megatron_tokenizer.py \
+            tests/backends/ray_actor_pool/test_executor.py
