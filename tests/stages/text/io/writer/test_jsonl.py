@@ -388,11 +388,22 @@ class TestJsonlWriterPipelineLifecycle:
             stages=[JsonlWriter(path=output_path, mode="overwrite")],
         )
 
-        with pytest.raises(ValueError, match=r"checkpoint_path=.*inside writer output path"):
+        run_config = os.path.join(
+            checkpoint_path, ".nemo_curator_metadata", ".slurm_array_completion", "run.json"
+        )
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"SLURM_ARRAY_TASK_ID": "0", "SLURM_ARRAY_TASK_COUNT": "2"},
+                clear=True,
+            ),
+            pytest.raises(ValueError, match=r"checkpoint_path=.*inside writer output path"),
+        ):
             pipeline.run(executor=mock.Mock(), checkpoint_path=checkpoint_path)
 
         assert os.path.exists(marker), "Overwrite must not delete output containing checkpoint state"
         assert os.path.isdir(checkpoint_path), "Checkpoint directory should remain available"
+        assert not os.path.exists(run_config), "Slurm run.json must not be initialized inside an overwrite output"
 
     def test_overwrite_is_allowed_with_fresh_checkpoint(self, tmpdir: str):
         output_path = os.path.join(tmpdir, "output")
