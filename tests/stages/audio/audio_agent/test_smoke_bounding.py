@@ -271,6 +271,7 @@ def test_prestaged_fleurs_is_adapted_to_a_bounded_local_manifest(
                 "raw_data_dir": str(tmp_path / "fleurs"),
                 "filepath_key": "path",
                 "text_key": "transcript",
+                "batch_size": 4,
             },
         ),
         sample=2,
