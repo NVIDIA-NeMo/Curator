@@ -93,6 +93,11 @@ class MegatronTokenizerWriter(BaseWriter):
             )
 
     def process(self, task: DocumentBatch) -> FileGroupTask:
+        # This writer overrides BaseWriter.process(), so preserve the base
+        # class's deferred output-mode preparation for direct stage use.
+        if not self._output_mode_prepared:
+            self._prepare_pipeline_run()
+
         sequence_lengths: list[int] = []
         # Get source files from metadata for deterministic naming
         if source_files := task._metadata.get("source_files"):
