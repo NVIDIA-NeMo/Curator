@@ -421,6 +421,22 @@ def test_main_passes_configured_executor_to_pipeline(
     mock_create_ray_client.return_value.stop.assert_called_once_with()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_main_samples_gpu_utilization_only_when_the_yaml_opts_in(enabled: bool):
+    cfg = OmegaConf.create({"stages": [], **({"gpu_utilization": True} if enabled else {})})
+
+    with (
+        patch("nemo_curator.config.run.create_ray_client_from_yaml"),
+        patch("nemo_curator.config.run.create_pipeline_from_yaml"),
+        patch("nemo_curator.config.run.create_executor_from_yaml"),
+        patch("nemo_curator.config.run.GpuUtilizationMonitor") as mock_monitor,
+    ):
+        main.__wrapped__(cfg)
+
+    mock_monitor.assert_called_once_with(enabled=enabled)
+    mock_monitor.return_value.start.return_value.stop.assert_called_once_with()
+
+
 def test_qwen_tutorial_yaml_matches_reference_runner_config():
     config_dir = Path(__file__).parents[2] / "tutorials" / "audio" / "qwen_omni_inprocess"
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):

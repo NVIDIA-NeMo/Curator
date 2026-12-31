@@ -33,6 +33,7 @@ from nemo_curator.stages.audio.common import GetAudioDurationStage, ManifestRead
 from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.stages.audio.io.convert import AudioToDocumentStage
 from nemo_curator.stages.audio.metrics.wer import GetPairwiseWerStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.text.io.writer import JsonlWriter
 
 
@@ -145,6 +146,7 @@ def run_audio_librispeech_benchmark(  # noqa: PLR0913
     wer_threshold: float,
     executor: str = "xenna",
     execution_mode: str | None = None,
+    gpu_utilization: bool = False,
 ) -> dict[str, Any]:
     """Run the timed LibriSpeech pipeline and collect output-derived metrics."""
     benchmark_results_path = Path(benchmark_results_path)
@@ -152,6 +154,7 @@ def run_audio_librispeech_benchmark(  # noqa: PLR0913
     # Only writer output is temporary; the input manifest remains untouched.
     writer_output_dir = benchmark_results_path / "scratch" / "librispeech_writer_output"
     final_output = results_dir / "librispeech_output.jsonl"
+    gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization)
     run_start_time = time.perf_counter()
 
     try:
@@ -208,7 +211,9 @@ def run_audio_librispeech_benchmark(  # noqa: PLR0913
         )
 
         executor_config = {"execution_mode": execution_mode} if execution_mode else None
+        gpu_monitor.start()
         pipeline.run(setup_executor(executor, config=executor_config))
+        gpu_monitor.stop()
         output_metrics = _finalize_output(writer_output_dir, final_output, input_audio_paths)
         run_time_taken = time.perf_counter() - run_start_time
         success = True
@@ -241,6 +246,7 @@ def run_audio_librispeech_benchmark(  # noqa: PLR0913
             "is_success": success,
             "time_taken_s": run_time_taken,
             **output_metrics,
+            **gpu_monitor.metrics(),
             "throughput_tasks_per_sec": num_tasks_processed / run_time_taken if run_time_taken > 0 else 0,
             "throughput_audio_hours_per_hour": (
                 float(output_metrics["total_audio_duration_hours"]) * 3600 / run_time_taken
@@ -265,6 +271,9 @@ def main() -> int:
     )
     parser.add_argument("--executor", default="xenna", choices=["xenna", "ray_data"])
     parser.add_argument("--execution-mode", choices=["streaming", "batch"], default=None)
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )

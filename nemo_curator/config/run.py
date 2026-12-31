@@ -21,6 +21,7 @@ from omegaconf import DictConfig, OmegaConf
 from nemo_curator.backends.base import BaseExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.resources import Resources
 
 _EXECUTOR_TARGETS = {
@@ -129,9 +130,16 @@ def main(cfg: DictConfig) -> None:
     pipeline = create_pipeline_from_yaml(cfg)
     executor = create_executor_from_yaml(cfg)
 
+    # Opt-in (``gpu_utilization: true``): sample this node's GPUs while the pipeline runs, on any executor.
+    gpu_monitor = GpuUtilizationMonitor(enabled=bool(cfg.get("gpu_utilization", False))).start()
+
     # Execute pipeline
     print("Starting pipeline execution...")
     _results = pipeline.run() if executor is None else pipeline.run(executor=executor)
+
+    gpu_monitor.stop()
+    if gpu_metrics := gpu_monitor.metrics():
+        logger.info(f"GPU utilization: {gpu_metrics}")
 
     print("\nPipeline completed!")
 

@@ -29,6 +29,7 @@ from utils import setup_executor, write_benchmark_results
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio import ManifestReader
 from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.resources import Resources
 
 if TYPE_CHECKING:
@@ -104,6 +105,7 @@ def run_audio_sortformer_benchmark(  # noqa: PLR0913
     model_path: str,
     rttm_out_dir: str | None = None,
     executor: str = "xenna",
+    gpu_utilization: bool = False,
 ) -> dict[str, Any]:
     """Run Sortformer on pre-staged audio and collect structural and throughput metrics."""
     data_dir = Path(raw_data_dir)
@@ -127,8 +129,10 @@ def run_audio_sortformer_benchmark(  # noqa: PLR0913
         ).with_(resources=Resources(gpus=1))
     )
     logger.info(pipeline.describe())
+    gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization).start()
     results = pipeline.run(exc)
     run_time_taken = time.perf_counter() - run_start_time
+    gpu_monitor.stop()
     output_metrics = _validate_outputs(results, num_input_rows)
     total_audio_hours = total_duration_s / 3600
 
@@ -138,6 +142,7 @@ def run_audio_sortformer_benchmark(  # noqa: PLR0913
             "is_success": True,
             "time_taken_s": run_time_taken,
             **output_metrics,
+            **gpu_monitor.metrics(),
             "total_audio_duration_hours": total_audio_hours,
             "real_time_factor": run_time_taken / (total_audio_hours * 3600) if total_audio_hours > 0 else 0,
             "throughput_files_per_sec": num_input_rows / run_time_taken if run_time_taken > 0 else 0,
@@ -157,6 +162,9 @@ def main() -> int:
     parser.add_argument("--model-path", required=True, help="Pre-staged local Sortformer .nemo checkpoint")
     parser.add_argument("--executor", default="xenna", choices=["xenna", "ray_data", "ray_actors"])
     parser.add_argument("--rttm-out-dir", default=None)
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
