@@ -4,8 +4,8 @@
 English and European pipelines. It enriches one ASR group's output with eight
 operations (PnC, language ID, text normalization, captioning, code switching,
 speech QA, ITN and disfluency removal) on the Qwen3.6-27B-FP8 server its
-`inference_server` block defines in [common.yaml](common.yaml): four NVIDIA Dynamo
-replicas of two GPUs each. It has no entity-recovery step. It runs as its own job, from the group's
+`inference_server` block defines in [common.yaml](common.yaml): Ray Serve
+replicas of two GPUs each, up to four. It has no entity-recovery step. It runs as its own job, from the group's
 `<stem>_asr.jsonl` to `<stem>.jsonl`, after the [metadata](../metadata/README.md) and
 [ASR](../asr_pipeline/README.md) stages.
 [pipeline_sharded.yaml](pipeline_sharded.yaml) runs the same operations on sharded input and writes one manifest per
@@ -16,8 +16,9 @@ shard; see the [sharded text example](#sharded-text-example).
 This stage runs in the `curator-granary-full` image, with the `model_dir` and on the node of the metadata tutorial's
 [shared environment](../metadata/README.md#1-build-and-prepare-the-shared-environment). The text model downloads from
 Hugging Face on first use unless already cached; setting `model_identifier` to a local snapshot directory avoids that.
-For other GPU counts, Ray detects the node's GPUs; set `inference_server.models.0.num_replicas` (two GPUs each) and,
-if needed, `ray_client.num_cpus`.
+For other GPU counts, Ray detects the node's GPUs; set
+`inference_server.models.0.deployment_config.autoscaling_config.max_replicas` (two GPUs each) and, if needed,
+`ray_client.num_cpus`.
 
 The input is the group's `$ASR_FILE` from the [ASR tutorial](../asr_pipeline/README.md). Keep the values the metadata
 tutorial set (`MODELS`, `DATA`, `OUTPUT`, `GROUP`, `ASR_FILE`, `OUT_FILE` and `LANGS`).
@@ -36,8 +37,8 @@ docker run --rm -it --name granary --gpus all --ipc=host \
 ```
 
 In the container, start a Ray cluster from the text YAML's `ray_client` block and the server from its
-`inference_server` block. The server's four replicas take all eight GPUs, so no metadata or ASR job can run while it
-is up:
+`inference_server` block. Its replicas start when the text stage sends requests and take up to all eight GPUs, so no
+metadata or ASR job can run while it is up:
 
 ```bash
 source /opt/venv/env.sh
@@ -233,7 +234,7 @@ The M English rows of the ASR tutorial's [one-hour recording](../asr_pipeline/RE
 ```mermaid
 flowchart TD
     ASROUT[("english_asr.jsonl: M rows")] --> PNC
-    subgraph TXT["text: the same M rows; Qwen3.6-27B on four two-GPU Dynamo replicas"]
+    subgraph TXT["text: the same M rows; Qwen3.6-27B on up to four two-GPU Ray Serve replicas"]
         PNC["PnC: pnc_text"] --> LANG["LanguageID: flags a wrong language"]
         LANG --> TN["TN: tn_raw"]
         TN --> FUSED["Captioning, code switching and SpeechQA<br/>sent together"]
@@ -258,7 +259,7 @@ check still keeps an existing flag.
 
 ## Observed throughput
 
-The 2026-12-09 stage benchmarks ran this YAML on each English and European ASR group's ASR output, on one node with
+The 2026-12-19 stage benchmarks ran this YAML on each English and European ASR group's ASR output, on one node with
 eight NVIDIA H100 80 GB GPUs per run, in the `curator-granary-full` image. Each run used the group's text command from
 [benchmarking/README.md](../../../../benchmarking/README.md#granary-stage-benchmarks), as written on Ray Data and with
 `--executor=xenna` added on Xenna; `<ASR_FILE>` is the group's ASR output (the group table of
@@ -274,22 +275,21 @@ python benchmarking/scripts/audio_text_llm_benchmark.py \
 
 | ASR group | Rows (audio) | Requests (fallbacks) | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** |
 | --- | ---: | ---: | ---: | ---: |
-| `en_qwen_omni_qwen_asr` | 46,448 (130.0 h) | 371,490 (554) | 79.2 min, **12.3** | 74.0 min, **13.2** |
-| `european_qwen_omni_qwen_asr` | 34,308 (127.0 h) | 274,380 (696) | 77.0 min, **12.4** | 70.5 min, **13.5** |
-| `european_parakeet_v3_whisper` | 46,308 (153.0 h) | 370,057 (2,693) | 86.7 min, **13.2** | 92.6 min, **12.4** |
-| `european_whisper_parakeet_v3` | 52,273 (122.0 h) | 417,895 (4,048) | 89.1 min, **10.3** | 110.1 min, **8.3** |
-| `th_fa_qwen_asr_whisper` | 45,435 (86.5 h) | 360,143 (6,530) | 77.6 min, **8.4** | 77.2 min, **8.4** |
-| `ms_tl_whisper_qwen_asr` | 8,324 (29.3 h) | 61,804 (390) | 26.5 min, **8.3** | 27.4 min, **8.0** |
+| `en_qwen_omni_qwen_asr` | 46,376 (130.0 h) | 370,938 (568) | 79.2 min, **12.3** | 83.4 min, **11.7** |
+| `european_qwen_omni_qwen_asr` | 34,224 (127.0 h) | 273,688 (698) | 58.5 min, **16.3** | 62.1 min, **15.3** |
+| `european_parakeet_v3_whisper` | 46,241 (153.0 h) | 369,534 (2,745) | 78.9 min, **14.5** | 91.1 min, **12.6** |
+| `european_whisper_parakeet_v3` | 52,184 (122.0 h) | 417,220 (3,985) | 92.8 min, **9.9** | 101.5 min, **9.0** |
+| `th_fa_qwen_asr_whisper` | 45,431 (86.5 h) | 360,201 (6,535) | 77.5 min, **8.4** | 68.8 min, **9.4** |
+| `ms_tl_whisper_qwen_asr` | 8,322 (29.2 h) | 66,162 (411) | 28.5 min, **7.7** | 33.5 min, **6.6** |
 
 Times are `time_taken_s`, which covers the reader, the eight operations and the writer. Throughput (bold) is in audio
 hours per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB GPUs: the rows' audio hours (their clips' durations) divided by
 eight GPUs times `time_taken_s`. The rows are the Ray Data run's; each executor drew its capped sample from its own ASR
-output. The server's start-up (0.8 to 2.5 minutes) is reported separately and excluded; counting it lowers these rates
-by at most 3.2%. These runs used the YAML's earlier Ray Serve server block, which added replicas (two GPUs each, up to
-four) while the stage ran, so their start-up fell inside the timer. The YAML now starts four Dynamo replicas before the
-stage; that setup has not been measured yet. Requests and fallbacks are the Ray Data run's. Main's text benchmark
-(2026-10-20, 14,290 English rows, Gemma-4-31B, four replicas up before the timer) did not record its rows' audio hours,
-so it has no rate in this unit to compare with.
+output. The server's start-up (0.6 to 2.4 minutes) is reported separately and excluded; counting it lowers these rates
+by at most 4.5%. The server adds replicas (two GPUs each, up to four) while the stage runs, so their start-up falls
+inside the timer. Requests and fallbacks are the Ray Data run's. Main's text
+benchmark (2026-10-20, 14,290 English rows, Gemma-4-31B, four replicas up before the timer) did not record its rows'
+audio hours, so it has no rate in this unit to compare with.
 
 ## Troubleshooting
 

@@ -73,10 +73,19 @@ def _read_jsonl_file_with_pyarrow(
     bounded. Remote paths and custom storage options are opened through
     ``fsspec`` and passed to PyArrow as a file-like stream.
     """
+    # PyArrow infers only these lowercase suffixes. Let fsspec handle other registered codecs.
+    path_str = str(file_path)
+    use_direct_path = (
+        not is_remote_url(file_path)
+        and not storage_options
+        and compression == "infer"
+        and (fsspec.utils.infer_compression(path_str) is None or path_str.endswith((".gz", ".bz2", ".lz4", ".zst")))
+    )
+
     while True:
         try:
             read_options = paj.ReadOptions(block_size=block_size, use_threads=False)
-            if not is_remote_url(file_path) and not storage_options and compression == "infer":
+            if use_direct_path:
                 return paj.read_json(file_path, read_options=read_options)
             with fsspec.open(
                 file_path,

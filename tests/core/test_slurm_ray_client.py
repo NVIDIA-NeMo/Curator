@@ -282,9 +282,13 @@ class TestRunAsWorker:
         assert "--num-gpus" in captured[0]
         assert "--num-cpus" in captured[0]
 
-    def test_nonzero_exit_propagated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_nonzero_exit_propagated(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A worker failure while the head is still up (port file present) keeps its non-zero code."""
         import nemo_curator.core.client as _client
 
+        monkeypatch.setenv("SLURM_JOB_ID", "77777")
+        monkeypatch.setenv("RAY_PORT_BROADCAST_DIR", str(tmp_path))
+        (tmp_path / "ray_head_port_77777").write_text("6379")
         monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/ray")
         monkeypatch.setattr(
             _client.subprocess,
@@ -292,6 +296,20 @@ class TestRunAsWorker:
             lambda _cmd, **_kw: subprocess.CompletedProcess(args=[], returncode=1),
         )
         assert SlurmRayClient()._run_as_worker("10.0.0.1") == 1
+
+    def test_nonzero_exit_after_head_stop_is_clean(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Ray exits non-zero when the head kills GCS; after stop() removed the port file that is a clean exit."""
+        import nemo_curator.core.client as _client
+
+        monkeypatch.setenv("SLURM_JOB_ID", "77778")
+        monkeypatch.setenv("RAY_PORT_BROADCAST_DIR", str(tmp_path))
+        monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/ray")
+        monkeypatch.setattr(
+            _client.subprocess,
+            "run",
+            lambda _cmd, **_kw: subprocess.CompletedProcess(args=[], returncode=1),
+        )
+        assert SlurmRayClient()._run_as_worker("10.0.0.1") == 0
 
 
 # --------------------------------------------------------------------------- #

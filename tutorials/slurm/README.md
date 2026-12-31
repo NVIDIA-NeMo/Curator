@@ -218,6 +218,8 @@ sbatch --array=0-19 tutorials/slurm/submit_array.sh
 
 Use a checkpoint directory dedicated to this logical array run. It stores the original shard configuration and durable completion manifests used to discover incomplete shards. The same `CHECKPOINT_PATH` must be reused for every retry of this run.
 
+The sample `array_pipeline.py` uses the default `mode="ignore"`, so its default `CHECKPOINT_PATH=${OUTPUT_DIR}` is safe. If you adapt the sample to use a writer with `mode="overwrite"`, keep `CHECKPOINT_PATH` outside that writer's output directory (for example, use sibling `/shared/output/my-jsonl-dataset` and `/shared/checkpoints/my-jsonl-run` paths). Overwrite recursively removes its output directory and can delete the Slurm `run.json` configuration and completion metadata if the checkpoint is nested there. Do not use `mode="overwrite"` when resuming a run from existing checkpoint state; use `mode="ignore"` instead.
+
 For example, if the input directory contains 2000 files and `FILES_PER_PARTITION=1`, each of the 20 array tasks receives roughly 100 source tasks. `submit_array.sh` computes the shard index and total shard count from Slurm and exports the `NEMO_CURATOR_SLURM_ARRAY_*` shard variables consumed by `array_pipeline.py` and the backend. Assignment is deterministic SHA-256-based rather than contiguous, so work remains stable if Slurm retries a task.
 
 Slurm array filtering is enabled by default whenever Curator finds a shard index and total shard count in the Curator or Slurm environment. No opt-in flag is required. A power user can explicitly disable filtering with:

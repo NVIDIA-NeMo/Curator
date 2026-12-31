@@ -240,7 +240,7 @@ Qwen3-Omni transcript that stops at its 256-token cap (`max_output_tokens`) is d
 
 ## Observed throughput
 
-The 2026-12-09 stage benchmarks ran each group's metadata, ASR and text YAMLs one after another on the group's cohort,
+The 2026-12-19 stage benchmarks ran each group's metadata, ASR and text YAMLs one after another on the group's cohort,
 on one node with eight NVIDIA H100 80 GB GPUs per run, in the `curator-granary-full` image. Each run used the group's
 three commands from [benchmarking/README.md](../../../../benchmarking/README.md#granary-stage-benchmarks), as written
 on Ray Data and with `--executor=xenna` added to each on Xenna. The ASR command, with the group's ASR cap from that
@@ -255,12 +255,12 @@ python benchmarking/scripts/audio_qwen_omni_asr_benchmark.py \
 
 | ASR group (cohort) | ASR input clips | Ray Data: time, **audio-h/GPU-h (H100)** | Xenna: time, **audio-h/GPU-h (H100)** | Flagged (Ray Data / Xenna) |
 | --- | ---: | ---: | ---: | ---: |
-| `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 122,457 (343.5 h) | 68.1 min, **37.8** | 48.9 min, **52.7** | 4 / 4 |
-| `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 104,391 (386.2 h) | 72.8 min, **39.8** | 50.8 min, **57.1** | 2 / 2 |
-| `european_parakeet_v3_whisper` (226 h, MLS Polish, YODAS-Granary Polish and Hungarian) | 63,078 (208.5 h) | 63.7 min, **24.5** | 60.3 min, **25.9** | 7 / 7 |
-| `european_whisper_parakeet_v3` (230 h, YODAS-Granary Ukrainian, Liepa-3 Lithuanian) | 65,135 (152.2 h) | 66.5 min, **17.2** | 55.5 min, **20.6** | 4 / 4 |
-| `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 45,435 (86.5 h) | 48.9 min, **13.3** | 47.6 min, **13.6** | 0 / 0 |
-| `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 8,324 (29.3 h) | 11.3 min, **19.4** | 11.7 min, **18.8** | 0 / 0 |
+| `en_qwen_omni_qwen_asr` (370 h, LibriSpeech `train.other.500`) | 122,460 (343.5 h) | 66.3 min, **38.9** | 48.8 min, **52.8** | 4 / 4 |
+| `european_qwen_omni_qwen_asr` (600 h, MLS Italian, Spanish and French) | 104,395 (386.2 h) | 75.5 min, **38.4** | 50.7 min, **57.2** | 2 / 2 |
+| `european_parakeet_v3_whisper` (226 h, MLS Polish, YODAS-Granary Polish and Hungarian) | 63,076 (208.5 h) | 64.6 min, **24.2** | 60.5 min, **25.8** | 7 / 7 |
+| `european_whisper_parakeet_v3` (230 h, YODAS-Granary Ukrainian, Liepa-3 Lithuanian) | 65,128 (152.1 h) | 66.0 min, **17.3** | 55.6 min, **20.5** | 4 / 4 |
+| `th_fa_qwen_asr_whisper` (196 h, Porjai Thai, Neyshekar Persian) | 45,431 (86.5 h) | 48.7 min, **13.3** | 47.8 min, **13.6** | 0 / 0 |
+| `ms_tl_whisper_qwen_asr` (48 h, FLEURS Malay and Filipino, YODAS2 Malay) | 8,322 (29.2 h) | 11.6 min, **19.0** | 11.5 min, **19.1** | 0 / 0 |
 
 Times are `time_taken_s`, which includes model start-up and warm-up. ASR throughput (bold) is in input clip audio hours
 per GPU hour (audio-h/GPU-h) on NVIDIA H100 80 GB GPUs: the clips' audio hours divided by eight GPUs times
@@ -271,7 +271,7 @@ are in [metadata/README.md](../metadata/README.md#observed-throughput) and
 [index](../README.md#observed-throughput). Main's Qwen3-Omni ASR benchmark measured 28.6 (Ray Data) and 50.8 (Xenna)
 audio-h/GPU-h on 80.6 hours of LibriSpeech utterances with Qwen3-Omni alone, on the same kind of node (2026-10-20, its
 whole-node rates divided by eight); `en_qwen_omni_qwen_asr` also runs Qwen3-ASR recovery, the hallucination checks and
-agreement on every clip, and reaches 37.8 and 52.7 (132% and 104% of those rates) on its 343.5 hours of VAD clips.
+agreement on every clip, and reaches 38.9 and 52.8 (136% and 104% of those rates) on its 343.5 hours of VAD clips.
 
 ## Troubleshooting
 

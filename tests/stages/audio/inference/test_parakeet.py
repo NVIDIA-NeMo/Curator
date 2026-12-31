@@ -12,26 +12,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""CPU-only contract tests for the Parakeet compatibility stage."""
+"""CPU-only tests for Parakeet run through ``ASRStage`` configuration."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
-import pytest
 
-from nemo_curator.models.asr.base import ASRResult
-from nemo_curator.models.asr.indic_parakeet_rnnt_tensorrt import (
+from nemo_curator.models.audio.asr.base import ASRResult
+from nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt import (
     TensorRTParakeetRNNTAdapter,
 )
-from nemo_curator.models.asr.nemo_asr import NeMoASRAdapter
-from nemo_curator.stages.audio.inference.parakeet import (
-    PARAKEET_TDT_0_6B_V3_LANGS,
-    InferenceParakeetStage,
-)
+from nemo_curator.models.audio.asr.nemo_asr import PARAKEET_TDT_0_6B_V3_LANGS, NeMoASRAdapter
+from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.tasks import AudioTask
 
 _SAMPLE_RATE = 16_000
+_NEMO_TARGET = "nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter"
+_TENSORRT_TARGET = "nemo_curator.models.audio.asr.indic_parakeet_rnnt_tensorrt.TensorRTParakeetRNNTAdapter"
+
+
+def _stage(**overrides: Any) -> ASRStage:  # noqa: ANN401
+    """Parakeet in-memory ASR, configured as the Indic tutorial configures it."""
+    config: dict[str, Any] = {
+        "adapter_target": _NEMO_TARGET,
+        "model_id": "nvidia/parakeet-tdt-0.6b-v3",
+        "adapter_kwargs": {"empty_audio_marks_skip": False, "use_cuda_graph_decoder": False},
+        "supported_language_codes": sorted(PARAKEET_TDT_0_6B_V3_LANGS),
+        "missing_language_is_unsupported": True,
+        "unsupported_language_marks_skip": False,
+        "input_residency": "waveform",
+        "audio_filepath_key": "",
+        "pred_text_key": "asr_prediction",
+        "language_key": "asr_language",
+        "fail_on_audio_error": True,
+        "batch_size": 16,
+        "max_audio_sec_per_actor": 2400.0,
+    }
+    config.update(overrides)
+    return ASRStage(**config)
 
 
 def _task(language: str) -> AudioTask:
@@ -44,27 +64,20 @@ def _task(language: str) -> AudioTask:
     )
 
 
-def test_stage_exposes_parakeet_v3_defaults() -> None:
-    stage = InferenceParakeetStage(num_workers_override=2)
+def test_parakeet_config_exposes_in_memory_contract() -> None:
+    stage = _stage(num_workers_override=2)
 
     assert stage.inputs() == ([], ["waveform", "sampling_rate"])
     assert stage.outputs() == (
         [],
         ["asr_prediction", "_skipme", "additional_notes", "asr_language"],
     )
-    assert stage.model_id == "nvidia/parakeet-tdt-0.6b-v3"
-    assert stage.batch_size == 16
-    assert stage.max_audio_sec_per_actor == 2400.0
     assert set(stage.supported_language_codes) == set(PARAKEET_TDT_0_6B_V3_LANGS)
     assert stage.num_workers() == 2
 
 
-def test_stage_builds_nemo_adapter_with_model_options() -> None:
-    stage = InferenceParakeetStage(
-        model_id="/models/indic-parakeet.nemo",
-        supported_langs={"hi", "ta"},
-        batch_size=7,
-    )
+def test_parakeet_config_builds_nemo_adapter_from_adapter_kwargs() -> None:
+    stage = _stage(model_id="/models/indic-parakeet.nemo", supported_language_codes=["hi", "ta"], batch_size=7)
 
     adapter = stage._create_adapter()
 
@@ -73,37 +86,31 @@ def test_stage_builds_nemo_adapter_with_model_options() -> None:
     assert adapter.empty_audio_marks_skip is False
     assert adapter.use_cuda_graph_decoder is False
     assert stage.batch_size == 7
-    assert stage.supported_language_codes == ["hi", "ta"]
 
 
-def test_stage_builds_tensorrt_adapter_without_an_adapter_batch_size() -> None:
-    stage = InferenceParakeetStage(
-        model_id="/models/indic-parakeet.nemo",
-        supported_langs={"hi", "ta"},
-        backend="tensorrt",
-        tensorrt_engine_dir="/engines/indic-rnnt",
-        chunking_mode="none",
+def test_parakeet_config_builds_tensorrt_adapter_without_an_adapter_batch_size() -> None:
+    stage = _stage(
+        adapter_target=_TENSORRT_TARGET,
+        model_id="/engines/indic-rnnt",
+        adapter_kwargs={"chunking_mode": "none", "empty_audio_marks_skip": False},
+        supported_language_codes=["hi", "ta"],
         batch_size=12,
     )
 
     adapter = stage._create_adapter()
 
     assert isinstance(adapter, TensorRTParakeetRNNTAdapter)
-    assert adapter.configured_model_id == "/models/indic-parakeet.nemo"
     assert adapter.model_id == str(Path("/engines/indic-rnnt/model.nemo"))
     assert adapter.engine_dir == Path("/engines/indic-rnnt")
     assert adapter.chunking_mode == "none"
     assert adapter.empty_audio_marks_skip is False
-    assert "batch_size" not in stage.adapter_kwargs
-    assert "inference_batch_size" not in stage.adapter_kwargs
     assert not hasattr(adapter, "batch_size")
     assert not hasattr(adapter, "inference_batch_size")
     assert stage.batch_size == 12
-    assert stage.supported_language_codes == ["hi", "ta"]
 
 
 def test_language_filter_only_sends_supported_rows_to_adapter() -> None:
-    stage = InferenceParakeetStage(supported_langs={"en"}, keep_waveform=True)
+    stage = _stage(supported_language_codes=["en"], keep_waveform=True)
     adapter = MagicMock()
     adapter.transcribe_batch.return_value = [ASRResult(text="hello", extras={"language_code": "en"})]
     stage._adapter = adapter
@@ -118,17 +125,3 @@ def test_language_filter_only_sends_supported_rows_to_adapter() -> None:
     assert len(inferred) == 1
     assert inferred[0]["language_code"] == "en"
     assert "waveform" in results[0].data
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"backend": "tensorrt"}, "tensorrt_engine_dir is required"),
-        ({"backend": "invalid"}, "Unsupported Parakeet inference backend"),
-        ({"tensorrt_engine_dir": "/engine"}, "only valid with backend='tensorrt'"),
-        ({"chunking_mode": "invalid"}, "Unsupported Parakeet chunking mode"),
-    ],
-)
-def test_stage_rejects_unsupported_runtime_configuration(kwargs: dict[str, object], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        InferenceParakeetStage(**kwargs)  # type: ignore[arg-type]

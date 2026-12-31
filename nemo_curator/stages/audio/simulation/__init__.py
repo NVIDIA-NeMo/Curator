@@ -12,6 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from nemo_curator.stages.audio.simulation.fastmss import FastMSS, FastMSSManifestReaderStage, FastMSSSimulationStage
+from nemo_curator.stages.audio.simulation.fastmss import (
+    FastMSS,
+    MultiSpeakerSimulationManifestReaderStage,
+    MultiSpeakerSimulationStage,
+)
 
-__all__ = ["FastMSS", "FastMSSManifestReaderStage", "FastMSSSimulationStage"]
+__all__ = ["FastMSS", "MultiSpeakerSimulationManifestReaderStage", "MultiSpeakerSimulationStage"]

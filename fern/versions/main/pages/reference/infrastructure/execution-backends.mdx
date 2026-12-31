@@ -152,7 +152,7 @@ workflow = FuzzyDeduplicationWorkflow(
     cache_path="/data/cache",
     output_path="/data/output",
     text_field="text",
-    perform_removal=True,
+    perform_removal=False,  # Identification only; remove with TextDuplicatesRemovalWorkflow
     num_bands=20,
     minhashes_per_band=13,
 )

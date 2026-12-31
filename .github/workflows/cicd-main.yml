@@ -28,9 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  id-token: write
   contents: read
-  actions: write  # Required for gh run cancel
 
 env:
   container-registry: ${{ vars.DEFAULT_CONTAINER_REGISTRY }}
@@ -47,6 +45,9 @@ jobs:
 
   pre-flight:
     needs: [ephemeral-runner-routing]
+    permissions:
+      contents: read
+      id-token: write
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@8f1d0be4ca56756c0e8990fe0adce8e32bb5dba8
     with:
       default_runner_prefix: ${{ vars.DEFAULT_RUNNER_PREFIX }}
@@ -173,7 +174,7 @@ jobs:
           persist-credentials: false
 
       - name: main
-        uses: ./.github/actions/build-container
+        uses: $/.github/actions/build-container
         with:
           container-registry: ${{ env.container-registry }}
           dockerfile-path: "./docker/Dockerfile"
@@ -237,7 +238,7 @@ jobs:
           persist-credentials: false
 
       - name: main
-        uses: ./.github/actions/test-template
+        uses: $/.github/actions/test-template
         with:
           script: L0_Unit_Test_GPU
           is_unit_test: "false"

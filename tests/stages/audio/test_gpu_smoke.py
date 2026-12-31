@@ -26,12 +26,12 @@ import pytest
 import soundfile as sf
 from huggingface_hub.errors import GatedRepoError
 
-from nemo_curator.stages.audio.filtering import BandFilterStage, SIGMOSFilterStage, UTMOSFilterStage
-from nemo_curator.stages.audio.inference.indic_conformer_hybrid import InferenceIndicConformerHybridStage
-from nemo_curator.stages.audio.inference.indic_transcribe import InferenceIndicTranscribeStage
+from nemo_curator.models.audio.indic_conformer_hybrid import INDIC_CONFORMER_HYBRID_LANGS
+from nemo_curator.stages.audio.filtering import BandFilterStage, MOSDimensionsFilterStage, MOSFilterStage
+from nemo_curator.stages.audio.inference.asr.stage import ASRStage
 from nemo_curator.stages.audio.inference.lid.stage import AudioLIDInferenceStage
 from nemo_curator.stages.audio.inference.sed.stage import SEDInferenceStage
-from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 from nemo_curator.stages.audio.preprocessing.indic_asr import PrepareIndicASRInputStage
 from nemo_curator.stages.audio.segmentation import SpeakerSeparationStage
 from nemo_curator.stages.base import ProcessingStage
@@ -52,7 +52,7 @@ def _run(stage: ProcessingStage, task: AudioTask) -> list[AudioTask]:
 
 @pytest.mark.parametrize(
     ("stage_cls", "key"),
-    [(BandFilterStage, "band_prediction"), (SIGMOSFilterStage, "sigmos_ovrl"), (UTMOSFilterStage, "utmos_mos")],
+    [(BandFilterStage, "band_prediction"), (MOSDimensionsFilterStage, "sigmos_ovrl"), (MOSFilterStage, "utmos_mos")],
     ids=["band", "sigmos", "utmos"],
 )
 def test_quality_filters_annotate(stage_cls: type[ProcessingStage], key: str, wav_filepath: Path) -> None:
@@ -61,7 +61,7 @@ def test_quality_filters_annotate(stage_cls: type[ProcessingStage], key: str, wa
 
 
 def test_sortformer_diarizes(wav_filepath: Path) -> None:
-    (out,) = _run(InferenceSortformerStage(), AudioTask(data={"audio_filepath": str(wav_filepath)}))
+    (out,) = _run(InferenceDiarizationStage(), AudioTask(data={"audio_filepath": str(wav_filepath)}))
     assert out.data["diar_segments"]
     assert out.data["num_speakers"] >= 1
 
@@ -90,6 +90,17 @@ def test_speaker_separation(wav_filepath: Path) -> None:
     assert all("speaker_id" in t.data for t in out)
 
 
+# ``ASRStage`` settings for the in-memory rows ``PrepareIndicASRInputStage`` writes.
+_INDIC_ASR = {
+    "input_residency": "waveform",
+    "audio_filepath_key": "",
+    "pred_text_key": "asr_prediction",
+    "language_key": "asr_language",
+    "fail_on_audio_error": True,
+    "max_audio_sec_per_actor": 2400.0,
+}
+
+
 def _hindi_task(wav_filepath: Path) -> AudioTask:
     info = sf.info(str(wav_filepath))
     task = AudioTask(
@@ -105,8 +116,19 @@ def _hindi_task(wav_filepath: Path) -> AudioTask:
 
 
 def test_indic_conformer_hybrid(wav_filepath: Path) -> None:
+    stage = ASRStage(
+        adapter_target="nemo_curator.models.audio.indic_conformer_hybrid.IndicConformerHybridASR",
+        model_id="ai4bharat/indicconformer_stt_hi_hybrid_ctc_rnnt_large",
+        name="IndicConformerHybrid_inference",
+        adapter_kwargs={"decode_mode": "rnnt", "rnnt_precision": "fp32", "empty_audio_marks_skip": False},
+        supported_language_codes=sorted(INDIC_CONFORMER_HYBRID_LANGS),
+        missing_language_is_unsupported=True,
+        unsupported_language_marks_skip=False,
+        batch_size=128,
+        **_INDIC_ASR,
+    )
     try:
-        (out,) = _run(InferenceIndicConformerHybridStage(), _hindi_task(wav_filepath))
+        (out,) = _run(stage, _hindi_task(wav_filepath))
     except RuntimeError as exc:
         if isinstance(exc.__cause__, GatedRepoError):
             pytest.skip("the default IndicConformer model is gated and this Hugging Face token has no access to it")
@@ -119,7 +141,15 @@ def test_indic_conformer_hybrid(wav_filepath: Path) -> None:
     not os.environ.get("INDIC_TRANSCRIBE_ENGINE_DIR"), reason="needs an Indic Transcribe TensorRT-LLM engine"
 )
 def test_indic_transcribe(wav_filepath: Path) -> None:
-    stage = InferenceIndicTranscribeStage(engine_dir=os.environ["INDIC_TRANSCRIBE_ENGINE_DIR"])
+    stage = ASRStage(
+        adapter_target="nemo_curator.models.audio.asr.indic_transcribe.IndicTranscribeTRTLLMASR",
+        model_id=os.environ["INDIC_TRANSCRIBE_ENGINE_DIR"],
+        name="IndicTranscribe_inference",
+        unsupported_language_skip_reason="lang_not_supported:{stage_name}",
+        preserve_existing_skip=True,
+        batch_size=64,
+        **_INDIC_ASR,
+    )
     (out,) = _run(stage, _hindi_task(wav_filepath))
     assert out.data["asr_prediction"].strip()
     assert not out.data.get("_skipme")

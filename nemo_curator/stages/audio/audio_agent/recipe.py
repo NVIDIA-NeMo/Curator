@@ -42,6 +42,10 @@ if TYPE_CHECKING:
 # Framework configuration is applied via .with_() rather than the constructor.
 # These settings remain part of reuse identity because they can affect outputs.
 EXECUTION_KNOB_PARAMS = frozenset({"resources", "batch_size", "runtime_env", "num_workers"})
+# Ray ``runtime_env`` fields that can give a worker packages this process does not have.
+_PACKAGE_RUNTIME_ENV_KEYS = frozenset(
+    {"pip", "uv", "conda", "container", "image_uri", "py_executable", "py_modules", "working_dir"}
+)
 # Hashed policy carried by a stage but excluded from reuse identity because it
 # changes approval requirements, not the bytes the stage produces.
 #
@@ -67,7 +71,7 @@ OUTPUT_LOCATION_PARAMS = frozenset(
         "output_audio_tar_path",  # SnippetExtractionStage
         "resampled_audio_dir",  # ResampleAudioStage
         "separated_audio_dir",  # SpeakerSeparationStage
-        "rttm_out_dir",  # InferenceSortformerStage
+        "rttm_out_dir",  # InferenceDiarizationStage
     }
 )
 
@@ -233,7 +237,7 @@ class Recipe:
     stages: list[StageRef] = field(default_factory=list)
     inputs: dict[str, Any] = field(default_factory=dict)
     preset: str | None = None
-    # The confirmed success contract (1A.3). PORTABLE + HASHED: it is part of the
+    # The confirmed success contract. PORTABLE + HASHED: it is part of the
     # user-confirmed intent, so config_hash covers it -- a 'must' bar cannot be
     # silently relaxed after confirmation without changing the hash (integrity).
     acceptance_criteria: list[dict[str, Any]] = field(default_factory=list)
@@ -251,7 +255,7 @@ class Recipe:
     # than reusing stale, machine-/data-specific numbers.
     machine_plan: dict[str, Any] | None = None  # mode + per-stage resources (per machine)
     data_derived: dict[str, Any] | None = None  # data-derived values, e.g. relative thresholds (per dataset)
-    config_strategy: list[dict[str, Any]] | None = None  # how each param was chosen (1A.2 audit trail)
+    config_strategy: list[dict[str, Any]] | None = None  # how each param was chosen (audit trail)
     knowledge_version: str | None = None  # knowledge/cards version the plan was approved against
     parent_run_id: str | None = None  # provenance chain for incremental continuation
     # Host policy attestation, bound to config_hash but excluded from computation semantics.
@@ -402,7 +406,7 @@ class Recipe:
         return self
 
     def with_config_strategy(self, entries: list[dict[str, Any]]) -> Recipe:
-        """Attach the config-strategy audit trail (how each param was chosen, 1A.2).
+        """Attach the config-strategy audit trail (how each param was chosen).
 
         The *resolved values* already live in ``stages`` (and so are hashed); this
         is the explanation + provenance (source/kind/recompute_on) that rides
@@ -452,12 +456,76 @@ def _accepted_params(cls: type) -> list[str]:
     return [n for n, p in sig.parameters.items() if n != "self" and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
+def _adapter_problem(adapter_target: str, adapter_kwargs: object, runtime_env: object) -> tuple[str, str, str] | None:
+    """Return ``(code, problem, fix)`` for an adapter a worker could not build from this configuration, else None.
+
+    An adapter module imports its provider package only when the model loads, so the class names
+    such a package in ``REQUIRED_PACKAGES`` for it to be checked here instead of on a worker.
+    A stage whose ``runtime_env`` installs packages or changes the interpreter runs in a worker
+    environment this process cannot see, so its packages are left for the worker to report.
+    """
+    import importlib.util
+
+    import hydra.utils
+
+    install = "check adapter_target against the stage's card, or install the audio extra it needs"
+    try:
+        adapter_cls = hydra.utils.get_class(adapter_target)
+        on_worker = isinstance(runtime_env, Mapping) and not _PACKAGE_RUNTIME_ENV_KEYS.isdisjoint(runtime_env)
+        required = () if on_worker else getattr(adapter_cls, "REQUIRED_PACKAGES", ())
+        missing = [name for name in required if not importlib.util.find_spec(name)]
+        parameters = inspect.signature(adapter_cls).parameters.values()
+    except Exception as e:  # noqa: BLE001 - whatever stops the import also stops the run
+        return (
+            "adapter_import_error",
+            f"cannot import its adapter {adapter_target!r}: {type(e).__name__}: {e}",
+            install,
+        )
+    if missing:
+        return "adapter_import_error", f"needs {missing} for its adapter {adapter_target!r}; not installed", install
+    if isinstance(adapter_kwargs, Mapping) and not any(p.kind is p.VAR_KEYWORD for p in parameters):
+        accepted = [p.name for p in parameters if p.kind is not p.VAR_POSITIONAL]
+        unknown = sorted(set(map(str, adapter_kwargs)).difference(accepted))
+        if unknown:
+            problem = f"has adapter_kwargs {unknown} that its adapter {adapter_target!r} does not take"
+            return "bad_params", problem, f"accepted adapter_kwargs: {accepted}"
+    return None
+
+
+def _adapter_issue(idx: int, ref: str, stage: ProcessingStage) -> dict[str, Any] | None:
+    """The issue for a stage, or a composite's child stage, whose adapter cannot be built, else None."""
+    from nemo_curator.stages.audio._agent._composite import expand_composites
+
+    # A composite's adapters sit on the stages it decomposes into, which are the ones that run.
+    children = [(leaf.label, leaf.stage) for leaf in expand_composites([stage]).stages if leaf.composite_ref]
+    for owner, candidate in [(ref, stage), *children]:
+        adapter_target = getattr(candidate, "adapter_target", None)
+        if not isinstance(adapter_target, str) or not adapter_target:
+            continue
+        problem = _adapter_problem(
+            adapter_target, getattr(candidate, "adapter_kwargs", None), getattr(candidate, "runtime_env", None)
+        )
+        if problem is not None:
+            code, message, fix = problem
+            return {
+                "code": code,
+                "severity": "error",
+                "stage_index": idx,
+                "stage": ref,
+                "message": f"{owner!r} {message}",
+                "fix": fix,
+            }
+    return None
+
+
 def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dict[str, Any]]]:
     """Instantiate a recipe's stages, returning ``(stages, issues)``.
 
     Instantiation doubles as a pre-flight check: a ``ref`` whose module failed to
     import (missing optional dep) or whose required params are absent yields an
-    actionable issue instead of a stage. ``resources`` is applied via ``.with_()``.
+    actionable issue instead of a stage, and so does an adapter that cannot be
+    imported, lacks a package it requires, or does not take an ``adapter_kwargs``
+    key. ``resources`` is applied via ``.with_()``.
     Returns ``(None, issues)`` if any stage could not be built.
     """
     from nemo_curator.stages.audio.audio_agent._resolve import resolve_stage_class
@@ -546,6 +614,10 @@ def build_stages(recipe: Recipe) -> tuple[list[ProcessingStage] | None, list[dic
                     "fix": "see the stage's card for valid parameter ranges",
                 }
             )
+            continue
+        adapter_issue = _adapter_issue(idx, s.ref, inst)
+        if adapter_issue is not None:
+            issues.append(adapter_issue)
             continue
         stages.append(inst)
 

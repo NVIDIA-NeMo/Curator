@@ -15,7 +15,7 @@
 """Speaker diarization on CallHome English using Streaming Sortformer via NeMo Curator.
 
 Four-stage pipeline via XennaExecutor:
-  CallHomeReaderStage → EnsureMonoStage → InferenceSortformerStage → DERComputationStage
+  CallHomeReaderStage → EnsureMonoStage → InferenceDiarizationStage → DERComputationStage
 
 Usage:
     python tutorials/audio/callhome_diar/run.py --data-dir /path/to/callhome_eng0
@@ -40,7 +40,7 @@ from loguru import logger
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceSortformerStage
+from nemo_curator.stages.audio.inference.speaker_diarization.stage import InferenceDiarizationStage
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask, EmptyTask
@@ -584,7 +584,7 @@ def main() -> None:
         stages: list[ProcessingStage] = [
             CallHomeReaderStage(data_dir=str(data_dir), cha_dir=str(cha_dir)),
             EnsureMonoStage(mono_dir=str(args.output_dir / "mono")),
-            InferenceSortformerStage(
+            InferenceDiarizationStage(
                 model_id=args.model,
                 rttm_out_dir=str(rttm_out),
                 adapter_kwargs={

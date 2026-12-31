@@ -117,17 +117,19 @@ def describe(self) -> str:
 
 ```python
 from nemo_curator.pipeline import Pipeline
-from nemo_curator.stages.text.io import ParquetReader, ParquetWriter
-from nemo_curator.stages.text.filters import LengthFilter
+from nemo_curator.stages.text.io.reader import ParquetReader
+from nemo_curator.stages.text.io.writer import ParquetWriter
+from nemo_curator.stages.text.filters import ScoreFilter
+from nemo_curator.stages.text.filters.heuristic import WordCountFilter
 
 # Create pipeline with stages
 pipeline = Pipeline(
     name="text_curation",
     description="Basic text curation pipeline",
     stages=[
-        ParquetReader(input_path="/data/input"),
-        LengthFilter(min_length=100, max_length=10000),
-        ParquetWriter(output_path="/data/output"),
+        ParquetReader(file_paths="/data/input"),
+        ScoreFilter(WordCountFilter(min_words=100, max_words=10000), text_field="text"),
+        ParquetWriter(path="/data/output"),
     ],
 )
 

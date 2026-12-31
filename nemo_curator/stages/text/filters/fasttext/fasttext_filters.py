@@ -34,7 +34,8 @@ class FastTextQualityFilter(DocumentFilter):
         self._model_path = model_path
         self._label = label
         self._alpha = alpha
-        self._seed = np.random.seed(seed)  # noqa: NPY002
+        self._seed = seed
+        self._rng = np.random.default_rng(seed)
         self._name = "fasttext_quality_filter"
 
     def model_check_or_download(self) -> None:
@@ -57,8 +58,13 @@ class FastTextQualityFilter(DocumentFilter):
 
         return document_score
 
+    def set_batch_key(self, key: str) -> None:
+        if key:  # batches without a task_id keep drawing from the current stream
+            self._rng = np.random.default_rng([self._seed, *key.encode()])
+
     def keep_document(self, score: float) -> bool:
-        return np.random.pareto(self._alpha) > 1 - score  # noqa: NPY002
+        """Pareto-sample a score; reproducible for the same seed, batch ``task_id`` and row order."""
+        return self._rng.pareto(self._alpha) > 1 - score
 
 
 class FastTextLangId(DocumentFilter):

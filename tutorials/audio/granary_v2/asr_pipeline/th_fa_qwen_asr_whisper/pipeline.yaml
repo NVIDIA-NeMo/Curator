@@ -40,7 +40,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: true
     name: QwenASR_primary
-    adapter_target: nemo_curator.models.asr.qwen_asr.QwenASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.qwen_asr.QwenASRAdapter
     model_id: ${recovery_model_id}
     supported_language_codes: [th, fa]
     pred_text_key: primary_model_prediction
@@ -60,7 +60,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: false
     name: Whisper_recovery
-    adapter_target: nemo_curator.models.asr.faster_whisper.FasterWhisperASR
+    adapter_target: nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR
     model_id: large-v3
     supported_language_codes: [th, fa]
     preserve_existing_skip: true

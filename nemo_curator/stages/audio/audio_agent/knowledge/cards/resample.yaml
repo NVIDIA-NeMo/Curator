@@ -17,7 +17,7 @@ use_cases:
   avoid_for: ["data already at the target rate (skip to save I/O)"]
 composition:
   typical_upstream: [ManifestReader, CreateInitialManifestFleursStage]
-  typical_downstream: [ASRStage, VADSegmentationStage, InferenceSortformerStage]
+  typical_downstream: [ASRStage, VADSegmentationStage, InferenceDiarizationStage]
 params_of_note:
   target_sample_rate: "target rate in Hz (default 16000)"
   target_format: "output format/extension (default wav); ffmpeg encoding is fixed to pcm_s16le, so the chosen container must support it"

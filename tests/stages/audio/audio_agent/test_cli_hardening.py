@@ -96,7 +96,7 @@ def test_plan_checkpoint_cli_forwards_compound_conditions(
             "--recipe",
             str(recipe),
             "--decision-stage",
-            "SIGMOSFilterStage",
+            "MOSDimensionsFilterStage",
             "--decision-conditions",
             '{"sigmos_ovrl":3.8,"sigmos_sig":{"target_value":3.6,"operator":"ge"}}',
         ]

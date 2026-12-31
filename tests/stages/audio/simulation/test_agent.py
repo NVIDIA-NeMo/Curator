@@ -19,7 +19,11 @@ from pathlib import Path
 
 import pytest
 
-from nemo_curator.stages.audio.simulation import FastMSS, FastMSSManifestReaderStage, FastMSSSimulationStage
+from nemo_curator.stages.audio.simulation import (
+    FastMSS,
+    MultiSpeakerSimulationManifestReaderStage,
+    MultiSpeakerSimulationStage,
+)
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 
 
@@ -41,7 +45,7 @@ def test_reader_enforces_guarantees(tmp_path: Path, field: str, value: object):
     manifest = tmp_path / "manifest.jsonl"
     manifest.write_text(json.dumps(row) + "\n")
     with pytest.raises(ValueError, match="FastMSS meeting"):
-        FastMSSManifestReaderStage().process(FileGroupTask(dataset_name="test", data=[str(manifest)]))
+        MultiSpeakerSimulationManifestReaderStage().process(FileGroupTask(dataset_name="test", data=[str(manifest)]))
 
 
 def test_yml_is_rejected_even_with_same_stem_yaml(tmp_path: Path):
@@ -51,7 +55,7 @@ def test_yml_is_rejected_even_with_same_stem_yaml(tmp_path: Path):
     yml.write_text("n_meetings: 99\n")
     with pytest.raises(ValueError, match=r"\.yml"):
         FastMSS(config_paths=str(yml), output_dir=str(tmp_path / "out"))
-    stage = FastMSSSimulationStage(output_dir=str(tmp_path / "out"))
+    stage = MultiSpeakerSimulationStage(output_dir=str(tmp_path / "out"))
     with pytest.raises(ValueError, match=r"\.yaml"):
         stage.process(FileGroupTask(dataset_name="test", data=[str(yml)]))
     composite = FastMSS(config_paths=str(tmp_path), output_dir=str(tmp_path / "out"))
@@ -76,7 +80,7 @@ def test_reader_contract_renames_required_fields_and_preserves_extras(tmp_path: 
     }
     manifest = tmp_path / "meetings.jsonl"
     manifest.write_text(json.dumps(row) + "\n")
-    stage = FastMSSManifestReaderStage(
+    stage = MultiSpeakerSimulationManifestReaderStage(
         audio_filepath_key="mixture", duration_key="seconds", text_key="reference", rttm_filepath_key="rttm"
     )
 
@@ -105,8 +109,8 @@ def test_every_simulation_stage_is_discoverable_and_has_a_valid_card() -> None:
 
     names = {
         "FastMSS",
-        "FastMSSSimulationStage",
-        "FastMSSManifestReaderStage",
+        "MultiSpeakerSimulationStage",
+        "MultiSpeakerSimulationManifestReaderStage",
     }
     assert names <= set(get_index().stage_names())
     for name in names:

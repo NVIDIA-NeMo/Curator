@@ -152,7 +152,7 @@ class VideoFrameExtractionStage(ProcessingStage[VideoTask, VideoTask]):
         return {}
 
     def process(self, task: VideoTask) -> VideoTask:
-        width, height = self.output_hw
+        height, width = self.output_hw
         video = task.data
 
         if video.source_bytes is None:

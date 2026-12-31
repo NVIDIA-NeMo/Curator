@@ -41,6 +41,7 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StaticHints,
 )
 from nemo_curator.stages.audio.text_filtering.language_utils import LANG_CODE_TO_NAME, verify_language
+from nemo_curator.stages.audio.utils import set_note
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
@@ -201,8 +202,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         gates=Gates(
             lifecycle_side_effects=True,
             runtime_secrets=["api_key"],
-            # Requests are independent, but the remote generator may be stochastic.
-            per_row_independent=False,
+            # Each row's requests use only that row's text; a stochastic generator varies runs, not rows.
+            per_row_independent=True,
         )
     )
 
@@ -749,9 +750,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             if skip_reason and not data.get(operation.skip_me_key):
                 data[operation.skip_me_key] = skip_reason
             data[operation.output_text_key] = result
-            if not isinstance(data.get(operation.notes_key), dict):
-                data[operation.notes_key] = {}
-            data[operation.notes_key][operation.name] = note
+            set_note(data, operation.name, note, operation.notes_key)
             if operation.mode == "language_id":
                 verify_language(
                     data, operation.output_text_key, operation.language_key, operation.skip_me_key, operation.notes_key

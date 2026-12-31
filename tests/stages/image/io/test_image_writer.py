@@ -337,3 +337,25 @@ def test_process_respects_remove_image_data_flag(
             assert img.image_data is None
         else:
             assert img.image_data is not None
+
+
+def test_process_expands_user_in_output_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    _module, image_writer_stage_cls = _import_writer_with_stubbed_pyarrow()
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(image_writer_stage_cls, "_encode_image_to_bytes", lambda _self, _arr: (b"img", ".jpg"))
+
+    stage = image_writer_stage_cls(output_dir="~/curated", images_per_tar=2)
+    stage.setup()
+    images = [ImageObject(image_id="a", image_path="/p/a.jpg", image_data=np.zeros((2, 2, 3), np.uint8))]
+    out = stage.process(ImageBatch(dataset_name="ds", data=images))
+
+    tar_path, parquet_path = out.data
+    assert pathlib.Path(tar_path).parent == home / "curated"
+    assert pathlib.Path(tar_path).exists()
+    assert pathlib.Path(parquet_path).parent == home / "curated"
+    assert not (cwd / "~").exists()

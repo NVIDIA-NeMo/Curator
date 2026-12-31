@@ -92,8 +92,8 @@ from nemo_curator.pipeline import Pipeline
 from nemo_curator.backends.xenna import XennaExecutor
 from nemo_curator.stages.audio.preprocessing.mono_conversion import MonoConversionStage
 from nemo_curator.stages.audio.segmentation.vad_segmentation import VADSegmentationStage
-from nemo_curator.stages.audio.filtering.utmos import UTMOSFilterStage
-from nemo_curator.stages.audio.filtering.sigmos import SIGMOSFilterStage
+from nemo_curator.stages.audio.filtering.utmos import MOSFilterStage
+from nemo_curator.stages.audio.filtering.sigmos import MOSDimensionsFilterStage
 from nemo_curator.stages.audio.preprocessing.concatenation import SegmentConcatenationStage
 from nemo_curator.stages.audio.segmentation.speaker_separation import SpeakerSeparationStage
 from nemo_curator.stages.audio.postprocessing.timestamp_mapper import TimestampMapperStage
@@ -109,10 +109,10 @@ pipeline.add_stage(MonoConversionStage(output_sample_rate=48000))
 pipeline.add_stage(VADSegmentationStage(min_duration_sec=2.0, threshold=0.5))
 
 # 3. Filter by perceptual quality (drop segments with MOS < 3.5)
-pipeline.add_stage(UTMOSFilterStage(mos_threshold=3.5))
+pipeline.add_stage(MOSFilterStage(mos_threshold=3.5))
 
 # 4. Filter by SIGMOS noise + overall thresholds
-pipeline.add_stage(SIGMOSFilterStage(noise_threshold=4.0, ovrl_threshold=3.5))
+pipeline.add_stage(MOSDimensionsFilterStage(noise_threshold=4.0, ovrl_threshold=3.5))
 
 # 5. Concatenate surviving segments
 pipeline.add_stage(SegmentConcatenationStage(silence_duration_sec=0.5))

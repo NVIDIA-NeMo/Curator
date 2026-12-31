@@ -29,20 +29,19 @@ shared:
     original_channels_key: original_channels
 
   inference_sortformer_stage:
-    _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceSortformerStage
+    _target_: nemo_curator.stages.audio.inference.speaker_diarization.stage.InferenceDiarizationStage
     model_id: ${model_dir}/sortformer.nemo
-    model_path: ${model_dir}/sortformer.nemo
     waveform_key: waveform
     rttm_out_dir: ${output_dir}/rttm
-    # null keeps the checkpoint's own streaming settings.
-    chunk_len: null
-    chunk_left_context: null
-    chunk_right_context: null
-    fifo_len: null
-    spkcache_update_period: null
-    spkcache_len: null
     fail_on_audio_error: true
     adapter_kwargs:
+      # null keeps the checkpoint's own streaming settings.
+      chunk_len: null
+      chunk_left_context: null
+      chunk_right_context: null
+      fifo_len: null
+      spkcache_update_period: null
+      spkcache_len: null
       precision: fp32
       compile_encoder: false
     resources:
@@ -68,7 +67,7 @@ shared:
     waveform_key: waveform
     # No sample_rate: the stage upsamples its own copy to the checkpoint's 32 kHz; the waveform stays 16 kHz.
     resources:
-      gpu_memory_gb: 8
+      gpu_memory_gb: 40  # an actor's 32 kHz batches held up to 35 GB: two actors per GPU at most
 
   s_e_d_postprocessing_stage:
     _target_: nemo_curator.stages.audio.postprocessing.sed_postprocessing.SEDPostprocessingStage

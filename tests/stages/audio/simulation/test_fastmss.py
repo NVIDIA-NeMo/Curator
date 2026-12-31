@@ -26,7 +26,11 @@ from nemo_curator.backends.ray_actor_pool import RayActorPoolExecutor
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio._agent._conformance import assert_agent_ready
 from nemo_curator.stages.audio.common import ManifestReaderStage
-from nemo_curator.stages.audio.simulation import FastMSS, FastMSSManifestReaderStage, FastMSSSimulationStage
+from nemo_curator.stages.audio.simulation import (
+    FastMSS,
+    MultiSpeakerSimulationManifestReaderStage,
+    MultiSpeakerSimulationStage,
+)
 from nemo_curator.tasks import EmptyTask, FileGroupTask
 
 _ENTRY_POINT = """
@@ -93,7 +97,7 @@ def _config(tmp_path: Path, name: str = "meetings") -> Path:
 def test_subprocess_to_audio_tasks_preserves_annotations_and_lineage(checkout: Path, tmp_path: Path) -> None:
     config = _config(tmp_path)
     task = FileGroupTask(dataset_name="simulation", data=[str(config)], _metadata={"source": "reference"})
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout),
         output_dir=str(tmp_path / "generated meetings"),
         jobs_per_config=2,
@@ -125,7 +129,7 @@ def test_same_named_configs_and_retries_use_separate_output_directories(checkout
     other = tmp_path / "other" / "meetings.yaml"
     other.parent.mkdir()
     other.write_text(first.read_text())
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     groups = stage.process(FileGroupTask(dataset_name="simulation", data=[str(first), str(other)]))
     repeated = stage.process(FileGroupTask(dataset_name="simulation", data=[str(first)]))
     paths = [group.data[0] for group in [*groups, *repeated]]
@@ -135,7 +139,7 @@ def test_same_named_configs_and_retries_use_separate_output_directories(checkout
 
 def test_custom_entry_point(checkout: Path, tmp_path: Path) -> None:
     (checkout / "sim_im_masr.py").write_text(_ENTRY_POINT)
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), script_path="sim_im_masr.py"
     )
     groups = stage.process(FileGroupTask(dataset_name="simulation", data=[str(_config(tmp_path))]))
@@ -173,21 +177,21 @@ def test_namespaced_checkout_uses_its_own_engine_and_defaults(
         "hydra:\n  searchpath: ['file://${oc.env:FASTMSS_ROOT}/recipes']\n" + config.read_text()
     )
     original = {path: path.read_bytes() for path in package.rglob("*") if path.is_file()}
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(package if package_root else checkout),
         script_path=script_path,
         output_dir=str(tmp_path / "output"),
         isolate_work_dirs=True,
     )
     groups = stage.process(FileGroupTask(dataset_name="namespaced checkout", data=[str(config)]))
-    row = FastMSSManifestReaderStage().process(groups[0])[0]
+    row = MultiSpeakerSimulationManifestReaderStage().process(groups[0])[0]
     assert row.data.text == "hello"
     assert Path(row.data.rttm_filepath).is_file()
     assert {path: path.read_bytes() for path in package.rglob("*") if path.is_file()} == original
 
 
 def test_child_failure_keeps_diagnostic_log_and_emits_no_manifest(checkout: Path, tmp_path: Path) -> None:
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(RuntimeError, match=r"exit code 9.*intentional child error"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(_config(tmp_path, "failure"))]))
     logs = list((tmp_path / "output").glob("*/fastmss.log"))
@@ -198,13 +202,13 @@ def test_child_failure_keeps_diagnostic_log_and_emits_no_manifest(checkout: Path
 
 @pytest.mark.parametrize("name", ["missing", "empty"])
 def test_successful_exit_requires_nonempty_manifest(checkout: Path, tmp_path: Path, name: str) -> None:
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(RuntimeError, match="nonempty recording manifest"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(_config(tmp_path, name))]))
 
 
 def test_timeout_stops_child(checkout: Path, tmp_path: Path) -> None:
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), timeout_seconds=0.2
     )
     with pytest.raises(subprocess.TimeoutExpired):
@@ -217,11 +221,13 @@ def test_rejects_overrides_that_break_output_or_resource_contract(
     checkout: Path, tmp_path: Path, override: str
 ) -> None:
     with pytest.raises(ValueError, match="override"):
-        FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), overrides=[override])
+        MultiSpeakerSimulationStage(
+            fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), overrides=[override]
+        )
 
 
 def test_rejects_missing_script_and_config(checkout: Path, tmp_path: Path) -> None:
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(ValueError, match="YAML config"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(tmp_path / "missing.yaml")]))
     stage.script_path = "missing.py"
@@ -232,7 +238,7 @@ def test_rejects_missing_script_and_config(checkout: Path, tmp_path: Path) -> No
 @pytest.mark.parametrize("kwargs", [{"jobs_per_config": 0}, {"timeout_seconds": 0}, {"script_path": "../sim.py"}])
 def test_rejects_invalid_configuration(checkout: Path, tmp_path: Path, kwargs: dict) -> None:
     with pytest.raises(ValueError, match=r"jobs_per_config|timeout_seconds|script_path"):
-        FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), **kwargs)
+        MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), **kwargs)
 
 
 def test_composite_discovers_yaml_and_runs_each_shard(checkout: Path, tmp_path: Path) -> None:
@@ -252,7 +258,7 @@ def test_composite_discovers_yaml_and_runs_each_shard(checkout: Path, tmp_path: 
 
 
 def test_simulation_contract_matches_real_process_boundary(checkout: Path, tmp_path: Path) -> None:
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     config = _config(tmp_path)
     assert_agent_ready(
         stage,
@@ -351,7 +357,7 @@ def test_real_upstream_generates_audio_and_diarization_reference(
         ),
         config,
     )
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         output_dir=str(tmp_path / "generated"),
         overrides=[
             "duration=2",
@@ -362,13 +368,13 @@ def test_real_upstream_generates_audio_and_diarization_reference(
         max_meetings=1,
         timeout_seconds=60,
     )
-    from nemo_curator.stages.audio.simulation import FastMSSManifestReaderStage
+    from nemo_curator.stages.audio.simulation import MultiSpeakerSimulationManifestReaderStage
 
     original_config = config.read_bytes()
     output = stage.process(FileGroupTask(dataset_name="upstream-smoke", data=[str(config)]))
     assert config.read_bytes() == original_config
     assert (Path(output[0].data[0]).parent / "data" / "manifests" / ".done_stage1").is_file()
-    FastMSSManifestReaderStage().process(output[0])
+    MultiSpeakerSimulationManifestReaderStage().process(output[0])
     rows = ManifestReaderStage().process(output[0])
     assert len(rows) == 1
     row = rows[0].data
@@ -420,7 +426,7 @@ def test_resolved_config_is_rejected_before_engine_starts(
     config = _config(tmp_path)
     with config.open("a") as output:
         output.write(settings)
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(RuntimeError, match="exit code"):
         stage.process(FileGroupTask(dataset_name="simulation", data=[str(config)]))
     assert message in next((tmp_path / "output").glob("*/fastmss.log")).read_text()
@@ -432,7 +438,7 @@ def test_preflight_uses_cli_overrides_over_yaml_settings(checkout: Path, tmp_pat
     config = _config(tmp_path)
     with config.open("a") as output:
         output.write("min_max_spk: [1, 1]\nsave_anechoic: true\nreverberate: true\nreverb_prob: 0.5\n")
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout),
         output_dir=str(tmp_path / "output"),
         overrides=["min_max_spk=[2,2]", "reverb_prob=1"],
@@ -456,7 +462,7 @@ def test_native_turn_taking_options_pass_through_unchanged(checkout: Path, tmp_p
     config = _config(tmp_path)
     OmegaConf.save(OmegaConf.merge(OmegaConf.load(config), settings), config)
     original = config.read_bytes()
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), isolate_work_dirs=True, max_meetings=1
     )
     groups = stage.process(FileGroupTask(dataset_name="native-options", data=[str(config)]))
@@ -540,7 +546,7 @@ def test_original_paper_recipes_match_direct_fastmss(
         timeout=120,
         check=False,
     )
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         output_dir=str(tmp_path / "curator"),
         overrides=common,
         isolate_work_dirs=True,
@@ -602,7 +608,7 @@ def test_sample_rate_mismatch_fails_pipeline_before_engine_runs(
                 }
             )
         )
-    stage = FastMSSSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
+    stage = MultiSpeakerSimulationStage(fastmss_root=str(checkout), output_dir=str(tmp_path / "output"))
     with pytest.raises(RuntimeError, match=rf"{sample_rate} Hz.*16000 Hz.*Resample"):
         stage.process(FileGroupTask(dataset_name="sample-rate", data=[str(config)]))
     assert not list((tmp_path / "output").glob("*/arguments.json"))
@@ -624,7 +630,7 @@ def test_real_runner_isolates_yaml_and_override_caches_and_preserves_yaml_identi
             "assert cfg.n_jobs >= 1\nassert cfg.n_meetings == 1\nassert Path(cfg.data_dir).parent == Path(cfg.output_dir)\nassert Path(cfg.rir_dir).parent == Path(cfg.output_dir)\nPath(cfg.data_dir).mkdir()\nPath(cfg.rir_dir).mkdir()",
         )
     )
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout),
         output_dir=str(tmp_path / "output"),
         isolate_work_dirs=True,
@@ -643,7 +649,7 @@ def test_real_runner_isolates_yaml_and_override_caches_and_preserves_yaml_identi
 
 def test_planned_configuration_cannot_silently_ignore_additional_overrides(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no additional overrides"):
-        FastMSSSimulationStage(
+        MultiSpeakerSimulationStage(
             output_dir=str(tmp_path / "generated"),
             isolate_work_dirs=True,
             max_meetings=1,
@@ -663,7 +669,9 @@ def test_meeting_reader_rejects_rttm_that_would_merge_whitespace_speaker_ids(tmp
         json.dumps({"audio_filepath": str(audio), "duration": 1, "text": "hello", "rttm_filepath": str(rttm)}) + "\n"
     )
     with pytest.raises(ValueError, match="RTTM"):
-        FastMSSManifestReaderStage().process(FileGroupTask(dataset_name="invalid_rttm", data=[str(manifest)]))
+        MultiSpeakerSimulationManifestReaderStage().process(
+            FileGroupTask(dataset_name="invalid_rttm", data=[str(manifest)])
+        )
 
 
 def test_isolated_native_worker_redirects_ambient_temp_paths(
@@ -679,7 +687,7 @@ def test_isolated_native_worker_redirects_ambient_temp_paths(
             "assert cfg.n_jobs >= 1\nimport tempfile\nassert Path(tempfile.gettempdir()) == Path(cfg.output_dir)",
         )
     )
-    stage = FastMSSSimulationStage(
+    stage = MultiSpeakerSimulationStage(
         fastmss_root=str(checkout), output_dir=str(tmp_path / "output"), isolate_work_dirs=True, max_meetings=1
     )
     assert stage.process(FileGroupTask(dataset_name="temp_isolation", data=[str(config)]))

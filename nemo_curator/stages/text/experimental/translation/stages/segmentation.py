@@ -106,8 +106,16 @@ def _get_spacy_nlp(src_lang: str = "en", *, max_length: int | None = None) -> ob
             logger.warning(
                 f"spaCy model '{model_name}' not found for lang '{src_lang}', using fallback '{SPACY_FALLBACK_MODEL}'"
             )
+            try:
+                nlp = spacy.load(SPACY_FALLBACK_MODEL)
+            except OSError as exc:
+                msg = (
+                    f"segmentation_mode='fine' needs a spaCy model, but neither '{model_name}' "
+                    f"(for lang '{src_lang}') nor the fallback '{SPACY_FALLBACK_MODEL}' is installed. "
+                    f"Install one, for example `python -m spacy download {model_name}`."
+                )
+                raise OSError(msg) from exc
             model_name = SPACY_FALLBACK_MODEL
-            nlp = spacy.load(model_name)
             cache_key = (model_name, max_length)
 
         if max_length is not None:

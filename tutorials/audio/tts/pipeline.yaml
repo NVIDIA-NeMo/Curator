@@ -85,12 +85,13 @@ stages:
   - _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${input_manifest}
 
-  - _target_: nemo_curator.stages.audio.tts.chatterbox_tts.ChatterboxTTSStage
+  - _target_: nemo_curator.stages.audio.tts.chatterbox_tts.TextToSpeechStage
     output_audio_dir: ${output_dir}/audio
     reference_voices_dataset: ${reference_voices_dataset}
     language: ${language}
-    device: ${device}
-    cache_dir: ${cache_dir}
+    adapter_kwargs:
+      device: ${device}
+      cache_dir: ${cache_dir}
     sample_rate: ${sample_rate}
     cfg_weight: ${cfg_weight}
     exaggeration: ${exaggeration}

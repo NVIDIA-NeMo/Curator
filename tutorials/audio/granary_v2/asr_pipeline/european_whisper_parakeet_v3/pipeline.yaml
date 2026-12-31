@@ -49,7 +49,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: true
     name: Whisper_primary
-    adapter_target: nemo_curator.models.asr.faster_whisper.FasterWhisperASR
+    adapter_target: nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR
     model_id: large-v3
     supported_language_codes: [lt, lv, hr, et, bg, sk, sl, mt, uk, el]
     max_audio_sec_per_actor: 2400.0
@@ -67,7 +67,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: false
     name: ParakeetV3_recovery
-    adapter_target: nemo_curator.models.asr.nemo_asr.NeMoASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.nemo_asr.NeMoASRAdapter
     supported_language_codes: [lt, lv, hr, et, bg, sk, sl, mt, uk, el]
     preserve_existing_skip: true
     max_audio_sec_per_actor: 2400.0

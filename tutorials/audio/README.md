@@ -31,7 +31,7 @@ Expected output in under 10 seconds:
 ```
 PIPELINE COMPLETE
 ==================================================
-  Output entries: 5
+  ...
   [alm_data_builder] windows_created: 181
   [alm_data_overlap] output_windows (after overlap): 25
 ```

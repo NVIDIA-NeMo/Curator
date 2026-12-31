@@ -53,7 +53,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: true
     name: QwenOmni_primary
-    adapter_target: nemo_curator.models.asr.qwen_omni.QwenOmniASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.qwen_omni.QwenOmniASRAdapter
     model_id: ${model_id}
     supported_language_codes: [de, es, fr, it, pt, ru, nl, zh, ja, ko, ar, id, vi, tr]
     pred_text_key: primary_model_prediction
@@ -94,7 +94,7 @@ stages:
     sample_rate_key: sample_rate
     keep_waveform: false
     name: QwenASR_recovery
-    adapter_target: nemo_curator.models.asr.qwen_asr.QwenASRAdapter
+    adapter_target: nemo_curator.models.audio.asr.qwen_asr.QwenASRAdapter
     model_id: ${recovery_model_id}
     supported_language_codes: [de, es, fr, it, pt, ru, nl, zh, ja, ko, ar, id, vi, tr]
     # A skipped recovery result must not replace the primary hallucination flag.

@@ -42,16 +42,22 @@ class ImageObject:
     """Represents a single image with metadata.
 
     Attributes:
-        path: Path to the image file.
-        caption: Optional text caption for the image.
-        metadata: Additional metadata dictionary.
-        embeddings: Optional embedding vector.
+        image_path: Path to the image file on disk.
+        image_id: Unique identifier for the image.
+        metadata: Additional metadata associated with the image.
+        image_data: Raw image pixel data as numpy array (H, W, C) in RGB format.
+        embedding: Image embedding vector as numpy array.
+        aesthetic_score: Aesthetic quality score.
+        nsfw_score: NSFW probability score.
     """
 
-    path: str
-    caption: str | None = None
+    image_path: str = ""
+    image_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-    embeddings: np.ndarray | None = None
+    image_data: np.ndarray | None = None
+    embedding: np.ndarray | None = None
+    aesthetic_score: float | None = None
+    nsfw_score: float | None = None
 ```
 
 ## Properties
@@ -75,14 +81,14 @@ from nemo_curator.tasks.image import ImageObject
 # Create image objects
 images = [
     ImageObject(
-        path="/data/images/image1.jpg",
-        caption="A cat sitting on a couch",
-        metadata={"source": "dataset_a"},
+        image_path="/data/images/image1.jpg",
+        image_id="image1",
+        metadata={"source": "dataset_a", "caption": "A cat sitting on a couch"},
     ),
     ImageObject(
-        path="/data/images/image2.jpg",
-        caption="A dog playing in the park",
-        metadata={"source": "dataset_a"},
+        image_path="/data/images/image2.jpg",
+        image_id="image2",
+        metadata={"source": "dataset_a", "caption": "A dog playing in the park"},
     ),
 ]
 
@@ -140,7 +146,7 @@ class ImageFilterStage(ProcessingStage[ImageBatch, ImageBatch]):
 ```python
 def process(self, task: ImageBatch) -> ImageBatch:
     for img in task.data:
-        img.embeddings = self.model.encode(img.path)
+        img.embedding = self.model.encode(img.image_path)
 
     return ImageBatch(
         dataset_name=task.dataset_name,
@@ -156,7 +162,7 @@ def process(self, task: ImageBatch) -> ImageBatch:
 def process(self, task: ImageBatch) -> ImageBatch | None:
     filtered = [
         img for img in task.data
-        if img.metadata.get("aesthetic_score", 0) >= self.threshold
+        if (img.aesthetic_score or 0) >= self.threshold
     ]
 
     if not filtered:

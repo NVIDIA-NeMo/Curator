@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import torch
 
-from nemo_curator.stages.audio.metrics.squim import TorchSquimQualityMetricsStage
+from nemo_curator.stages.audio.metrics.squim import SpeechQualityMetricsStage
 from nemo_curator.tasks import AudioTask
 
 
@@ -30,7 +30,7 @@ def test_resident_waveform_layout_preserves_samples_through_batch(
     if reversed_view:
         waveform = waveform[::-1]
     original = waveform.copy()
-    stage = TorchSquimQualityMetricsStage(input_residency=residency, target_sr=16000)
+    stage = SpeechQualityMetricsStage(input_residency=residency, target_sr=16000)
     data = {"waveform": waveform, "sample_rate": 16000, "retained": "metadata"}
     if residency == "auto":
         data[stage.audio_filepath_key] = "/unused/fallback.wav"
@@ -66,3 +66,6 @@ def test_resident_waveform_layout_preserves_samples_through_batch(
         "stoi_squim": 0.5,
         "sisdr_squim": 2.0,
     }
+    metrics = stage._consume_custom_metrics()
+    assert metrics.pop("process_time") >= 0
+    assert metrics == {"entries_processed": 1.0, "segments_scored": 1.0, "audio_duration": 0.5 if nested else 1.0}

@@ -1,4 +1,4 @@
-stage_id: MergeConversationSDPStage
+stage_id: MergeConversationStage
 category: segment
 summary: "Merge one conversation's turn WAVs (and their RTTM/CTM) into mixed and multichannel audio with matching all.rttm, all.ctm and a segment list; one output row per conversation."
 tags: [is_filter, writes_disk]
