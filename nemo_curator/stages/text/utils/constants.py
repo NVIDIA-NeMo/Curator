@@ -75,6 +75,12 @@ regex_alphanum = re.compile("[a-zA-Z0-9\n?!,.]")
 # NOTE: `-` is escaped on purpose. The old pattern `[$-_...]` was read as a
 # range spanning U+0024 through U+005F, which silently included `<`, `>`,
 # `;`, etc., so matches bled past the URL into surrounding HTML/punctuation.
-regex_url = re.compile(r"https?://(?:[A-Za-z0-9$\-_@.&+/:=?#~]|[!*\(\),]|(?:%[0-9A-Fa-f]{2}))+")
+# URL schemes are case-insensitive (RFC 3986), so `HTTPS://...` and
+# `Http://...` must match too; without IGNORECASE the URL filters
+# silently miss those documents entirely.
+regex_url = re.compile(
+    r"https?://(?:[A-Za-z0-9$\-_@.&+/:=?#~]|[!*\(\),]|(?:%[0-9A-Fa-f]{2}))+",
+    flags=re.IGNORECASE,
+)
 regex_paren = re.compile(r"{|}|⟨|⟩|\[|\]|\(|\)")
 regex_hash = re.compile("#+")
