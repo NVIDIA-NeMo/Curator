@@ -20,15 +20,41 @@ and schema alignment (null-fill + reorder).
 
 from __future__ import annotations
 
+import json
+
 import pyarrow as pa
+import pyarrow.compute as pc
 from loguru import logger
 
-from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS, InterleavedBatch
+from nemo_curator.utils.parquet_utils import FILE_REFERENCE_TYPE
 
 _LARGE_COMPAT: dict[tuple[pa.DataType, pa.DataType], pa.DataType] = {
     (pa.large_string(), pa.string()): pa.large_string(),
     (pa.large_binary(), pa.binary()): pa.large_binary(),
 }
+
+
+_LEGACY_KEYS = {"path", "member", "byte_offset", "byte_size", "frame_index", "page", "bbox"}
+
+
+def _parse_legacy_json(column: pa.ChunkedArray) -> tuple[list[dict[str, object]], pa.Array]:
+    """The JSON locators of *column*, and the FILE references they hold."""
+    refs = [json.loads(value) if value else {} for value in column.to_pylist()]
+    if not all(isinstance(ref, dict) for ref in refs):
+        msg = "legacy source_ref JSON must be an object"
+        raise ValueError(msg)
+    if unknown := set().union(*refs) - _LEGACY_KEYS:
+        msg = f"legacy source_ref JSON has keys with no column in the FILE layout: {sorted(unknown)}"
+        raise ValueError(msg)
+    file_refs = []
+    for ref in refs:
+        path, offset, size = (ref.get(key) for key in ("path", "byte_offset", "byte_size"))
+        if not all(value is None or type(value) is int for value in (offset, size)):
+            msg = f"legacy source_ref JSON has a byte range that is not made of integers: {ref}"
+            raise ValueError(msg)
+        file_refs.append(InterleavedBatch.build_source_ref(None if path is None else str(path), offset, size))
+    return refs, pa.array(file_refs, type=FILE_REFERENCE_TYPE)
 
 
 def reconcile_schema(inferred: pa.Schema) -> pa.Schema:
@@ -116,7 +142,38 @@ def align_interleaved_table(table: pa.Table, schema: pa.Schema | None = None) ->
     With ``schema=None``, reserved interleaved columns are cast to the canonical
     types while passthrough columns are preserved. With an explicit schema, the
     table is padded, reordered, and cast exactly to that schema.
+
+    A ``source_ref`` column of JSON strings (the layout before the FILE struct) is
+    converted first; a locator that is not an object, has keys with no column, or has
+    a byte range that ``build_source_ref`` refuses raises ``ValueError``.
     """
+    source_ref_index = table.schema.get_field_index("source_ref")
+    source_ref = table.column(source_ref_index) if source_ref_index >= 0 else None
+    if source_ref is not None and source_ref.type in (pa.string(), pa.large_string()):
+        refs, file_refs = _parse_legacy_json(source_ref)
+        table = table.set_column(source_ref_index, "source_ref", file_refs)
+        for name, key, dtype in (
+            ("source_member", "member", pa.string()),
+            ("source_frame_index", "frame_index", pa.int32()),
+            ("page_number", "page", pa.int64()),
+            ("source_bbox", "bbox", pa.list_(pa.float64())),
+        ):
+            values = pa.array((ref.get(key) for ref in refs), type=dtype)
+            index = table.schema.get_field_index(name)
+            if index < 0:
+                if values.null_count < len(values):
+                    table = table.append_column(name, values)
+            else:
+                # Per row: a value that the column has wins, the old locator fills the nulls.
+                column = table.column(index)
+                if not pa.types.is_null(column.type):
+                    values = pc.coalesce(column, values.cast(column.type))
+                table = table.set_column(index, name, values)
+    elif source_ref is not None and pa.types.is_struct(source_ref.type):
+        # The cast below fills the fields a struct lacks, and would drop the ones FILE does not have.
+        if unknown := {f.name for f in source_ref.type} - set(FILE_REFERENCE_TYPE.names):
+            msg = f"source_ref struct has fields with no place in the FILE layout: {sorted(unknown)}"
+            raise ValueError(msg)
     if schema is not None:
         return align_table(table, schema)
     return table.cast(reconcile_schema(table.schema))
