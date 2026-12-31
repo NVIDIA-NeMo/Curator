@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""CPU postprocess stage: parse model output, align images, build interleaved rows."""
+"""CPU postprocess stage: parse model output, crop pictures, build interleaved rows."""
 
 from __future__ import annotations
 
@@ -42,21 +42,13 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
     from ``text_content``, then constructs one row per element (text, image,
     table, metadata) in the interleaved schema.
 
-    Floater reordering (Pictures/Captions) is applied automatically for
-    Nemotron-Parse v1.1 and skipped for v1.2+, based on the ``model_path``
-    stored in task metadata by the inference stage.
-
     Parameters
     ----------
-    proc_size
-        Default model processor size ``(height, width)``.  Overridden at
-        runtime by ``task._metadata["proc_size"]`` when available.
     min_crop_px
         Minimum pixel dimension for image crops.  Smaller crops (typically
         degenerate bboxes) are filtered out.
     """
 
-    proc_size: tuple[int, int] = (2048, 1664)
     min_crop_px: int = DEFAULT_MIN_CROP_PX
     name: str = "nemotron_parse_postprocess"
     resources: Resources = field(default_factory=lambda: Resources(cpus=2.0))
@@ -69,9 +61,6 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
 
     def process(self, task: InterleavedBatch) -> InterleavedBatch | None:
         pages = task.to_pandas()
-        proc_size = tuple(task._metadata.get("proc_size", self.proc_size))
-        model_path = task._metadata.get("model_path", "")
-        reorder = "v1.1" in model_path
 
         all_rows: list[dict[str, Any]] = []
         for sample_id, sample_group in pages.groupby("sample_id", sort=False):
@@ -84,14 +73,7 @@ class NemotronParsePostprocessStage(ProcessingStage[InterleavedBatch, Interleave
 
             all_rows.extend(
                 build_interleaved_rows(
-                    str(sample_id),
-                    url,
-                    pdf_name,
-                    page_images,
-                    page_outputs,
-                    proc_size,
-                    reorder_floaters=reorder,
-                    min_crop_px=self.min_crop_px,
+                    str(sample_id), url, pdf_name, page_images, page_outputs, min_crop_px=self.min_crop_px
                 )
             )
 

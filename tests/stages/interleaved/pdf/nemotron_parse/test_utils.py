@@ -19,123 +19,58 @@ from __future__ import annotations
 import base64
 import io
 import json
+import sys
 import zipfile
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.utils import (
-    build_canvas,
     build_interleaved_rows,
     crop_to_bbox,
     extract_pdf_from_jsonl,
     extract_pdf_from_zip,
     extract_pdfs_from_jsonl_batch,
     image_to_bytes,
-    interleave_floaters,
     parse_nemotron_output,
     resolve_cc_pdf_zip_path,
 )
 
 
 class TestParseNemotronOutput:
-    def test_single_text_element(self):
-        raw = "<x_0.1><y_0.2>Hello world<x_0.9><y_0.8><class_Text>"
-        elements = parse_nemotron_output(raw)
-        assert len(elements) == 1
-        assert elements[0]["class"] == "Text"
-        assert elements[0]["text"] == "Hello world"
-        assert elements[0]["bbox"] == [0.1, 0.2, 0.9, 0.8]
+    def test_keeps_pictures_and_drops_other_empty_blocks(self, parse_blocks: list[dict]):
+        parse_blocks.extend(
+            [
+                {"class": "Picture", "bbox": [0.1, 0.1, 0.5, 0.5], "content": ""},
+                {"class": "Text", "bbox": [0.0, 0.0, 1.0, 0.1], "content": ""},
+                {"class": "Title", "bbox": [0.0, 0.5, 1.0, 0.6], "content": "Hello"},
+            ]
+        )
 
-    def test_multiple_elements(self):
-        raw = "<x_0.0><y_0.0>Title<x_0.5><y_0.1><class_Title><x_0.0><y_0.2>Body text<x_1.0><y_0.9><class_Text>"
-        elements = parse_nemotron_output(raw)
-        assert len(elements) == 2
-        assert elements[0]["class"] == "Title"
-        assert elements[1]["class"] == "Text"
+        assert parse_nemotron_output("raw") == [
+            {"class": "Picture", "bbox": [0.1, 0.1, 0.5, 0.5], "text": ""},
+            {"class": "Title", "bbox": [0.0, 0.5, 1.0, 0.6], "text": "Hello"},
+        ]
 
-    def test_picture_without_text(self):
-        raw = "<x_0.1><y_0.1><x_0.5><y_0.5><class_Picture>"
-        elements = parse_nemotron_output(raw)
-        assert len(elements) == 1
-        assert elements[0]["class"] == "Picture"
-        assert elements[0]["text"] == ""
+    def test_missing_model_package_names_the_install(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setitem(sys.modules, "nemotron_parse", None)
 
-    def test_empty_input(self):
-        assert parse_nemotron_output("") == []
-
-    def test_unparseable_fallback(self):
-        raw = "Some plain text without any tags"
-        elements = parse_nemotron_output(raw)
-        assert len(elements) == 1
-        assert elements[0]["class"] == "Text"
-        assert elements[0]["text"] == "Some plain text without any tags"
-
-    def test_nested_tags_stripped(self):
-        raw = "<x_0.0><y_0.0>Hello <b>bold</b> text<x_1.0><y_1.0><class_Text>"
-        elements = parse_nemotron_output(raw)
-        assert len(elements) == 1
-        assert "bold" in elements[0]["text"]
-
-
-class TestBuildCanvas:
-    def test_canvas_has_correct_size(self):
-        img = Image.new("RGB", (100, 200), color="red")
-        canvas = build_canvas(img, (2048, 1664))
-        assert canvas.size == (1664, 2048)
-
-    def test_small_image_gets_padded(self):
-        img = Image.new("RGB", (50, 50), color="blue")
-        canvas = build_canvas(img, (100, 100))
-        assert canvas.size == (100, 100)
+        with pytest.raises(ImportError, match="--extra nemotron_parse"):
+            parse_nemotron_output("raw")
 
 
 class TestCropToBbox:
-    def test_none_bbox_returns_full_canvas(self):
-        canvas = Image.new("RGB", (100, 100))
-        result = crop_to_bbox(canvas, None, (100, 100))
-        assert result is not None
-        assert result.size == (100, 100)
-
-    def test_valid_bbox_crops(self):
-        canvas = Image.new("RGB", (100, 100), color="green")
-        result = crop_to_bbox(canvas, [0.0, 0.0, 0.5, 0.5], (100, 100))
-        assert result is not None
-        assert result.size == (50, 50)
+    def test_valid_bbox_crops_on_the_page_image(self):
+        page = Image.new("RGB", (200, 100), color="white")
+        assert crop_to_bbox(page, [0.25, 0.2, 0.75, 0.6]).size == (100, 40)
 
     def test_tiny_bbox_returns_none(self):
-        canvas = Image.new("RGB", (100, 100))
-        result = crop_to_bbox(canvas, [0.0, 0.0, 0.01, 0.01], (100, 100), min_crop_px=10)
-        assert result is None
-
-
-class TestInterlaveFloaters:
-    def test_no_floaters_preserves_order(self):
-        anchored = [{"class": "Text", "text": "a", "bbox": [0, 0.1, 1, 0.2]}]
-        result = interleave_floaters(anchored, [])
-        assert len(result) == 1
-        assert result[0]["text"] == "a"
-
-    def test_picture_inserted_near_closest_anchor(self):
-        anchored = [
-            {"class": "Text", "text": "top", "bbox": [0, 0.0, 1, 0.1]},
-            {"class": "Text", "text": "bottom", "bbox": [0, 0.8, 1, 0.9]},
-        ]
-        floaters = [
-            {"class": "Picture", "text": "", "bbox": [0, 0.85, 1, 0.95]},
-        ]
-        result = interleave_floaters(anchored, floaters)
-        assert len(result) == 3
-        assert result[1]["text"] == "bottom"
-        assert result[2]["class"] == "Picture"
-
-    def test_empty_anchored(self):
-        floaters = [{"class": "Picture", "text": "", "bbox": [0, 0, 1, 1]}]
-        result = interleave_floaters([], floaters)
-        assert len(result) == 1
+        page = Image.new("RGB", (200, 100), color="white")
+        assert crop_to_bbox(page, [0.0, 0.0, 0.01, 0.01], min_crop_px=10) is None
 
 
 class TestImageToBytes:
@@ -148,21 +83,27 @@ class TestImageToBytes:
 
 
 class TestBuildInterleavedRows:
-    def test_basic_output(self):
-        img = Image.new("RGB", (100, 100), color="white")
-        raw = "<x_0.0><y_0.0>Hello<x_1.0><y_1.0><class_Text>"
-        rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [img], [raw])
-        assert len(rows) >= 2
-        assert rows[0]["modality"] == "metadata"
-        assert rows[0]["sample_id"] == "s1"
-        text_rows = [r for r in rows if r["modality"] == "text"]
-        assert len(text_rows) == 1
-        assert text_rows[0]["text_content"] == "Hello"
+    def test_rows_follow_model_order_with_crops_and_html_tables(self, parse_blocks: list[dict]):
+        parse_blocks.extend(
+            [
+                {"class": "Text", "bbox": [0.0, 0.0, 1.0, 0.1], "content": "Hello"},
+                {"class": "Picture", "bbox": [0.25, 0.2, 0.75, 0.6], "content": ""},
+                {"class": "Table", "bbox": [0.0, 0.6, 1.0, 1.0], "content": "<table><tr><td>A</td></tr></table>"},
+            ]
+        )
+        page = Image.new("RGB", (200, 100), color="white")
+
+        rows = build_interleaved_rows("s1", "http://x", "t.pdf", [page], ["raw"])
+
+        assert [r["modality"] for r in rows] == ["metadata", "text", "image", "table"]
+        assert [r["position"] for r in rows] == [-1, 0, 1, 2]
+        assert rows[1]["text_content"] == "Hello"
+        assert Image.open(io.BytesIO(rows[2]["binary_content"])).size == (100, 40)
+        assert rows[3]["content_type"] == "text/html"
 
     def test_empty_pages(self):
-        rows = build_interleaved_rows("s1", "http://example.com", "test.pdf", [], [])
-        assert len(rows) == 1
-        assert rows[0]["modality"] == "metadata"
+        rows = build_interleaved_rows("s1", "http://x", "t.pdf", [], [])
+        assert [r["modality"] for r in rows] == ["metadata"]
 
 
 class TestCCPDFZipHelpers:
@@ -270,35 +211,3 @@ class TestExtractPdfsFromJsonlBatch:
         result = extract_pdfs_from_jsonl_batch(str(jsonl_file), offsets)
         assert result[0] == pdf_bytes
         assert result[99999] is None
-
-
-class TestBuildInterleavedRowsExtended:
-    """Additional coverage for build_interleaved_rows: Table, reorder_floaters=False, Picture."""
-
-    def _make_img(self) -> Image.Image:
-        return Image.new("RGB", (100, 100), color="white")
-
-    def test_table_element(self):
-        raw = "<x_0.0><y_0.0>| A | B |<x_1.0><y_1.0><class_Table>"
-        rows = build_interleaved_rows("s1", "http://x", "t.pdf", [self._make_img()], [raw])
-        table_rows = [r for r in rows if r["modality"] == "table"]
-        assert len(table_rows) == 1
-        assert "A" in table_rows[0]["text_content"]
-
-    def test_reorder_floaters_false(self):
-        raw = "<x_0.0><y_0.0>Hello<x_1.0><y_1.0><class_Text>"
-        rows = build_interleaved_rows("s1", "http://x", "t.pdf", [self._make_img()], [raw], reorder_floaters=False)
-        text_rows = [r for r in rows if r["modality"] == "text"]
-        assert len(text_rows) == 1
-        assert text_rows[0]["text_content"] == "Hello"
-
-    def test_picture_with_caption_interleaved(self):
-        # Picture followed by Caption: both should appear in output
-        raw = (
-            "<x_0.0><y_0.0>Intro text<x_1.0><y_0.1><class_Text>"
-            "<x_0.1><y_0.2><x_0.9><y_0.5><class_Picture>"
-            "<x_0.1><y_0.55>Fig. 1<x_0.9><y_0.6><class_Caption>"
-        )
-        rows = build_interleaved_rows("s1", "http://x", "t.pdf", [self._make_img()], [raw])
-        modalities = [r["modality"] for r in rows]
-        assert "image" in modalities or "text" in modalities  # at least some output
