@@ -1,0 +1,7 @@
+{# Copyright (c) 2026 NVIDIA CORPORATION. SPDX-License-Identifier: Apache-2.0 #}
+{%- for part in messages[0].content if part.type == 'image' or part.type == 'image_url' -%}
+    {{- '<pad>\n' -}}
+{%- endfor -%}
+{%- for part in messages[0].content if part.type == 'text' -%}
+    {{- part.text -}}
+{%- endfor -%}

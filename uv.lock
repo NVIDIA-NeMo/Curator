@@ -105,7 +105,15 @@ overrides = [
     { name = "torchvision", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')", specifier = "==0.26.0", index = "https://download.pytorch.org/whl/cu130" },
     { name = "xgrammar", specifier = ">=0.1.32" },
 ]
-excludes = [{ package = { name = "faster-whisper", version = "1.2.1" }, dependencies = ["onnxruntime"] }]
+excludes = [
+    { package = { name = "ai-dynamo", version = "1.7.1" }, dependencies = ["aisim"] },
+    { package = { name = "faster-whisper", version = "1.2.1" }, dependencies = ["onnxruntime"] },
+]
+
+[[manifest.dependency-metadata]]
+name = "nemotron-parse"
+version = "3.5.0.post7"
+requires-dist = ["beautifulsoup4"]
 
 [[package]]
 name = "absl-py"
@@ -146,34 +154,37 @@ wheels = [
 
 [[package]]
 name = "ai-dynamo"
-version = "1.3.1"
+version = "1.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ai-dynamo-runtime" },
     { name = "aiohttp" },
+    { name = "certifi" },
     { name = "kubernetes" },
     { name = "msgspec" },
     { name = "prometheus-client" },
     { name = "pyzmq" },
+    { name = "redis" },
+    { name = "tqdm" },
     { name = "transformers" },
     { name = "typing-extensions" },
     { name = "zstandard" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/a7/a0bcd88fd898d08f84857184c98249668e5d8d67b22f640f70005be17c06/ai_dynamo-1.3.1-py3-none-any.whl", hash = "sha256:49ba9eba3d08eb22c2ebf8a5fd21b6a1f516775b839058d0120cc0cf66968d1d", size = 2680972, upload-time = "2026-08-05T23:11:06.169Z" },
+    { url = "https://files.pythonhosted.org/packages/08/02/d734086ae5d1a6adc77ad6e156a8b69975a57dd1b52ec110445848887657/ai_dynamo-1.7.1-py3-none-any.whl", hash = "sha256:cffd2dd4d5f32a2da97e73303217ceefd371ecca5aebed95e03bde0e225dc8ea", size = 5084454, upload-time = "2026-12-03T05:48:46.765Z" },
 ]
 
 [[package]]
 name = "ai-dynamo-runtime"
-version = "1.3.1"
+version = "1.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "uvloop" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/d6/87b74be5572fc161e1ec0f4f6d74effea57ecf5661c73cb8cceb0b2f4114/ai_dynamo_runtime-1.3.1-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:4d5c0a25b4d0bcaf2a88f9fd0fb5c9ea27261b6b0fcba94c15195bf208e4be00", size = 46571190, upload-time = "2026-08-05T23:08:20.653Z" },
-    { url = "https://files.pythonhosted.org/packages/39/b6/cafb913e991359448c62c106aac71cf17c68d58a56dbb74620123e3e9363/ai_dynamo_runtime-1.3.1-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:75ff5632372ad3278bcc3da6e2320e12f29fd663f93aba0db0127fac446e2a7b", size = 47082292, upload-time = "2026-08-05T23:04:34.808Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/ff/b3d883a711c7b7c4a038f11efa07d53c58228ab1345a29c9135b4a78489b/ai_dynamo_runtime-1.7.1-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:ba5c1ce010775368ebd334b7b03bdcbb8b73d82e9a0fe5e8ddd861b772ec323b", size = 83702546, upload-time = "2026-12-03T05:49:53.693Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/04/a4cb80ea43d5266deacf6b060789c6ad5e8c925d77c45f3753658c4db59a/ai_dynamo_runtime-1.7.1-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:7b8e4a65f60d6ead376c6b925673fa3341e1709386c95f5ec405fea0304520e2", size = 85292206, upload-time = "2026-12-03T05:50:43.167Z" },
 ]
 
 [[package]]
@@ -572,6 +583,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/8f/43/9d22679e8dd0ed965182cca990d32c68b150730cce8046ad61b3179b5b7a/async_lru-2.4.0.tar.gz", hash = "sha256:b0b0077d9b7596615b3c12d0aad4f6aeccaaa0ac75ceae472608ede89e764c08", size = 22927, upload-time = "2026-10-12T18:12:54.276Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/0b/6a817103fb78faca4970c686a61065047da7226aba0d7cae6d4299b20c59/async_lru-2.4.0-py3-none-any.whl", hash = "sha256:1b46a96419ef91fe11431d58db98d792c9b4250001427191a40faf1031934212", size = 10045, upload-time = "2026-10-12T18:12:53.091Z" },
+]
+
+[[package]]
+name = "async-timeout"
+version = "5.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/ae/136395dfbfe00dfc94da3f3e136d0b13f394cba8f4841120e34226265780/async_timeout-5.0.1.tar.gz", hash = "sha256:d9321a7a3d5a6a5e187e824d2fa0793ce379a202935782d555d6e9d2735677d3", size = 9274, upload-time = "2024-11-06T16:41:39.6Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/ba/e2081de779ca30d473f21f5b30e0e737c438205440784c7dfc81efc2b029/async_timeout-5.0.1-py3-none-any.whl", hash = "sha256:39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c", size = 6233, upload-time = "2024-11-06T16:41:37.9Z" },
 ]
 
 [[package]]
@@ -5999,10 +6019,8 @@ interleaved-cuda13 = [
     { name = "open-clip-torch" },
     { name = "pillow" },
     { name = "pypdfium2" },
-    { name = "quack-kernels", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "s3fs" },
     { name = "timm" },
-    { name = "vllm", version = "0.22.0", source = { registry = "https://wheels.vllm.ai/0.22.0/cu130" }, extra = ["otel", "runai"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
 lance = [
     { name = "lance-ray" },
@@ -6054,6 +6072,9 @@ math-cuda13 = [
     { name = "vllm", version = "0.22.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'darwin' and sys_platform != 'linux'" },
     { name = "vllm", version = "0.22.0", source = { registry = "https://wheels.vllm.ai/0.22.0/cu130" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "warcio" },
+]
+nemotron-parse = [
+    { name = "nemotron-parse" },
 ]
 sdg-cpu = [
     { name = "data-designer" },
@@ -6219,7 +6240,7 @@ test = [
 requires-dist = [
     { name = "absl-py", specifier = ">=2.0.0,<3.0.0" },
     { name = "accelerate", marker = "extra == 'audio-common'", specifier = ">=1.12.0" },
-    { name = "ai-dynamo", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'inference-server') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'inference-server')", specifier = ">=1.3.1" },
+    { name = "ai-dynamo", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'inference-server') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'inference-server')", specifier = ">=1.7.1,<1.8" },
     { name = "aiohttp", marker = "extra == 'translation-nmt'", specifier = ">=3.13.3" },
     { name = "av", marker = "extra == 'video-cpu'", specifier = "==17.1.0" },
     { name = "beautifulsoup4", marker = "extra == 'text-cpu'" },
@@ -6301,11 +6322,11 @@ requires-dist = [
     { name = "nemo-curator", extras = ["video-cuda13"], marker = "extra == 'all'" },
     { name = "nemo-curator", extras = ["video-cuda13"], marker = "extra == 'video-media'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'inference-server'" },
-    { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'interleaved-cuda13'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'text-cuda13'" },
     { name = "nemo-curator", extras = ["vllm"], marker = "extra == 'video-cuda13'" },
     { name = "nemo-text-processing", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')" },
     { name = "nemo-toolkit", extras = ["asr"], marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')", specifier = ">=2.7.2" },
+    { name = "nemotron-parse", marker = "extra == 'nemotron-parse'", git = "https://huggingface.co/nvidia/Nemotron-3.5-Parse?rev=c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423" },
     { name = "nixl-cu13", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'inference-server') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'inference-server')", specifier = ">=0.10.0", index = "https://pypi.org/simple" },
     { name = "nvidia-cublas-cu12", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-cuda13'", specifier = ">=12.8,<13" },
     { name = "nvidia-cudnn-cu13", marker = "extra == 'audio-cuda13'" },
@@ -6389,7 +6410,7 @@ requires-dist = [
     { name = "wget", marker = "extra == 'audio-common'" },
     { name = "whisperx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'audio-common') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'audio-common')", specifier = ">=3.8.4" },
 ]
-provides-extras = ["cuda13", "cv2", "vllm", "inference-server", "deduplication-cuda13", "audio-common", "audio-simulation", "audio-cpu", "audio-cuda13", "audio-tensorrt", "image-cpu", "image-cuda13", "translation-common", "translation-metrics", "translation-segmentation", "translation-aws", "translation-google", "translation-nmt", "translation-all", "text-cpu", "lance", "text-cuda13", "video-cpu", "video-cuda13", "video-media", "math-cpu", "math-cuda13", "interleaved-cpu", "interleaved-cuda13", "sdg-cpu", "sdg-cuda13", "all"]
+provides-extras = ["cuda13", "cv2", "vllm", "inference-server", "deduplication-cuda13", "audio-common", "audio-simulation", "audio-cpu", "audio-cuda13", "audio-tensorrt", "image-cpu", "image-cuda13", "translation-common", "translation-metrics", "translation-segmentation", "translation-aws", "translation-google", "translation-nmt", "translation-all", "text-cpu", "lance", "text-cuda13", "video-cpu", "video-cuda13", "video-media", "math-cpu", "math-cuda13", "interleaved-cpu", "interleaved-cuda13", "nemotron-parse", "sdg-cpu", "sdg-cuda13", "all"]
 
 [package.metadata.requires-dev]
 build = [
@@ -6500,6 +6521,14 @@ asr = [
     { name = "wandb" },
     { name = "webdataset" },
     { name = "whisper-normalizer" },
+]
+
+[[package]]
+name = "nemotron-parse"
+version = "3.5.0.post7"
+source = { git = "https://huggingface.co/nvidia/Nemotron-3.5-Parse?rev=c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423#c06ae3d0360b0c7ad02dd2c8ca678eb8d379f423" }
+dependencies = [
+    { name = "beautifulsoup4" },
 ]
 
 [[package]]
@@ -10095,6 +10124,18 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/31/78/4cdca49514f94ced71525c5662e0b62fc64d625f4536910304dc71c680e9/ray_haproxy-2.8.25-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:a63902c2fe7eb51fbcb502980228d743b79da6cecab230c4c24674517b1ac3ac", size = 3962434, upload-time = "2026-06-29T21:49:54.611Z" },
     { url = "https://files.pythonhosted.org/packages/b7/48/bef71a3bd4fa4b467299a9b859fac0a7660eefbc56d47b4b0f2b7c34491a/ray_haproxy-2.8.25-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:51671f11afb571ed5b37042f9287daf48de235f2d32ad18b732ee9587e9ad076", size = 4115278, upload-time = "2026-06-29T21:49:56.244Z" },
+]
+
+[[package]]
+name = "redis"
+version = "8.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "async-timeout", marker = "python_full_version < '3.11.3'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/82/98/b959e0b1c336b3057d1e7b647dc4a11915be1b52314ee00ca85bde731f33/redis-8.2.1.tar.gz", hash = "sha256:5006c60d5f9d2e907cd8e6c6c86353cac4e98373a3325f12bbfca8d160c5f9c7", size = 5927942, upload-time = "2026-12-14T14:36:38.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/ac/32e3a507056214c5432fd1912784d1ba69330b0eef434873531c5b467994/redis-8.2.1-py3-none-any.whl", hash = "sha256:950fa56fe0e16d12f82ab793875f7516dcb3d0d42151accbdfed5a8775c971b1", size = 752147, upload-time = "2026-12-14T14:36:36.881Z" },
 ]
 
 [[package]]

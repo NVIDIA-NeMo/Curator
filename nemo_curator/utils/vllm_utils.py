@@ -15,9 +15,8 @@
 """Shared vLLM setup utilities.
 
 These helpers centralise the boilerplate that every vLLM-based inference stage
-needs: finding a free port, initialising an :class:`vllm.LLM` engine with
-automatic port-collision retry, and resolving an HuggingFace model ID to a
-local snapshot path.
+needs: finding a free port and initialising an :class:`vllm.LLM` engine with
+automatic port-collision retry.
 
 They were extracted from the Nemotron-Parse inference stage, which was the
 first stage in NeMo Curator to be tested at scale (320x H100).  Future stages
@@ -212,36 +211,3 @@ def create_vllm_llm_with_retry(*, max_port_retries: int = 3, **engine_kwargs: ob
 
     msg = "unreachable"
     raise RuntimeError(msg)  # pragma: no cover
-
-
-def resolve_local_model_path(model_path: str) -> str:
-    """Resolve an HF model ID to a local snapshot path.
-
-    Uses ``local_files_only=True`` so that workers on compute nodes never
-    attempt to reach the internet.  The model must be pre-downloaded (e.g.
-    via ``huggingface-cli download``) before submitting the job.
-
-    Parameters
-    ----------
-    model_path:
-        HuggingFace model ID or an already-local path.  If the path is
-        already a local directory it is returned unchanged.
-    """
-    import os
-
-    if os.path.isdir(model_path):
-        return model_path
-
-    from huggingface_hub import snapshot_download
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    try:
-        return snapshot_download(model_path, local_files_only=True)
-    except LocalEntryNotFoundError:
-        msg = (
-            f"Model '{model_path}' is not cached locally. "
-            f"Please pre-download it before submitting the job:\n\n"
-            f"    huggingface-cli download {model_path}\n\n"
-            f"Then re-run with the local cache path or the model ID."
-        )
-        raise RuntimeError(msg) from None

@@ -16,18 +16,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 import nemo_curator.utils.vllm_utils as _vllm_utils
 from nemo_curator.utils.vllm_utils import (
     merge_vllm_kwargs,
     pick_free_port,
-    resolve_local_model_path,
     validate_vllm_kwargs,
 )
 
@@ -88,32 +82,6 @@ class TestPickFreePort:
         p2 = pick_free_port()
         assert isinstance(p1, int)
         assert isinstance(p2, int)
-
-
-class TestResolveLocalModelPath:
-    def test_existing_dir_returned_unchanged(self, tmp_path: Path):
-        result = resolve_local_model_path(str(tmp_path))
-        assert result == str(tmp_path)
-
-    def test_not_cached_raises_runtime_error(self, monkeypatch: pytest.MonkeyPatch):
-        from huggingface_hub.errors import LocalEntryNotFoundError
-
-        monkeypatch.setattr(
-            "huggingface_hub.snapshot_download",
-            lambda *_a, **_kw: (_ for _ in ()).throw(LocalEntryNotFoundError("not found")),
-        )
-        with pytest.raises(RuntimeError, match="not cached locally"):
-            resolve_local_model_path("some-org/some-model")
-
-    def test_error_message_contains_download_hint(self, monkeypatch: pytest.MonkeyPatch):
-        from huggingface_hub.errors import LocalEntryNotFoundError
-
-        monkeypatch.setattr(
-            "huggingface_hub.snapshot_download",
-            lambda *_a, **_kw: (_ for _ in ()).throw(LocalEntryNotFoundError("not found")),
-        )
-        with pytest.raises(RuntimeError, match="huggingface-cli download"):
-            resolve_local_model_path("org/model")
 
 
 class TestCreateVllmLlm:
