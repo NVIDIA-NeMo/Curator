@@ -138,6 +138,8 @@ export SHARD_INDEX
 export TOTAL_SHARDS
 export MINIMUM_SHARD_INDEX
 export USE_SLURM_RAY
+# Ray 2.61+ turns on token authentication by default; see the README to keep it on.
+export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 
 echo "=================================================="
 echo "  NeMo Curator — Slurm Array Demo"

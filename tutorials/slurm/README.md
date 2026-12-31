@@ -24,6 +24,29 @@ mkdir -p logs
 
 `sbatch` runs a copy of the script from a spool directory, so the scripts default `CURATOR_DIR` to the directory you submitted from. If you submit from elsewhere, `export CURATOR_DIR=/path/to/Curator` first.
 
+### Ray token authentication
+
+Ray 2.61 and later enable token authentication by default, and `ray start --head` exits with `Token authentication is enabled but no authentication token was found` when no token is configured. The `submit*.sh` scripts therefore set `RAY_AUTH_MODE=disabled` (the behavior of earlier Ray releases) unless you set `RAY_AUTH_MODE` yourself. With authentication disabled, anyone who can reach the Ray ports on the allocated nodes can run code there.
+
+To keep token authentication on, generate a token once, copy it to a private file that every node can read (and, for container jobs, that is inside a path in `CONTAINER_MOUNTS`), and export these variables before `sbatch`:
+
+```bash
+source .venv/bin/activate
+ray get-auth-token --generate > /dev/null   # prints the token, so keep it out of logs
+install -m 600 ~/.ray/auth_token /shared/secure/ray_auth_token
+
+export RAY_AUTH_MODE=token
+export RAY_AUTH_TOKEN_PATH=/shared/secure/ray_auth_token
+```
+
+`submit_array.sh` mounts only `CURATOR_DIR`, `INPUT_DIR`, `OUTPUT_DIR` and `CHECKPOINT_PATH` by default. Setting `CONTAINER_MOUNTS` replaces those defaults, so export `CURATOR_DIR`, `INPUT_DIR`, `OUTPUT_DIR` and `CHECKPOINT_PATH` first (as in the JSONL array example below) and list them together with the token directory. Leave out the `CHECKPOINT_PATH` entry if it is the same as `OUTPUT_DIR`:
+
+```bash
+export CONTAINER_MOUNTS="${CURATOR_DIR}:${CURATOR_DIR},${INPUT_DIR}:${INPUT_DIR},${OUTPUT_DIR}:${OUTPUT_DIR},${CHECKPOINT_PATH}:${CHECKPOINT_PATH},/shared/secure:/shared/secure"
+```
+
+Do not put the token inside the git checkout or the input and output directories. Refer to the [Ray token authentication guide](https://docs.ray.io/en/latest/ray-security/token-auth.html) for details.
+
 ---
 
 ## The key concept: RayClient vs SlurmRayClient

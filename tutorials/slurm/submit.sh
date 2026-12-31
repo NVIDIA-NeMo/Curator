@@ -45,6 +45,8 @@ CURATOR_DIR="${CURATOR_DIR:-${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/../.." && 
 # On most clusters /tmp is node-local, so we use a path on the shared FS.
 export RAY_PORT_BROADCAST_DIR="${CURATOR_DIR}/logs"
 export RAY_TMPDIR="/tmp/ray_${SLURM_JOB_ID}"
+# Ray 2.61+ turns on token authentication by default; see the README to keep it on.
+export RAY_AUTH_MODE="${RAY_AUTH_MODE:-disabled}"
 
 # uv cache — set to a shared location to avoid re-downloading on each node
 export UV_CACHE_DIR="${UV_CACHE_DIR:-${HOME}/.cache/uv}"

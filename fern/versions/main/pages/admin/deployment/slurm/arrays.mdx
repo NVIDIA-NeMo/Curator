@@ -54,6 +54,10 @@ For containerized jobs, first [build an image and make it available to the clust
    pip install -e .
    ```
 
+   <Note>
+   This environment can resolve Ray 2.61 or later, which enables token authentication by default. `submit_array.sh` sets `RAY_AUTH_MODE=disabled` unless you set `RAY_AUTH_MODE` yourself; to keep token authentication on, refer to `RAY_AUTH_MODE` in [Multi-Node Ray on SLURM](/admin/deployment/slurm-multi-node-ray#required-environment).
+   </Note>
+
 2. Set paths visible to every array task, then submit 20 logical shards:
 
    ```bash
