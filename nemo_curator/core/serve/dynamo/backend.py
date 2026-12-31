@@ -213,6 +213,10 @@ class DynamoBackend(InferenceBackend):
             **backend_cfg.subprocess_env,
             "ETCD_ENDPOINTS": etcd_endpoint,
             "NATS_SERVER": nats_url,
+            # The actor venv starts as a copy of the driver's environment. Its vLLM pins a
+            # flashinfer-cubin release that Dynamo's newer vLLM has no match for, and
+            # FlashInfer refuses to import next to it unless the version check is off.
+            "FLASHINFER_DISABLE_VERSION_CHECK": "1",
         }
 
         effective_router_mode, effective_router_kv_events = self._resolve_effective_router(

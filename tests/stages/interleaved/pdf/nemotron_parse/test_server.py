@@ -14,16 +14,19 @@
 
 """Tests for Nemotron-Parse inference-server configuration."""
 
+from pathlib import Path
+
+import jinja2
 import pytest
 
-from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig, RayServeModelConfig
+from nemo_curator.core.serve import DynamoServerConfig, DynamoVLLMModelConfig
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import PROMPT
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.server import create_nemotron_parse_inference_server
 
 
-def test_dynamo_server_has_pdf_defaults_and_overrides() -> None:
+def test_server_serves_the_model_repository_through_dynamo() -> None:
     server = create_nemotron_parse_inference_server(
         model_path="/models/nemotron-parse",
-        model_name="nemotron-parse",
         num_replicas=2,
         engine_kwargs={"enforce_eager": True},
         request_timeout_s=123,
@@ -36,32 +39,36 @@ def test_dynamo_server_has_pdf_defaults_and_overrides() -> None:
     assert model.num_replicas == 2
     assert model.engine_kwargs["limit_mm_per_prompt"] == {"image": 1}
     assert model.engine_kwargs["enforce_eager"] is True
-    assert "attention_backend" not in model.engine_kwargs
-    assert model.dynamo_kwargs == {"enable_multimodal": True}
-    assert model.runtime_env == {"uv": {"packages": ["albumentations==2.0.8"]}}
+    assert model.engine_kwargs["speculative_config"]["model"] == "/models/nemotron-parse/dflash2"
+    assert model.runtime_env["uv"]["packages"] == ["flashinfer-jit-cache==0.7.2.post1"]
     assert isinstance(server.backend, DynamoServerConfig)
-    assert server.backend.request_plane == "tcp"
-    assert server.backend.router.router_kwargs == {"trust_remote_code": True}
-    assert server.backend.subprocess_env == {"DYN_TCP_REQUEST_TIMEOUT": "123"}
+    assert server.backend.router.router_kwargs == {
+        "model_name": "nemotron-parse",
+        "model_path": "/models/nemotron-parse",
+    }
+    assert server.backend.subprocess_env == {"DYN_TCP_REQUEST_TIMEOUT": "123", "VLLM_PLUGINS": ""}
 
 
-def test_ray_serve_server_uses_driver_attention_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("torch.cuda.is_available", lambda: True)
-    monkeypatch.setattr("torch.cuda.get_device_capability", lambda: (10, 0))
-    monkeypatch.setattr(
-        "nemo_curator.stages.interleaved.pdf.nemotron_parse.inference.importlib.metadata.version",
-        lambda _package: "0.22.0",
-    )
-    server = create_nemotron_parse_inference_server(backend="ray-serve", num_replicas=3)
+def test_chat_template_puts_the_image_before_the_prompt() -> None:
+    server = create_nemotron_parse_inference_server(model_path="/models/nemotron-parse")
+    template = jinja2.Template(Path(server.models[0].dynamo_kwargs["custom_jinja_template"]).read_text())
+    content = [
+        {"type": "text", "text": PROMPT},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]
 
-    model = server.models[0]
-    assert isinstance(model, RayServeModelConfig)
-    assert model.deployment_config == {"num_replicas": 3}
-    assert model.engine_kwargs["limit_mm_per_prompt"] == {"image": 1}
-    assert model.engine_kwargs["attention_backend"] == "TRITON_ATTN"
+    assert template.render(messages=[{"role": "user", "content": content}]) == "<pad>\n" + PROMPT
+
+
+def test_relative_model_path_becomes_absolute() -> None:
+    server = create_nemotron_parse_inference_server(model_path="models/nemotron-parse")
+
+    expected = str(Path("models/nemotron-parse").absolute())
+    assert server.models[0].model_identifier == expected
+    assert server.models[0].engine_kwargs["speculative_config"]["model"] == f"{expected}/dflash2"
 
 
 @pytest.mark.parametrize("num_replicas", [0, -1])
 def test_rejects_non_positive_replica_count(num_replicas: int) -> None:
     with pytest.raises(ValueError, match="num_replicas must be at least 1"):
-        create_nemotron_parse_inference_server(num_replicas=num_replicas)
+        create_nemotron_parse_inference_server(model_path="/models/nemotron-parse", num_replicas=num_replicas)
