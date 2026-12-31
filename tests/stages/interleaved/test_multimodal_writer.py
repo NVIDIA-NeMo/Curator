@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from nemo_curator.stages.interleaved.io.readers.parquet import InterleavedParquetReaderStage
 from nemo_curator.stages.interleaved.io.readers.webdataset import InterleavedWebdatasetReaderStage
 from nemo_curator.stages.interleaved.io.writers.tabular import InterleavedParquetWriterStage
 from nemo_curator.stages.interleaved.io.writers.webdataset import (
@@ -33,8 +34,9 @@ from nemo_curator.stages.interleaved.io.writers.webdataset import (
 from nemo_curator.stages.interleaved.stages import BaseInterleavedFilterStage
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.tasks.interleaved import INTERLEAVED_SCHEMA, RESERVED_COLUMNS
+from nemo_curator.utils.parquet_utils import open_parquet_file
 
-from .conftest import make_row
+from .conftest import file_reference_table, make_row
 
 
 def _read_batch(input_task: FileGroupTask) -> InterleavedBatch:
@@ -43,24 +45,15 @@ def _read_batch(input_task: FileGroupTask) -> InterleavedBatch:
     return batch
 
 
-def _source_ref(content_path: str, content_key: str | None) -> str:
-    return json.dumps(
-        {
-            "path": content_path,
-            "member": content_key,
-            "byte_offset": None,
-            "byte_size": None,
-        }
-    )
-
-
 def test_writer_marks_materialize_error_on_bad_source_path(tmp_path: Path, input_task: FileGroupTask) -> None:
     batch = _read_batch(input_task)
     df = batch.to_pandas().copy()
     image_mask = df["modality"] == "image"
     assert image_mask.any()
     first_image_idx = df[image_mask].index[0]
-    df.loc[first_image_idx, "source_ref"] = _source_ref("/definitely/missing/path.tar", "abc123.tiff")
+    df["source_ref"] = df["source_ref"].astype(object)
+    df.loc[[first_image_idx], "source_ref"] = [InterleavedBatch.build_source_ref("/definitely/missing/path.tar")]
+    df.loc[first_image_idx, "source_member"] = "abc123.tiff"
     bad_batch = InterleavedBatch(
         dataset_name=batch.dataset_name,
         data=df,
@@ -82,7 +75,7 @@ def test_writer_marks_materialize_error_on_bad_source_path(tmp_path: Path, input
     assert isinstance(target["materialize_error"], str)
 
 
-def test_writer_materializes_direct_content_path_without_key(tmp_path: Path) -> None:
+def test_writer_materializes_uri_without_member(tmp_path: Path) -> None:
     image_bytes = b"raw-image-bytes"
     raw_path = tmp_path / "raw_image.jpg"
     raw_path.write_bytes(image_bytes)
@@ -96,7 +89,7 @@ def test_writer_materializes_direct_content_path_without_key(tmp_path: Path) -> 
                 "content_type": "image/jpeg",
                 "text_content": None,
                 "binary_content": None,
-                "source_ref": _source_ref(str(raw_path), None),
+                "source_ref": InterleavedBatch.build_source_ref(str(raw_path)),
                 "materialize_error": None,
             }
         ],
@@ -140,6 +133,18 @@ def test_writer_does_not_persist_dataframe_index(tmp_path: Path) -> None:
     write_task = writer.process(task)
     written = pd.read_parquet(write_task.data[0])
     assert "__index_level_0__" not in written.columns
+
+
+def test_parquet_writer_uses_configured_fsspec_filesystem() -> None:
+    task = InterleavedBatch(dataset_name="test", data=pa.Table.from_pylist([make_row()], schema=INTERLEAVED_SCHEMA))
+    writer = InterleavedParquetWriterStage(
+        path="memory://interleaved-writer", materialize_on_write=False, mode="overwrite"
+    )
+
+    output = writer.process(task)
+
+    with writer.fs.open(output.data[0], "rb") as fobj:
+        assert pq.read_table(fobj).num_rows == 1
 
 
 def test_interleaved_ordering_preserved_through_filter_and_write(tmp_path: Path) -> None:
@@ -359,7 +364,7 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
                 "content_type": "image/jpeg",
                 "text_content": None,
                 "binary_content": None,
-                "source_ref": InterleavedBatch.build_source_ref(path="/fake/img.jpg", member=None),
+                "source_ref": InterleavedBatch.build_source_ref("/fake/img.jpg"),
                 "materialize_error": None,
             }
         ],
@@ -378,6 +383,27 @@ def test_writer_no_materialize_preserves_null_binary(tmp_path: Path) -> None:
     write_task = writer.process(task)
     written = pd.read_parquet(write_task.data[0])
     assert pd.isna(written.loc[0, "binary_content"])
+
+
+def test_parquet_file_logical_type_roundtrip(tmp_path: Path) -> None:
+    """``file_logical_type=True`` adds the FILE mark, and the reader returns the rows with or without it."""
+    table = file_reference_table()
+    task = InterleavedBatch(dataset_name="test", data=table, _metadata={"source_files": ["shard.tar"]})
+    sizes = {}
+    for flag in (False, True):
+        writer = InterleavedParquetWriterStage(
+            path=str(tmp_path / str(flag)), materialize_on_write=False, mode="overwrite", file_logical_type=flag
+        )
+        written_task = FileGroupTask(dataset_name="test", data=writer.process(task).data)
+        sizes[flag] = Path(written_task.data[0]).stat().st_size
+        with Path(written_task.data[0]).open("rb") as fobj:
+            footer = open_parquet_file(fobj).metadata
+        assert (footer.num_row_groups, footer.row_group(0).column(0).compression) == (1, "SNAPPY")
+
+        assert InterleavedParquetReaderStage().process(written_task).to_pyarrow().to_pylist() == table.to_pylist()
+        projected = InterleavedParquetReaderStage(fields=()).process(written_task)
+        assert projected.to_pyarrow().to_pylist() == table.drop_columns(["url"]).to_pylist()
+    assert sizes[True] == sizes[False] + 5  # the mark, in the footer
 
 
 @pytest.mark.parametrize(
@@ -659,7 +685,7 @@ def test_wds_writer_null_binary_skips_member(tmp_path: Path) -> None:
                 "content_type": "image/png",
                 "text_content": None,
                 "binary_content": None,
-                "source_ref": InterleavedBatch.build_source_ref(path="/fake/img.png", member=None),
+                "source_ref": InterleavedBatch.build_source_ref("/fake/img.png"),
                 "materialize_error": None,
             },
         ],
