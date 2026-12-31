@@ -260,6 +260,7 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
             shuffled_partition_df = pylibcudf_to_cudf_dataframe(partition, column_names=self.output_columns)
             num_groups = shuffled_partition_df[EXACT_DUPLICATE_GROUP_FIELD].nunique()
             removal_ids = self._get_removal_ids(shuffled_partition_df)
+            del shuffled_partition_df, partition
 
             output_file = self.output_fs.sep.join([self.output_path, f"part.{partition_id}.parquet"])
             # If user has not specified row_group_size_rows, set it to the lower of 10% of the number of removal ids or 1M (default) or a minimum of 1k (for small datasets)
@@ -278,4 +279,5 @@ class ExactDuplicateIdentification(DeduplicationIO, ShuffleStage):
                     },
                 )
             )
+            del removal_ids
         return result_tasks
