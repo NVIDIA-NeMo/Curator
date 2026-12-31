@@ -63,9 +63,18 @@ class TextDuplicatesRemovalWorkflow(WorkflowBase):
     output_fields: list[str] | None = None
     output_mode: Literal["ignore", "overwrite", "append", "error"] | None = None
     drop_id_field: bool = False
+    # Batch reader dispatch without changing the file groups used to register document IDs.
+    input_batch_size: int = 1
 
     def __post_init__(self):
         """Initialize parent class after dataclass initialization."""
+        if (
+            not isinstance(self.input_batch_size, int)
+            or isinstance(self.input_batch_size, bool)
+            or self.input_batch_size < 1
+        ):
+            msg = "input_batch_size must be a positive integer"
+            raise ValueError(msg)
         if self.id_generator_path is None and self.id_field == CURATOR_DEDUP_ID_STR:
             logger.warning(
                 f"Using {CURATOR_DEDUP_ID_STR} as id_field for removal stage, even though we are not using id generator."
@@ -114,14 +123,15 @@ class TextDuplicatesRemovalWorkflow(WorkflowBase):
             msg = f"Invalid input filetype: {self.input_filetype}"
             raise ValueError(msg)
 
-        stages.append(
-            read_stage(
-                fields=self.input_fields,
-                read_kwargs=self.input_kwargs,
-                _generate_ids=False,
-                _assign_ids=self.id_generator_path is not None,
-            )
+        reader = read_stage(
+            fields=self.input_fields,
+            read_kwargs=self.input_kwargs,
+            _generate_ids=False,
+            _assign_ids=self.id_generator_path is not None,
         )
+        if self.input_batch_size > 1:
+            reader = reader.with_(batch_size=self.input_batch_size)
+        stages.append(reader)
 
         stages.append(
             TextDuplicatesRemovalStage(

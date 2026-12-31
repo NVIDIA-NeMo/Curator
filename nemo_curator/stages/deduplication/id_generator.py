@@ -58,6 +58,10 @@ class IdGeneratorBase:
 
         return self.batch_registry[key]
 
+    def get_batch_ranges(self, file_groups: list[str | list[str]]) -> list[tuple[int, int]]:
+        """Look up registered ranges in request order without changing file group boundaries."""
+        return [self.get_batch_range(files, key=None) for files in file_groups]
+
     def to_disk(self, filepath: str, storage_options: dict[str, Any] | None = None) -> None:
         storage_options = storage_options or {}
         with fsspec.open(filepath, mode="w", **storage_options) as f:
