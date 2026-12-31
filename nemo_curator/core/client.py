@@ -25,6 +25,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import psutil
 import yaml
 from loguru import logger
 
@@ -195,6 +196,17 @@ class RayClient:
             except (ProcessLookupError, OSError):
                 # Process group not found or process group already terminated
                 pass
+            # Ray 2.57+ gives each worker its own process group, so killpg misses actor workers.
+            # They stay in the session that `ray start` leads (start_new_session=True): stop that too.
+            session = []
+            for proc in psutil.process_iter():
+                with contextlib.suppress(psutil.Error, OSError):
+                    if os.getsid(proc.pid) == self.ray_process.pid:
+                        proc.terminate()
+                        session.append(proc)
+            for proc in psutil.wait_procs(session, timeout=5)[1]:
+                with contextlib.suppress(psutil.Error):
+                    proc.kill()
             # Reset the environment variable for RAY_ADDRESS
             os.environ.pop("RAY_ADDRESS", None)
             # Currently there is no good way of stopping a particular Ray cluster. https://github.com/ray-project/ray/issues/54989
