@@ -42,10 +42,7 @@ pipeline.add_stage(...)
 results = pipeline.run(executor)
 ```
 
-**Key points:**
-- The same pipeline definition works with any executor
-- Executor choice is independent of pipeline stages
-- Switch executors without changing pipeline code
+Most pipelines can switch executors. Some stages require a specialized executor, such as `PDFPageExecutor` for [page-based PDF processing](/main/curate-text/load-data/nemotron-parse-pdf#page-based-tasking).
 
 ## Available Backends
 

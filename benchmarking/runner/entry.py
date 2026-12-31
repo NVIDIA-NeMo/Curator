@@ -96,6 +96,8 @@ class Entry:
     # Environment variables to add to this benchmark subprocess. Session-level
     # values are applied before entry-level values, so entries override by name.
     environment: dict[str, str] = field(default_factory=dict)
+    setup_script: str | None = None
+    setup_args: str | None = None
 
     def __post_init__(self) -> None:  # noqa: C901, PLR0912
         """Post-initialization checks and updates for dataclass."""

@@ -16,19 +16,29 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from nemo_curator.stages.base import CompositeStage, ProcessingStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse._pdf_renderer import DEFAULT_RASTER_MAX_SIZE
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.inference import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL_PATH,
     NemotronParseHTTPClientStage,
-    NemotronParseInferenceStage,
+    RepetitionDetection,
+    _validate_repetition_detection,
+)
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.page_budget import (
+    validate_boolean_flags,
+    validate_extraction_config,
 )
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.partitioning import PDFPartitioningStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.postprocess import NemotronParsePostprocessStage
 from nemo_curator.stages.interleaved.pdf.nemotron_parse.preprocess import PDFPreprocessStage
+from nemo_curator.stages.interleaved.pdf.nemotron_parse.reassembly import PDFDocumentMergeStage
+from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, InterleavedBatch
+
+_MAX_OVERLAP_PAGES = 64
 
 
 @dataclass
@@ -39,7 +49,7 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
 
     1. :class:`PDFPartitioningStage` — read manifest, create FileGroupTasks
     2. :class:`PDFPreprocessStage` — extract PDFs, render pages to images
-    3. :class:`NemotronParseInferenceStage` or :class:`NemotronParseHTTPClientStage` — model inference
+    3. :class:`NemotronParseHTTPClientStage` — served Parse 3.5 inference
     4. :class:`NemotronParsePostprocessStage` — parse output, align, crop
 
     Parameters
@@ -55,23 +65,36 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     model_path
         HuggingFace model ID or local path.
     backend
-        Inference backend: ``"vllm"`` (recommended) or ``"hf"``.
+        Historical reader argument. Use ``"vllm"`` with a served Parse 3.5 endpoint.
     pdfs_per_task
-        Number of PDFs per processing task.
+        Number of PDFs per task when pages_per_task is unset.
+    pages_per_task
+        Opt-in page-only task budget. Pack across documents and split long PDFs
+        without dropping pages. Requires served single mode and PDFPageExecutor.
     max_pdfs
         Maximum PDFs to process (for testing).
     dpi
-        PDF rendering resolution.
+        PDF rendering resolution ceiling in dots per inch.
+    raster_max_size
+        Maximum rendered width and height in pixels, preserving the page aspect ratio.
+    persistent_rendering
+        Reuse an isolated PDFium process within each render actor.
+    overlap_rendering
+        Compatibility option that sends render ranges through separate Ray stages.
+        Use range_per_task for new streaming jobs.
+    stream_page_tasks
+        Compatibility option for early document publication with overlap_rendering.
+    range_per_task
+        Give each render range its own Ray task, with separate rendering and HTTP actor pools.
+    inference_concurrent_ranges
+        Range calls Ray may run at once on each HTTP client worker. They share the worker's
+        client and inference_batch_size request limit. Postprocess tasks then take one CPU each.
+        Defaults to four with the legacy streaming flags and one otherwise.
     max_pages
-        Maximum pages to render per PDF.
+        Per-PDF page limit when pages_per_task is unset.
     inference_batch_size
-        Pages per GPU forward pass for HF, or maximum concurrent page requests
-        from each HTTP client worker for an inference server. Start with 32;
-        tune on the target hardware and corpus.
-    max_num_seqs
-        Maximum concurrent sequences (vLLM only).
-    text_in_pic
-        Whether to predict text inside pictures (v1.2+ prompt control).
+        Maximum concurrent page requests per HTTP client worker. Start with 32
+        and tune on the target hardware and corpus.
     min_crop_px
         Minimum pixel dimension for image crops.
     dataset_name
@@ -82,13 +105,29 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
         JSONL field containing a list of PDF filenames (CC-MAIN style).
     url_field
         JSONL field containing the source URL.
+    parse_mode
+        Parse 3.5 parsing mode. Defaults to single and also supports double or triple.
+    triple_regions
+        Combine detector and full-page regions (union), or use detector alone.
     inference_server_endpoint
-        OpenAI-compatible inference server endpoint. A Dynamo-backed server is
-        the recommended production topology; when omitted, inference runs in
-        process.
+        Required OpenAI-compatible Parse 3.5 inference endpoint.
     inference_server_client_num_workers
         Fixed number of concurrent HTTP client stage workers. Use four times
         the number of inference GPUs.
+    inference_server_reuse_encoded_images
+        Reuse verified unchanged producer PNGs in served single mode. Disabled
+        by default; unverified images keep the ordinary encoding path.
+    inference_server_repetition_detection
+        ``(max_pattern_size, min_count[, min_pattern_size])``: ask vLLM to end a
+        generation that repeats a pattern ``min_count`` times. Such a page fails
+        with finish reason ``repetition``. Unset by default. Requires
+        pages_per_task, whose extraction configuration must record it, and an
+        external vLLM endpoint whose OpenAPI schema declares the field.
+
+    page_budget_extraction_config
+        Resolved effective parser, model, request, rendering and projection
+        identity for page mode. This record verifies settings; it does not
+        override them. Required when pages_per_task is set.
     """
 
     manifest_path: str | None = None
@@ -98,8 +137,16 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     model_path: str = DEFAULT_MODEL_PATH
     backend: str = "vllm"
     pdfs_per_task: int = 10
+    pages_per_task: int | None = field(default=None, kw_only=True)
+    page_budget_extraction_config: dict | None = field(default=None, kw_only=True)
     max_pdfs: int | None = None
     dpi: int = 300
+    raster_max_size: tuple[int, int] = field(default=DEFAULT_RASTER_MAX_SIZE, kw_only=True)
+    persistent_rendering: bool = field(default=False, kw_only=True)
+    overlap_rendering: bool = field(default=False, kw_only=True)
+    stream_page_tasks: bool = field(default=False, kw_only=True)
+    range_per_task: bool = field(default=False, kw_only=True)
+    inference_concurrent_ranges: int | None = field(default=None, kw_only=True)
     max_pages: int = 50
     inference_batch_size: int = 4
     max_num_seqs: int = 64
@@ -111,20 +158,46 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
     file_name_field: str = "file_name"
     file_names_field: str = "cc_pdf_file_names"
     url_field: str = "url"
+    parse_mode: str = field(default="single", kw_only=True)
+    triple_regions: str = field(default="union", kw_only=True)
     inference_server_endpoint: str | None = None
     inference_server_model_name: str | None = None
     inference_server_client_num_workers: int = 4
     inference_server_request_timeout_s: float = 300.0
     inference_server_max_retries: int = 3
+    inference_server_reuse_encoded_images: bool = field(default=False, kw_only=True)
+    inference_server_repetition_detection: RepetitionDetection | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         super().__init__()
+        concurrent_ranges = self._resolve_range_concurrency()
+        separate_ranges = self.range_per_task or self.overlap_rendering
+        validate_boolean_flags(inference_server_reuse_encoded_images=self.inference_server_reuse_encoded_images)
+        if self.inference_server_reuse_encoded_images and self.parse_mode != "single":
+            msg = "Encoded image reuse requires served Parse 3.5 single mode"
+            raise ValueError(msg)
+        self.inference_server_repetition_detection = _validate_repetition_detection(
+            self.inference_server_repetition_detection, supported=self.pages_per_task is not None
+        )
+        if not self.inference_server_endpoint:
+            msg = "Parse 3.5 requires inference_server_endpoint with an external or Dynamo-managed server"
+            raise ValueError(msg)
+        if self.backend != "vllm":
+            msg = "Parse 3.5 uses served inference. Supply an endpoint and remove the in-process backend"
+            raise ValueError(msg)
         if self.manifest_path is None:
             msg = "manifest_path is required"
             raise ValueError(msg)
+        if self.pages_per_task is not None and self.parse_mode != "single":
+            msg = "pages_per_task requires served Parse 3.5 single mode and PDFPageExecutor"
+            raise ValueError(msg)
+        if self.pages_per_task is not None:
+            self.page_budget_extraction_config = validate_extraction_config(self.page_budget_extraction_config)
         self._partitioner = PDFPartitioningStage(
             manifest_path=self.manifest_path,
             pdfs_per_task=self.pdfs_per_task,
+            range_per_task=separate_ranges,
+            pages_per_task=self.pages_per_task,
             max_pdfs=self.max_pdfs,
             dataset_name=self.dataset_name,
             file_name_field=self.file_name_field,
@@ -136,41 +209,97 @@ class NemotronParsePDFReader(CompositeStage[EmptyTask, InterleavedBatch]):
             pdf_dir=self.pdf_dir,
             jsonl_base_dir=self.jsonl_base_dir,
             dpi=self.dpi,
+            raster_max_size=self.raster_max_size,
+            persistent_rendering=self.persistent_rendering,
             max_pages=self.max_pages,
+            retain_failures=True,
+            reuse_encoded_images=self.inference_server_reuse_encoded_images,
         )
-        if self.inference_server_endpoint is None:
-            self._inference = NemotronParseInferenceStage(
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                backend=self.backend,
-                inference_batch_size=self.inference_batch_size,
-                max_num_seqs=self.max_num_seqs,
-                max_tokens=self.max_tokens,
-                enforce_eager=self.enforce_eager,
+        if self.inference_server_client_num_workers < 1:
+            msg = "inference_server_client_num_workers must be at least 1"
+            raise ValueError(msg)
+        if separate_ranges:
+            self._preprocessor = self._preprocessor.with_(num_workers=self.inference_server_client_num_workers)
+        self._inference = NemotronParseHTTPClientStage(
+            endpoint=self.inference_server_endpoint,
+            parse_mode=self.parse_mode,
+            triple_regions=self.triple_regions,
+            model_name=self.inference_server_model_name or self.model_path,
+            model_path=self.model_path,
+            max_tokens=self.max_tokens,
+            text_in_pic=self.text_in_pic,
+            request_timeout_s=self.inference_server_request_timeout_s,
+            max_retries=self.inference_server_max_retries,
+            inference_batch_size=self.inference_batch_size,
+            reuse_encoded_images=self.inference_server_reuse_encoded_images,
+            repetition_detection=self.inference_server_repetition_detection,
+            concurrent_ranges=concurrent_ranges,
+        ).with_(num_workers=self.inference_server_client_num_workers)
+        # Postprocessing runs on one thread. With concurrent ranges each task asks for one CPU, so the
+        # CPUs left beside the fixed render and HTTP pools run several instead of queueing behind one.
+        self._postprocessor = NemotronParsePostprocessStage(min_crop_px=self.min_crop_px).with_(
+            resources=Resources(cpus=1.0) if concurrent_ranges > 1 else None
+        )
+        self._merger = None
+        if self.pages_per_task is not None:
+            self._merger = PDFDocumentMergeStage(
+                manifest_path=self.manifest_path if self.stream_documents else None,
+                max_pdfs=self.max_pdfs,
+                file_name_field=self.file_name_field,
             )
-        else:
-            if self.inference_server_client_num_workers < 1:
-                msg = "inference_server_client_num_workers must be at least 1"
-                raise ValueError(msg)
-            self._inference = NemotronParseHTTPClientStage(
-                endpoint=self.inference_server_endpoint,
-                model_name=self.inference_server_model_name or self.model_path,
-                model_path=self.model_path,
-                text_in_pic=self.text_in_pic,
-                request_timeout_s=self.inference_server_request_timeout_s,
-                max_retries=self.inference_server_max_retries,
-                inference_batch_size=self.inference_batch_size,
-                max_tokens=self.max_tokens,
-            ).with_(num_workers=self.inference_server_client_num_workers)
-        self._postprocessor = NemotronParsePostprocessStage(
-            min_crop_px=self.min_crop_px,
+            self._configure_page_budget()
+
+    @property
+    def stream_documents(self) -> bool:
+        return self.stream_page_tasks or self.range_per_task
+
+    def _resolve_range_concurrency(self) -> int:
+        validate_boolean_flags(
+            overlap_rendering=self.overlap_rendering,
+            stream_page_tasks=self.stream_page_tasks,
+            range_per_task=self.range_per_task,
         )
+        if self.range_per_task and (self.overlap_rendering or self.stream_page_tasks or self.pages_per_task is None):
+            msg = "range_per_task requires pages_per_task and separate rendering and HTTP stages"
+            raise ValueError(msg)
+        if self.inference_concurrent_ranges not in (None, 1) and not (self.range_per_task or self.overlap_rendering):
+            msg = "inference_concurrent_ranges requires range_per_task or overlap_rendering"
+            raise ValueError(msg)
+        if self.stream_page_tasks and not self.overlap_rendering:
+            msg = "stream_page_tasks requires overlap_rendering"
+            raise ValueError(msg)
+        if self.overlap_rendering and not (
+            type(self.pages_per_task) is int and 1 <= self.pages_per_task <= _MAX_OVERLAP_PAGES
+        ):
+            msg = "Overlapping rendering requires a page budget between 1 and 64"
+            raise ValueError(msg)
+        if self.inference_concurrent_ranges is None:
+            return 4 if self.stream_page_tasks else 1
+        return self.inference_concurrent_ranges
 
-    def inputs(self) -> tuple[list[str], list[str]]:
-        return self._partitioner.inputs()
-
-    def outputs(self) -> tuple[list[str], list[str]]:
-        return self._postprocessor.outputs()
+    def _configure_page_budget(self) -> None:
+        self._inference.extraction_config = self.page_budget_extraction_config
+        self._partitioner._extraction_config = self.page_budget_extraction_config
+        self._preprocessor._extraction_config = self.page_budget_extraction_config
+        render = self.page_budget_extraction_config["render"]
+        max_size = None if self.raster_max_size == DEFAULT_RASTER_MAX_SIZE else list(self.raster_max_size)
+        if (
+            render.get("dpi") != self.dpi
+            or render.get("proc_size") != list(self._inference.proc_size)
+            or render.get("raster_max_size") != max_size
+        ):
+            msg = "Page-budget extraction configuration does not match rendering settings"
+            raise ValueError(msg)
+        projection = self.page_budget_extraction_config["projection"].copy()
+        if "page_recovery" in projection and (
+            projection.pop("page_recovery") != "strict-v1" or self._inference.repetition_detection is None
+        ):
+            msg = "Page recovery requires strict-v1 and configured repetition detection"
+            raise ValueError(msg)
+        if projection != {"schema": "pdf-page-budget.v1", "min_crop_px": self.min_crop_px}:
+            msg = "Page-budget extraction configuration does not match projection settings"
+            raise ValueError(msg)
 
     def decompose(self) -> list[ProcessingStage]:
-        return [self._partitioner, self._preprocessor, self._inference, self._postprocessor]
+        stages = [self._partitioner, self._preprocessor, self._inference, self._postprocessor]
+        return stages if self._merger is None else [*stages, self._merger]

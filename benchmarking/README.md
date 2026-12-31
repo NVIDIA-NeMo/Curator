@@ -667,6 +667,32 @@ Setup prefers the Curator-under-test checkout when it includes this benchmark
 setup entry point. For older checkouts, it warns and uses the benchmark-source
 `docker/common` installers instead.
 
+Entries may additionally specify `setup_script` and `setup_args`. These use the
+same Python-script location and path/dataset substitutions as `script` and `args`.
+The runner executes setup in the driver environment before starting the entry's
+Ray cluster. Setup has the entry's timeout, writes `logs/setup.log`, and records
+its command, duration, and outcome in `results.json`. A setup failure prevents Ray
+startup and fails the entry. Setup time is separate from benchmark processing time.
+
+The enabled Parse 3.5 entry uses this step to install driver Dynamo 1.4.2 and the
+matching client parser from its resolved `nemotron_parse_35_model` directory.
+The default directory names the staged model revision
+`62cb1e4ba153d113ff64aaf2be6e068c377cf53c` used in EOS validation.
+Provide the complete local model repository, including `pyproject.toml`; weights
+alone are insufficient. The setup preserves the driver's Ray pin and installs
+the parser with `--no-deps`; the vLLM 0.26 serving stack remains in its isolated
+actor environment. Other entries do not invoke Parse setup. To prepare or check
+this environment manually (for example before a native serving smoke test):
+
+```bash
+python benchmarking/tools/setup_parse35_benchmark_env.py --model-path /path/to/Nemotron-3.5-Parse
+python benchmarking/tools/setup_parse35_benchmark_env.py --model-path /path/to/Nemotron-3.5-Parse --check
+```
+
+`--check` verifies package versions and client imports without installing anything
+or starting serving. Setup updates the active driver environment; use a dedicated
+benchmark container when other workloads require different Dynamo/client versions.
+
 `CURATOR_BENCHMARK_CURATOR_REPO_DIR` must point at the full Curator-under-test
 source checkout. Container runs set it to `/opt/Curator`; bare-metal users
 should set it when benchmark configs use `{curator_repo_dir}` placeholders or
