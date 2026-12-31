@@ -125,10 +125,27 @@ class TestTextDuplicatesRemovalStage:
         # Should have all 5 documents remaining since no IDs match
         assert len(result_df) == 5
         assert sorted(result_df[CURATOR_DEDUP_ID_STR].tolist()) == [1, 2, 3, 4, 5]
-        assert result._metadata["num_removed"] == 3  # 3 IDs were in removal list but didn't match
+        assert result._metadata["num_removed"] == 0
         assert all(
             stage._custom_metrics[k] > 0 for k in ["input_df_min_max_time", "read_dupes_time", "id_removal_time"]
         )
+
+    @pytest.mark.parametrize(
+        ("ids", "expected"),
+        [
+            ([1, 4], [1]),
+            ([1, 3, 5], [1, 3, 5]),
+            ([4, 1, 4], [1]),
+            ([4, 4], []),
+        ],
+    )
+    def test_counts_removed_rows(self, removal_parquet_file: str, ids: list[int], expected: list[int]) -> None:
+        task = DocumentBatch(dataset_name="test", data=pd.DataFrame({CURATOR_DEDUP_ID_STR: ids}))
+        stage = TextDuplicatesRemovalStage(ids_to_remove_path=removal_parquet_file)
+        result = stage.process(task)
+
+        assert result.to_pandas()[CURATOR_DEDUP_ID_STR].tolist() == expected
+        assert result._metadata["num_removed"] == len(ids) - len(expected)
 
     @patch("pandas.read_parquet")
     def test_process_removes_all_documents(
