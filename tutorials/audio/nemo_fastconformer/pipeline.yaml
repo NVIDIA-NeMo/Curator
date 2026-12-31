@@ -55,6 +55,7 @@ stages:
       num_workers: 0
       verbose: false
       enable_local_attention: false
+      local_attention_context_size: [128, 128]
 
   - _target_: nemo_curator.stages.audio.common.ManifestWriterStage
     output_path: ${output_path}
