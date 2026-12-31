@@ -200,3 +200,31 @@ def test_ray_client_stop_terminates_actor_workers(clean_env: pytest.fixture):
         while _live_session_pids(sid) and time.monotonic() < deadline:
             time.sleep(1)
         assert _live_session_pids(sid) == []
+
+
+_STOP_WITH_DRIVER = """
+import sys
+
+import ray
+
+from nemo_curator.core.client import RayClient
+
+client = RayClient(ray_temp_dir=sys.argv[1], include_dashboard=False, num_cpus=1)
+client.start()
+print(ray.get(ray.remote(lambda x: x).remote(1)))
+client.stop()
+"""
+
+
+def test_ray_client_stop_with_connected_driver_exits_cleanly(clean_env: pytest.fixture):
+    """A script that ran a Ray task and called stop() exits with status 0."""
+    with tempfile.TemporaryDirectory(prefix="ray_test_driver_") as ray_tmp:
+        out = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", _STOP_WITH_DRIVER, ray_tmp],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+    assert out.returncode == 0, f"rc={out.returncode}\nstdout:\n{out.stdout}\nstderr:\n{out.stderr}"
+    assert out.stdout.strip().splitlines()[-1] == "1"
