@@ -29,9 +29,6 @@ from nemo_curator.tasks import InterleavedBatch
 from .validation_utils import resolve_storage_options
 
 _TAR_EXTENSIONS = (".tar", ".tar.gz", ".tgz")
-# Exact columns added by InterleavedBatch.with_parsed_source_ref_columns(prefix="_src_").
-# Drop only these — not everything starting with "_src_" — to preserve user passthrough columns.
-_SRC_PARSE_COLS = ("_src_path", "_src_member", "_src_byte_offset", "_src_byte_size", "_src_frame_index")
 
 
 class _ClassifiedRows(NamedTuple):
@@ -349,30 +346,30 @@ def materialize_task_binary_content(
     - tar_extract: member present, no byte range -> open tar + extractfile
     - direct_read: no member -> read file directly
     """
-    df = task.with_parsed_source_ref_columns(prefix="_src_").reset_index(drop=True)
-    if df.empty:
+    base_df = task.to_pandas().reset_index(drop=True)
+    if base_df.empty:
         return task
 
-    binary_values, error_values = _init_materialization_buffers(df)
+    binary_values, error_values = _init_materialization_buffers(base_df)
     image_mask = _build_image_mask(
-        df,
+        base_df,
         only_missing_binary=only_missing_binary,
         image_content_types=image_content_types,
     )
     if not image_mask.any():
-        out = df.drop(columns=[c for c in _SRC_PARSE_COLS if c in df.columns])
-        return _task_with_dataframe(task, out)
+        return _task_with_dataframe(task, base_df)
 
+    parsed_df = task.with_parsed_source_ref_columns(prefix="_src_").reset_index(drop=True)
     storage_options = resolve_storage_options(task=task, io_kwargs=io_kwargs)
     _fill_materialized_bytes(
-        df,
+        parsed_df,
         image_mask,
         storage_options=storage_options,
         binary_values=binary_values,
         error_values=error_values,
     )
 
-    out = df.drop(columns=[c for c in _SRC_PARSE_COLS if c in df.columns])
+    out = base_df.copy()
     out["binary_content"] = pd.Series(binary_values, dtype="object")
     out["materialize_error"] = pd.Series(error_values, dtype="object")
     return _task_with_dataframe(task, out)
