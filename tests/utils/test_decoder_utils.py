@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 from unittest.mock import Mock, patch
 
+import av
 import numpy as np
 import pytest
 
@@ -828,6 +829,28 @@ class TestMockedVideoFunctions:
         assert result.shape == (1, 480, 640, 3)
         # Should call decode_cpu with middle frame timestamp
         mock_decode_cpu.assert_called_once()
+
+    @pytest.mark.parametrize(("num_frames", "expected_index"), [(1, 0), (2, 0), (9, 4), (10, 4)])
+    @pytest.mark.parametrize("sample_rate_fps", [1.0, 30.0])
+    def test_extract_frames_middle_policy_returns_middle_frame(
+        self, num_frames: int, expected_index: int, sample_rate_fps: float
+    ) -> None:
+        """Test the middle policy on an encoded video where every frame has its own brightness."""
+        buffer = io.BytesIO()
+        with av.open(buffer, "w", format="mp4") as container:
+            stream = container.add_stream("mpeg4", rate=30)
+            stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+            for i in range(num_frames):
+                image = np.full((48, 64, 3), 20 * i, dtype=np.uint8)
+                container.mux(stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
+            container.mux(stream.encode(None))
+
+        result = extract_frames(
+            buffer.getvalue(), extraction_policy=FrameExtractionPolicy.middle, sample_rate_fps=sample_rate_fps
+        )
+
+        assert result.shape == (1, 48, 64, 3)
+        assert result.mean() == pytest.approx(20 * expected_index, abs=5)
 
     @patch("nemo_curator.utils.decoder_utils.get_video_timestamps")
     def test_extract_frames_empty_video(self, mock_get_timestamps: Mock) -> None:

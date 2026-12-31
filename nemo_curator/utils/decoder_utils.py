@@ -717,12 +717,14 @@ def extract_frames(  # noqa: PLR0913
         error_msg = "Can't extract frames from empty video"
         raise ValueError(error_msg)
 
+    # Sampling range; None means the whole video
+    start = stop = None
     if extraction_policy == FrameExtractionPolicy.sequence or len(all_timestamps) == 1:
-        timestamps = all_timestamps
+        pass
     elif extraction_policy == FrameExtractionPolicy.middle:
         num_ts = len(all_timestamps)
         idx = num_ts // 2 - 1 if num_ts % 2 == 0 else num_ts // 2
-        timestamps = all_timestamps[idx : idx + 1]
+        start = stop = all_timestamps[idx]
     else:
         error_msg = "Extraction policies apart from Sequence and Middle not available yet"
         raise NotImplementedError(error_msg)
@@ -730,7 +732,9 @@ def extract_frames(  # noqa: PLR0913
     frames = decode_video_cpu(
         stream,
         sample_rate_fps,
-        timestamps=timestamps,
+        timestamps=all_timestamps,
+        start=start,
+        stop=stop,
         endpoint=True,
         num_threads=num_threads,
         stream_idx=stream_idx,
