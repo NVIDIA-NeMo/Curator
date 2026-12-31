@@ -155,7 +155,7 @@ pipeline.add_stage(
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `model_dir` | str \| None | `None` | Local CLIP model directory. When `None`, the default model is downloaded on first use. |
+| `model_dir` | str | Required | Local base directory for the CLIP weights. Weights are read from `<model_dir>/openai/clip-vit-large-patch14`; if no `.safetensors` files are there, they are downloaded from Hugging Face on each node during setup. |
 | `min_score` | float | `0.15` | Minimum cosine similarity to keep a sample. |
 
 The default resource allocation reserves `gpu_memory_gb=20.0`. Tune this on the stage's `Resources` for smaller or larger CLIP variants.
