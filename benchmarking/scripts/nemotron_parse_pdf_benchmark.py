@@ -14,11 +14,13 @@
 
 # ruff: noqa: ANN401, E402, PLR0915
 
-"""Nemotron-Parse PDF pipeline benchmarking script.
+"""Nemotron-Parse 3.5 PDF pipeline benchmarking script.
 
-Reuses the pipeline and argparser from
-tutorials/interleaved/nemotron_parse_pdf/pipeline_utils.py with comprehensive
-metrics collection.
+Serves the model from a local copy of its repository through Dynamo and runs
+the pipeline from tutorials/interleaved/nemotron_parse_pdf/pipeline_utils.py
+against it. The model repository is also the ``nemotron_parse`` package: the
+model workers and the stage that decodes the output each install it into
+their own Ray environment.
 """
 
 import argparse
@@ -30,7 +32,6 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from inference_server_utils import InferenceServerBackend, parse_json_object
 from loguru import logger
 from utils import setup_executor, write_benchmark_results
 
@@ -49,14 +50,6 @@ from nemo_curator.tasks.utils import TaskPerfUtils
 
 def _safe_div(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else 0.0
-
-
-def _resolve_num_replicas(configured_num_replicas: int | None) -> int:
-    num_replicas = int(configured_num_replicas) if configured_num_replicas is not None else _available_gpu_count()
-    if num_replicas < 1:
-        msg = f"--num-replicas must be at least 1, got {num_replicas}."
-        raise ValueError(msg)
-    return num_replicas
 
 
 def _available_gpu_count() -> int:
@@ -148,7 +141,7 @@ def _compute_pdf_parse_metrics(
         "num_output_tokens": total_output_tokens,
         # Stage process time excludes model/server setup. Normalizing the sum
         # across the stage's concurrent workers estimates the active inference
-        # wall time for both in-process and HTTP inference. These intermediate
+        # wall time. These intermediate
         # values are intentionally not exposed as top-level metrics.
         "inference_stage_pages_per_sec_per_gpu": _safe_div(num_valid_pages, inference_stage_gpu_time_s),
         "inference_stage_input_tokens_per_sec_per_gpu": _safe_div(total_input_tokens, inference_stage_gpu_time_s),
@@ -170,15 +163,12 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     inference_server = None
     inference_server_startup_s = 0.0
     num_replicas = 0
-    num_inference_gpus = 0
     inference_stage_parallelism = 0
-    server_engine_kwargs: dict[str, Any] | None = None
-    server_type: InferenceServerBackend | None = args.inference_server_type
 
     logger.info(f"Manifest: {args.manifest}")
     logger.info(f"PDF source: zip_base_dir={args.zip_base_dir}, pdf_dir={args.pdf_dir}")
     logger.info(f"Output: {output_dir}")
-    logger.info(f"Model: {args.model_path}, backend={args.backend}")
+    logger.info(f"Model: {args.model_path}")
     logger.info(f"PDFs per task: {args.pdfs_per_task}, max PDFs: {args.max_pdfs}")
 
     run_start_time = time.perf_counter()
@@ -186,51 +176,29 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
     output_tasks: list = []
 
     try:
-        if server_type is not None:
-            if args.backend != "vllm":
-                msg = f"--inference-server-type requires --backend=vllm, got {args.backend!r}."
-                raise ValueError(msg)  # noqa: TRY301
-            if args.inference_server_client_workers_per_replica < 1:
-                msg = "--inference-server-client-workers-per-replica must be at least 1"
-                raise ValueError(msg)  # noqa: TRY301
-            num_replicas = _resolve_num_replicas(args.num_replicas)
-            num_inference_gpus = num_replicas
-            inference_stage_parallelism = args.inference_server_client_workers_per_replica * num_replicas
-            model_name = args.model_id or args.model_path
-            server_engine_kwargs = parse_json_object(args.engine_kwargs, argument="--engine-kwargs")
-            if args.enforce_eager:
-                server_engine_kwargs["enforce_eager"] = True
-            logger.info(
-                f"Starting {server_type} inference server with {num_replicas} replicas; "
-                f"PDF client stage workers={inference_stage_parallelism}"
-            )
-            server_start = time.perf_counter()
-            inference_server = create_nemotron_parse_inference_server(
-                backend=server_type,
-                model_path=args.model_path,
-                model_name=model_name,
-                num_replicas=num_replicas,
-                engine_kwargs=server_engine_kwargs,
-                request_timeout_s=args.inference_server_request_timeout_s,
-                health_check_timeout_s=args.inference_server_health_timeout_s,
-            )
-            server_engine_kwargs = inference_server.models[0].engine_kwargs
-            inference_server.start()
-            inference_server_startup_s = time.perf_counter() - server_start
-            pipeline = create_nemotron_parse_pdf_pipeline(
-                args,
-                inprocess_backend=args.backend,
-                inference_server_endpoint=inference_server.endpoint,
-                inference_server_model_name=model_name,
-                inference_server_client_num_workers=inference_stage_parallelism,
-            )
-            logger.info(
-                f"Inference server ready at {inference_server.endpoint} after {inference_server_startup_s:.2f}s"
-            )
-        else:
-            num_inference_gpus = _available_gpu_count()
-            inference_stage_parallelism = num_inference_gpus
-            pipeline = create_nemotron_parse_pdf_pipeline(args, inprocess_backend=args.backend)
+        num_replicas = args.num_replicas or _available_gpu_count()
+        inference_stage_parallelism = args.inference_server_client_workers_per_replica * num_replicas
+        logger.info(
+            f"Starting Dynamo inference server with {num_replicas} replicas; "
+            f"PDF client stage workers={inference_stage_parallelism}"
+        )
+        server_start = time.perf_counter()
+        inference_server = create_nemotron_parse_inference_server(
+            model_path=args.model_path,
+            model_name=args.inference_server_model_name,
+            num_replicas=num_replicas,
+        )
+        inference_server.start()
+        inference_server_startup_s = time.perf_counter() - server_start
+        logger.info(f"Inference server ready at {inference_server.endpoint} after {inference_server_startup_s:.2f}s")
+        # The benchmark starts its own server, so it sets the endpoint and the worker count itself.
+        args.inference_server_endpoint = inference_server.endpoint
+        args.client_num_workers = inference_stage_parallelism
+        pipeline = create_nemotron_parse_pdf_pipeline(args)
+        # The nightly image cannot hold the model package: its vLLM plugin rejects the image's
+        # vLLM, which other benchmarks run in-process. The decode stage gets it on its own.
+        decoder_env = {"uv": {"packages": [args.model_path], "uv_pip_install_options": ["--no-deps"]}}
+        pipeline.stages[0].with_({"nemotron_parse_postprocess": {"runtime_env": decoder_env}})
 
         run_start_time = time.perf_counter()
         logger.info("Running Nemotron-Parse PDF pipeline...")
@@ -243,7 +211,7 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
         pdf_parse_metrics = _compute_pdf_parse_metrics(
             output_tasks,
             run_time_taken,
-            num_inference_gpus,
+            num_replicas,
             inference_stage_parallelism,
         )
 
@@ -298,24 +266,14 @@ def run_nemotron_parse_pdf_benchmark(args: argparse.Namespace) -> dict[str, Any]
             "output_dir": str(output_dir),
             "benchmark_results_path": str(args.benchmark_results_path),
             "model_path": args.model_path,
-            "backend": args.backend,
-            "inference_server_type": server_type,
             "num_replicas": num_replicas,
-            "num_inference_gpus": num_inference_gpus,
-            "inference_server_client_workers_per_replica": (
-                args.inference_server_client_workers_per_replica if server_type is not None else None
-            ),
+            "inference_server_client_workers_per_replica": args.inference_server_client_workers_per_replica,
             "pdfs_per_task": args.pdfs_per_task,
             "max_pdfs": args.max_pdfs,
             "dpi": args.dpi,
             "max_pages": args.max_pages,
             "inference_batch_size": args.inference_batch_size,
-            "max_num_seqs": (
-                args.max_num_seqs if server_type is None else (server_engine_kwargs or {}).get("max_num_seqs")
-            ),
             "max_tokens": args.max_tokens,
-            "enforce_eager": args.enforce_eager,
-            "server_engine_kwargs": server_engine_kwargs,
         },
         "metrics": {
             "is_success": success,
@@ -346,18 +304,6 @@ def main() -> int:
         help="Executor to use for pipeline execution",
     )
     parser.add_argument(
-        "--backend",
-        default="vllm",
-        choices=["hf", "vllm"],
-        help="In-process inference backend; inference-server runs require vllm",
-    )
-    parser.add_argument(
-        "--inference-server-type",
-        choices=["ray-serve", "dynamo"],
-        default=None,
-        help="Run PDF inference through a managed vLLM Ray Serve or Dynamo server; requires --backend=vllm",
-    )
-    parser.add_argument(
         "--num-replicas",
         type=int,
         default=None,
@@ -366,41 +312,15 @@ def main() -> int:
     parser.add_argument(
         "--inference-server-client-workers-per-replica",
         type=int,
-        default=4,
+        default=8,
         help="Parallel HTTP client stage workers per inference-server replica",
-    )
-    parser.add_argument(
-        "--model-id",
-        default=None,
-        help="Served model name; defaults to --model-path",
-    )
-    parser.add_argument(
-        "--engine-kwargs",
-        default=None,
-        help="JSON object of additional vLLM engine arguments for the inference server",
-    )
-    parser.add_argument(
-        "--inference-server-health-timeout-s",
-        type=int,
-        default=900,
-        help="Seconds to wait for the inference server to become healthy",
-    )
-    parser.add_argument(
-        "--inference-server-request-timeout-s",
-        type=float,
-        default=300.0,
-        help="Timeout for each page inference request",
-    )
-    parser.add_argument(
-        "--inference-server-max-retries",
-        type=int,
-        default=3,
-        help="Retries after a failed page inference request",
     )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
     args = parser.parse_args()
+    if args.model_path is None:
+        parser.error("--model-path is required: the benchmark starts its own inference server")
     save_tasks = vars(args).pop("save_tasks")
 
     logger.info("=== Nemotron-Parse PDF Pipeline Benchmark Starting ===")

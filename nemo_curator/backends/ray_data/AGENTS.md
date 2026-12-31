@@ -310,6 +310,7 @@ only when the Curator API has no equivalent, and set them before pipeline execut
 | Actor startup size | `stage.with_(ray_stage_spec={RayStageSpecKeys.INITIAL_WORKERS: N})` | Startup target only; does not retain actors above `MIN_WORKERS` |
 | Force actor or task | `stage.with_(ray_stage_spec={RayStageSpecKeys.IS_ACTOR_STAGE: bool})` | Overrides adapter selection |
 | Actor task-envelope concurrency | `stage.with_(ray_stage_spec={RayStageSpecKeys.RAY_REMOTE_ARGS: {"max_concurrency": N}})` | Overlaps actor task envelopes; the UDF remains serialized by default |
+| Concurrent stage calls per actor | `stage.with_(ray_stage_spec={RayStageSpecKeys.ACTOR_CONCURRENCY: N})` | Fixed actor pools only; runs N `process_batch` calls in threads that share setup state, with separate timers and metrics. Conflicting remote args are rejected |
 | CPU/GPU request | `stage.with_(resources=Resources(cpus=N, gpus=M))` | Per-worker resources used in scheduling and budgets |
 | Ray-only CPU override | `stage.with_(ray_stage_spec={RayStageSpecKeys.RAY_NUM_CPUS: N})` | Changes Ray Data resource accounting without changing other backends |
 | Recycle task workers | `stage.with_(ray_stage_spec={RayStageSpecKeys.MAX_CALLS_PER_WORKER: N})` | Passed as `max_calls` for task stages |
