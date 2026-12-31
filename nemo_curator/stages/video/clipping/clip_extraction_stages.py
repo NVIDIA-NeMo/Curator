@@ -62,7 +62,7 @@ class ClipTranscodingStage(ProcessingStage[VideoTask, VideoTask]):
         nb_streams_per_gpu: Number of streams per GPU.
         use_hwaccel: Whether to use hardware acceleration. Only valid with `h264_nvenc`.
         use_input_bit_rate: Whether to use input video bit rate.
-        num_clips_per_chunk: Number of clips per chunk. If the number of clips is larger than this, the clips will be split into chunks, and created VideoTasks for each chunk.
+        num_clips_per_chunk: Chunk budget. Clips are added to a chunk until their total duration (whole seconds per clip) reaches num_clips_per_chunk * 8 seconds, and a VideoTask is created for each chunk.
         verbose: Whether to print verbose logs.
         ffmpeg_verbose: Whether to print FFmpeg verbose logs.
         ray_data_num_cpus: CPU cores reserved per Ray Data actor for this stage. Defaults to 1.0 on the CPU encoder path to enable stage fusion with upstream stages. Set to None to fall back to resources.cpus. Does not affect Xenna scheduling.

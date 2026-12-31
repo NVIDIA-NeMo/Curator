@@ -126,14 +126,14 @@ Each clip generates a JSON metadata file in `metas/v0/` with the following struc
 - **`motion_score`**: Motion analysis scores (if motion filtering enabled)
 - **`aesthetic_score`**: Aesthetic quality score (if aesthetic filtering enabled)
 - **`windows`**: Caption windows with generated text (if captioning enabled)
-- **`valid`**: Whether the clip passed all filters
+- **`valid`**: `true` when the clip has encoded media and at least one prepared caption window. Without `--generate-captions`, every clip is written with `valid: false`. This field does not record filter results
 
 ## Embedding Formats
 
 ### Parquet Files
 Embeddings are stored in Parquet format with two columns:
 - **`id`**: String UUID for the clip
-- **`embedding`**: List of float values (768 dimensions for Cosmos-Embed1)
+- **`embedding`**: List of float values (256 dimensions for `cosmos-embed1-224p`, 768 for `cosmos-embed1-336p` and `cosmos-embed1-448p`)
 
 ### Pickle Files
 Individual clip embeddings are also saved as `.pickle` files for direct access.
