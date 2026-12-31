@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import io
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -69,6 +69,9 @@ class BaseInterleavedFilterStage(BaseInterleavedAnnotatorStage, ABC):
 
     drop_invalid_rows: bool = True
     name: str = "base_interleaved_filter"
+    # Limits for rows from elsewhere, see materialize_task_binary_content. None: no limit.
+    materialize_uri_prefixes: tuple[str, ...] | None = field(default=None, kw_only=True)
+    materialize_max_bytes: int | None = field(default=None, kw_only=True)
 
     @abstractmethod
     def content_keep_mask(self, task: InterleavedBatch, df: pd.DataFrame) -> pd.Series:
@@ -108,7 +111,10 @@ class BaseInterleavedFilterStage(BaseInterleavedAnnotatorStage, ABC):
             _metadata=task._metadata,
             _stage_perf=task._stage_perf,
         )
-        materialized_df = materialize_task_binary_content(temp_task).to_pandas().reset_index(drop=True)
+        materialized = materialize_task_binary_content(
+            temp_task, uri_prefixes=self.materialize_uri_prefixes, max_bytes=self.materialize_max_bytes
+        )
+        materialized_df = materialized.to_pandas().reset_index(drop=True)
         if "binary_content" not in materialized_df.columns:
             for idx in masked_indices:
                 yield idx, None

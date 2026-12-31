@@ -26,7 +26,7 @@ from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.interleaved.utils import materialize_task_binary_content
-from nemo_curator.stages.interleaved.utils.schema import align_table, reconcile_schema, resolve_schema
+from nemo_curator.stages.interleaved.utils.schema import align_interleaved_table, resolve_schema
 from nemo_curator.tasks import FileGroupTask, InterleavedBatch
 from nemo_curator.utils.client_utils import is_remote_url
 from nemo_curator.utils.file_utils import check_output_mode
@@ -60,6 +60,9 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     on_materialize_error: Literal["error", "warn", "drop_row", "drop_sample"] = "error"
     schema: pa.Schema | None = None
     schema_overrides: dict[str, pa.DataType] | None = None
+    # Limits for rows from elsewhere, see materialize_task_binary_content. None: no limit.
+    materialize_uri_prefixes: tuple[str, ...] | None = field(default=None, kw_only=True)
+    materialize_max_bytes: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.schema is not None or self.schema_overrides is not None:
@@ -85,7 +88,12 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
             self._log_metric("image_rows_missing_binary", float(image_mask.sum()))
             if image_mask.any():
                 with self._time_metric("materialize_fetch_binary_s"):
-                    out = materialize_task_binary_content(task, io_kwargs=self.write_kwargs).to_pandas()
+                    out = materialize_task_binary_content(
+                        task,
+                        io_kwargs=self.write_kwargs,
+                        uri_prefixes=self.materialize_uri_prefixes,
+                        max_bytes=self.materialize_max_bytes,
+                    ).to_pandas()
 
         # Apply on_materialize_error policy to any errors — whether set by the
         # fetch step above or by an upstream stage (e.g. ImageValidationStage).
@@ -114,11 +122,7 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
     def _align_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Reconcile or align *df* to the declared schema."""
         table = pa.Table.from_pandas(df, preserve_index=False)
-        if self.schema is not None:
-            table = align_table(table, self.schema)
-        else:
-            table = table.cast(reconcile_schema(table.schema))
-        return table.to_pandas(types_mapper=pd.ArrowDtype)
+        return align_interleaved_table(table, self.schema).to_pandas(types_mapper=pd.ArrowDtype)
 
     def _write_dataframe(self, df: pd.DataFrame, file_path: str, write_kwargs: dict[str, Any]) -> None:
         """Format-specific DataFrame writer. Subclasses must implement this.
@@ -137,7 +141,13 @@ class BaseInterleavedWriter(ProcessingStage[InterleavedBatch, FileGroupTask], AB
         with self._time_metric("materialize_dataframe_total_s"):
             df = self._materialize_dataframe(task)
         df = self._align_output(df)
-        self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        try:
+            self._write_dataframe(df, file_path, self._effective_write_kwargs)
+        except BaseException:
+            # Do not leave an empty or cut-off file under the final name for the next reader to stop on.
+            if self.fs.exists(file_path):
+                self.fs.rm(file_path)
+            raise
 
     def process(self, task: InterleavedBatch) -> FileGroupTask:
         if source_files := task._metadata.get("source_files"):
