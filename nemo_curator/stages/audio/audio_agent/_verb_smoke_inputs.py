@@ -129,9 +129,9 @@ def _bound_recipe(  # noqa: C901, PLR0911, PLR0912
         tmp, count, error = _write_bounded_fleurs_manifest(src, binding, sample)
         if error:
             return _SmokeBound(None, error=error)
-        execution_knobs = {key: value for key, value in src.params.items() if key in EXECUTION_KNOB_PARAMS}
+        # The FLEURS execution knobs do not apply to the ManifestReader (CompositeStage.with_ rejects them).
         src.ref = "ManifestReader"
-        src.params = {"manifest_path": tmp, **execution_knobs}
+        src.params = {"manifest_path": tmp}
         rpt.notes.append(f"bounded pre-staged FLEURS via temporary manifest ({count}/{sample} rows)")
         return _SmokeBound(bounded, (tmp,), count)
 
