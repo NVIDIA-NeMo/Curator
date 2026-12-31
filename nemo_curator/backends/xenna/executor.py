@@ -44,7 +44,6 @@ class XennaExecutor(BaseExecutor):
             config (dict[str, Any], optional): Configuration dictionary with options like:
                 - logging_interval: Seconds between status logs (default: 60)
                 - ignore_failures: Whether to continue on failures (default: False)
-                - max_workers_per_stage: Max workers per stage (default: None)
                 - execution_mode: 'streaming' or 'batch' (default: 'streaming')
                 - cpu_allocation_percentage: CPU allocation ratio (default: 0.95)
                 - autoscale_interval_s: Auto-scaling interval (default: 180)
@@ -52,6 +51,14 @@ class XennaExecutor(BaseExecutor):
                 Not supported by XennaExecutor. Raises an error if set to True.
         """
         super().__init__(config, ignore_head_node)
+        if self.config.get("max_workers_per_stage") is not None:
+            msg = (
+                "`max_workers_per_stage` is not supported by XennaExecutor; it was previously documented "
+                "but is not forwarded to Cosmos-Xenna. Set a fixed worker count per stage with "
+                "`stage.with_(num_workers=N)` or `stage.with_(num_workers_per_node=N)` instead."
+            )
+            raise ValueError(msg)
+
         if self.ignore_head_node:
             msg = "ignore_head_node is not supported by XennaExecutor. Use RayDataExecutor or RayActorPoolExecutor instead."
             raise ValueError(msg)
