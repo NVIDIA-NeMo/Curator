@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import EmptyTask, FileGroupTask
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @dataclass
@@ -61,6 +65,13 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
         JSONL field containing a list of PDF filenames (CC-MAIN style).
     url_field
         JSONL field containing the source URL.
+    pages_per_task
+        Pack consecutive page ranges, in manifest order, into tasks of at most
+        this many pages instead of grouping ``pdfs_per_task`` whole PDFs. Every
+        entry needs a positive integer ``num_pages``. Each emitted entry adds
+        its ``page_start``/``page_stop`` range and the PDF's ``selected_pages``.
+    max_pages
+        With ``pages_per_task``, pages selected from the start of each PDF.
     """
 
     manifest_path: str
@@ -70,8 +81,15 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
     file_name_field: str = "file_name"
     file_names_field: str = "cc_pdf_file_names"
     url_field: str = "url"
+    pages_per_task: int | None = None
+    max_pages: int = 50
     name: str = "pdf_partitioning"
     resources: Resources = field(default_factory=lambda: Resources(cpus=0.5))
+
+    def __post_init__(self) -> None:
+        if self.pages_per_task is not None and self.pages_per_task < 1:
+            msg = "pages_per_task must be at least 1"
+            raise ValueError(msg)
 
     def inputs(self) -> tuple[list[str], list[str]]:
         return [], []
@@ -121,13 +139,40 @@ class PDFPartitioningStage(ProcessingStage[EmptyTask, FileGroupTask]):
 
         return entries
 
+    def _batches(self, entries: list[str]) -> Iterator[list[str]]:
+        if self.pages_per_task is None:
+            for i in range(0, len(entries), self.pdfs_per_task):
+                yield entries[i : i + self.pdfs_per_task]
+            return
+
+        batch: list[str] = []
+        room = self.pages_per_task
+        for entry in map(json.loads, entries):
+            num_pages = entry.get("num_pages")
+            if type(num_pages) is not int or num_pages < 1:
+                msg = f"pages_per_task requires a positive integer num_pages for {entry['file_name']}"
+                raise ValueError(msg)
+            selected = min(num_pages, self.max_pages)
+            pages = range(selected)
+            while pages:
+                chunk, pages = pages[:room], pages[room:]
+                batch.append(
+                    json.dumps(
+                        {**entry, "page_start": chunk.start, "page_stop": chunk.stop, "selected_pages": selected}
+                    )
+                )
+                room -= len(chunk)
+                if not room:
+                    yield batch
+                    batch, room = [], self.pages_per_task
+        if batch:
+            yield batch
+
     def process(self, _: EmptyTask) -> list[FileGroupTask]:
         entries = self._parse_manifest()
 
         tasks: list[FileGroupTask] = []
-        for i in range(0, len(entries), self.pdfs_per_task):
-            batch = entries[i : i + self.pdfs_per_task]
-            task_idx = i // self.pdfs_per_task
+        for task_idx, batch in enumerate(self._batches(entries)):
             tasks.append(
                 FileGroupTask(
                     dataset_name=self.dataset_name,

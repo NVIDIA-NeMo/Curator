@@ -33,6 +33,25 @@ from nemo_curator.utils.ray_utils import get_alive_ray_node_count
 from .utils import get_actor_compute_strategy_for_stage, is_actor_stage
 
 CURATOR_MANAGED_MAP_BATCHES_KWARGS = {"compute", "max_calls", "num_cpus", "num_gpus"}
+ACTOR_CONCURRENCY_MANAGED_REMOTE_ARGS = {
+    "concurrency",
+    "enable_true_multi_threading",
+    "max_concurrency",
+    "max_tasks_in_flight_per_actor",
+    "ray_remote_args_fn",
+}
+
+
+def _configure_actor_concurrency(compute: object, remote_args: dict[str, Any], concurrency: int) -> None:
+    if not isinstance(compute, ActorPoolStrategy) or compute.min_size != compute.max_size:
+        msg = "actor_concurrency > 1 requires a fixed-size Ray Data actor pool."
+        raise ValueError(msg)
+    if collisions := sorted(ACTOR_CONCURRENCY_MANAGED_REMOTE_ARGS & remote_args.keys()):
+        msg = f"Ray remote arguments must not override {collisions} when actor_concurrency > 1."
+        raise ValueError(msg)
+    compute.enable_true_multi_threading = True
+    compute.max_tasks_in_flight_per_actor = concurrency
+    remote_args["max_concurrency"] = concurrency
 
 
 class RayDataStageAdapter(BaseStageAdapter):
@@ -44,6 +63,9 @@ class RayDataStageAdapter(BaseStageAdapter):
         a. If stage has both gpus and cpus specified, then we use actors
         b. If stage.setup is overridden, then we use actors
         c. Else we use tasks
+
+    Fixed actor pools can opt into simultaneous stage calls with ``actor_concurrency``.
+    Calls share the attributes created in setup, so those objects must be thread-safe.
     """
 
     def __init__(self, stage: ProcessingStage, ignore_head_node: bool = False):
@@ -56,10 +78,16 @@ class RayDataStageAdapter(BaseStageAdapter):
             self._batch_size = 1
 
         # Go through all the keys in the ray_stage_spec and raise error if they are not in RayStageSpecKeys
-        for key in self.stage.ray_stage_spec():
+        spec = self.stage.ray_stage_spec()
+        for key in spec:
             if key not in {e.value for e in RayStageSpecKeys}:
                 msg = f"Invalid key {key} in ray_stage_spec for stage {self.stage}"
                 raise ValueError(msg)
+
+        self._actor_concurrency = spec.get(RayStageSpecKeys.ACTOR_CONCURRENCY, 1)
+        if type(self._actor_concurrency) is not int or self._actor_concurrency < 1:
+            msg = f"actor_concurrency for stage {self.stage.name} must be a positive integer."
+            raise ValueError(msg)
 
     @property
     def batch_size(self) -> int | None:
@@ -171,6 +199,8 @@ class RayDataStageAdapter(BaseStageAdapter):
         if total_pool_size is not None:
             map_batches_kwargs["scheduling_strategy"] = "SPREAD"
 
+        if self._actor_concurrency > 1:
+            _configure_actor_concurrency(map_batches_kwargs.get("compute"), ray_remote_args, self._actor_concurrency)
         map_batches_kwargs.update(ray_remote_args)
 
         # Let Ray Data apply the selected compute strategy and resource requirements.
@@ -199,7 +229,15 @@ def create_actor_from_stage(stage: ProcessingStage) -> type[RayDataStageAdapter]
             self.setup(worker_metadata)
 
         def __call__(self, batch: dict[str, Any]) -> dict[str, Any]:
-            return self._process_batch_internal(batch)
+            if self._actor_concurrency == 1:
+                return self._process_batch_internal(batch)
+
+            # Share setup resources but keep the timer and metrics local to this call. Bypass
+            # copy.copy, which honors a __getstate__ that drops setup resources for serialization.
+            call_stage = object.__new__(type(self.stage))
+            call_stage.__dict__.update(self.stage.__dict__)
+            call_stage._custom_metrics = {}
+            return {"item": BaseStageAdapter(call_stage).process_batch(batch["item"])}
 
     # Set the class name to match the stage name
     stage_name = stage.__class__.__name__ + "Actor"
