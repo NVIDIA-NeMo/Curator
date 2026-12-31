@@ -15,9 +15,12 @@
 # ruff: noqa: ARG001
 
 import os
+import subprocess
+import sys
 import tempfile
 import time
 
+import psutil
 import pytest
 
 from nemo_curator.core.client import RayClient
@@ -144,3 +147,56 @@ def test_get_ray_client_single_start_with_stdouterr_capture(clean_env: pytest.fi
     finally:
         if client:
             client.stop()
+
+
+_PIPELINE_DRIVER = """
+from nemo_curator.backends.xenna import XennaExecutor
+from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.base import ProcessingStage, Resources
+from nemo_curator.tasks import EmptyTask
+
+class Noop(ProcessingStage[EmptyTask, EmptyTask]):
+    name = "noop"
+    resources = Resources(cpus=0.5)
+
+    def process(self, task):
+        return task
+
+print(len(Pipeline(name="stop_probe", stages=[Noop()]).run(XennaExecutor(), initial_tasks=[EmptyTask()])))
+"""
+
+
+def _live_session_pids(sid: int) -> list[int]:
+    pids = []
+    for proc in psutil.process_iter():
+        try:
+            if os.getsid(proc.pid) == sid and proc.status() != psutil.STATUS_ZOMBIE:
+                pids.append(proc.pid)
+        except (psutil.Error, OSError):
+            continue
+    return pids
+
+
+def test_ray_client_stop_terminates_actor_workers(clean_env: pytest.fixture):
+    """stop() leaves no pipeline actor worker alive in the session led by the ``ray start`` it launched."""
+    with tempfile.TemporaryDirectory(prefix="ray_test_stop_") as ray_tmp:
+        client = RayClient(ray_temp_dir=ray_tmp, include_dashboard=False, num_cpus=2)
+        client.start()
+        sid = client.ray_process.pid
+        try:
+            _assert_ray_cluster_started(client)
+            out = subprocess.run(  # noqa: S603
+                [sys.executable, "-c", _PIPELINE_DRIVER],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+            )
+            assert out.stdout.strip().splitlines()[-1] == "1"
+        finally:
+            client.stop()
+
+        deadline = time.monotonic() + 15
+        while _live_session_pids(sid) and time.monotonic() < deadline:
+            time.sleep(1)
+        assert _live_session_pids(sid) == []
