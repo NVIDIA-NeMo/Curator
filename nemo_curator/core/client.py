@@ -172,7 +172,7 @@ class RayClient:
                 msg = "Ray cluster did not become responsive in time. Please check the logs for more information."
                 raise RuntimeError(msg)
 
-    def stop(self) -> None:
+    def stop(self) -> None:  # noqa: C901
         # Remove Ray metrics service discovery entry from prometheus config
         if self.include_dashboard:
             try:
@@ -181,6 +181,12 @@ class RayClient:
                 logger.debug("Could not remove Ray metrics service discovery during shutdown.")
 
         if self.ray_process:
+            import ray as _ray
+
+            # Disconnect our driver first; Ray's atexit shutdown against a dead GCS exits with status 1.
+            address = f"{socket.gethostbyname(socket.gethostname())}:{self.ray_port}"
+            if _ray.is_initialized() and _ray.get_runtime_context().gcs_address == address:
+                _ray.shutdown()
             # Kill the entire process group to ensure child processes are terminated
             try:
                 os.killpg(os.getpgid(self.ray_process.pid), signal.SIGTERM)
