@@ -219,22 +219,21 @@ class FanoutStage(ProcessingStage[FileGroupTask, FileGroupTask]):
 
 @pytest.mark.usefixtures("shared_ray_client")
 @pytest.mark.parametrize(
-    ("downstream_batch_size", "expected_num_blocks"),
+    ("rows_per_block", "expected_num_blocks"),
     [
-        (None, 10),  # unknown/last stage: keep one Task per block
-        (1, 10),
-        (4, 3),  # ceil(10 / 4): one downstream batch per block
+        (None, 10),  # not opted in: one Task per block
+        (4, 3),  # ceil(10 / 4)
         (16, 1),
     ],
 )
-def test_fanout_output_blocks_match_downstream_batch_size(
-    downstream_batch_size: int | None, expected_num_blocks: int
-) -> None:
+def test_fanout_output_blocks_follow_stage_opt_in(rows_per_block: int | None, expected_num_blocks: int) -> None:
     files = [f"file_{i}" for i in range(10)]
     dataset = ray.data.from_items([FileGroupTask(dataset_name="ds", data=files)], override_num_blocks=1)
 
-    adapter = RayDataStageAdapter(FanoutStage(), downstream_batch_size=downstream_batch_size)
-    output = adapter.process_dataset(dataset).materialize()
+    stage = FanoutStage()
+    if rows_per_block is not None:
+        stage = stage.with_(ray_stage_spec={RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK: rows_per_block})
+    output = RayDataStageAdapter(stage).process_dataset(dataset).materialize()
 
     assert output.num_blocks() == expected_num_blocks
     assert sorted(row["item"].data[0] for row in output.take_all()) == sorted(files)

@@ -21,6 +21,7 @@ from omegaconf import DictConfig, OmegaConf
 from nemo_curator.backends.base import BaseExecutor
 from nemo_curator.core.client import RayClient
 from nemo_curator.pipeline import Pipeline
+from nemo_curator.stages.base import CompositeStage
 from nemo_curator.stages.resources import Resources
 
 _EXECUTOR_TARGETS = {
@@ -72,10 +73,16 @@ def _instantiate_stage(stage_cfg: DictConfig) -> Any:  # noqa: ANN401
     re-applies it after construction. ``batch_size`` is left in the config
     dict so that stages declaring it as a dataclass field receive it
     during construction.
+
+    An optional ``with_`` mapping is passed to the stage's ``.with_()`` as
+    given: its keyword arguments for a plain stage (``batch_size``,
+    ``ray_stage_spec``, ``xenna_stage_spec``, ...), or one such mapping per
+    sub-stage name for a composite stage. ``resources`` keeps its own key.
     """
     cfg_dict = OmegaConf.to_container(stage_cfg, resolve=True)
 
     stage_resources = cfg_dict.pop("resources", None)
+    stage_with = cfg_dict.pop("with_", None)
 
     stage = hydra.utils.instantiate(cfg_dict)
 
@@ -87,6 +94,10 @@ def _instantiate_stage(stage_cfg: DictConfig) -> Any:  # noqa: ANN401
         with_kwargs: dict[str, Any] = {"resources": resources_obj}
         stage = stage.with_(**with_kwargs)
         logger.info(f"Applied .with_() to '{stage.name}': {with_kwargs}")
+
+    if stage_with:
+        stage = stage.with_(stage_with) if isinstance(stage, CompositeStage) else stage.with_(**stage_with)
+        logger.info(f"Applied .with_() to '{stage.name}': {stage_with}")
 
     return stage
 

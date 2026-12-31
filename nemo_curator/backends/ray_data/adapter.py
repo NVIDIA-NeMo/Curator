@@ -52,14 +52,11 @@ class RayDataStageAdapter(BaseStageAdapter):
         self,
         stage: ProcessingStage,
         ignore_head_node: bool = False,
-        downstream_batch_size: int | None = None,
         initial_workers: int | None = None,
         teardown_tracker: ActorHandle | None = None,
     ):
         super().__init__(stage)
         self.ignore_head_node = ignore_head_node
-        # Batch size of the stage consuming this stage's output; sizes fanout output blocks.
-        self.downstream_batch_size = downstream_batch_size
         # Start size of an autoscaling actor pool when the stage does not set INITIAL_WORKERS.
         self.initial_workers = initial_workers
         self.teardown_tracker = teardown_tracker
@@ -194,8 +191,8 @@ class RayDataStageAdapter(BaseStageAdapter):
         processed_dataset = dataset.map_batches(map_batches_fn, batch_size=self.batch_size, **map_batches_kwargs)  # type: ignore[reportArgumentType]
 
         if ray_stage_spec.get(RayStageSpecKeys.IS_FANOUT_STAGE, False):
-            # One block per downstream batch keeps the next stage parallel without one tiny block per Task.
-            rows_per_block = max(1, self.downstream_batch_size or 1)
+            # One row per block unless the stage opts in: Ray Data hands blocks over a few at a time.
+            rows_per_block = ray_stage_spec.get(RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK, 1)
             processed_dataset = processed_dataset.repartition(target_num_rows_per_block=rows_per_block)
 
         return processed_dataset

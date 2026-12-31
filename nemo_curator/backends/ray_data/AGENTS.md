@@ -28,9 +28,12 @@ blocks. Curator constructs its initial dataset with:
 ray.data.from_items(tasks, override_num_blocks=len(tasks))
 ```
 
-This creates one opaque Task row per block, so **one row = one Task**. Fanout stages
-repartition their outputs into blocks of the next stage's `batch_size` rows (one row
-per block when that is 1 or unset), so each downstream batch is one block.
+This creates one opaque Task row per block. Fanout stages repartition their outputs
+back to one row per block. In practice, **one row = one block = one Task**, unless a
+fanout stage sets `RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK` in its
+`ray_stage_spec`. Ray Data hands blocks over a few at a time, so one-row blocks cap how
+fast a large fanout feeds the next stages; a value near the next model's `batch_size`
+lifts that cap.
 
 The default stage `batch_size=1` passes one Task to each stage call. Ray cannot see
 or split records contained inside that Task. If a task is too large, too small, or

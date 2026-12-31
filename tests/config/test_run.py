@@ -213,6 +213,32 @@ def test_pipeline_with_hydra_instantiated_resources():
     assert pipeline.stages[0].resources.gpus == 2.0
 
 
+def test_pipeline_forwards_with_block_to_stage_with():
+    """``with_`` reaches ``.with_()``: keyword arguments for a plain stage, one mapping per sub-stage for a composite."""
+    cfg = OmegaConf.create(
+        {
+            "stages": [
+                {
+                    "_target_": "nemo_curator.stages.audio.common.ManifestReader",
+                    "manifest_path": "manifest.jsonl",
+                    "with_": {"manifest_reader_stage": {"ray_stage_spec": {"fanout_target_rows_per_block": 64}}},
+                },
+                {
+                    "_target_": "nemo_curator.stages.audio.common.PreserveByValueStage",
+                    "input_value_key": "source_lang",
+                    "target_value": "en",
+                    "with_": {"batch_size": 64},
+                },
+            ]
+        }
+    )
+
+    reader, value_filter = create_pipeline_from_yaml(cfg, log_config=False).stages
+
+    assert reader.decompose_and_apply_with()[-1].ray_stage_spec()["fanout_target_rows_per_block"] == 64
+    assert value_filter.batch_size == 64
+
+
 def test_pipeline_with_multiple_stages():
     from nemo_curator.stages.text.modifiers import Modify
     from nemo_curator.stages.text.modifiers.string import UrlRemover
@@ -1039,8 +1065,8 @@ def test_shipped_config_passes_only_arguments_its_targets_accept(config_name: st
                 key: value
                 for key, value in node.items()
                 # `_` keys are Hydra's own, and `_instantiate_stage` applies
-                # `resources` through `.with_()` rather than the constructor.
-                if not key.startswith("_") and key != "resources"
+                # `resources` and `with_` through `.with_()` rather than the constructor.
+                if not key.startswith("_") and key not in ("resources", "with_")
             }
             try:
                 inspect.signature(hydra.utils.get_class(target)).bind_partial(**kwargs)

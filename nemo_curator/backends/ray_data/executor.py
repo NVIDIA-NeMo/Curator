@@ -124,11 +124,9 @@ class RayDataExecutor(BaseExecutor):
                 logger.info(f"  CPU cores: {stage.resources.cpus}, GPU ratio: {stage.resources.gpus}")
 
                 # Create adapter for this stage
-                next_stage = stages[i + 1] if i + 1 < len(stages) else None
                 adapter = RayDataStageAdapter(
                     stage,
                     ignore_head_node=self.ignore_head_node,
-                    downstream_batch_size=next_stage.batch_size if next_stage is not None else None,
                     initial_workers=initial_workers[i],
                     teardown_tracker=teardown_tracker if _runs_teardown(stage) else None,
                 )
