@@ -184,7 +184,8 @@ class RayClient:
             import ray as _ray
 
             # Disconnect our driver first; Ray's atexit shutdown against a dead GCS exits with status 1.
-            if _ray.is_initialized():
+            address = f"{socket.gethostbyname(socket.gethostname())}:{self.ray_port}"
+            if _ray.is_initialized() and _ray.get_runtime_context().gcs_address == address:
                 _ray.shutdown()
             # Kill the entire process group to ensure child processes are terminated
             try:

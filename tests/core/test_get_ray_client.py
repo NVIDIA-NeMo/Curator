@@ -22,6 +22,7 @@ import time
 
 import psutil
 import pytest
+import ray
 
 from nemo_curator.core.client import RayClient
 
@@ -228,3 +229,33 @@ def test_ray_client_stop_with_connected_driver_exits_cleanly(clean_env: pytest.f
         )
     assert out.returncode == 0, f"rc={out.returncode}\nstdout:\n{out.stdout}\nstderr:\n{out.stderr}"
     assert out.stdout.strip().splitlines()[-1] == "1"
+
+
+def test_ray_client_stop_keeps_driver_of_another_cluster(clean_env: pytest.fixture):
+    """stop() leaves a driver connected to another client's cluster usable."""
+    with (
+        tempfile.TemporaryDirectory(prefix="ray_test_stopped_") as ray_tmp1,
+        tempfile.TemporaryDirectory(prefix="ray_test_kept_") as ray_tmp2,
+    ):
+        client1 = RayClient(ray_temp_dir=ray_tmp1, include_dashboard=False, num_cpus=1)
+        client2 = RayClient(ray_temp_dir=ray_tmp2, include_dashboard=False, num_cpus=1)
+        try:
+            client1.start()
+            os.environ.pop("RAY_ADDRESS", None)
+            client2.start()
+            ray.init(address=os.environ["RAY_ADDRESS"])
+
+            class Echo:
+                def ping(self) -> int:
+                    return 1
+
+            actor = ray.remote(Echo).remote()
+            ref = ray.put(1)
+            client1.stop()
+            assert ray.is_initialized()
+            assert ray.get(ref, timeout=60) == 1
+            assert ray.get(actor.ping.remote(), timeout=60) == 1
+        finally:
+            ray.shutdown()
+            client1.stop()
+            client2.stop()
