@@ -34,6 +34,7 @@ from nemo_curator.config.run import (
 )
 from nemo_curator.stages.audio.common import ManifestReaderStage
 from nemo_curator.stages.audio.text_filtering import AudioTextLLMStage, TextLanguageIDStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import AudioTask, FileGroupTask
 
@@ -185,6 +186,7 @@ def run_audio_text_llm_benchmark(  # noqa: PLR0913
     yaml_config: Path,
     executor: str | None = None,
     max_input_hours: float | None = None,
+    gpu_utilization: bool = False,
 ) -> dict[str, Any]:
     """Time the reader/processing/writer graph, excluding preflight and the inference server's start-up."""
     results_path = Path(benchmark_results_path).resolve()
@@ -232,9 +234,11 @@ def run_audio_text_llm_benchmark(  # noqa: PLR0913
         _validate_workload_inputs(tasks, pipeline.stages)
         executor_obj = create_executor_from_yaml(cfg)
         logger.info(pipeline.describe())
+        gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization).start()
         start = time.perf_counter()
         results = pipeline.run(executor=executor_obj) or []
         elapsed = time.perf_counter() - start
+        gpu_monitor.stop()
 
     written = ManifestReaderStage().process(
         FileGroupTask(dataset_name="audio_text_benchmark_output", data=[str(output_manifest)])
@@ -255,6 +259,7 @@ def run_audio_text_llm_benchmark(  # noqa: PLR0913
             "time_taken_s": elapsed,
             "inference_server_startup_s": startup_time,
             **metrics,
+            **gpu_monitor.metrics(),
             "throughput_rows_per_sec": len(tasks) / elapsed if elapsed > 0 else 0,
             "throughput_requests_per_sec": metrics["num_requests"] / elapsed if elapsed > 0 else 0,
             "fallback_ratio": metrics["num_fallbacks"] / metrics["num_requests"],
@@ -275,6 +280,9 @@ def main() -> int:
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
     parser.add_argument("--max-input-hours", type=float, help="Run on a fixed-seed sample of this many input hours")
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     args = parser.parse_args()
     save_tasks = vars(args).pop("save_tasks")
     try:

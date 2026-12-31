@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+import statistics
 import sys
+import threading
 from typing import Any
+
+from loguru import logger
 
 
 def set_note(data: dict[str, Any], key: str, value: Any, notes_key: str) -> None:  # noqa: ANN401
@@ -79,3 +83,49 @@ def resource_probe_metrics(
     if process_time > 0 and num_items >= 0:
         metrics["throughput"] = float(num_items) / process_time
     return metrics
+
+
+class GpuUtilizationMonitor:
+    """Samples the utilization of this node's visible GPUs in a background thread while a pipeline runs.
+
+    It reads the hardware (NVML, through ``torch.cuda.utilization``), not the pipeline, so it works
+    with any executor. Off unless ``enabled``; a sampling failure is logged and never fails the run.
+    """
+
+    # shortcut: sees only the GPUs of the node this process runs on; a multi-node run needs one monitor per node.
+    def __init__(self, enabled: bool = True, interval_s: float = 1.0) -> None:
+        self._interval_s = interval_s
+        self._stop = threading.Event()
+        self._samples: list[list[int]] = []
+        self._thread = threading.Thread(target=self._run, daemon=True) if enabled else None
+
+    def start(self) -> GpuUtilizationMonitor:
+        if self._thread is not None:
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join()
+
+    def _run(self) -> None:
+        try:
+            import torch
+
+            gpus = range(torch.cuda.device_count())
+            while not self._stop.wait(self._interval_s):
+                self._samples.append([torch.cuda.utilization(gpu) for gpu in gpus])
+        except Exception as e:  # noqa: BLE001 - metrics are best-effort
+            logger.warning(f"GPU utilization sampling stopped: {e}")
+
+    def metrics(self) -> dict[str, float]:
+        """Mean utilization (%) over the samples so far: all GPUs together and each GPU. Empty if none."""
+        per_gpu = [statistics.fmean(values) for values in zip(*self._samples, strict=True)]
+        if not per_gpu:
+            return {}
+        return {
+            "gpu_utilization_mean_pct": statistics.fmean(per_gpu),
+            "gpu_utilization_samples": len(self._samples),
+            **{f"gpu_utilization_mean_pct_gpu{gpu}": mean for gpu, mean in enumerate(per_gpu)},
+        }
