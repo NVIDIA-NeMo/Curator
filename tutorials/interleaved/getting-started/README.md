@@ -117,7 +117,9 @@ Each Parquet file uses the standard interleaved schema — one row per content e
 | `content_type` | MIME type (e.g. `"text/plain"`, `"image/tiff"`) |
 | `text_content` | Text for text rows |
 | `binary_content` | Image bytes for image rows |
-| `source_ref` | JSON pointer for lazy image fetch |
+| `source_ref` | Where the row was read from (`uri`, `offset`, `size`); used for lazy image fetch |
+| `source_member` | Archive member that `source_ref` points into |
+| `source_frame_index` | Frame of a multi-frame image |
 
 **Read the output:**
 
