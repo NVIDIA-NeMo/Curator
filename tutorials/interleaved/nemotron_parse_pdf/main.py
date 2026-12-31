@@ -1,4 +1,4 @@
-# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run the Nemotron-Parse PDF tutorial with NVIDIA Dynamo serving."""
+"""Run the Nemotron-Parse 3.5 PDF tutorial against an inference server."""
 
 from __future__ import annotations
 
@@ -26,35 +26,23 @@ from nemo_curator.stages.interleaved.pdf.nemotron_parse import create_nemotron_p
 
 
 def main() -> None:
-    parser = create_nemotron_parse_pdf_argparser()
-    parser.set_defaults(inference_batch_size=32)
-    args = parser.parse_args()
-
+    args = create_nemotron_parse_pdf_argparser().parse_args()
     args.output_dir = os.path.abspath(args.output_dir)
     os.makedirs(args.output_dir, exist_ok=True)
 
-    _, available_gpus = get_available_cpu_gpu_resources(init_and_shutdown=True)
-    num_gpus = int(available_gpus)
-    if num_gpus < 1:
-        parser.error("Dynamo serving requires at least one Ray-visible GPU")
+    if args.model_path is None:
+        create_nemotron_parse_pdf_pipeline(args).run(RayDataExecutor())
+        return
 
-    model_name = args.model_path
+    num_gpus = int(get_available_cpu_gpu_resources(init_and_shutdown=True)[1])
     server = create_nemotron_parse_inference_server(
-        model_path=args.model_path,
-        model_name=model_name,
-        backend="dynamo",
-        num_replicas=num_gpus,
-        engine_kwargs={"enforce_eager": True} if args.enforce_eager else None,
+        model_path=args.model_path, model_name=args.inference_server_model_name, num_replicas=num_gpus
     )
-
     with server:
-        pipeline = create_nemotron_parse_pdf_pipeline(
-            args,
-            inference_server_endpoint=server.endpoint,
-            inference_server_model_name=model_name,
-            inference_server_client_num_workers=4 * num_gpus,
-        )
-        pipeline.run(RayDataExecutor())
+        args.inference_server_endpoint = server.endpoint
+        # This server takes longer per page than a tuned one, so a worker waits longer on a task's last pages.
+        args.client_num_workers = args.client_num_workers or 8 * num_gpus
+        create_nemotron_parse_pdf_pipeline(args).run(RayDataExecutor())
 
 
 if __name__ == "__main__":
