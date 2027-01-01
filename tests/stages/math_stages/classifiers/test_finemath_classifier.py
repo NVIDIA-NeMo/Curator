@@ -420,13 +420,13 @@ class TestFineMathClassifier:
 
         tokenized_texts = []
 
-        def batch_encode_plus(texts: list[str], **_kwargs) -> mock.Mock:
+        def mock_tokenize(texts: list[str], **_kwargs) -> mock.Mock:
             tokenized_texts.extend(texts)
             return mock.Mock(
                 input_ids=np.ones((len(texts), 4), dtype=int), attention_mask=np.ones((len(texts), 4), dtype=int)
             )
 
-        tokenizer_stage.tokenizer = mock.Mock(batch_encode_plus=batch_encode_plus)
+        tokenizer_stage.tokenizer = mock.Mock(side_effect=mock_tokenize)
 
         long_text = "0123456789ABCDEFGHIJ"
         batch = DocumentBatch(data=pd.DataFrame({"text": [long_text, "short"]}), dataset_name="test")

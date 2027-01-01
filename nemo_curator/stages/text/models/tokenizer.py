@@ -162,7 +162,7 @@ class TokenizerStage(ProcessingStage[DocumentBatch, DocumentBatch]):
             texts = texts.str.slice(0, self.max_chars)
 
         with torch.no_grad():
-            tokens = self.tokenizer.batch_encode_plus(
+            tokens = self.tokenizer(
                 texts.tolist(),
                 max_length=self.max_seq_length,
                 padding="max_length",
