@@ -51,7 +51,7 @@ pipeline = Pipeline(
             model_identifier="sentence-transformers/all-MiniLM-L6-v2",
             text_field="text",
             embedding_field="embeddings",
-            model_inference_batch_size=256,
+            model_inference_batch_size=256,  # Async GPU H2D prefetching enabled via prefetch_batches=2 by default
         ),
         ParquetWriter(path="output/", fields=["text", "embeddings"]),
     ],

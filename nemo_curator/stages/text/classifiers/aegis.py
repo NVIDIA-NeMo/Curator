@@ -162,6 +162,7 @@ class AegisModelStage(ModelStage):
         add_instruction_data_guard: bool = False,
         autocast: bool = True,
         keep_tokens: bool = False,
+        prefetch_batches: int = 2,
     ):
         super().__init__(
             model_identifier=model_identifier,
@@ -172,6 +173,7 @@ class AegisModelStage(ModelStage):
             padding_side=TOKENIZER_PADDING_SIDE,
             unpack_inference_batch=False,
             autocast=autocast,
+            prefetch_batches=prefetch_batches,
         )
 
         self.add_instruction_data_guard = add_instruction_data_guard
@@ -214,6 +216,12 @@ class AegisModelStage(ModelStage):
     def create_output_dataframe(self, df_cpu: pd.DataFrame, collected_output: dict[str, np.ndarray]) -> pd.DataFrame:
         if not self.keep_tokens:
             df_cpu = df_cpu.drop(columns=[INPUT_ID_FIELD, ATTENTION_MASK_FIELD])
+
+        if not collected_output:
+            if self.add_instruction_data_guard:
+                df_cpu[self.score_field] = pd.Series([], dtype=float, index=df_cpu.index)
+            df_cpu[self.label_field] = pd.Series([], dtype=object, index=df_cpu.index)
+            return df_cpu
 
         if self.add_instruction_data_guard:
             df_cpu[self.score_field] = collected_output[self.label_field].tolist()
@@ -408,6 +416,7 @@ class AegisClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
         use_existing_tokens (bool): Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches (int): Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -427,6 +436,7 @@ class AegisClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
     aegis_prompt_field: str | None = None
     keep_aegis_prompt_field: bool = False
     use_existing_tokens: bool = False
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -475,6 +485,7 @@ class AegisClassifier(CompositeStage[DocumentBatch, DocumentBatch]):
             add_instruction_data_guard=False,
             autocast=self.autocast,
             keep_tokens=self.keep_tokens,
+            prefetch_batches=self.prefetch_batches,
         )
         self.stages.append(model_stage)
 
@@ -567,6 +578,7 @@ class InstructionDataGuardClassifier(CompositeStage[DocumentBatch, DocumentBatch
         use_existing_tokens (bool): Whether to use the existing tokens from the input dataframe.
             If True, assume the relevant token fields are ["input_ids", "attention_mask"] and skip tokenization.
             Defaults to False.
+        prefetch_batches (int): Number of token batches to asynchronously prefetch to GPU. Defaults to 2.
 
     """
 
@@ -582,6 +594,7 @@ class InstructionDataGuardClassifier(CompositeStage[DocumentBatch, DocumentBatch
     autocast: bool = True
     keep_tokens: bool = False
     use_existing_tokens: bool = False
+    prefetch_batches: int = 2
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -620,6 +633,7 @@ class InstructionDataGuardClassifier(CompositeStage[DocumentBatch, DocumentBatch
             add_instruction_data_guard=True,
             autocast=self.autocast,
             keep_tokens=self.keep_tokens,
+            prefetch_batches=self.prefetch_batches,
         )
         self.stages.append(model_stage)
 
