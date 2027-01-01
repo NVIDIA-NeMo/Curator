@@ -14,8 +14,13 @@
 
 """Audio worker resource observations and calibration boundaries."""
 
+import time
+
+import pytest
+import torch
+
 from nemo_curator.stages.audio.audio_agent import calibration
-from nemo_curator.stages.audio.utils import resource_probe_metrics
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor, resource_probe_metrics
 
 
 def test_runtime_resource_probe_keeps_worker_lifetime_memory_out_of_calibration() -> None:
@@ -41,3 +46,43 @@ def test_runtime_resource_probe_keeps_worker_lifetime_memory_out_of_calibration(
     )
 
     assert measured["scorer"] == {"throughput": 2.5, "source": "measured"}
+
+
+def _sampled(monitor: GpuUtilizationMonitor) -> GpuUtilizationMonitor:
+    """Start the monitor, wait for its first sample (or for sampling to give up), then stop it."""
+    monitor.start()
+    deadline = time.monotonic() + 5
+    while not monitor._samples and monitor._thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    monitor.stop()
+    return monitor
+
+
+def test_gpu_utilization_monitor_reports_means_only_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "utilization", lambda gpu: (10, 30)[gpu])
+
+    monitor = _sampled(GpuUtilizationMonitor(interval_s=0.01))
+
+    assert monitor.metrics() == {
+        "gpu_utilization_mean_pct": 20,
+        "gpu_utilization_samples": len(monitor._samples),
+        "gpu_utilization_mean_pct_gpu0": 10,
+        "gpu_utilization_mean_pct_gpu1": 30,
+    }
+
+    disabled = GpuUtilizationMonitor(enabled=False).start()
+    disabled.stop()
+    assert disabled._thread is None
+    assert disabled.metrics() == {}
+
+
+def test_gpu_utilization_monitor_survives_a_sampling_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_nvml(_gpu: int) -> int:
+        msg = "nvidia-ml-py does not seem to be installed"
+        raise ModuleNotFoundError(msg)
+
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "utilization", no_nvml)
+
+    assert _sampled(GpuUtilizationMonitor(interval_s=0.01)).metrics() == {}

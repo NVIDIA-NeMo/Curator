@@ -38,6 +38,7 @@ from nemo_curator.stages.audio.tagging.merge_alignment_diarization import MergeA
 from nemo_curator.stages.audio.tagging.prepare_module_segments import PrepareModuleSegmentsStage
 from nemo_curator.stages.audio.tagging.resample_audio import ResampleAudioStage
 from nemo_curator.stages.audio.tagging.split import JoinSplitAudioMetadataStage, SplitLongAudioStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
@@ -351,6 +352,7 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
     diarization_embedding_batch_size: int = 128,
     use_cuda_graphs: bool = True,
     execution_mode: str | None = None,
+    gpu_utilization: bool = False,
     **kwargs,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Run the full audio-tagging pipeline on pre-staged audio and models."""
@@ -490,8 +492,10 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
     )
 
     logger.info(pipeline.describe())
+    gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization).start()
     results = pipeline.run(exc)
     run_time_taken = time.perf_counter() - run_start_time
+    gpu_monitor.stop()
     output_metrics = _validate_outputs(results, final_manifest, num_input_rows)
 
     logger.success(
@@ -503,6 +507,7 @@ def run_audio_tagging_benchmark(  # noqa: PLR0913
             "is_success": True,
             "time_taken_s": run_time_taken,
             **output_metrics,
+            **gpu_monitor.metrics(),
             "throughput_tasks_per_sec": num_input_rows / run_time_taken if run_time_taken > 0 else 0,
             "throughput_audio_hours_per_hour": (
                 output_metrics["total_audio_duration_hours"] * 3600 / run_time_taken if run_time_taken > 0 else 0
@@ -603,6 +608,9 @@ def main() -> int:
         help="Xenna execution mode. Defaults to streaming; ignored by other executors.",
     )
 
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )
