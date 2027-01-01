@@ -36,6 +36,10 @@ from nemo_curator.stages.text.utils.text_utils import (
     get_word_splitter,
 )
 
+# The characters regex_alphanum matches, as bytes. All are ASCII, so none of them
+# can be part of the UTF-8 encoding of another character.
+_ALPHANUM_BYTES = bytes(i for i in range(128) if regex_alphanum.fullmatch(chr(i)))
+
 
 class NonAlphaNumericFilter(DocumentFilter):
     """
@@ -52,7 +56,12 @@ class NonAlphaNumericFilter(DocumentFilter):
     def score_document(self, text: str) -> float:
         nchar = len(text)
         # Remove the document if it is empty
-        return (nchar - len(regex_alphanum.findall(text))) / nchar if nchar > 0 else 1.0
+        if nchar == 0:
+            return 1.0
+        # Count by deleting from the encoded text: much faster than one match per character
+        data = text.encode("utf-8", "surrogatepass")
+        num_alphanum = len(data) - len(data.translate(None, _ALPHANUM_BYTES))
+        return (nchar - num_alphanum) / nchar
 
     def keep_document(self, score: float) -> bool:
         return score <= self._cutoff
