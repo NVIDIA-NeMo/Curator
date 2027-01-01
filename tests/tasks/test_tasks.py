@@ -15,8 +15,10 @@
 import contextlib
 from dataclasses import dataclass
 
+import pytest
+
 from nemo_curator.stages.base import ProcessingStage
-from nemo_curator.tasks import Task
+from nemo_curator.tasks import FileGroupTask, Task
 
 
 @dataclass
@@ -103,6 +105,27 @@ class TestSetTaskId:
         t = _sample_task()
         t._set_task_id("root", "abc123")
         assert t.task_id == "root_abc123"
+
+
+@pytest.mark.parametrize(
+    ("task_id", "source_id"),
+    [
+        ("0_5", "5"),  # one parent: the positional index
+        ("0_3_0", "3_0"),  # several parents: the trailing index alone is not unique
+        ("rabc123", "rabc123"),  # ambiguous-mapping fallback id
+    ],
+)
+def test_get_source_id_without_content_id(task_id: str, source_id: str) -> None:
+    t = _sample_task()
+    t.task_id = task_id
+    assert t.get_source_id() == source_id
+
+
+def test_get_source_id_with_content_id_ignores_parent_position() -> None:
+    """The content id alone, so reordering the source stage's inputs keeps it stable."""
+    t = FileGroupTask(dataset_name="test", data=["a.parquet"])
+    t._set_task_id("0_3", t.get_deterministic_id())
+    assert t.get_source_id() == t.get_deterministic_id()
 
 
 def test_get_deterministic_id_defaults_to_none():
