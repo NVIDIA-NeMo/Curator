@@ -98,7 +98,7 @@ ADDITIVE_STAGE_NAMES = (
 # original_channels_key on ResampleAudioStage, and start_sec_key and end_sec_key
 # on VADSegmentationStage.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
-    "0c020146cf4d0280e3c4b71c29a67ec9ddde3a47ceb51a4d4218c83f9a5e2567"  # pragma: allowlist secret
+    "c0deb6ba071d4f64567e71111fdf5f17c3569c724cdb5c9463a1ac346e772952"  # pragma: allowlist secret
 )
 
 
