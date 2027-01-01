@@ -18,11 +18,9 @@ Simplified version of the tools/merge_datasets.py script from the Megatron-LM li
 """
 
 import argparse
-import gc
 import os
 import shutil
 import struct
-from collections.abc import Iterable
 from types import TracebackType
 
 import numpy as np
@@ -55,23 +53,15 @@ def extract_index_contents(idx_path: str) -> tuple[np.ndarray, np.ndarray, type[
 
         offset = stream.tell()
 
-    bin_buffer_mmap = np.memmap(idx_path, mode="r", order="C")
-    bin_buffer = memoryview(bin_buffer_mmap)
-
-    sequence_lengths = np.frombuffer(bin_buffer, dtype=np.int32, count=sequence_count, offset=offset)
-
-    sequence_pointers = np.frombuffer(
-        bin_buffer,
-        dtype=np.int64,
-        count=sequence_count,
-        offset=offset + sequence_lengths.nbytes,
-    )
-    document_indices = np.frombuffer(
-        bin_buffer,
-        dtype=np.int64,
-        count=document_count,
-        offset=offset + sequence_lengths.nbytes + sequence_pointers.nbytes,
-    )
+    index_mmap = np.memmap(idx_path, mode="r", order="C")
+    try:
+        buffer = memoryview(index_mmap)
+        sequence_lengths = np.frombuffer(buffer, dtype=np.int32, count=sequence_count, offset=offset).copy()
+        documents_offset = offset + sequence_lengths.nbytes + sequence_count * np.dtype(np.int64).itemsize
+        document_indices = np.frombuffer(buffer, dtype=np.int64, count=document_count, offset=documents_offset).copy()
+        del buffer
+    finally:
+        index_mmap._mmap.close()
 
     return sequence_lengths, document_indices, dtype
 
@@ -129,18 +119,16 @@ class _IndexWriter:
 
     def write(
         self,
-        sequence_lengths: Iterable[int | np.integer],
-        document_indices: Iterable[int | np.integer],
+        sequence_lengths: np.ndarray,
+        document_indices: np.ndarray,
     ) -> None:
         """Write the index (.idx) file
 
         Args:
             sequence_lengths (List[int]): The length of each sequence
 
-            document_indices (List[int]): The sequence indices demarcating the end of each document
+            document_indices (np.ndarray): The sequence indices demarcating the end of each document
         """
-        sequence_pointers = self._sequence_pointers(sequence_lengths)
-
         # the number of sequences in the dataset
         sequence_count = len(sequence_lengths)
         self.idx_writer.write(struct.pack("<Q", sequence_count))
@@ -150,30 +138,12 @@ class _IndexWriter:
         self.idx_writer.write(struct.pack("<Q", document_count))
 
         # the number of tokens per sequence
-        self.idx_writer.write(np.array(sequence_lengths, dtype=np.int32).tobytes(order="C"))
-
-        # the byte offsets for all sequences
-        self.idx_writer.write(np.array(sequence_pointers, dtype=np.int64).tobytes(order="C"))
-
-        # the sequence indices marking the end of each document
-        self.idx_writer.write(np.array(document_indices, dtype=np.int64).tobytes(order="C"))
-
-    def _sequence_pointers(self, sequence_lengths: Iterable[int | np.integer]) -> list[int]:
-        """Build the sequence pointers per the sequence lengths and dtype size
-
-        Args:
-            sequence_lengths (List[int]): The length of each sequence
-
-        Returns:
-            List[int]: The pointer to the beginning of each sequence
-        """
-        itemsize = np.int64(4 if self.dtype == np.int32 else 2)
-        curr_ptr = np.int64(0)
-        list_ptr = []
-        for length in sequence_lengths:
-            list_ptr.append(curr_ptr.item())
-            curr_ptr += length * itemsize
-        return list_ptr
+        self.idx_writer.write(sequence_lengths.astype(np.int32, copy=False).tobytes(order="C"))
+        lengths = np.asarray(sequence_lengths, dtype=np.int64)
+        itemsize = 4 if self.dtype == np.int32 else 2
+        pointers = (np.cumsum(lengths, dtype=np.int64) - lengths) * itemsize
+        self.idx_writer.write(pointers.tobytes(order="C"))
+        self.idx_writer.write(document_indices.astype(np.int64, copy=False).tobytes(order="C"))
 
 
 class IndexedDatasetBuilder:
@@ -192,8 +162,9 @@ class IndexedDatasetBuilder:
         self.data_file = open(bin_path, "wb")  # noqa: SIM115
         self.dtype = dtype
 
-        self.sequence_lengths = []
-        self.document_indices = [0]
+        self.sequence_lengths: list[np.ndarray] = []
+        self.document_indices: list[tuple[np.ndarray, int]] = []
+        self.sequence_count = 0
 
     def add_index(self, path_prefix: str) -> None:
         """Add an entire IndexedDataset to the dataset
@@ -205,17 +176,14 @@ class IndexedDatasetBuilder:
         sequence_lengths, document_indices, dtype = extract_index_contents(path_prefix + ".idx")
         assert dtype == self.dtype  # noqa: S101
 
-        offset = len(self.sequence_lengths)
-        self.sequence_lengths.extend(sequence_lengths)
-        self.document_indices.extend((offset + document_indices)[1:])
-
-        # Free up memory to make space for new indices
-        del sequence_lengths, document_indices
-        gc.collect()
+        offset = self.sequence_count
+        self.sequence_lengths.append(sequence_lengths)
+        self.document_indices.append((document_indices[1:], offset))
+        self.sequence_count += len(sequence_lengths)
 
         # Concatenate data
         with open(path_prefix + ".bin", "rb") as f:
-            shutil.copyfileobj(f, self.data_file)
+            shutil.copyfileobj(f, self.data_file, length=8 * 1024 * 1024)
 
     def finalize(self, idx_path: str) -> None:
         """Clean up and write the index (.idx) file
@@ -225,7 +193,32 @@ class IndexedDatasetBuilder:
         """
         self.data_file.close()
         with _IndexWriter(idx_path, self.dtype) as writer:
-            writer.write(self.sequence_lengths, self.document_indices)
+            sequence_count = self.sequence_count
+            document_count = 1 + sum(len(indices) for indices, _ in self.document_indices)
+            writer.idx_writer.write(struct.pack("<Q", sequence_count))
+            writer.idx_writer.write(struct.pack("<Q", document_count))
+
+            chunk_size = 1_000_000
+            for prefix_lengths in self.sequence_lengths:
+                for start in range(0, len(prefix_lengths), chunk_size):
+                    chunk = prefix_lengths[start : start + chunk_size].astype(np.int32)
+                    writer.idx_writer.write(chunk.tobytes(order="C"))
+
+            pointer_offset = 0
+            itemsize = 4 if self.dtype == np.int32 else 2
+            for prefix_lengths in self.sequence_lengths:
+                for start in range(0, len(prefix_lengths), chunk_size):
+                    chunk = prefix_lengths[start : start + chunk_size].astype(np.int64)
+                    pointers = (np.cumsum(chunk, dtype=np.int64) - chunk) * itemsize + pointer_offset
+                    writer.idx_writer.write(pointers.tobytes(order="C"))
+                    if len(chunk):
+                        pointer_offset += int(chunk.sum(dtype=np.int64)) * itemsize
+
+            writer.idx_writer.write(np.array([0], dtype=np.int64).tobytes())
+            for indices, offset in self.document_indices:
+                for start in range(0, len(indices), chunk_size):
+                    chunk = indices[start : start + chunk_size] + offset
+                    writer.idx_writer.write(chunk.astype(np.int64, copy=False).tobytes(order="C"))
 
 
 def get_args() -> argparse.Namespace:
