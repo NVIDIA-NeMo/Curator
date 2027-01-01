@@ -637,6 +637,10 @@ class TestHeuristicFilters:
         )
         assert all_equal(expected_data, filtered_data), f"Expected {expected_data} but got {filtered_data}"
 
+    def test_whitespace_counts_each_listed_character(self) -> None:
+        # The non-breaking space is not in the list
+        assert WhiteSpaceFilter().score_document("a\t\n\r\b \u00a0bcd") == 0.5
+
     def test_whitespace(self) -> None:
         dataset = list_to_dataset(["\t\n\r", "good", "50%\n\n\n", "123\b"])
         filters = ScoreFilter(WhiteSpaceFilter())
