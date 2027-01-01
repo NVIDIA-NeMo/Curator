@@ -434,7 +434,9 @@ class WordsWithoutAlphabetsFilter(DocumentFilter):
         num_english_alpha = 0
         words = self._word_splitter(text.strip())
         for word in words:
-            if regex_alpha.search(word):
+            # isalpha() answers most words without running the regex, which also
+            # accepts alphabetic marks that isalpha() rejects
+            if word.isalpha() or regex_alpha.search(word):
                 num_english_alpha += 1
 
         return num_english_alpha / len(words) if words else 0.0
