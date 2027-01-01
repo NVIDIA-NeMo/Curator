@@ -142,31 +142,31 @@ Below, we highlight practical ways to configure batch sizes and memory-aware ope
 
 ### 1. Batch Processing
 
-Process data in manageable chunks by controlling file partitioning:
+For files with variable sizes, prefer size-based partitioning and start with a conservative target such as 256 MB:
 
 ```python
 from nemo_curator.stages.text.io.reader import JsonlReader
 
-# Read with controlled partition sizes
 reader = JsonlReader(
     file_paths="jsonl_input/",
-    files_per_partition=50,  # Process 50 files at a time
-    # blocksize="1GB"  # Alternative: control memory usage per data batch
+    blocksize="256MB",
 )
 ```
+
+The same approach applies to Parquet:
 
 ```python
 from nemo_curator.stages.text.io.reader import ParquetReader
 
-# Read with controlled partition sizes
 reader = ParquetReader(
     file_paths="parquet_input/",
-    files_per_partition=50,  # Process 50 files at a time
-    # blocksize="1GB"  # Alternative: control memory usage per data batch
+    blocksize="256MB",
 )
 ```
 
-Setting an appropriate `files_per_partition` or `blocksize` is important because it controls how much data is loaded into memory at once and flows through your pipeline stages. Smaller batches reduce memory usage but may decrease throughput, while larger batches improve processing speed at the cost of higher memory consumption. Choose values based on your available memory and dataset characteristics.
+`files_per_partition` is count-based, not a byte limit. For example, grouping eight files that are each close to 512 MB can create a file-group task approaching 4 GB before parsing and in-memory expansion. The partitioning stage warns when a group exceeds its configured storage-size target (512 MB by default), but the warning does not split an oversized group automatically. Use `files_per_partition` only when file sizes are reasonably uniform and the resulting group size has been measured.
+
+`blocksize` groups files using their stored sizes; it is not a guarantee about peak RAM. Compressed files can expand substantially while being parsed, and a single file larger than the target is not split by the reader. Use `nemo_curator.utils.split_large_files` to split individual oversized files before reading them. Do not set `files_per_partition` and `blocksize` together; choose one partitioning strategy.
 
 ### 2. Memory-Aware Operations
 
