@@ -133,8 +133,7 @@ class UrlsFilter(DocumentFilter):
         self._url_regex = re.compile(url_regex) if isinstance(url_regex, str) else (url_regex or regex_url)
 
     def score_document(self, text: str) -> float:
-        all_urls = self._url_regex.findall(text)
-        url_chars = sum([len(url) for url in all_urls])
+        url_chars = sum(match.end() - match.start() for match in self._url_regex.finditer(text))
         nchar = len(text)
         # Remove if the document is empty
         return url_chars / nchar if nchar > 0 else 1.0
