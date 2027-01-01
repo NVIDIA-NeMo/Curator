@@ -76,6 +76,10 @@ python nemo_curator/utils/split_large_files.py \
     --target-size-mb 128
 ```
 
+Each JSONL or Parquet shard uses the name `<stem>_<source-path-hash>_<index>.<ext>` so that inputs with the same filename in different directories can share an output directory.
+
+Use a **fresh output directory** when upgrading from the older `<stem>_<index>.<ext>` naming scheme, moving inputs, replacing file contents at the same path, or changing `--target-size-mb`. The hash identifies only the source path. If a rerun produces fewer shards, files with higher indices remain in the directory. Readers can then pick up duplicate or outdated records.
+
 ### Software and model assets
 
 From a NeMo Curator checkout:
