@@ -16,14 +16,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "benchmarking"))
 
-from runner.sinks.slack_sink import SlackParentMessage, SlackSink
+from runner.sinks.slack_sink import SlackMessage, SlackParentMessage, SlackSink
 
 
 def _section_texts(blocks: list[dict[str, Any]]) -> list[str]:
@@ -106,3 +105,14 @@ def test_slack_sink_can_limit_entry_replies_to_failures_or_warnings(monkeypatch:
     assert sink._should_post_benchmark_entry_message({"success": True}, []) is False
     assert sink._should_post_benchmark_entry_message({"success": True}, ["warning"])
     assert sink._should_post_benchmark_entry_message({"success": False}, [])
+
+
+@pytest.mark.parametrize("metric", ["optional", "time_taken_s", "input_text_bytes"])
+@pytest.mark.parametrize(("value", "expected"), [(None, "null"), ("", " "), ("null", "null")])
+def test_slack_metric_display_does_not_change_durable_values(metric: str, value: object, expected: str) -> None:
+    result = {"metrics": {metric: value}}
+    message = SlackMessage("entry", result, metrics=[metric], pings=[])
+    table = next(block for block in message.to_slack_blocks() if block["type"] == "table")
+    cell = table["rows"][0][1]["elements"][0]["elements"][0]
+    assert cell["text"] == expected
+    assert result["metrics"][metric] == value

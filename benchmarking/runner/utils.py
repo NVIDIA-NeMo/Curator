@@ -43,11 +43,9 @@ except ImportError:
     import logging as logger
 
 
-# TODO: This utility contains some special cases for Slack JSON messages used in the Slack sink.
-# Consider moving these special cases to the Slack sink itself.
 def get_obj_for_json(obj: object) -> object:
     """
-    Convert common objects used in the benchmark framework to JSON-friendly primitives.
+    Convert framework objects to JSON-friendly values, preserving native JSON scalars.
     """
     if isinstance(obj, dict):
         retval = {get_obj_for_json(k): get_obj_for_json(v) for k, v in obj.items()}
@@ -55,10 +53,6 @@ def get_obj_for_json(obj: object) -> object:
         retval = [get_obj_for_json(item) for item in obj]
     elif isinstance(obj, Path):
         retval = str(obj)
-    elif obj is None:  # special case for Slack: JSON null not allowed, convert to string
-        retval = "null"
-    elif isinstance(obj, str) and len(obj) == 0:  # special case for Slack: empty strings not allowed
-        retval = " "
     else:
         retval = obj
     return retval

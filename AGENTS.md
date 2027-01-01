@@ -33,6 +33,8 @@ The full procedure and guardrails live in
 
 ## Key rules
 
+- **Benchmarks**: before changing benchmark code, read
+  [`benchmarking/AGENTS.md`](benchmarking/AGENTS.md).
 - **Development environment**: run Python tools and tests in an existing virtual
   environment where NeMo Curator is installed, or in the project Docker image.
   Do not create or sync another environment unless explicitly requested.
