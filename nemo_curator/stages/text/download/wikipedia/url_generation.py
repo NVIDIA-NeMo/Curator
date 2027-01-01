@@ -72,7 +72,9 @@ class WikipediaUrlGenerator(URLGenerator):
         Returns:
             List of URLs for Wikipedia dump files
         """
-        wiki_index_url = urljoin(self.wikidumps_index_prefix, f"{self.language}wiki")
+        # Dump directories use the wiki database name, which spells the hyphens of a
+        # language code as underscores (e.g. zh-yue -> zh_yuewiki).
+        wiki_index_url = urljoin(self.wikidumps_index_prefix, f"{self.language.replace('-', '_')}wiki")
 
         dump_date = self.dump_date
         if not dump_date:
