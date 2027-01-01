@@ -7,11 +7,18 @@ Qwen3-ASR, and writes `european_qwen_omni_asr.jsonl`, which
 commands that run this stage, after the [metadata stage](../../metadata/README.md) and before the
 [text stage](../../text_pipeline/README.md).
 
+[pipeline_sharded.yaml](pipeline_sharded.yaml) runs stages 3 to 10 between a shard reader and a per-shard writer; see
+the [sharded ASR example](../README.md#sharded-asr-example).
+
 ## Languages and what each model gets
 
 | Languages | Qwen3-Omni (primary) | Qwen3-ASR (recovery) |
 | --- | --- | --- |
 | German (`de`), Spanish (`es`), French (`fr`), Italian (`it`), Portuguese (`pt`), Russian (`ru`), Dutch (`nl`), Chinese (`zh`), Japanese (`ja`), Korean (`ko`), Arabic (`ar`), Indonesian (`id`), Vietnamese (`vi`), Turkish (`tr`) | [prompts/omni_asr.yaml](prompts/omni_asr.yaml), with `{language}` replaced by the language name: "Transcribe the German audio into text exactly as the speaker says it. Write numbers as spoken words." | The language name, e.g. `German`; no prompt |
+
+[prompts/omni_reference_improvement.yaml](prompts/omni_reference_improvement.yaml) is not used by `pipeline.yaml`: it is
+the prompt these languages get when Qwen3-Omni revises existing human transcripts; see
+[Clips with human transcripts](../README.md#clips-with-human-transcripts).
 
 ## Stages
 

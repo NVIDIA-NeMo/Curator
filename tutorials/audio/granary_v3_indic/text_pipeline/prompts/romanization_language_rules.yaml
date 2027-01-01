@@ -1,0 +1,233 @@
+# Copyright (c) 2027, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Per-language romanization guidance, spliced into {language_rules} of prompts.romanization by source_lang.
+romanization_language_rules:
+  as: |-
+    ### Assamese pronunciation
+    - Preserve phonetic distinctions in Assamese Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Assamese word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): moi, aji, goi, asu.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "মই আজি অফিছলৈ গৈ আছোঁ।", "romanized": "moi aji officeloi goi asu."}
+    {"source": "এই phoneটো নতুন।", "romanized": "ei phonto notun."}
+  bn: |-
+    ### Bengali pronunciation
+    - Preserve phonetic distinctions in Bengali Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Bengali word with a similarly spelled English word; no translation is allowed.
+    - Preserve the complete Bengali suffix and its vowel; do not shorten it or add a hyphen between a stem and suffix.
+    - A clearly dictated initialism in native letter names may become one lowercase Latin acronym, as in the source convention; do not change the case or spacing of an acronym already supplied in Latin.
+
+    Roman spelling hints from the source (not replacement words): ami, aaj, jachchhi.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "এই phone নতুন।", "romanized": "ei phone notun."}
+  gu: |-
+    ### Gujarati pronunciation
+    - Preserve phonetic distinctions in Gujarati Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Gujarati word with a similarly spelled English word; no translation is allowed.
+    - Preserve Gujarati plural and postposition morphology in Roman form; do not replace a Gujarati plural ending with English s.
+    - Keep number words in the language actually supplied, including English years or point expressions; do not translate them into Gujarati.
+
+    Roman spelling hints from the source (not replacement words): hun, aaje, jaun, chhun.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "હું આજે ઑફિસ જાઉં છું.", "romanized": "hun aaje office jaun chhun."}
+    {"source": "આ phone નવો છે.", "romanized": "aa phone navo chhe."}
+  hi: |-
+    ### Hindi pronunciation
+    - Use conventional Roman Hindi word spellings, not mechanical vowel expansion: जी is ji. Preserve meaningful vowel, nasal, and aspiration distinctions (main, aaj, hoon); recognizable English words use standard English spelling.
+    - Recognizable English words inside a brand, shop, or product name retain their English lexical identity; romanize Indian personal/place names without replacing them with a different name.
+    - A clearly dictated initialism in native letter names may become one uppercase Latin acronym; do not change already-Latin spelling or spacing.
+
+    Roman spelling hints from the source (not replacement words): main, aaj, ja, raha, hoon.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "मैं आज ऑफिस जा रहा हूँ।", "romanized": "main aaj office ja raha hoon."}
+    {"source": "यह phone नया है।", "romanized": "yah phone naya hai."}
+    {"source": "हलो मैम", "romanized": "hello ma'am"}
+    {"source": "जी हाँ", "romanized": "ji haan"}
+  kn: |-
+    ### Kannada pronunciation
+    - Preserve phonetic distinctions in Kannada Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Kannada word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): naanu, indu, hoguttiddene.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ನಾನು ಇಂದು ಆಫೀಸ್‌ಗೆ ಹೋಗುತ್ತಿದ್ದೇನೆ.", "romanized": "naanu indu officege hoguttiddene."}
+    {"source": "ಈ phone ಹೊಸದು.", "romanized": "ee phone hosadu."}
+  ml: |-
+    ### Malayalam pronunciation
+    - Preserve phonetic distinctions in Malayalam Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Malayalam word with a similarly spelled English word; no translation is allowed.
+    - Preserve vowel-initial suffixes in full when romanizing an English stem plus Malayalam suffix; do not shorten them or insert an unspoken y/v glide.
+    - Respect colloquial Malayalam spellings, chillu forms, native words, and established loanwords; do not normalize them to a more standard word or translate them.
+
+    Roman spelling hints from the source (not replacement words): njan, innu, pokunnu.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ഞാൻ ഇന്ന് ഓഫീസിൽ പോകുന്നു.", "romanized": "njan innu officil pokunnu."}
+    {"source": "ഈ phone പുതിയതാണ്.", "romanized": "ee phone puthiyathaanu."}
+  mr: |-
+    ### Marathi pronunciation
+    - Preserve phonetic distinctions in Marathi Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Marathi word with a similarly spelled English word; no translation is allowed.
+    - Keep Marathi suffixes and postpositions attached exactly where the input attaches them; do not add or remove a boundary.
+    - Respect established Marathi loanwords and the pronunciation represented by the actual vowel signs and conjuncts; do not first respell the native word.
+
+    Roman spelling hints from the source (not replacement words): mi, aaj, jaat, aahe.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "मी आज ऑफिसला जात आहे.", "romanized": "mi aaj officela jaat aahe."}
+    {"source": "हा phone नवीन आहे.", "romanized": "ha phone naveen aahe."}
+  or: |-
+    ### Odia pronunciation
+    - Preserve phonetic distinctions in Odia Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Odia word with a similarly spelled English word; no translation is allowed.
+    - Respect supplied Odia halants and consonant clusters: preserve the intended final consonant/cluster without inserting an unspoken vowel, dropping a consonant, or splitting the stem.
+    - Keep source suffix attachment and the lexical identity of English words; do not replace an unusual English term with a more familiar one.
+
+    Roman spelling hints from the source (not replacement words): mun, aji, jauchhi.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ମୁଁ ଆଜି ଅଫିସକୁ ଯାଉଛି।", "romanized": "mun aji officeku jauchhi."}
+    {"source": "ଏହି phone ନୂଆ।", "romanized": "ehi phone nua."}
+  pa: |-
+    ### Punjabi pronunciation
+    - Preserve phonetic distinctions in Punjabi Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Punjabi word with a similarly spelled English word; no translation is allowed.
+    - Respect source Gurmukhi spelling, including whether nukta is present; do not respell an English loanword in native script before romanizing it.
+    - Preserve separately spoken letter words when they are not clearly one initialism; do not invent a fused word.
+
+    Roman spelling hints from the source (not replacement words): main, ajj, ja, riha, haan.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ਮੈਂ ਅੱਜ ਆਫ਼ਿਸ ਜਾ ਰਿਹਾ ਹਾਂ।", "romanized": "main ajj office ja riha haan."}
+    {"source": "ਇਹ phone ਨਵਾਂ ਹੈ।", "romanized": "eh phone navaan hai."}
+  ta: |-
+    ### Tamil pronunciation
+    - Preserve phonetic distinctions in Tamil Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Tamil word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): naan, indru, pogiren.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "நான் இன்று ஆபிஸுக்கு போகிறேன்.", "romanized": "naan indru officekku pogiren."}
+    {"source": "இந்த phone புதியது.", "romanized": "intha phone pudhiyathu."}
+  te: |-
+    ### Telugu pronunciation
+    - Preserve phonetic distinctions in Telugu Romanization. In particular Telugu aspirated consonants usually retain h: ఖ=kh, ఘ=gh, ఛ=chh, ఝ=jh, ఠ/థ=th, ఢ/ధ=dh, భ=bh, ఫ=ph. Write Telugu long vowels consistently (ఆ=aa, ఈ=ee, ఊ=oo, ఏ=ee, ఓ=oo). The retroflex/dental pairs ట/త and డ/ద may both be written t and d, as natural Tenglish does, but whichever choice is made must be consistent across the whole output. Do not replace a Telugu word with a similarly spelled English word; no translation is allowed.
+    - Apply the supplied vowel mappings to dependent vowel signs within complete Telugu words as well as independent letters.
+    - Keep a native plural/case suffix in Roman form even on an English root; do not turn it into an English plural. An English plural explicitly present in the source remains that plural.
+    - Preserve every English stem in a multiword expression and the actual suffix/part of speech; never change a source adjective into an adverb.
+
+    Roman spelling hints from the source (not replacement words): nenu, ledu, undi, unnaru, avunu.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "సీమ Zoom meetingలో vi, video అంది.", "romanized": "Seema Zoom meetinglo vi, video andi."}
+    {"source": "అతనికి భయం లేదు.", "romanized": "ataniki bhayam ledu."}
+    {"source": "అవును నేను|", "romanized": "avunu nenu|"}
+    {"source": "అతను ఆఫీసులో ఉన్నాడు.", "romanized": "atanu officelo unnaadu."}
+    {"source": "నేను call చేశాను ౨ సార్లు.", "romanized": "nenu call chesaanu 2 saarlu."}
+    {"source": "అతను వచ్చాడు।", "romanized": "atanu vacchaadu."}
+    {"source": "బాటిల్ లాగా గ్రీన్ జోన్లోకి వెళ్ళాం.", "romanized": "bottle laaga green zoneloki vellaam."}
+    {"source": "హ్యాపీగా షెల్ స్లాష్ బిన్", "romanized": "happyga shell slash bin"}
+    {"source": "brakes లేవు degrees అక్షం.", "romanized": "brakes levu degrees aksham."}
+  ur: |-
+    ### Urdu pronunciation
+    - Preserve phonetic distinctions in Urdu Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Urdu word with a similarly spelled English word; no translation is allowed.
+    - Recognize clearly English lexical items, units, spoken English numbers, and identifiable foreign names written phonetically in Urdu, without replacing them with Urdu synonyms or digits.
+    - Keep established Urdu vocabulary, South Asian names, and communities as the same lexical items in Roman form, rather than guessing an English lookalike.
+
+    Roman spelling hints from the source (not replacement words): main, aaj, ja, raha, hoon.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "میں آج آفس جا رہا ہوں۔", "romanized": "main aaj office ja raha hoon."}
+    {"source": "یہ phone نیا ہے۔", "romanized": "yeh phone naya hai."}
+  brx: |-
+    ### Bodo pronunciation
+    - Preserve phonetic distinctions in Bodo Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Bodo word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): ang, dinai, thangdong.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "आं दिनै ऑफिसाव थांदों।", "romanized": "ang dinai officeao thangdong."}
+    {"source": "बे phone गोदान।", "romanized": "be phone gwdan."}
+  doi: |-
+    ### Dogri pronunciation
+    - Preserve phonetic distinctions in Dogri Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Dogri word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): main, ajj, ja, reha, aan.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "मैं अज्ज ऑफिस जा रेहा आं।", "romanized": "main ajj office ja reha aan."}
+    {"source": "एह phone नमां ऐ।", "romanized": "eh phone namaan ai."}
+  kok: |-
+    ### Konkani pronunciation
+    - Preserve phonetic distinctions in Konkani Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Konkani word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): hanv, aiz, vatam.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "हांव आयज ऑफिसाक वतां।", "romanized": "hanv aiz officeak vatam."}
+    {"source": "हो phone नवो आसा।", "romanized": "ho phone novo asa."}
+  ks: |-
+    ### Kashmiri pronunciation
+    - Preserve phonetic distinctions in Kashmiri Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Kashmiri word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): bah, chhus, az, gachhaan.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "بہٕ چھُس اَز آفس گَچھان۔", "romanized": "bah chhus az office gachhaan."}
+    {"source": "یِہ phone چھُ نَو۔", "romanized": "yih phone chhu nav."}
+  mai: |-
+    ### Maithili pronunciation
+    - Preserve phonetic distinctions in Maithili Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Maithili word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): ham, aai, ja, rahal, chhi.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "हम आइ ऑफिस जा रहल छी।", "romanized": "ham aai office ja rahal chhi."}
+    {"source": "ई phone नव अछि।", "romanized": "ee phone nav achhi."}
+  mni: |-
+    ### Manipuri (Meitei) pronunciation
+    - Preserve phonetic distinctions in Manipuri (Meitei) Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Manipuri (Meitei) word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): ei, ngasi, chatli.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ꯑꯩ ꯉꯁꯤ ꯑꯣꯐꯤꯁꯇꯥ ꯆꯠꯂꯤ꯫", "romanized": "ei ngasi officeta chatli."}
+    {"source": "ꯃꯁꯤ phone ꯑꯅꯧ ꯑꯣꯏ꯫", "romanized": "masi phone anou oi."}
+  ne: |-
+    ### Nepali pronunciation
+    - Preserve phonetic distinctions in Nepali Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Nepali word with a similarly spelled English word; no translation is allowed.
+    - Everyday naturalized loanwords are native vocabulary when used that way; romanize them without substituting English synonyms or forcing a different native spelling.
+    - Preserve Nepali plural and postposition morphology and the actual supplied vowel/nasal spelling; do not correct it to Hindi conventions.
+
+    Roman spelling hints from the source (not replacement words): ma, aaja, jaandaichhu.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "म आज अफिस जाँदैछु।", "romanized": "ma aaja office jaandaichhu."}
+    {"source": "यो phone नयाँ छ।", "romanized": "yo phone nayaan chha."}
+  sa: |-
+    ### Sanskrit pronunciation
+    - Preserve phonetic distinctions in Sanskrit Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Sanskrit word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): aham, adya, gachchhaami.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "अहम् अद्य ऑफिस गच्छामि।", "romanized": "aham adya office gachchhaami."}
+    {"source": "इदम् phone नवम् अस्ति।", "romanized": "idam phone navam asti."}
+  sat: |-
+    ### Santali pronunciation
+    - Preserve phonetic distinctions in Santali Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Santali word with a similarly spelled English word; no translation is allowed.
+
+    Roman spelling hints from the source (not replacement words): in, tehen, sened, kana.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "ᱤᱧ ᱛᱮᱦᱮᱧ ᱚᱯᱷᱤᱥᱛᱮ ᱥᱮᱱᱮᱫ ᱠᱟᱱᱟ᱾", "romanized": "in tehen officete sened kana."}
+    {"source": "ᱱᱚᱶᱟ phone ᱱᱟᱣᱟ ᱠᱟᱱᱟ᱾", "romanized": "nowa phone nawa kana."}
+  sd: |-
+    ### Sindhi pronunciation
+    - Preserve phonetic distinctions in Sindhi Romanization: use one consistent, readable ASCII scheme without diacritics, keep the distinctions natural Roman typing keeps (aspirated consonants keep h, long vowels written aa/ee/oo), and make the same choice for the same letter throughout the output. Do not replace a Sindhi word with a similarly spelled English word; no translation is allowed.
+    - Sindhi can be supplied in Devanagari or Perso-Arabic. Romanize the actual input script without converting to another native script first.
+    - Treat full words as lexical units; a consonant or number-like prefix inside an ordinary Sindhi word is not a number. Never digitize a native word fragment.
+
+    Roman spelling hints from the source (not replacement words): aaun, ajj, vindo, aahiyan.
+
+    Constructed source demonstrations, not held-out gold. Preserve the actual input, never copy their values or words:
+    {"source": "آئون اڄ آفيس ويندو آهيان.", "romanized": "aaun ajj office vindo aahiyan."}
+    {"source": "هي phone نئون آهي.", "romanized": "hi phone nayon aahe."}

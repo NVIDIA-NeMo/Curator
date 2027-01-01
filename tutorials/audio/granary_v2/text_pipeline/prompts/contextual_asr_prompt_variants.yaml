@@ -1,0 +1,89 @@
+# Instruction templates and wrong-domain pool of ContextualASRPromptVariantStage, which fills in {domain}, {entities}
+# and {language}. Each row draws its templates by position, so adding, removing or reordering entries changes the
+# prompts of every row.
+contextual_asr_prompt_variants:
+  templates:
+    # Domain only.
+    coarse:
+      - "This audio belongs to the {domain} field. Transcribe the audio into text, ensuring all punctuation marks are included."
+      - "Domain: {domain}. Transcribe the audio accurately."
+      - "This is a recording related to {domain}. Write out what is being said."
+      - "The following audio is from the {domain} domain. Please transcribe it."
+      - "Topic: {domain}. Listen and produce an accurate transcript."
+      - "Context: this audio discusses {domain}. Transcribe the spoken content."
+      - "Transcribe the following audio. For context, the recording is about {domain}."
+      - "Please transcribe this audio recording. It is related to the field of {domain}."
+      - "Write out what is said in this audio. The topic is {domain}."
+      - "Produce a transcript of the audio below. The subject area is {domain}."
+      - "You are transcribing a recording from the {domain} field. Pay attention to domain-specific terminology. Transcribe accurately."
+      - "As an expert in {domain}, transcribe the following audio. Use appropriate terminology for the field."
+      - "The speaker is discussing a topic in {domain}. Transcribe their words precisely."
+      - "Field: {domain}. Transcribe."
+      - "Audio topic: {domain}. Provide the transcript."
+    # Domain only, naming the language; drawn together with coarse for a row that has a language.
+    coarse_language:
+      - "This {language} audio belongs to the {domain} field. Transcribe the audio into text, ensuring all punctuation marks are included."
+      - "Domain: {domain}. Transcribe the {language} audio accurately."
+      - "You are transcribing a {language} recording from the {domain} field. Pay attention to domain-specific terminology."
+      - "Topic: {domain}. Listen to the {language} audio and produce an accurate transcript."
+      - "The following {language} audio is from the {domain} domain. Please transcribe it."
+      - "Field: {domain} ({language}). Transcribe."
+      - "As an expert in {domain}, transcribe the following {language} audio. Use appropriate terminology for the field."
+    # Domain and a list of terms.
+    fine:
+      - "This audio belongs to the {domain} field and may contain the following words or phrases: {entities}. Transcribe the audio into text, ensuring all punctuation marks are included."
+      - "Domain: {domain}. Key terms that may appear: {entities}. Transcribe the audio accurately."
+      - "This recording is about {domain}. The audio may mention: {entities}. Please transcribe."
+      - "Topic: {domain}. Expected vocabulary: {entities}. Write out what is spoken."
+      - "The following audio is from the {domain} field. It may reference these terms: {entities}. Produce an accurate transcript."
+      - "This audio discusses {domain} and may include terms such as {entities}. Transcribe what you hear."
+      - "You are transcribing audio about {domain}. Pay special attention to these terms if they appear: {entities}."
+      - "The speaker is talking about {domain}. Words and phrases to watch for: {entities}. Transcribe precisely."
+      - "Transcribe this audio. For reference, the topic is {domain} and the following terms may be mentioned: {entities}."
+      - "Please transcribe the following recording. Contextual hint — the domain is {domain}, and relevant terms include: {entities}."
+      - "Listen and transcribe the audio. The recording is from the {domain} field. Terminology that may appear: {entities}."
+      - "You are an expert transcriptionist specializing in {domain}. The audio may contain the following specialized terms: {entities}. Produce a precise transcript."
+      - "Transcribe the audio below. The recording covers {domain}. Be especially careful with these terms, which may appear in the audio: {entities}."
+      - "Field: {domain}. Vocabulary hints: {entities}. Transcribe."
+      - "Topic: {domain}. Terms: {entities}. Write the transcript."
+    # Domain and a list of terms, naming the language; drawn together with fine for a row that has a language.
+    fine_language:
+      - "This {language} audio belongs to the {domain} field and may contain the following words or phrases: {entities}. Transcribe the audio into text, ensuring all punctuation marks are included."
+      - "Domain: {domain}. Key terms that may appear in the {language} audio: {entities}. Transcribe accurately."
+      - "This {language} recording is about {domain} and may include terms such as {entities}. Transcribe what you hear."
+      - "You are transcribing {language} audio about {domain}. Pay special attention to these terms if they appear: {entities}."
+      - "Transcribe this {language} audio. For reference, the topic is {domain} and the following terms may be mentioned: {entities}."
+      - "You are an expert {language} transcriptionist specializing in {domain}. The audio may contain the following specialized terms: {entities}."
+      - "Field: {domain} ({language}). Vocabulary hints: {entities}. Transcribe."
+  # The negative prompt names one of these in place of the row's own domain.
+  domain_pool:
+    - Automotive Engineering
+    - Aviation and Aerospace
+    - Climate Science
+    - Consumer Electronics
+    - Criminal Justice
+    - Cryptocurrency and Blockchain
+    - Culinary Arts
+    - Cybersecurity
+    - Daily Conversation
+    - Education and Pedagogy
+    - Environmental Policy
+    - Fashion and Apparel
+    - Film and Television
+    - Financial Markets
+    - Fitness and Sports Medicine
+    - Gaming and Esports
+    - Healthcare and Medicine
+    - Immigration Law
+    - Marine Biology
+    - Music Production
+    - Nuclear Physics
+    - Pharmaceutical Research
+    - Photography and Visual Arts
+    - Political Science
+    - Real Estate
+    - Renewable Energy
+    - Robotics and Automation
+    - Software Engineering
+    - Space Exploration
+    - Veterinary Medicine

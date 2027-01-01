@@ -1,0 +1,69 @@
+# Copyright (c) 2027, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 ASR for English with a second Qwen3-Omni turn; see "Second Qwen3-Omni turn" in ../README.md.
+defaults:
+  - common
+  - prompts/omni_asr_english
+  - prompts/omni_followup
+  - models
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/en_qwen_omni_qwen_asr_second_turn
+  searchpath:
+    - file://tutorials/audio/granary_v2/asr_pipeline
+
+documentation: |
+  The English ASR stages of pipeline.yaml, with Qwen3-Omni asked a second time, in the same conversation, to listen
+  again and add the false starts and filler words it left out. english_asr.jsonl holds the columns pipeline.yaml
+  writes plus primary_model_prediction_s2, which is the first transcript again when the second differs from it by
+  more than half (disfluency_wer).
+
+# The metadata stage's output, and this group's ASR output for the text stage.
+manifest_path: ${output_dir}/metadata.jsonl
+output_path: ${output_dir}/english_asr.jsonl
+
+shared:
+  qwen_omni_primary:
+    # The adapter returns the second reply as the followup_text entry of its metadata, which the stage writes here.
+    extras_key: omni_extras
+    adapter_kwargs:
+      followup_prompt: ${prompts.omni_followup}
+
+  second_turn_text:
+    _target_: nemo_curator.stages.audio.text_filtering.CopyFieldStage
+    name: SecondTurnText
+    text_key: omni_extras
+    entry: followup_text
+    output_text_key: primary_model_prediction_s2
+
+  # A second reply more than 50% WER from the first no longer follows it, and the first replaces it.
+  disfluency_wer_guard:
+    _target_: nemo_curator.stages.audio.text_filtering.DisfluencyWerGuardStage
+    ref_text_key: primary_model_prediction
+    hyp_text_key: primary_model_prediction_s2
+
+stages:
+  - ${shared.manifest_reader}
+
+  - _target_: nemo_curator.stages.audio.common.PreserveByValueStage
+    input_value_key: source_lang
+    target_value: en
+    operator: eq
+    missing_value_policy: drop
+  - ${shared.resample_clip}
+  - ${shared.qwen_omni_primary}
+  - ${shared.second_turn_text}
+  - ${shared.disfluency_wer_guard}
+  - ${shared.whisper_hallucination_primary}
+  - ${shared.qwen_asr_recovery}
+  - ${shared.whisper_hallucination_asr}
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.manifest_writer_stage}

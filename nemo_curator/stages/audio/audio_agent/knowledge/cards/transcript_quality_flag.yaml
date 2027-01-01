@@ -1,0 +1,59 @@
+stage_id: TranscriptQualityFlagStage
+category: quality
+summary: "Flag each row as high quality when two transcripts of its audio agree within an error-rate threshold; rows are never dropped."
+tags: []
+model_id: null
+domain: {language: any, style: "rows that carry two transcripts of the same audio and a normalized transcript"}
+constraints: {}
+resource:
+  cpus: 1.0
+  gpu_mem_gb: 0.0
+  gpu_optional: false
+  bound: cpu
+  throughput_hint: "CPU; one edit distance per row"
+use_cases:
+  good_for:
+    - "Marking pseudo-labelled rows whose two ASR transcripts agree, after the text operations."
+    - "Marking rows whose human transcript agrees with the primary model's transcript."
+  avoid_for:
+    - "Dropping rows: the stage only annotates; select on high_quality afterwards."
+    - "Rows with a single transcript: there is nothing to compare."
+    - "A threshold that depends on other rows, such as an allowance relative to a dataset mean."
+composition:
+  typical_upstream: [AudioTextLLMStage]
+  typical_downstream: [ManifestWriterStage]
+params_of_note:
+  reference_text_key: "transcript the error rate is measured against (default primary_model_prediction; the human transcript in human-label mode)"
+  hypothesis_text_key: "transcript compared with the reference (default fallback_model_prediction; the primary model's transcript in human-label mode)"
+  text_key: "normalized transcript the plausibility checks read (default tn_raw); any ASCII digit in it flags the row"
+  max_wer_pct: "highest error rate in percent that still counts as high quality (default 1.0, which is 1 %)"
+  min_char_rate: "lowest plausible characters per second of text_key, spaces included (default 4.0)"
+  min_char_rate_by_language: "minimum character rate per lowercase language code, in place of min_char_rate (default 1.5 for zh, ja, ko, yue)"
+  max_char_rate: "highest plausible characters per second (default 30.0)"
+  hallucination_prefixes: "a transcript starting with one of these phrases, ignoring case, is flagged (default ['five percent'])"
+param_dependencies:
+  reference_text_key: "In human-label mode never pair the human transcript with a selected transcript that can be a copy of it: that row scores 0 and is always high quality."
+semantic_facts:
+  wer_for_filtration:
+    meaning: "Error rate of the hypothesis transcript against the reference transcript of the same row."
+    unit: "percent, float rounded to two decimals, 0 or more and not capped at 100; null when not computed. 1.0 means 1 %, not a fraction."
+    provenance: "Edit distance over whitespace tokens after lowercasing and removing punctuation, symbols and format characters; over characters without whitespace when the row's language is written without spaces between words. Numbers, spelling variants and contractions are not normalized."
+    scope: "One row; depends on no other row."
+    propagation: "Written on every row. Null for a row flagged before or by this stage, for a missing or blank reference and for a missing hypothesis."
+    counterexamples:
+      - "Comparing it with 0.01 as a fraction keeps almost nothing: the value is a percentage."
+      - "It is not accuracy against a verified transcript unless reference_text_key holds one."
+  high_quality:
+    meaning: "Whether the row's error rate is at most max_wer_pct."
+    unit: "boolean; false whenever wer_for_filtration is null"
+    provenance: "Derived from wer_for_filtration and max_wer_pct of this row only."
+    scope: "One row."
+    propagation: "Written on every row; a flagged row is always false."
+    counterexamples:
+      - "True means the two transcripts agree, not that either is correct: two models that make the same mistake agree as well."
+      - "False does not remove the row; a consumer has to select on the flag."
+notes:
+  - "An unflagged row is flagged by this stage (skip key '<reason>:<name>' and a note) when its normalized transcript has an implausible character rate, starts with a hallucination prefix or holds an ASCII digit."
+  - "Every row is held to the same threshold. An allowance computed over a dataset is not applied; wer_for_filtration stays on the row for such a pass."
+verified: {params: mechanical, tags: mechanical, resource: best_guess, use_cases: best_guess, domain: best_guess, semantic_facts: mechanical}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2027-01-01"}

@@ -1,0 +1,4 @@
+# Qwen3-Omni follow-up prompt (followup_prompt), asked after the first transcript in the same conversation. It has no
+# placeholders.
+omni_followup: |-
+  Now listen to the audio again and add any false starts, filler words and preserve colloquial words (like lemme, gonna, wanna, etc) as is spoken in the audio.

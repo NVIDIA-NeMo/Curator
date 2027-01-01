@@ -87,8 +87,12 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     ``'tn'`` detects English leakage and conversion from a non-Latin script;
     ``'cs'`` (code switching) rejects new digits, a word starting with a combining mark, letters of a script
     other than Latin or the input's, and a reply adding ``max_added_words`` or more words (an explanation).
-    ``'itn'``, ``'tn'`` and ``'cs'`` reject outputs retaining less than ``min_word_retention_ratio`` of
-    the input words when the input has at least ``min_words_for_deletion_check``
+    ``'romanization'`` applies the ``'cs'`` checks with Latin as the only script allowed, and also rejects a
+    mark of another script and added Markdown (``*``, ``#``, code fences). The input is no fallback for a
+    romanization, so a rejected one gets the same output as a failed request (see ``generation_error_text``)
+    and is flagged ``Bad romanization:<name>`` unless the row already has a skip reason.
+    ``'itn'``, ``'tn'``, ``'cs'`` and ``'romanization'`` reject outputs retaining less than
+    ``min_word_retention_ratio`` of the input words when the input has at least ``min_words_for_deletion_check``
     words. ``'none'`` disables these rewrite heuristics, for example for captions.
     Responses use these rewrite guards; unvalidated operations retain
     their response text, including empty text, unless it contains U+FFFD (the row gets the same
@@ -129,13 +133,17 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         notes_key: Shared audit mapping, augmented with this operation's outcome.
         skip_me_key: Existing skip reason; language verification may set it for
             an unparseable or mismatched single-language prediction; a reply that
-            stops at ``max_tokens`` and a request rejected as longer than the model's
-            context set it. Rows are retained, so downstream stages must honor this
-            flag to exclude them.
+            stops at ``max_tokens``, a request rejected as longer than the model's
+            context and a rejected romanization set it. Rows are retained, so downstream
+            stages must honor this flag to exclude them.
+        require_true_key: Optional row gate. Only rows whose value under this key is truthy are
+            processed; every other row, a row without the key included, passes through untouched,
+            without a request or a note. ``None`` processes every row.
         other_model_languages: Optional ``{model: [language, ...]}`` of languages other stages
             check, such as the ``TextLanguageIDStage`` split; rows in those languages pass through
-            untouched, without a request or a note. Every row then needs a non-empty language;
-            an empty one, or a language listed under two models, raises ``ValueError``.
+            untouched, without a request or a note. Every row this stage would process then needs
+            a non-empty language (a flagged row is skipped as usual without one); an empty one, or
+            a language listed under two models, raises ``ValueError``.
         ignore_skip_me: Process rows even when ``skip_me_key`` is set. Language
             verification still never replaces an existing skip reason.
         isolate_failed_requests: Keep a batch running when a request hits the serving
@@ -145,7 +153,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             the panic too.
         generation_error_text: Output written when a row's request fails under
             ``isolate_failed_requests``, is rejected as longer than the model's context,
-            or its reply stops at ``max_tokens``, for example
+            or its reply stops at ``max_tokens`` or is a rejected romanization, for example
             ``SKIP`` for a question-answer operation whose output must not hold a transcript.
             ``None`` keeps the input text.
     """
@@ -169,7 +177,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     max_concurrent_requests: int = 16
     request_timeout_s: float = 120.0
     max_retries: int = 3
-    validation_mode: Literal["none", "pnc", "itn", "tn", "cs"] = "none"
+    validation_mode: Literal["none", "pnc", "itn", "tn", "cs", "romanization"] = "none"
     min_word_retention_ratio: float = 0.3
     min_words_for_deletion_check: int = 8
     english_leak_threshold: int = 2
@@ -178,6 +186,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
     notes_key: str = "additional_notes"
     skip_if_output_exists: bool = False
     other_model_languages: dict[str, list[str]] | None = field(default=None, kw_only=True)
+    require_true_key: str | None = field(default=None, kw_only=True)
     ignore_skip_me: bool = field(default=False, kw_only=True)
     isolate_failed_requests: bool = field(default=False, kw_only=True)
     generation_error_text: str | None = field(default=None, kw_only=True)
@@ -197,7 +206,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         "notes_key": "unknown",
         "skip_me_key": "unknown",
     }
-    INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"api_key"})
+    # require_true_key names a caller-chosen flag; no role connects it to another stage.
+    INTERNAL_KEY_FIELDS: ClassVar[frozenset[str]] = frozenset({"api_key", "require_true_key"})
     AGENT_STATIC: ClassVar[StaticHints] = StaticHints(
         gates=Gates(
             lifecycle_side_effects=True,
@@ -224,12 +234,21 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     optional_reads.append(operation.language_key)
             if operation.skip_if_output_exists or operation.mode != "recover_entities":
                 optional_reads.append(operation.output_text_key)
-            # Rows routed to another model by other_model_languages pass through without these keys.
+            # Rows held back by require_true_key or routed to another model by other_model_languages pass through
+            # without these keys.
+            gate = [operation.require_true_key] if operation.require_true_key else []
+            optional_reads.extend(gate)
+            conditions = [f"'{key}' is truthy" for key in gate]
             if operation._skip_languages:
+                conditions.append(
+                    f"'{operation.language_key}' is not routed to another model by other_model_languages"
+                )
+            if conditions:
                 conditional_writes.append(
                     ConditionalWrite(
                         writes=IOSpec(data_keys=[operation.output_text_key, operation.notes_key]),
-                        condition=f"'{operation.language_key}' is not routed to another model by other_model_languages",
+                        condition=" and ".join(conditions),
+                        requires_keys=gate,
                     )
                 )
             else:
@@ -247,6 +266,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     f"or '{operation.language_key}' is recognized and nonempty '{operation.output_text_key}' "
                     "is unparseable or identifies one wrong language"
                 )
+            if operation.validation_mode == "romanization":
+                condition += ", or the reply is rejected as a romanization"
             conditional_writes.append(
                 ConditionalWrite(writes=IOSpec(data_keys=[operation.skip_me_key]), condition=condition)
             )
@@ -352,6 +373,13 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if self.notes_key in {self.text_key, self.skip_me_key, self.language_key}:
             msg = "notes_key must not overwrite text, skip, or language fields"
             raise ValueError(msg)
+        if self.require_true_key is not None:
+            if not isinstance(self.require_true_key, str) or not self.require_true_key.strip():
+                msg = "require_true_key must be a non-empty string or None"
+                raise ValueError(msg)
+            if self.require_true_key in {self.output_text_key, self.notes_key}:
+                msg = "require_true_key must not be overwritten by outputs"
+                raise ValueError(msg)
         for key in (
             "batch_size",
             "max_concurrent_requests",
@@ -371,8 +399,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         ):
             msg = "request_timeout_s must be positive and max_retries must be non-negative"
             raise ValueError(msg)
-        if self.validation_mode not in {"none", "pnc", "itn", "tn", "cs"}:
-            msg = "validation_mode must be none, pnc, itn, tn, or cs"
+        if self.validation_mode not in {"none", "pnc", "itn", "tn", "cs", "romanization"}:
+            msg = "validation_mode must be none, pnc, itn, tn, cs, or romanization"
             raise ValueError(msg)
         if not 0 <= self.min_word_retention_ratio <= 1:
             msg = "min_word_retention_ratio must be between zero and one"
@@ -435,6 +463,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 "request_timeout_s",
                 "max_retries",
                 "other_model_languages",
+                "require_true_key",
                 "ignore_skip_me",
                 "isolate_failed_requests",
                 "language_key",
@@ -565,7 +594,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             if not isinstance(task, AudioTask):
                 msg = "AudioTextLLMStage only accepts AudioTask inputs"
                 raise TypeError(msg)
-            if not self._is_source_language_enabled(task.data):
+            held_back = self.require_true_key and not task.data.get(self.require_true_key)
+            if held_back or not self._is_source_language_enabled(task.data):
                 continue
             flagged = bool(task.data.get(self.skip_me_key)) and not self.ignore_skip_me
             if self.skip_if_output_exists and self.output_text_key in task.data:
@@ -626,6 +656,9 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             return True
         raw_language = data.get(self.language_key)
         if not isinstance(raw_language, str) or not raw_language.strip():
+            # A flagged row sends no request, so it needs no language; it stays here for its skipped note.
+            if data.get(self.skip_me_key) and not self.ignore_skip_me:
+                return True
             msg = f"{self.name}: {self.language_key!r} must be a non-empty string for routed inference"
             raise ValueError(msg)
         return raw_language.strip().lower() not in self._skip_languages
@@ -637,8 +670,8 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
             return failed, "skipped (input_too_long)", f"Input too long:{self.name}"
         return failed, "skipped (generation_error)", None
 
-    def _read_response(self, original: str, response: ChatCompletion) -> tuple[str, str, str | None]:
-        """Return the row's output, its note and a skip reason, set only for a reply that stopped at max_tokens."""
+    def _read_response(self, original: str, response: ChatCompletion) -> tuple[str, str, str | None]:  # noqa: PLR0911
+        """Return the row's output, its note and a skip reason, set for a truncated reply or a rejected romanization."""
         discarded = original if self.generation_error_text is None else self.generation_error_text
         choice = response.choices[0] if response.choices else None
         if choice is not None and choice.finish_reason == "length":
@@ -655,6 +688,9 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if self.validation_mode != "none":
             ok, reason = self._validate(original, result)
             if not ok:
+                if self.validation_mode == "romanization":
+                    # The input is still in its own script, so it cannot stand in for a rejected romanization.
+                    return discarded, f"fallback ({reason})", f"Bad romanization:{self.name}"
                 return original, f"fallback ({reason})", None
         return result, "applied (unchanged)" if result == original else "applied (modified)", None
 
@@ -737,7 +773,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                 else:
                     result, note, skip_reason = operation._read_response(original, response)
                     metrics["num_fallbacks"] += note.startswith("fallback (")
-                    metrics["num_truncated_outputs"] += skip_reason is not None
+                    metrics["num_truncated_outputs"] += note == "fallback (output_truncated)"
                     if response.usage is not None:
                         metrics["num_usage_reports"] += 1
                         metrics["prompt_tokens"] += response.usage.prompt_tokens or 0
@@ -880,16 +916,30 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
         if self.validation_mode == "pnc":
             return (True, "ok") if _letters(input_text) == _letters(output_text) else (False, "changed_letters")
 
-        if self.validation_mode == "cs":
+        if self.validation_mode in {"cs", "romanization"}:
             # Code switching only rewrites English words in Latin script; any other new digit, script or mark is damage.
             if sum(map(str.isdecimal, output_text)) > sum(map(str.isdecimal, input_text)):
                 return False, "new_digits"
             if any(unicodedata.category(word[0]).startswith("M") for word in out_words):
                 return False, "orphan_mark"
-            scripts = self._script_counts(output_text).keys() - self._script_counts(input_text).keys() - {"LATIN"}
+            # A romanization may not keep the input's own script either.
+            kept = self._script_counts(input_text).keys() if self.validation_mode == "cs" else set()
+            scripts = self._script_counts(output_text).keys() - kept - {"LATIN"}
             if scripts:
                 return False, f"foreign_script: {sorted(scripts)}"
-            # A reply this much longer than its input is an explanation or a romanization, not a rewrite.
+            if self.validation_mode == "romanization":
+                # _script_counts sees letters only; a vowel sign or other mark of the input's script is the same damage.
+                if any(
+                    unicodedata.category(ch).startswith("M") and not unicodedata.name(ch, "").startswith("COMBINING")
+                    for ch in output_text
+                ):
+                    return False, "foreign_mark"
+                # shortcut: added Markdown is rejected, not stripped, and a short repetition loop is not detected
+                # (a runaway one stops at max_tokens or max_added_words); handle both here if such rows matter.
+                if any(output_text.count(mark) > input_text.count(mark) for mark in ("```", "*", "#")):
+                    return False, "markup_added"
+            # A reply this much longer than its input is an explanation (or, for code switching, a romanization),
+            # not a rewrite.
             if len(out_words) - len(in_words) >= self.max_added_words:
                 return False, f"added_words ({len(in_words)}->{len(out_words)})"
         elif self.validation_mode == "tn":

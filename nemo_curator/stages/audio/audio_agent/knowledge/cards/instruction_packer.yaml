@@ -1,0 +1,56 @@
+stage_id: InstructionPackerStage
+category: text_norm
+summary: "Pack a row's processed text fields into prompt/target instruction records, with a seeded per-row prompt choice and a model-free check of the code-switched text."
+tags: []
+model_id: null
+domain: {language: "any for packing; the word-level code-switch check does not run for languages written without spaces", style: "text fields of audio rows"}
+resource:
+  cpus: 1.0
+  gpu_mem_gb: 0.0
+  gpu_optional: false
+  bound: cpu
+use_cases:
+  good_for:
+    - "Turning the text fields earlier stages wrote (transcript variants, caption, question-answer pair) into prompt/target training records for a speech-language model."
+    - "A reproducible prompt choice: the same row identifier, seed and pools give the same prompts in every run."
+  avoid_for:
+    - "Producing the text fields: this stage only reads what earlier stages wrote and sends no request to a model."
+    - "Selecting rows: it never drops a row and does not read the skip flag."
+composition:
+  typical_upstream: [AudioTextLLMStage]
+  typical_downstream: [ManifestWriterStage]
+params_of_note:
+  prompt_pools: "Required mapping of pool name to a list of prompts. Pools: transcription (prompts that fit a transcript with or without punctuation, put in front of tn-pnc and tn), tn-pnc, tn, itn, itn_no-disfluencies, captioning, code_switched, translation. A task whose pool is missing is not packed; an unknown pool name raises. Translation prompts may use {source_lang} and {target_lang}."
+  output_key: "Default preference_instructions. Written only when at least one instruction is packed."
+  tn_key: "Default tn_raw. Transcription target when it has text; otherwise pnc_key (default pnc_text). The same text is the target of context-biased instructions and the transcript the code-switch check compares against."
+  pnc_stage_name: "Default PnCRestoration. The transcription type is tn-pnc unless notes_key holds a note under this name that does not start with 'applied'; then it is tn."
+  code_switch_guard: "Default true. Checks code_switched_key against the transcription target: commentary, a much longer text and a whole translation are not packed; unsupported English words are put back to the transcript's wording in the packed target only."
+  code_switch_witness_keys: "Other transcripts of the row. An English word that one of them contains is kept by the check."
+  context_asr_key: "Default context_asr: a mapping holding coarse_context_prompt, fine_context_prompt, distractor_prompt, partial_context_prompt and negative_context_prompt texts. Rows without it pack no context instruction; null never packs them."
+  translations_key: "Default translations: {language code: {translation_raw, translation_quality_score}}. Rows without it pack no translation; null never packs them."
+  min_translation_score: "Default 0.7. A translation with a lower or non-numeric translation_quality_score is not packed."
+  sample_id_key: "Default audio_filepath. Its value and seed alone seed the row's prompt choice, so changing the value (for example by moving the files) changes the chosen prompts. Every row needs a non-empty value; a row without one raises ValueError."
+  seed: "Default 42."
+semantic_facts:
+  preference_instructions:
+    meaning: "List of instruction records for the row's audio; each record is a separate training example whose target is one of the row's text fields."
+    unit: "list of {prompt: str, target: str, tags: {type: str, target_lang: str or null}}; type is tn-pnc, tn, itn, itn_no-disfluencies, captioning, code_switched, speech_qa, context_asr-<variant> or translation"
+    provenance: "Prompts drawn from prompt_pools by a generator seeded from seed and the row's sample_id_key value, or taken from the row (question of the question-answer pair, context prompts). Targets are the row's text fields with surrounding whitespace removed."
+    scope: "One row. Absent when the row has nothing to pack."
+    propagation: "No other field is changed or removed, except a note under notes_key when the code-switch check acts."
+    counterexamples:
+      - "A row with instructions is not a row that passed the pipeline's checks: flagged rows are packed too, and a text step that fell back to its input leaves that input as the target. Select rows by the skip flag before training."
+      - "tags.target_lang is the row's language label (the target language code for a translation), not a language detected from the target text."
+  additional_notes:
+    meaning: "Under the stage's name: why the code-switched text was not packed, or which of its edits were put back to the transcript's wording (at most four listed)."
+    provenance: "The model-free code-switch check of this stage."
+    scope: "Task-local audit mapping; written only when the check acts."
+    propagation: "Existing entries survive. code_switched_key itself is never changed."
+caveats:
+  - "The code-switch check is heuristic (word alignment, rough romanization, letter-name and sound comparison): it can put back a correct English word and keep a wrong one."
+  - "A prompt pool's content and order are part of the prompt choice: editing a pool changes which prompt a row gets."
+notes:
+  - "Implementation: nemo_curator/stages/audio/text_filtering/instruction_packer.py and code_switch_guard.py. Example: shared.instruction_packer in tutorials/audio/granary_v2/text_pipeline/common.yaml with the pools of prompts/instruction_pools.yaml."
+  - "No throughput measurement is supplied; the stage does string work only."
+verified: {params: mechanical, tags: mechanical, resource: best_guess, domain: best_guess, use_cases: best_guess, semantic_facts: mechanical}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2027-01-01"}

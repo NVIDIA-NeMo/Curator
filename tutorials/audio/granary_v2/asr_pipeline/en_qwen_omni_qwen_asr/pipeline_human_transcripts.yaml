@@ -1,0 +1,53 @@
+# Copyright (c) 2027, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 ASR for clips that already have a human transcript; see "Clips with human transcripts" in ../README.md.
+defaults:
+  - common
+  - prompts/omni_reference_improvement_english
+  # The prompt for the other Qwen3-Omni languages is kept with their group.
+  - european_qwen_omni_qwen_asr/prompts@prompts: omni_reference_improvement
+  - models
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/en_qwen_omni_qwen_asr_human_transcripts
+  searchpath:
+    - file://tutorials/audio/granary_v2/asr_pipeline
+
+documentation: |
+  Read a manifest of clips that each carry a human transcript, and have Qwen3-Omni revise that transcript against
+  the audio: each prompt holds the transcript, and the model returns it with what is spoken and missing added.
+  No recovery model runs: a revision that looks hallucinated, or stops at the token cap, yields to the human
+  transcript. human_transcripts_asr.jsonl holds every row with the revision and the chosen text.
+
+# The column of manifest_path that holds each clip's human transcript.
+reference_text_key: text
+output_path: ${output_dir}/human_transcripts_asr.jsonl
+
+shared:
+  qwen_omni_primary:
+    # No later stage reads the audio.
+    keep_waveform: false
+    reference_text_key: ${reference_text_key}
+    adapter_kwargs:
+      en_prompt_text: ${prompts.omni_reference_improvement_english}
+      prompt_text: ${prompts.omni_reference_improvement}
+
+  select_best_prediction_stage:
+    reference_text_key: ${reference_text_key}
+    use_reference_on_hallucination: true
+
+stages:
+  - ${shared.manifest_reader}
+  - ${shared.resample_clip}
+  - ${shared.qwen_omni_primary}
+  - ${shared.whisper_hallucination_primary}
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.manifest_writer_stage}

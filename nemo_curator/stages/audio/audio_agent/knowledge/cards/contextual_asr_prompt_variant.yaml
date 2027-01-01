@@ -1,0 +1,53 @@
+stage_id: ContextualASRPromptVariantStage
+category: text_norm
+summary: "Parse a chat model's context-extraction reply (one JSON object per row) into contextual-ASR context and render five instruction prompt variants from configured templates. CPU only; sends no request."
+tags: []
+model_id: null
+domain: {language: "any; known language codes are written as English names in the prompts", style: "model replies about audio transcripts"}
+constraints: {}
+resource:
+  cpus: 1.0
+  gpu_mem_gb: 0.0
+  gpu_optional: false
+  bound: cpu
+  throughput_hint: "CPU; JSON parsing and string formatting per row"
+use_cases:
+  good_for:
+    - "Building training prompts for a contextual (biased) ASR model: domain only, domain plus entities, entities mixed with distractors, a partial entity list, and a wrong domain."
+    - "Turning the free-text JSON reply of a context-extraction prompt into typed fields with defaults."
+  avoid_for:
+    - "Extracting the context itself: this stage sends no request. Run AudioTextLLMStage with a context-extraction prompt first."
+    - "Treating the terms or ratings as verified: they are the model's own and are not checked against the transcript or the audio."
+    - "Distractors chosen by sound similarity: only the distractor terms already in the reply are used."
+composition:
+  typical_upstream: [AudioTextLLMStage]
+  typical_downstream: [ManifestWriterStage, NeMoSpeechWriterStage]
+params_of_note:
+  templates: "Required mapping with exactly four lists: coarse ({domain}), coarse_language ({domain}, {language}), fine ({domain}, {entities}) and fine_language ({domain}, {entities}, {language}). coarse and fine must not be empty; any other placeholder raises at construction. The language lists join the draw only for a row with a language."
+  domain_pool: "Required non-empty list of domain labels; the negative prompt draws one that is none of the row's coarse terms."
+  reply_key: "Default context_asr_raw: the model's reply as text. Set it to the output key of the extraction stage. The key must exist; an empty or null value yields no context."
+  context_key: "Default context_asr: receives the context mapping, or null for an empty reply or one holding no JSON object."
+  sample_id_key: "Default audio_filepath: a value that identifies the row across runs. It seeds the row's draws; a row with a usable reply and no such value raises ValueError."
+  language_key: "Default source_lang, optional. A code or a name; fills {language} and adds the two language lists to the draw."
+  seed: "Default 42. Combined with each row's sample_id_key value; changing it redraws every row's prompts."
+  notes_key: "Default additional_notes; this stage writes applied, skipped (empty) or fallback (invalid_json) under its name."
+semantic_facts:
+  context_asr:
+    meaning: "Per-row mapping with the model's context for the transcript (coarse_context_terms, fine_context_terms, entity_categories, distractor_terms, confidence_coarse, confidence_fine, speaking_style, estimated_difficulty) and five instruction prompts (coarse_context_prompt, fine_context_prompt, distractor_prompt, partial_context_prompt, negative_context_prompt)."
+    unit: "mapping, or null; term fields are lists of strings, the three ratings are integers 1-5, prompts are strings"
+    provenance: "Fields come from the chat model's reply, coerced to their types with defaults for missing or malformed ones. Prompts are rendered from the configured templates with draws seeded by seed and the row's sample_id_key value."
+    scope: "One task (one transcript)."
+    propagation: "Rows are never dropped or flagged. The raw reply under reply_key is left as it is."
+    counterexamples:
+      - "A null value means the reply was empty or held no JSON object, not that the transcript has no entities; the note under notes_key says which."
+      - "An applied note reports parsing only. A reply that is an empty JSON object still yields a context: domain General, no terms, and five prompts that name only a domain."
+      - "Without fine terms the fine and partial prompts repeat the coarse prompt; without distractor terms the distractor prompt lists the fine terms alone."
+      - "The negative prompt keeps the row's first three true terms under a wrong domain; it is not a prompt without context."
+      - "The same row, seed and templates give the same prompts in any batch or worker order; a different Python version may draw differently."
+caveats:
+  - "The expected reply fields, the nine entity buckets and the limits (three domain labels, eight distractors) are fixed in the stage; a context-extraction prompt must ask for the same schema."
+  - "Adding, removing or reordering templates or domain_pool entries changes which ones each row draws."
+notes:
+  - "Implementation: nemo_curator/stages/audio/text_filtering/contextual_asr_prompt_variant.py. Example prompt, templates and stage definitions: tutorials/audio/granary_v2/text_pipeline (README.md, common.yaml, prompts/contextual_asr.yaml, prompts/contextual_asr_prompt_variants.yaml)."
+verified: {params: mechanical, tags: mechanical, resource: best_guess, use_cases: best_guess, domain: best_guess, semantic_facts: mechanical}
+provenance: {model_card_url: null, card_version: 1, last_validated: "2027-01-01"}

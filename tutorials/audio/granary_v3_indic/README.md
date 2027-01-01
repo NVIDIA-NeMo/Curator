@@ -21,8 +21,8 @@ The three stage YAMLs run in order, each as its own job with Curator's shared ru
 
 Each stage folder's `common.yaml` holds the stages and settings its YAML runs, so each stage YAML lists the stages
 it runs. [asr_pipeline/prompts/regex.yaml](asr_pipeline/prompts/regex.yaml) holds the text-cleanup rules (rule set
-`indic` for the ASR transcripts) and [text_pipeline/prompts/](text_pipeline/prompts) the Indic PnC and ITN prompts
-with their per-language rules; the other text prompts are
+`indic` for the ASR transcripts) and [text_pipeline/prompts/](text_pipeline/prompts) the Indic PnC, TN, ITN and
+romanization prompts with their per-language rules; the other text prompts are
 [Granary v2's](../granary_v2/text_pipeline/prompts), which the text YAML adds to its search path.
 
 ## 1. Set up the environment
@@ -341,6 +341,39 @@ holds `metadata.jsonl` (every metadata result, including audit rows), `indic_asr
 `indic.jsonl` (the enriched output), `audio/`, `rttm/` and `speechbrain_cache/`. For your own recordings, follow
 [Use your own recordings](../granary_v2/metadata/README.md#use-your-own-recordings) with these commands.
 
+## Sharded example
+
+[metadata/pipeline_sharded.yaml](metadata/pipeline_sharded.yaml),
+[asr_pipeline/pipeline_sharded.yaml](asr_pipeline/pipeline_sharded.yaml) and
+[text_pipeline/pipeline_sharded.yaml](text_pipeline/pipeline_sharded.yaml) run the three stages on sharded data. They
+work as the English and European
+[sharded metadata example](../granary_v2/metadata/README.md#sharded-metadata-example),
+[sharded ASR example](../granary_v2/asr_pipeline/README.md#sharded-asr-example) and
+[sharded text example](../granary_v2/text_pipeline/README.md#sharded-text-example), which describe the three
+`input_cfg` files, the output layout, resuming and the limits. In the Indic container of section 3, run each stage
+into its own `output_dir` and publish its shard manifests; the text run needs that section's text server and
+fastText install:
+
+```bash
+STAGES=../../tutorials/audio/granary_v3_indic
+python -u nemo_curator/config/run.py --config-path "$STAGES/metadata" --config-name pipeline_sharded \
+  input_cfg_path=/data/input_cfg.yaml model_dir="$MODELS" output_dir=/output/sharded \
+  2>&1 | tee /output/metadata_sharded.log
+python -c "from nemo_curator.stages.audio.io import finalize_nemo_speech_output as f; print(f('/output/sharded'))"
+python -u nemo_curator/config/run.py --config-path "$STAGES/asr_pipeline" --config-name pipeline_sharded \
+  input_cfg_path=/data/asr_input_cfg.yaml model_dir="$MODELS" output_dir=/output/sharded_asr \
+  2>&1 | tee /output/asr_sharded.log
+python -c "from nemo_curator.stages.audio.io import finalize_nemo_speech_output as f; print(f('/output/sharded_asr'))"
+python -u nemo_curator/config/run.py --config-path "$STAGES/text_pipeline" --config-name pipeline_sharded \
+  input_cfg_path=/data/text_input_cfg.yaml model_dir="$MODELS" output_dir=/output/sharded_text \
+  endpoint="$(cat /tmp/endpoint)" 2>&1 | tee /output/text_sharded.log
+python -c "from nemo_curator.stages.audio.io import finalize_nemo_speech_output as f; print(f('/output/sharded_text'))"
+```
+
+The ASR run transcribes the rows whose `source_lang` is one of the 22 languages and keeps the others as that example
+describes. The text run keeps them too: a flagged row is skipped by every text stage, with or without a
+`source_lang`.
+
 ## What differs for Indic
 
 **Language ID.** `SelectAudioLanguageStage` accepts Whisper's answer when it is `en`; otherwise Indic languages need
@@ -387,6 +420,18 @@ detokenizer panic (some Kashmiri generations) keeps the row's input text (`isola
   `${shared.fused_text_l_l_m}`; ITN uses the per-language examples in
   [itn_language_rules.yaml](text_pipeline/prompts/itn_language_rules.yaml) (one entry per Indic language), spliced
   into `prompts.itn_restoration_indic` by `source_lang`, without the generic ITN check.
+- Text normalization with per-language examples and romanization stay defined there too, outside the `stages` list.
+  To normalize with the examples for each row's language, list `${shared.text_normalization_indic}`, not
+  `${shared.text_normalization}`, in place of `${shared.copy_pnc_to_tn}`: it splices the `source_lang` entry of
+  [tn_language_rules.yaml](text_pipeline/prompts/tn_language_rules.yaml) into `prompts.text_normalization_indic` and
+  keeps the TN check. To romanize (`romanized_text`), list `${shared.romanization}` after
+  `${shared.fused_text_l_l_m}`: it rewrites `code_switched_text` in Latin script with the `source_lang` guidance of
+  [romanization_language_rules.yaml](text_pipeline/prompts/romanization_language_rules.yaml). A reply is rejected
+  when it is empty, has a letter or mark of another script, more digits than its input or added Markdown, adds 20
+  or more words or keeps under 30% of an input of eight or more words: the row gets an empty `romanized_text`, the
+  note `fallback (<reason>)` and the flag `Bad romanization:Romanization`.
+- A text stage given `require_true_key: <field>` sends only the rows whose `<field>` is true; the other rows pass
+  through untouched.
 
 ## Observed throughput
 

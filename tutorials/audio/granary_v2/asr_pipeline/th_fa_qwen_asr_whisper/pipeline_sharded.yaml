@@ -1,0 +1,91 @@
+# Copyright (c) 2027, NVIDIA CORPORATION. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Granary v2 ASR for Thai and Persian with sharded input and output; see "Sharded ASR example" in ../README.md.
+defaults:
+  - common
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+  - _self_
+
+hydra:
+  # The working directory stays the checkout root, which every repository path here is relative to.
+  run:
+    dir: ${output_dir}
+  output_subdir: .hydra/th_fa_qwen_asr_whisper_sharded
+  searchpath:
+    - file://tutorials/audio/granary_v2/asr_pipeline
+
+documentation: |
+  The ASR stages of pipeline.yaml for th and fa between a reader that takes a NeMo input_cfg listing the shard
+  manifests of the sharded metadata example and a writer that keeps one manifest per shard and leaves the clips where
+  they are. After the run, finalize_nemo_speech_output(output_dir) publishes each shard's manifest and .done marker; a
+  rerun with the same output_dir skips every shard that has a marker.
+
+input_cfg_path: ???
+manifest_path: null  # unused: the input comes from input_cfg_path
+output_path: null  # unused: the writer names each manifest after its shard
+
+shared:
+  nemo_speech_audio_reader:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_reader.NeMoSpeechAudioReader
+    yaml_path: ${input_cfg_path}
+    output_dir: ${output_dir}
+    resume_mode: done_markers
+
+  # The reader has decoded each clip; bring that waveform, not the file, to 16 kHz mono.
+  resample_clip:
+    input_residency: waveform
+
+  nemo_speech_writer_stage:
+    _target_: nemo_curator.stages.audio.io.nemo_speech_writer.NeMoSpeechWriterStage
+    output_dir: ${output_dir}
+    save_audio: false
+
+stages:
+  - ${shared.nemo_speech_audio_reader}
+  # A shard is complete only when every one of its rows reaches the writer, so the row filter of pipeline.yaml is not
+  # listed. Only rows whose source_lang is in the model stages' supported_language_codes are transcribed; the others
+  # pass through with _skipme set and no transcript.
+  - ${shared.resample_clip}
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: true
+    name: QwenASR_primary
+    adapter_target: nemo_curator.models.audio.asr.qwen_asr.QwenASRAdapter
+    model_id: ${recovery_model_id}
+    supported_language_codes: [th, fa]
+    pred_text_key: primary_model_prediction
+    batch_size: 128
+    max_audio_sec_per_actor: 5120.0
+    # vLLM profiles memory on its own GPU: a shared GPU fails its start-up check, so it keeps one whole GPU.
+    # 0.85 leaves room for the few GiB a GPU's previous worker can still hold when a new worker starts.
+    adapter_kwargs:
+      revision: ${recovery_model_revision}
+      gpu_memory_utilization: 0.85
+      max_new_tokens: 4096
+      max_inference_batch_size: 128
+  - ${shared.whisper_hallucination_primary}
+
+  - _target_: nemo_curator.stages.audio.inference.asr.stage.ASRStage
+    waveform_key: waveform
+    sample_rate_key: sample_rate
+    keep_waveform: false
+    name: Whisper_recovery
+    adapter_target: nemo_curator.models.audio.asr.faster_whisper.FasterWhisperASR
+    model_id: large-v3
+    supported_language_codes: [th, fa]
+    preserve_existing_skip: true
+    max_audio_sec_per_actor: 2400.0
+    pred_text_key: fallback_model_prediction
+    batch_size: 16
+    # Every clip is decoded in fixed 30 s windows, without timestamp tokens.
+    adapter_kwargs:
+      without_timestamps: true
+    resources:
+      gpu_memory_gb: 16
+  - ${shared.whisper_hallucination_asr}
+  - ${shared.select_best_prediction_stage}
+  - ${shared.regex_substitution_stage}
+  - ${shared.abbreviation_concat_stage}
+  - ${shared.nemo_speech_writer_stage}

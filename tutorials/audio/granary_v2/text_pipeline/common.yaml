@@ -3,7 +3,8 @@
 # Stages, settings and text server of the text YAML, which lists the stages it runs as ${shared.<name>}.
 defaults:
   - prompts: [pnc_restoration, language_id, text_normalization, captioning, code_switching, speech_qa,
-      itn_restoration, disfluency_removal]
+      itn_restoration, disfluency_removal, entity_recovery, contextual_asr, contextual_asr_prompt_variants,
+      instruction_pools]
   - _self_
 manifest_path: ???
 model_dir: ???
@@ -125,6 +126,19 @@ shared:
           chat_template_kwargs:
             enable_thinking: false
 
+  # Not in the stage list: it needs a human reference transcript (granary_v1_prediction); see README.md to add it.
+  entity_recovery:
+    <<: *text_stage
+    name: EntityRecovery
+    mode: recover_entities
+    prompt: ${prompts.entity_recovery.system}
+    user_prompt: ${prompts.entity_recovery.user}
+    # Not ${text_key}: that names this stage's output once the stage is listed, so that PnC reads it.
+    text_key: abbreviated_text
+    ground_truth_key: granary_v1_prediction
+    output_text_key: entity_recovered_text
+    generation_config: *text_generation
+
   # Its own stage, before the fused one: a language mismatch flags the row, so the later text stages skip it.
   language_id:
     <<: *text_stage
@@ -189,7 +203,54 @@ shared:
     min_word_retention_ratio: 0.5
     generation_config: *text_generation
 
+  # Not in the stage list; list it after disfluency_removal to flag rows whose two transcripts agree (README.md).
+  transcript_quality_flag:
+    _target_: nemo_curator.stages.audio.text_filtering.TranscriptQualityFlagStage
+    language_key: ${language_key}
+    # Pseudo-label keys. With human labels: the human transcript's key, then primary_model_prediction.
+    reference_text_key: primary_model_prediction
+    hypothesis_text_key: fallback_model_prediction
+    # In percent: a row is high quality when its error rate is at most 1 %.
+    max_wer_pct: 1.0
+
+  # Not in the stage list; list it and contextual_asr_prompt_variant after disfluency_removal (README.md). Its
+  # prompt and reply need a larger server context than the default max_model_len.
+  contextual_asr_extraction:
+    <<: *text_stage
+    name: ContextualASRExtraction
+    prompt: ${prompts.contextual_asr}
+    text_key: pnc_text
+    output_text_key: context_asr_raw
+    # A rejected or cut-off request leaves no reply, never the transcript, so the next stage writes no context.
+    generation_error_text: ""
+    generation_config:
+      max_tokens: 2048
+      temperature: 0.1
+      top_p: 0.95
+      seed: 0
+      extra_kwargs:
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+
+  # Not in the stage list; list it after contextual_asr_extraction, whose reply it parses (no request, CPU only).
+  contextual_asr_prompt_variant:
+    _target_: nemo_curator.stages.audio.text_filtering.ContextualASRPromptVariantStage
+    _convert_: all
+    templates: ${prompts.contextual_asr_prompt_variants.templates}
+    domain_pool: ${prompts.contextual_asr_prompt_variants.domain_pool}
+    reply_key: context_asr_raw
+    language_key: ${language_key}
+
   manifest_writer_stage:
     _target_: nemo_curator.stages.audio.ManifestWriterStage
     output_path: ${output_path}
     mode: error
+
+  # Not in any stages list: packs the text fields into preference_instructions when listed before the writer
+  # (README.md, "Optional: pack training instructions").
+  instruction_packer:
+    _target_: nemo_curator.stages.audio.text_filtering.InstructionPackerStage
+    _convert_: all
+    prompt_pools: ${prompts.instruction_pools}
+    language_key: ${language_key}

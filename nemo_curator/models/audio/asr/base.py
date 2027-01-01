@@ -81,6 +81,10 @@ class ASRAdapter(Protocol):
     * ``language_code`` (``str | None``): original language code from the
       configured stage input column.
     * ``task_id`` (``str | None``): carried through for diagnostics.
+    * ``reference_text`` (``str``, optional): the row's existing transcript,
+      present only when the stage's ``reference_text_key`` is set, the row has
+      non-blank text there and its audio reaches the model as one chunk. An
+      adapter that has no use for it ignores it.
 
     Attributes:
         model_id: Identifier of the underlying model checkpoint.

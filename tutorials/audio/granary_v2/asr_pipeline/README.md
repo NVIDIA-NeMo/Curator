@@ -140,6 +140,60 @@ Run the metadata tutorial on [your recordings](../metadata/README.md#use-your-ow
 `GROUP` and `ASR_FILE` of the group whose languages you want. Each ASR group keeps only its languages, so run each
 group in its own output directory on the same recordings.
 
+### Clips with human transcripts
+
+[en_qwen_omni_qwen_asr/pipeline_human_transcripts.yaml](en_qwen_omni_qwen_asr/pipeline_human_transcripts.yaml) is for
+clips that already have a human transcript. It needs no metadata stage: it reads a manifest of your clips, and
+Qwen3-Omni revises each transcript against its audio. Every row needs `audio_filepath` and the transcript column, which
+`reference_text_key` names (default `text`). `source_lang` selects the prompt; a row without it counts as English
+(`shared.qwen_omni_primary.default_language`).
+
+```bash
+STAGES=../../tutorials/audio/granary_v2
+python -u nemo_curator/config/run.py --config-path "$STAGES/asr_pipeline/en_qwen_omni_qwen_asr" \
+  --config-name pipeline_human_transcripts manifest_path=/data/manifest.jsonl model_dir="$MODELS" \
+  output_dir=/output/human_transcripts 2>&1 | tee /output/asr_human_transcripts.log
+```
+
+The stages are `ManifestReader`, `ResampleClip`, `QwenOmni_primary`, `WhisperHallucination_primary`,
+`SelectBestPredictionStage`, the two cleanup stages and `ManifestWriterStage`, which writes
+`human_transcripts_asr.jsonl`. No recovery model runs.
+
+- **Prompt.** `QwenOmni_primary` reads the transcript (`reference_text_key`) and the adapter puts it in place of
+  `{transcript}` in the prompt:
+  [omni_reference_improvement_english.yaml](en_qwen_omni_qwen_asr/prompts/omni_reference_improvement_english.yaml)
+  for English rows,
+  [omni_reference_improvement.yaml](european_qwen_omni_qwen_asr/prompts/omni_reference_improvement.yaml) for the other
+  Qwen3-Omni languages. The reply, in `primary_model_prediction`, is the transcript revised to what is spoken. A row
+  with an empty transcript is still transcribed, with `{transcript}` left in its prompt as written.
+- **Selection.** `best_prediction` is the revision (`best_prediction_source: primary`). It is the human transcript
+  instead when the revision is flagged as a hallucination or stops at the 256-token cap (`reference`, and the flag is
+  cleared), or when the row's language is not one of Qwen3-Omni's (`ground_truth`).
+- **Other policies.** Add `+shared.select_best_prediction_stage.force_reference=true` to the command to keep the human
+  transcript as `best_prediction` on every row, with the revision only in `primary_model_prediction`; set
+  `shared.select_best_prediction_stage.use_reference_on_hallucination=false` to leave a flagged revision flagged.
+
+### Second Qwen3-Omni turn
+
+[en_qwen_omni_qwen_asr/pipeline_second_turn.yaml](en_qwen_omni_qwen_asr/pipeline_second_turn.yaml) is the English
+group's `pipeline.yaml` with one more Qwen3-Omni request per clip. After the first transcript, the adapter asks
+[omni_followup.yaml](en_qwen_omni_qwen_asr/prompts/omni_followup.yaml) in the same conversation (`followup_prompt`):
+listen again and add the false starts and filler words that were left out. Run section 3 with
+`--config-name pipeline_second_turn`; the input, the output file and the other columns are those of `pipeline.yaml`.
+Two stages after `QwenOmni_primary` turn the reply into columns:
+
+- `SecondTurnText` copies the reply to `primary_model_prediction_s2`. The ASR stage writes it as the `followup_text`
+  entry of the adapter metadata in `omni_extras`. A clip has no reply, and empty text, when its first transcript is
+  empty or stops at the token cap, or when the reply does.
+- `DisfluencyWerGuardStage` writes `disfluency_wer`, the WER of the reply against `primary_model_prediction`, and puts
+  the first transcript in place of a reply over 50% (`max_wer_pct`). It is -1 for a clip with no reply or with `_skipme`
+  set.
+
+`primary_model_prediction_s2` comes from the primary model, so it does not match a `best_prediction` taken from the
+recovery model; the later stages still select and clean `primary_model_prediction`. The extra request's effect on
+throughput has not been measured. The other Qwen3-Omni group has no such YAML; its Qwen3-Omni stage takes the same two
+settings (`extras_key` and `adapter_kwargs.followup_prompt`).
+
 ### Sharded ASR example
 
 [en_qwen_omni_qwen_asr/pipeline_sharded.yaml](en_qwen_omni_qwen_asr/pipeline_sharded.yaml)
@@ -200,10 +254,33 @@ columns; `_skipme` keeps its value, or is `read_error` when it had none.
 To resume or extend a run, repeat both commands with the same `output_dir`, as for the metadata example. A rerun starts
 both models even when every shard is finished.
 
+Every other group has its own `pipeline_sharded.yaml`: the ASR stages of its `pipeline.yaml` between the same reader
+and writer. It transcribes the rows whose `source_lang` is one of the group's languages and keeps the others as above.
+
+| ASR group | Languages transcribed | Sharded YAML |
+| --- | --- | --- |
+| `european_qwen_omni_qwen_asr` | `de es fr it pt ru nl zh ja ko ar id vi tr` | [pipeline_sharded.yaml](european_qwen_omni_qwen_asr/pipeline_sharded.yaml) |
+| `european_parakeet_v3_whisper` | `pl cs ro hu fi da sv` | [pipeline_sharded.yaml](european_parakeet_v3_whisper/pipeline_sharded.yaml) |
+| `european_whisper_parakeet_v3` | `lt lv hr et bg sk sl mt uk el` | [pipeline_sharded.yaml](european_whisper_parakeet_v3/pipeline_sharded.yaml) |
+| `th_fa_qwen_asr_whisper` | `th fa` | [pipeline_sharded.yaml](th_fa_qwen_asr_whisper/pipeline_sharded.yaml) |
+| `ms_tl_whisper_qwen_asr` | `ms tl` | [pipeline_sharded.yaml](ms_tl_whisper_qwen_asr/pipeline_sharded.yaml) |
+
+Run a group with its directory in place of `en_qwen_omni_qwen_asr`, into an `output_dir` of its own:
+
+```bash
+STAGES=../../tutorials/audio/granary_v2
+GROUP=european_parakeet_v3_whisper
+python -u nemo_curator/config/run.py --config-path "$STAGES/asr_pipeline/$GROUP" \
+  --config-name pipeline_sharded input_cfg_path=/data/asr_input_cfg.yaml model_dir="$MODELS" \
+  output_dir="/output/sharded_asr_$GROUP" 2>&1 | tee "/output/asr_sharded_$GROUP.log"
+python -c "from nemo_curator.stages.audio.io import finalize_nemo_speech_output as f; print(f('/output/sharded_asr_$GROUP'))"
+```
+
 Limits of this example:
 
 - Publishing is all or nothing, as for the metadata example.
-- The other ASR groups have no sharded YAML.
+- One run transcribes one group's languages. Shards that hold several groups' languages take one run per group, each
+  with its own `output_dir`, and every run writes all the rows.
 
 ## What each stage does
 
@@ -235,8 +312,9 @@ primary yields to a non-empty recovery transcript. A
 Qwen3-Omni transcript that stops at its 256-token cap (`max_output_tokens`) is discarded and flagged
 `Hallucination:output_truncated`, so a clean Qwen3-ASR recovery clears the flag and is used.
 
-**ASR follow-ups.** Qwen3-Omni gives one transcript per clip; a second, disfluency-free turn, which
-`DisfluencyWerGuardStage` would undo when it drifts too far from the first, is not wired.
+**ASR follow-ups.** In every `pipeline.yaml` Qwen3-Omni gives one transcript per clip. A second turn, which
+`DisfluencyWerGuardStage` undoes when it drifts too far from the first, is opt-in: see
+[Second Qwen3-Omni turn](#second-qwen3-omni-turn).
 
 ## Observed throughput
 

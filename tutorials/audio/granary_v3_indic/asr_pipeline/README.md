@@ -6,6 +6,9 @@ and recovers them with Parakeet-Riva (Hindi) or IndicConformer (the other 21 lan
 which [../text_pipeline/pipeline.yaml](../text_pipeline/pipeline.yaml) enriches. [../README.md](../README.md) has the
 environment, the models and the commands that run the metadata, ASR and text stages in order.
 
+[pipeline_sharded.yaml](pipeline_sharded.yaml) runs stages 3 to 11 between a shard reader and a per-shard writer; see
+the [sharded example](../README.md#sharded-example).
+
 ## Languages and what each model gets
 
 No model in this stage takes a prompt.

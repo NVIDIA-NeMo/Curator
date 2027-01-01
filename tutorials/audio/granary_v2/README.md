@@ -23,9 +23,11 @@ what each model gets (prompt, language name or code) and its stages in order; th
 prompts in their own `prompts/`. [asr_pipeline/prompts/regex.yaml](asr_pipeline/prompts/regex.yaml) holds the ASR
 text-cleanup rules and [text_pipeline/prompts/](text_pipeline/prompts) the text prompts.
 
-Not yet covered (follow-ups): a `high_quality` flag, contextual ASR and translation on high-quality rows,
-packing the labels into `preference_instructions`, and modes for corpora that already carry human transcripts
-(these pipelines start from whole recordings).
+Not yet covered (follow-ups): translation, contextual-ASR distractors chosen by sound similarity, and modes for
+corpora that already carry human transcripts (these pipelines start from whole recordings; only the ASR stage has
+[a YAML for such clips](asr_pipeline/README.md#clips-with-human-transcripts)). The `high_quality` flag, the
+contextual-ASR context and `preference_instructions` are optional stages of the
+[text tutorial](text_pipeline/README.md), off by default.
 
 Run commands from the repository root. Every stage YAML runs as its own job through `nemo_curator/config/run.py`; the
 text stage uses a server started from its YAML's `inference_server` block, as its tutorial shows. Every stage in a

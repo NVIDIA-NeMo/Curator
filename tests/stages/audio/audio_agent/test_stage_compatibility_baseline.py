@@ -92,10 +92,11 @@ ADDITIVE_STAGE_NAMES = (
 # an intentional compatibility change; it must never conceal an unexplained one.
 # This surface includes adapter-backed VAD/diarization, conservative IO gates,
 # the additive resampling/timestamp parameters shipped with those stages,
-# ManifestWriterStage's additive mode (default "overwrite"), and six additive
+# ManifestWriterStage's additive mode (default "overwrite"), and seven additive
 # optional keys: read_error_key on ASRStage and ResampleAudioStage,
-# original_sampling_rate_key and original_channels_key on ResampleAudioStage,
-# and start_sec_key and end_sec_key on VADSegmentationStage.
+# reference_text_key on ASRStage, original_sampling_rate_key and
+# original_channels_key on ResampleAudioStage, and start_sec_key and end_sec_key
+# on VADSegmentationStage.
 EXPECTED_LEGACY_COMPATIBILITY_SHA256 = (
     "0c020146cf4d0280e3c4b71c29a67ec9ddde3a47ceb51a4d4218c83f9a5e2567"  # pragma: allowlist secret
 )

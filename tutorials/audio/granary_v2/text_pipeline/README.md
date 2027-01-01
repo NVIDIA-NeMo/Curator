@@ -5,7 +5,7 @@ English and European pipelines. It enriches one ASR group's output with eight
 operations (PnC, language ID, text normalization, captioning, code switching,
 speech QA, ITN and disfluency removal) on the Qwen3.6-27B-FP8 server its
 `inference_server` block defines in [common.yaml](common.yaml): Ray Serve
-replicas of two GPUs each, up to four. It has no entity-recovery step. It runs as its own job, from the group's
+replicas of two GPUs each, up to four. It has an opt-in entity-recovery step. It runs as its own job, from the group's
 `<stem>_asr.jsonl` to `<stem>.jsonl`, after the [metadata](../metadata/README.md) and
 [ASR](../asr_pipeline/README.md) stages.
 [pipeline_sharded.yaml](pipeline_sharded.yaml) runs the same operations on sharded input and writes one manifest per
@@ -227,6 +227,94 @@ Limits of this example:
 - `pipeline.yaml` is not a substitute on this data: given the ASR `output_dir` as `manifest_path`, it
   also reads that run's receipt files as rows.
 
+## Optional: contextual-ASR context and prompts
+
+[common.yaml](common.yaml) defines two more stages that neither text YAML lists, so a default run does not change.
+They add, per row, the context a contextual (biased) ASR model is trained with:
+
+- `contextual_asr_extraction` sends `pnc_text` with the [contextual_asr](prompts/contextual_asr.yaml) prompt and
+  keeps the model's reply, one JSON object, in `context_asr_raw`.
+- `contextual_asr_prompt_variant` sends no request. It parses that reply into the `context_asr` column: up to three
+  domain labels (`coarse_context_terms`), the transcript's entities (`fine_context_terms`, and in nine buckets
+  `entity_categories`), up to eight same-domain terms that are not in the transcript (`distractor_terms`), the
+  model's own 1–5 ratings (`confidence_coarse`, `confidence_fine`, `estimated_difficulty`) and `speaking_style`. From
+  these and the templates in [contextual_asr_prompt_variants.yaml](prompts/contextual_asr_prompt_variants.yaml) it
+  adds five instruction prompts: `coarse_context_prompt` (the domain), `fine_context_prompt` (the domain and the
+  entities), `distractor_prompt` (the entities mixed with the distractor terms), `partial_context_prompt` (50–80% of
+  the entities) and `negative_context_prompt` (a wrong domain).
+
+To run them, list both after `${shared.disfluency_removal}` in the `stages` of `pipeline.yaml`, or in those of
+`pipeline_sharded.yaml` before its own writer:
+
+```yaml
+  - ${shared.disfluency_removal}
+  - ${shared.contextual_asr_extraction}
+  - ${shared.contextual_asr_prompt_variant}
+  - ${shared.manifest_writer_stage}
+```
+
+The extraction allows a reply of up to 2,048 tokens, which with its prompt does not fit the default 2048-token
+context: the server would reject every request and each row would be flagged
+`Input too long:ContextualASRExtraction`. Start the server with a larger context by adding
+`"text_model.engine_kwargs.max_model_len=8192"` to the `overrides` in section 2; the other steps then also accept
+the long transcripts they reject at the default.
+
+What to expect:
+
+- A flagged row gets no request. A row whose reply is empty or holds no JSON object gets `context_asr: null` and
+  the note `skipped (empty)` or `fallback (invalid_json)` under `ContextualASRPromptVariant`.
+- A reply cut off at the cap, or a request still too long for the context, flags the row as in the other steps
+  (`Output truncated:ContextualASRExtraction`, `Input too long:ContextualASRExtraction`); the two stages run last so
+  that no other step skips such a row.
+- The template, the list style and the kept entities of each prompt are drawn from `seed` (42) and the row's
+  `audio_filepath` alone, so a rerun gives a row the same prompts in any batch or worker order, and a row whose
+  path changes draws anew (`sample_id_key` names the column). `source_lang` adds the templates that name the
+  language.
+- The terms and ratings are the text model's and are not checked against the audio; review them before training on
+  them.
+- Distractor generation by sound similarity is not included: `distractor_terms` holds only the terms the text model
+  proposes, and when it proposes none the distractor prompt lists the entities alone.
+
+## Optional: pack training instructions
+
+`shared.instruction_packer` in [common.yaml](common.yaml) is defined but is in no `stages` list, so it does not run by
+default. It is a CPU step that sends no request: it adds `preference_instructions` to each row, one prompt/target
+record per text field the row has, for training a speech-language model:
+
+```json
+{"prompt": "Transcribe this audio.", "target": "So we went to the market.", "tags": {"type": "tn-pnc", "target_lang": "en"}}
+```
+
+To run it, list `${shared.instruction_packer}` before the writer in the YAML's `stages`, or add this override to
+section 3's command:
+
+```bash
+  'stages=[${shared.manifest_reader},${shared.pn_c_restoration},${shared.language_id},${shared.text_normalization},${shared.fused_text_l_l_m},${shared.i_t_n_restoration},${shared.disfluency_removal},${shared.instruction_packer},${shared.manifest_writer_stage}]'
+```
+
+| `tags.type` | Target | Prompt |
+| --- | --- | --- |
+| `tn-pnc`, or `tn` when the PnC note does not start with `applied` | `tn_raw`, else `pnc_text` | Drawn from the `transcription` pool plus the pool of the type |
+| `itn`, `itn_no-disfluencies`, `captioning`, `code_switched` | `itn_raw`, `itn_clean`, `captioning_text`, `code_switched_text` | Drawn from the pool of the type |
+| `speech_qa` | The `A:` line of `speech_qa_text` | Its `Q:` line |
+| `context_asr-<variant>` | The transcription target | Each prompt of the row's `context_asr` mapping |
+| `translation` | Each entry of the row's `translations` mapping scored 0.7 or more | Drawn from the `translation` pool |
+
+- The pools are in [prompts/instruction_pools.yaml](prompts/instruction_pools.yaml). A row's prompts are drawn from
+  its `audio_filepath` and `seed` (42) alone, so a rerun draws the same ones; editing a pool or moving the clips
+  changes them.
+- A task is skipped when the row has no text in its field or its pool is removed from that file. `context_asr` is
+  written only when the contextual-ASR stages above run, listed before the packer; no stage here writes
+  `translations`, so the last row of the table applies only to input rows that already carry that field.
+- The code-switched text is checked without a model before it is packed. Commentary, a text much longer than the
+  transcript and a whole translation are left out; an English word that neither sounds like the word it replaces nor
+  appears in another transcript of the row is put back to the transcript's wording. `additional_notes` records
+  either under `InstructionPacker`, and `code_switched_text` itself is not changed. `code_switch_guard: false` on
+  the stage packs the text as it is.
+- The packer does not read `_skipme`, nor any step's note but PnC's: a flagged row is packed from the text it has,
+  and a step that fell back leaves its input text as the target. Select rows by `_skipme` before training on the
+  instructions.
+
 ## What each stage does
 
 The M English rows of the ASR tutorial's [one-hour recording](../asr_pipeline/README.md#what-each-stage-does):
@@ -256,6 +344,40 @@ defaults this happens in the code-switching step, whose prompt is about 1,300 to
 
 **Text options.** `ignore_skip_me=true` (off by default) makes every text stage process flagged rows too; the language
 check still keeps an existing flag.
+
+**Entity recovery (optional).** [common.yaml](common.yaml) defines `${shared.entity_recovery}` without listing it,
+because it needs a human reference transcript in each row's `granary_v1_prediction` field. To run it, list it right
+after the reader in `stages` and pass `text_key=entity_recovered_text`. The step gives the named entities of
+`abbreviated_text` the reference's spelling and casing and writes the result to `entity_recovered_text`, which PnC
+then reads. A row without a reference keeps its transcript, with the note `skipped (empty)`.
+
+**Row gate (optional).** A text stage given `require_true_key: <field>` sends only the rows whose `<field>` is true;
+the other rows pass through untouched. For example, `require_true_key: high_quality` in a later run over output that
+carries the quality flag below processes only the rows that flag marked.
+
+**Quality flag (optional).** [common.yaml](common.yaml) defines `${shared.transcript_quality_flag}` without listing
+it. To run it, list it after `${shared.disfluency_removal}` in the YAML's `stages`. It drops no row and adds two
+columns to every row: `wer_for_filtration`, the error rate between two transcripts of the clip in percent, and
+`high_quality`, `true` when that rate is at most `max_wer_pct` (1.0, that is 1 %). The rate is the word error rate
+after lowercasing and removing punctuation, or the character error rate for a language written without spaces between
+words. The two keys it compares depend on the labels:
+
+| Labels | `reference_text_key` | `hypothesis_text_key` |
+| --- | --- | --- |
+| Pseudo-labels (default) | `primary_model_prediction` | `fallback_model_prediction` |
+| Human labels | the human transcript's key, for example `granary_v1_prediction` | `primary_model_prediction` |
+
+Set them as `shared.transcript_quality_flag.reference_text_key=<key>` and
+`shared.transcript_quality_flag.hypothesis_text_key=<key>`. With human labels, do not use `best_prediction` as the
+hypothesis: it can be a copy of the human transcript, which scores 0.
+
+Before it compares, the stage flags an unflagged row (`_skipme` and a note in `additional_notes`) whose `tn_raw` has
+fewer than 4 or more than 30 characters per second (the minimum is 1.5 for `zh`, `ja`, `ko` and `yue`), starts with
+`five percent`, or still holds a digit. A flagged row, and a row whose reference is empty or whose hypothesis is
+missing, gets `wer_for_filtration: null` and `high_quality: false`. Every row is held to the same threshold: the
+stage sees one row at a time, so it applies no allowance that depends on other rows, such as judging the rows ITN
+rewrote against their dataset's mean error rate. `wer_for_filtration` and `additional_notes` stay on the row for such
+a pass over the output. `high_quality` says that two transcripts agree, not that either is correct.
 
 ## Observed throughput
 
