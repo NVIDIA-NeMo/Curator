@@ -65,12 +65,12 @@ def _group_bounds(sorted_doc_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return starts, ends
 
 
-def _first_non_null_per_group(series: pd.Series, order: np.ndarray, starts: list[int], ends: list[int]) -> pd.Series:
+def _first_non_null_per_group(series: pd.Series, order: np.ndarray, bounds: list[tuple[int, int]]) -> pd.Series:
     """Return the first non-null value per group, preserving the column's pandas dtype."""
     not_null = series.notna().to_numpy()[order]
     values = series.to_numpy()[order]
-    out = [None] * len(starts)
-    for gi, (s, e) in enumerate(zip(starts, ends, strict=True)):
+    out = [None] * len(bounds)
+    for gi, (s, e) in enumerate(bounds):
         for idx in range(s, e):
             if not_null[idx]:
                 out[gi] = values[idx]
@@ -91,7 +91,7 @@ def _join_unbounded_texts(
         return [sep.join(str(v) for v in texts_list[s:e] if not pd.isna(v)) for s, e in bounds]
     try:
         return [
-            texts_list[s] if (e - s == 1 and isinstance(v := texts_list[s], str)) else sep.join(texts_list[s:e])
+            texts_list[s] if (e - s == 1 and isinstance(texts_list[s], str)) else sep.join(texts_list[s:e])
             for s, e in bounds
         ]
     except TypeError:
@@ -206,7 +206,7 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
             if col == self.text_field:
                 columns[col] = joined_texts
             elif df[col].hasnans:
-                columns[col] = _first_non_null_per_group(df[col], order, starts_list, ends_list).array
+                columns[col] = _first_non_null_per_group(df[col], order, bounds).array
             else:
                 columns[col] = df[col].array.take(out_src_indices)
         return pd.DataFrame(columns)
