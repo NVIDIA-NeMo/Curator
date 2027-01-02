@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from nemo_curator.stages.text.modules.joiner import DocumentJoiner
@@ -357,3 +358,196 @@ class TestDocumentJoiner:
         assert len(joined_df) == len(original_sorted)
         assert list(joined_df["text"]) == list(original_sorted["text"])
         assert list(joined_df["author"]) == list(original_sorted["author"])
+
+    def test_null_document_ids_and_all_null_batch(self):
+        """Rows with null document_id are dropped consistently with pandas groupby."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, None, None],
+                "segment_id": [0, 1, 0, 1],
+                "text": ["A", "B", "X", "Y"],
+                "length": [1, 1, 1, 1],
+            }
+        )
+        joiner = DocumentJoiner(separator=" ", drop_segment_id_field=True)
+        result = joiner.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert len(result) == 1
+        assert result.iloc[0]["id"] == 1
+        assert result.iloc[0]["text"] == "A B"
+        assert "segment_id" not in result.columns
+
+        all_null = pd.DataFrame({"id": [None, None], "segment_id": [0, 1], "text": ["X", "Y"]})
+        empty_result = joiner.process(DocumentBatch(dataset_name="test", data=all_null)).to_pandas()
+        assert empty_result.empty
+        assert list(empty_result.columns) == ["id", "text"]
+
+    def test_null_text_and_nullable_metadata_first_non_null(self):
+        """Null text segments do not crash and metadata takes the first non-null value preserving dtypes."""
+        df = pd.DataFrame(
+            {
+                "id": [2, 1, 1, 2, 3],
+                "segment_id": [0, 1, 0, 1, 0],
+                "text": ["B0", "A1", None, None, "C0"],
+                "author": pd.Categorical([None, "Bob", None, "Alice", None]),
+                "rating": pd.Series([pd.NA, 5, pd.NA, pd.NA, pd.NA], dtype="Int64"),
+            }
+        )
+        joiner = DocumentJoiner(separator="|")
+        result = joiner.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+
+        assert list(result["id"]) == [1, 2, 3]
+        assert list(result["text"]) == ["A1", "B0", "C0"]
+        assert list(result["author"].iloc[:2]) == ["Bob", "Alice"]
+        assert pd.isna(result["author"].iloc[2])
+        assert isinstance(result["author"].dtype, pd.CategoricalDtype)
+        assert str(result["rating"].dtype) == "Int64"
+        assert result["rating"].iloc[0] == 5
+        assert pd.isna(result["rating"].iloc[1])
+        assert pd.isna(result["rating"].iloc[2])
+
+    def test_single_segment_per_document_fast_path(self):
+        """Batches where each document already has one segment preserve all rows cleanly."""
+        df = pd.DataFrame(
+            {
+                "id": [30, 10, 20],
+                "segment_id": [0, 0, 0],
+                "text": ["third", "first", "second"],
+            }
+        )
+        result = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert list(result["id"]) == [10, 20, 30]
+        assert list(result["text"]) == ["first", "second", "third"]
+
+    def test_max_length_exact_boundary_and_reindexed_segment_ids(self):
+        """Exact max_length equality merges and emitted chunks receive sequential segment_ids per doc."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 1, 1, 1, 2],
+                "segment_id": [2, 0, 1, 3, 4, 0],
+                "text": ["CC", "AA", "BB", "DD", "EE", "FF"],
+                "length": [2, 2, 2, 2, 2, 2],
+            }
+        )
+        # With separator="|"(len 1), AA|BB=5, CC|DD=5, CC|DD|EE=8 > 5 -> chunks AA|BB, CC|DD, EE
+        joiner = DocumentJoiner(
+            separator="|",
+            max_length=5,
+            length_field="length",
+            drop_segment_id_field=False,
+        )
+        result = joiner.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert list(result["id"]) == [1, 1, 1, 2]
+        assert list(result["text"]) == ["AA|BB", "CC|DD", "EE", "FF"]
+        assert list(result["length"]) == [5, 5, 2, 2]
+        assert list(result["segment_id"]) == [0, 1, 2, 0]
+
+    def test_nullable_segment_id_and_non_string_text_fallback(self):
+        """Nullable segment_ids sort after valid ids and non-string text values convert cleanly."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 1],
+                "segment_id": pd.Series([1, pd.NA, 0], dtype="Int64"),
+                "text": ["second", "last", "first"],
+            }
+        )
+        result = DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert result.iloc[0]["text"] == "first-second-last"
+
+        non_str_df = pd.DataFrame({"id": [1, 1], "segment_id": [0, 1], "text": [10, 20]})
+        non_str_res = (
+            DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=non_str_df)).to_pandas()
+        )
+        assert non_str_res.iloc[0]["text"] == "10-20"
+
+    def test_arrow_backed_dataframe_and_incomparable_keys(self):
+        """ArrowDtype columns and mixed object keys are handled without TypeError."""
+        df = pd.DataFrame(
+            {
+                "id": pd.Series(["d2", "d1", "d1"], dtype=pd.ArrowDtype(pa.string())),
+                "segment_id": pd.Series([0, 1, 0], dtype=pd.ArrowDtype(pa.int64())),
+                "text": pd.Series(["B0", "A1", "A0"], dtype=pd.ArrowDtype(pa.string())),
+            }
+        )
+        result = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert list(result["id"]) == ["d1", "d2"]
+        assert list(result["text"]) == ["A0 A1", "B0"]
+
+        mixed = pd.DataFrame({"id": [1, "a"], "segment_id": [0, 0], "text": ["x", "y"]})
+        mixed_res = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=mixed)).to_pandas()
+        assert len(mixed_res) == 2
+
+    def test_list_metadata_non_null_preservation(self):
+        """List/array metadata values mixed with nulls are selected without pd.isna ambiguity."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 2, 2, 3, 3],
+                "segment_id": [0, 1, 0, 1, 0, 1],
+                "text": ["a", "b", "c", "d", "e", "f"],
+                "tags": [["x", "y"], None, None, ["z"], None, None],
+            }
+        )
+        result = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert list(result["id"]) == [1, 2, 3]
+        assert list(result["text"]) == ["a b", "c d", "e f"]
+        assert result["tags"].iloc[0] == ["x", "y"]
+        assert result["tags"].iloc[1] == ["z"]
+        assert result["tags"].iloc[2] is None
+
+    def test_bounded_mode_widens_length_and_categorical_segment_id(self):
+        """Bounded mode widens overflowing length dtypes and emits integer segment_ids for categoricals."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1],
+                "segment_id": pd.Categorical(["second", "first"], categories=["second", "first"], ordered=True),
+                "text": ["a" * 200, "b" * 200],
+                "length": pd.Series([200, 200], dtype="uint8"),
+            }
+        )
+        joiner = DocumentJoiner(
+            separator="",
+            max_length=500,
+            length_field="length",
+            drop_segment_id_field=False,
+        )
+        result = joiner.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert len(result) == 1
+        assert result.iloc[0]["length"] == 400
+        assert result.iloc[0]["segment_id"] == 0
+        assert result.iloc[0]["text"] == "a" * 200 + "b" * 200
+
+    def test_non_string_singleton_converts_to_string(self):
+        """Single-segment documents with non-string text convert to strings in mixed and all-singleton batches."""
+        mixed = pd.DataFrame({"id": [1, 1, 2], "segment_id": [0, 1, 0], "text": [10, 20, 30]})
+        mixed_res = DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=mixed)).to_pandas()
+        assert list(mixed_res["text"]) == ["10-20", "30"]
+        assert all(isinstance(v, str) for v in mixed_res["text"])
+
+        all_single = pd.DataFrame({"id": [2, 1], "segment_id": [0, 0], "text": [30, 10]})
+        single_res = (
+            DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=all_single)).to_pandas()
+        )
+        assert list(single_res["id"]) == [1, 2]
+        assert list(single_res["text"]) == ["10", "30"]
+        assert all(isinstance(v, str) for v in single_res["text"])
+
+    def test_categorical_segment_id_preserves_declared_order(self):
+        """Ordered categorical segment_ids follow declared category order rather than alphabetical order."""
+        cat_dtype = pd.CategoricalDtype(["second", "first", "third"], ordered=True)
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 1],
+                "segment_id": pd.Series(["first", "third", "second"], dtype=cat_dtype),
+                "text": ["B", "C", "A"],
+                "length": [1, 1, 1],
+            }
+        )
+        unbounded = DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert unbounded.iloc[0]["text"] == "A-B-C"
+
+        bounded = (
+            DocumentJoiner(separator="-", max_length=10, length_field="length")
+            .process(DocumentBatch(dataset_name="test", data=df))
+            .to_pandas()
+        )
+        assert bounded.iloc[0]["text"] == "A-B-C"
+        assert bounded.iloc[0]["length"] == 5
