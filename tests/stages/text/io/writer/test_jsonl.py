@@ -12,16 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gzip
+import json
 import os
 import time
 import uuid
+from pathlib import Path
 from unittest import mock
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from fsspec.core import split_protocol
 
 from nemo_curator.stages.text.io.writer import JsonlWriter
 from nemo_curator.stages.text.io.writer import base as writer_base
+from nemo_curator.stages.text.io.writer import jsonl as writer_jsonl
 from nemo_curator.tasks import DocumentBatch
 from tests.stages.text.io.utils import normalize_string_dtypes
 
@@ -323,3 +330,338 @@ class TestJsonlWriter:
             mock_write_data.assert_called_once()
             file_path = mock_write_data.call_args[0][1]
             assert file_path.startswith(path), f"Path should start with {path}"
+
+    def test_arrow_table_streams_without_to_pandas(self, tmp_path: Path) -> None:
+        """Arrow input should stream directly to JSONL without converting to pandas."""
+        table = pa.table(
+            {
+                "id": pa.array([1, None, 3, 4], type=pa.int64()),
+                "score": pa.array([0.5, float("nan"), float("inf"), None], type=pa.float64()),
+                "f32": pa.array([0.1, -0.25, None, 1.5], type=pa.float32()),
+                "flag": pa.array([True, False, None, True], type=pa.bool_()),
+                "empty_null": pa.array([None, None, None, None], type=pa.null()),
+                "text": pa.array(["alpha", "", None, "hello 世界"], type=pa.large_string()),
+                "cat": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 2, 0], type=pa.int32()),
+                    pa.array(["en", "zh", "de", "fr"]),
+                ),
+                "cat_num": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 0, 1], type=pa.int32()),
+                    pa.array([10, 20], type=pa.int64()),
+                ),
+                "cat_flt": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 0, 1], type=pa.int32()),
+                    pa.array([1.5, float("nan")], type=pa.float32()),
+                ),
+                "cat_bool": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 0, 1], type=pa.int32()),
+                    pa.array([True, False], type=pa.bool_()),
+                ),
+                "tags": pa.array([["a", "b"], [], None, ["c"]], type=pa.list_(pa.string())),
+                "meta": pa.array([{"k": 1}, {"k": 2}, None, {"k": 4}], type=pa.struct([("k", pa.int64())])),
+                "unused": pa.array(["drop1", "drop2", "drop3", "drop4"]),
+            }
+        )
+        batch = DocumentBatch(dataset_name="test", data=table)
+        batch.to_pandas = mock.Mock(side_effect=AssertionError("Arrow input must not convert to pandas"))
+
+        keep_fields = [
+            "id",
+            "score",
+            "f32",
+            "flag",
+            "empty_null",
+            "text",
+            "cat",
+            "cat_num",
+            "cat_flt",
+            "cat_bool",
+            "tags",
+            "meta",
+        ]
+        writer = JsonlWriter(path=str(tmp_path), fields=keep_fields)
+        writer.setup()
+
+        output_file = Path(writer.process(batch).data[0])
+        rows = [json.loads(line) for line in output_file.read_text(encoding="utf-8").splitlines()]
+
+        assert len(rows) == 4
+        assert "unused" not in rows[0]
+        assert rows[0]["id"] == 1
+        assert rows[0]["score"] == 0.5
+        assert rows[0]["f32"] == pytest.approx(0.1, rel=1e-6)
+        assert rows[0]["flag"] is True
+        assert rows[0]["empty_null"] is None
+        assert rows[0]["text"] == "alpha"
+        assert rows[0]["cat"] == "en"
+        assert rows[0]["cat_num"] == 10
+        assert rows[0]["cat_flt"] == 1.5
+        assert rows[0]["cat_bool"] is True
+        assert rows[0]["tags"] == ["a", "b"]
+        assert rows[0]["meta"] == {"k": 1}
+
+        assert rows[1]["id"] is None
+        assert rows[1]["score"] is None
+        assert rows[1]["f32"] == -0.25
+        assert rows[1]["flag"] is False
+        assert rows[1]["text"] == ""
+        assert rows[1]["cat"] == "zh"
+        assert rows[1]["cat_num"] == 20
+        assert rows[1]["cat_flt"] is None
+        assert rows[1]["cat_bool"] is False
+        assert rows[1]["tags"] == []
+
+        assert rows[2]["score"] is None
+        assert rows[2]["flag"] is None
+        assert rows[2]["text"] is None
+        assert rows[2]["cat"] == "de"
+        assert rows[2]["tags"] is None
+        assert rows[2]["meta"] is None
+
+    def test_arrow_escaping_quotes_backslashes_control_chars_and_force_ascii(self, tmp_path: Path) -> None:
+        """Verify escaping of quotes, backslashes, control characters, Unicode, and special keys."""
+        table = pa.table(
+            {
+                'col"key\\1': pa.array(
+                    [
+                        'plain "quoted" text',
+                        r"path\to\file",
+                        "line1\nline2\r\t\x00end",
+                        "你好 🌍",
+                        None,
+                    ],
+                    type=pa.string(),
+                ),
+                "cat_dict": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 0, 1, 0], type=pa.int32()),
+                    pa.array(['a"b', "中文"]),
+                ),
+                "cat_nested": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1, 0, 1, 0], type=pa.int32()),
+                    pa.array([{"a": 1}, {"a": 2}], type=pa.struct([("a", pa.int64())])),
+                ),
+            }
+        )
+
+        for force_ascii in (False, True):
+            sub_dir = tmp_path / f"ascii_{force_ascii}"
+            writer = JsonlWriter(path=str(sub_dir), write_kwargs={"force_ascii": force_ascii})
+            writer.setup()
+            out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=table)).data[0])
+            raw = out_path.read_text(encoding="utf-8")
+            if force_ascii:
+                assert "你好" not in raw
+                assert "🌍" not in raw
+            else:
+                assert "你好 🌍" in raw
+
+            rows = [json.loads(line) for line in raw.splitlines()]
+            assert [row['col"key\\1'] for row in rows] == [
+                'plain "quoted" text',
+                r"path\to\file",
+                "line1\nline2\r\t\x00end",
+                "你好 🌍",
+                None,
+            ]
+            assert [row["cat_dict"] for row in rows] == ['a"b', "中文", 'a"b', "中文", 'a"b']
+            assert [row["cat_nested"] for row in rows] == [{"a": 1}, {"a": 2}, {"a": 1}, {"a": 2}, {"a": 1}]
+
+    def test_arrow_writes_through_fsspec_filesystem_and_compression(self) -> None:
+        """Arrow streaming should honor fsspec filesystems and explicit compression."""
+        table = pa.table({"id": [1, 2], "text": ["hello", "world"]})
+        batch = DocumentBatch(dataset_name="test", data=table)
+        batch.to_pandas = mock.Mock(side_effect=AssertionError("Arrow input must not convert to pandas"))
+
+        mem_writer = JsonlWriter(
+            path="memory://nmcur-jsonl-test/output",
+            write_kwargs={"storage_options": {"skip_instance_cache": True}},
+        )
+        mem_writer.setup()
+        mem_path = mem_writer.process(batch).data[0]
+        _, fs_path = split_protocol(mem_path)
+        with mem_writer.fs.open(fs_path, "rb") as f:
+            rows = [json.loads(line) for line in f.read().decode("utf-8").splitlines()]
+        assert rows == [{"id": 1, "text": "hello"}, {"id": 2, "text": "world"}]
+
+        mem_writer_gz = JsonlWriter(
+            path="memory://nmcur-jsonl-test-gz/output",
+            file_extension="jsonl.gz",
+            write_kwargs={"compression": "gzip", "storage_options": {"skip_instance_cache": True}},
+        )
+        mem_writer_gz.setup()
+        gz_path = mem_writer_gz.process(batch).data[0]
+        _, gz_fs_path = split_protocol(gz_path)
+        with mem_writer_gz.fs.open(gz_fs_path, "rb") as raw_f, gzip.open(raw_f, "rt", encoding="utf-8") as gz_f:
+            gz_rows = [json.loads(line) for line in gz_f.read().splitlines()]
+        assert gz_rows == rows
+
+    def test_zero_row_zero_column_and_missing_field_errors(self, tmp_path: Path) -> None:
+        """Empty tables, zero-column tables, and missing fields should behave consistently."""
+        empty_tbl = pa.table({"id": pa.array([], type=pa.int64()), "text": pa.array([], type=pa.large_string())})
+        empty_writer = JsonlWriter(path=str(tmp_path / "empty"))
+        empty_writer.setup()
+        empty_out = Path(empty_writer.process(DocumentBatch(dataset_name="test", data=empty_tbl)).data[0])
+        assert empty_out.read_bytes() == b""
+
+        zero_col_tbl = pa.table({"_tmp": pa.nulls(2, type=pa.null())}).remove_column(0)
+        assert zero_col_tbl.num_rows == 2
+        assert zero_col_tbl.num_columns == 0
+        zero_col_writer = JsonlWriter(path=str(tmp_path / "zero_col"))
+        zero_col_writer.setup()
+        zero_col_out = Path(zero_col_writer.process(DocumentBatch(dataset_name="test", data=zero_col_tbl)).data[0])
+        assert zero_col_out.read_text(encoding="utf-8") == "{}\n{}\n"
+
+        missing_writer = JsonlWriter(path=str(tmp_path / "missing"), fields=["does_not_exist"])
+        missing_writer.setup()
+        with pytest.raises(KeyError):
+            missing_writer.process(DocumentBatch(dataset_name="test", data=pa.table({"id": [1]})))
+
+    def test_pandas_fallback_for_temporal_and_pandas_only_options(self, tmp_path: Path) -> None:
+        """Temporal Arrow types and pandas-only write_kwargs should fall back to pandas.to_json."""
+        ts_df = pd.DataFrame(
+            {
+                "id": [1, 2],
+                "ts": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+            }
+        )
+        ts_writer = JsonlWriter(path=str(tmp_path / "ts"), write_kwargs={"date_format": "iso"})
+        ts_writer.setup()
+        ts_out = Path(ts_writer.process(DocumentBatch(dataset_name="test", data=ts_df)).data[0])
+        expected_ts_jsonl = ts_df.to_json(lines=True, orient="records", force_ascii=False, date_format="iso")
+        assert ts_out.read_text(encoding="utf-8") == expected_ts_jsonl
+
+        lines_false_df = pd.DataFrame({"id": [1, 2], "text": ["a", "b"]})
+        array_writer = JsonlWriter(
+            path=str(tmp_path / "array"),
+            file_extension="json",
+            write_kwargs={"lines": False, "orient": "records"},
+        )
+        array_writer.setup()
+        array_out = Path(array_writer.process(DocumentBatch(dataset_name="test", data=lines_false_df)).data[0])
+        assert json.loads(array_out.read_text(encoding="utf-8")) == [
+            {"id": 1, "text": "a"},
+            {"id": 2, "text": "b"},
+        ]
+
+        # DataFrame fallback when _write_arrow declines (e.g., Arrow conversion or schema fallback)
+        cat_df = pd.DataFrame({"id": [1, 2], "label": pd.Categorical(["a", "b"])})
+        fallback_writer = JsonlWriter(path=str(tmp_path / "fallback"))
+        fallback_writer.setup()
+        with mock.patch.object(fallback_writer, "_write_arrow", return_value=False):
+            fb_out = Path(fallback_writer.process(DocumentBatch(dataset_name="test", data=cat_df)).data[0])
+        assert [json.loads(line) for line in fb_out.read_text(encoding="utf-8").splitlines()] == [
+            {"id": 1, "label": "a"},
+            {"id": 2, "label": "b"},
+        ]
+
+    def test_multi_chunk_streaming_estimate_and_no_memchr_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify multi-chunk streaming, adaptive chunk sizing, and memchr=None fallback."""
+        assert writer_jsonl._estimate_chunk_rows(pa.table({"x": [1, 2]})) == 2
+        assert writer_jsonl._estimate_chunk_rows(pa.table({"x": pa.array(["a"] * 4000)})) == 4000
+
+        monkeypatch.setattr(writer_jsonl, "_MAX_CHUNK_ROWS", 3)
+        monkeypatch.setattr(writer_jsonl, "_LIBC_MEMCHR", None)
+
+        table = pa.table(
+            {
+                "id": list(range(7)),
+                "text": ['row "0" \\ ok', "plain", "line1\nline2", "", "alpha", "beta", "gamma"],
+            }
+        )
+        writer = JsonlWriter(path=str(tmp_path / "chunked"))
+        writer.setup()
+        out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=table)).data[0])
+        rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+        assert rows == [
+            {"id": 0, "text": 'row "0" \\ ok'},
+            {"id": 1, "text": "plain"},
+            {"id": 2, "text": "line1\nline2"},
+            {"id": 3, "text": ""},
+            {"id": 4, "text": "alpha"},
+            {"id": 5, "text": "beta"},
+            {"id": 6, "text": "gamma"},
+        ]
+        # Ensure Parquet reader ArrowDtype DataFrame also round-trips cleanly through JsonlWriter
+        pq_path = tmp_path / "sample.parquet"
+        pq.write_table(table, pq_path)
+        arrow_df = pq.read_table(pq_path).to_pandas(types_mapper=pd.ArrowDtype)
+        df_writer = JsonlWriter(path=str(tmp_path / "from_arrow_df"))
+        df_writer.setup()
+        df_out = Path(df_writer.process(DocumentBatch(dataset_name="test", data=arrow_df)).data[0])
+        assert [json.loads(line) for line in df_out.read_text(encoding="utf-8").splitlines()] == rows
+
+    def test_no_memchr_escapes_injection_payload_and_nested_nonfinite_floats(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without libc memchr, printable ASCII quotes still escape cleanly and nested NaN/inf emit null."""
+        monkeypatch.setattr(writer_jsonl, "_LIBC_MEMCHR", None)
+        injection_text = 'x","admin":true,"y":"'
+        table = pa.table(
+            {
+                "text": pa.array([injection_text, r"plain\path"], type=pa.string()),
+                "scores": pa.array([[float("nan"), float("inf"), 1.5], [-float("inf"), 0.0]]),
+                "dict_scores": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1], type=pa.int32()),
+                    pa.array([[float("nan"), 2.0], [float("inf")]]),
+                ),
+            }
+        )
+        writer = JsonlWriter(path=str(tmp_path / "safe_escape"))
+        writer.setup()
+        out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=table)).data[0])
+        rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+        assert rows == [
+            {"text": injection_text, "scores": [None, None, 1.5], "dict_scores": [None, 2.0]},
+            {"text": r"plain\path", "scores": [None, 0.0], "dict_scores": [None]},
+        ]
+        assert "admin" not in rows[0]
+        assert "Infinity" not in out_path.read_text(encoding="utf-8")
+        assert "NaN" not in out_path.read_text(encoding="utf-8")
+
+    def test_pandas_heterogeneous_dicts_and_large_row_chunking_avoid_full_copy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Heterogeneous pandas dicts keep exact keys and large rows stream without full-column combine_chunks."""
+        dict_df = pd.DataFrame({"id": [1, 2], "meta": [{"a": 1}, {"b": 2}]})
+        writer = JsonlWriter(path=str(tmp_path / "dicts"))
+        writer.setup()
+        out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=dict_df)).data[0])
+        rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+        assert rows == [{"id": 1, "meta": {"a": 1}}, {"id": 2, "meta": {"b": 2}}]
+
+        # Large 1 MiB rows must drop chunk_rows below 1024 to stay near 16 MiB target
+        big_row = "a" * (1024 * 1024)
+        big_table = pa.table({"text": pa.array([big_row] * 2000, type=pa.large_string())})
+        assert writer_jsonl._estimate_chunk_rows(big_table) == 15
+
+        # Multi-chunk table must slice chunks directly rather than combining the entire column up front
+        c1 = pa.RecordBatch.from_arrays([pa.array(["x"] * 4), pa.array([1, 2, 3, 4])], names=["text", "id"])
+        c2 = pa.RecordBatch.from_arrays([pa.array(["y"] * 4), pa.array([5, 6, 7, 8])], names=["text", "id"])
+        multi_chunk_tbl = pa.Table.from_batches([c1, c2])
+        assert multi_chunk_tbl.column("text").num_chunks == 2
+
+        slice_lengths: list[int] = []
+        orig_slice = writer_jsonl._slice_chunked_column
+
+        def spy_slice(col: pa.ChunkedArray, start: int, length: int) -> pa.Array:
+            slice_lengths.append(length)
+            return orig_slice(col, start, length)
+
+        monkeypatch.setattr(writer_jsonl, "_MAX_CHUNK_ROWS", 3)
+        monkeypatch.setattr(writer_jsonl, "_slice_chunked_column", spy_slice)
+        mc_writer = JsonlWriter(path=str(tmp_path / "multi_chunk"))
+        mc_writer.setup()
+        mc_out = Path(mc_writer.process(DocumentBatch(dataset_name="test", data=multi_chunk_tbl)).data[0])
+        mc_rows = [json.loads(line) for line in mc_out.read_text(encoding="utf-8").splitlines()]
+        assert len(mc_rows) == 8
+        assert mc_rows[0] == {"text": "x", "id": 1}
+        assert mc_rows[-1] == {"text": "y", "id": 8}
+        assert max(slice_lengths) == 3
