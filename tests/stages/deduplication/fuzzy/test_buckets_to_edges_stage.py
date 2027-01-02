@@ -17,7 +17,9 @@
 import os
 from contextlib import suppress
 from pathlib import Path
+from unittest import mock
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -28,7 +30,11 @@ from nemo_curator.tasks import FileGroupTask
 
 # Suppress GPU-related import errors when running pytest -m "not gpu"
 with suppress(ImportError):
-    from nemo_curator.stages.deduplication.fuzzy.buckets_to_edges import BucketsToEdgesStage
+    from nemo_curator.stages.deduplication.fuzzy import buckets_to_edges as b2e_module
+    from nemo_curator.stages.deduplication.fuzzy.buckets_to_edges import (
+        BucketsToEdgesStage,
+        _expand_bucket_list_edges,
+    )
 
 
 @pytest.fixture
@@ -315,3 +321,166 @@ class TestBucketsToEdgesStage:
 
         output_task = stage.process(input_task)
         assert os.path.exists(output_task.data[0])
+
+    def test_empty_null_singleton_buckets_and_null_elements(self, tmp_path: Path) -> None:
+        """Empty/null/singleton buckets (including leading/trailing) and null elements inside buckets."""
+        doc_ids = pa.array(
+            [[], [10, 20, 30], None, [], [99], [40, None, 50], []],
+            type=pa.list_(pa.int64()),
+        )
+        table = pa.table({"_bucket_id": [f"b{i}" for i in range(len(doc_ids))], CURATOR_DEDUP_ID_STR: doc_ids})
+        input_file = tmp_path / "edge_cases.parquet"
+        pq.write_table(table, input_file)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        output_task = stage.process(FileGroupTask(dataset_name="edge", data=[str(input_file)], _metadata={}))
+
+        result_table = pq.read_table(output_task.data[0])
+        assert output_task._metadata["task_weight"] == 4
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == [10, 20, 40, None]
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == [20, 30, None, 50]
+
+    def test_zero_edge_shard_preserves_element_type(self, tmp_path: Path) -> None:
+        """Shards with no edges should preserve the list element type instead of writing null columns."""
+        single_doc_data = pa.table(
+            {
+                "_bucket_id": ["b1", "b2", "b3"],
+                CURATOR_DEDUP_ID_STR: pa.array([[100], [], [300]], type=pa.list_(pa.int64())),
+            }
+        )
+        input_file = tmp_path / "no_edges.parquet"
+        pq.write_table(single_doc_data, input_file)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        output_task = stage.process(FileGroupTask(dataset_name="no_edges", data=[str(input_file)], _metadata={}))
+
+        result_table = pq.read_table(output_task.data[0])
+        assert output_task._metadata["task_weight"] == 0
+        assert result_table.num_rows == 0
+        assert result_table.schema.field(f"{CURATOR_DEDUP_ID_STR}_x").type == pa.int64()
+        assert result_table.schema.field(f"{CURATOR_DEDUP_ID_STR}_y").type == pa.int64()
+
+    def test_mixed_empty_and_typed_input_files(self, tmp_path: Path) -> None:
+        """An empty null-typed shard alongside a typed shard should resolve to the typed element schema."""
+        empty_file = tmp_path / "empty.parquet"
+        typed_file = tmp_path / "typed.parquet"
+        pq.write_table(pa.Table.from_pandas(pd.DataFrame({"_bucket_id": [], CURATOR_DEDUP_ID_STR: []})), empty_file)
+        pq.write_table(
+            pa.table(
+                {
+                    "_bucket_id": ["b1", "b2"],
+                    CURATOR_DEDUP_ID_STR: pa.array([[1, 2, 3], [4, 5]], type=pa.large_list(pa.int64())),
+                }
+            ),
+            typed_file,
+        )
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        output_task = stage.process(
+            FileGroupTask(dataset_name="mixed", data=[str(empty_file), str(typed_file)], _metadata={})
+        )
+
+        result_table = pq.read_table(output_task.data[0])
+        assert output_task._metadata["task_weight"] == 3
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == [1, 2, 4]
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == [2, 3, 5]
+
+    def test_streaming_multi_flush_and_column_pruning(self, tmp_path: Path) -> None:
+        """Verify streaming flushes multiple row groups and reads only the document ID column."""
+        input_file = tmp_path / "multi_batch.parquet"
+        buckets = [list(range(i * 3, i * 3 + 3)) for i in range(10)]
+        table = pa.table(
+            {
+                "_bucket_id": [f"b{i}" for i in range(10)],
+                CURATOR_DEDUP_ID_STR: pa.array(buckets, type=pa.list_(pa.int64())),
+                "unused_payload": ["ignored"] * 10,
+            }
+        )
+        pq.write_table(table, input_file)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        task = FileGroupTask(dataset_name="stream", data=[str(input_file)], _metadata={})
+
+        read_columns: list[list[str] | None] = []
+        orig_iter_batches = pq.ParquetFile.iter_batches
+
+        def spy_iter_batches(self: pq.ParquetFile, *args: object, **kwargs: object) -> object:
+            read_columns.append(kwargs.get("columns"))  # type: ignore[arg-type]
+            return orig_iter_batches(self, *args, **kwargs)
+
+        write_batch_sizes: list[int] = []
+        orig_write_batch = pq.ParquetWriter.write_batch
+
+        def spy_write_batch(self: pq.ParquetWriter, batch: pa.RecordBatch, *args: object, **kwargs: object) -> None:
+            write_batch_sizes.append(batch.num_rows)
+            orig_write_batch(self, batch, *args, **kwargs)
+
+        with (
+            mock.patch.object(b2e_module, "_STREAM_BATCH_ROWS", 3),
+            mock.patch.object(b2e_module, "_FLUSH_EDGE_THRESHOLD", 8),
+            mock.patch.object(pq.ParquetFile, "iter_batches", spy_iter_batches),
+            mock.patch.object(pq.ParquetWriter, "write_batch", spy_write_batch),
+        ):
+            output_task = stage.process(task)
+
+        assert read_columns == [[CURATOR_DEDUP_ID_STR]]
+        assert write_batch_sizes == [12, 8]
+        assert output_task._metadata["task_weight"] == 20
+        result_table = pq.read_table(output_task.data[0])
+        assert result_table.num_rows == 20
+        expected_x = [v for b in buckets for v in b[:-1]]
+        expected_y = [v for b in buckets for v in b[1:]]
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == expected_x
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == expected_y
+
+    def test_fixed_size_list_and_sliced_arrow_arrays(self, tmp_path: Path) -> None:
+        """Verify FixedSizeListArray, sliced ListArray/LargeListArray, and non-list fallback."""
+        fsl = pa.FixedSizeListArray.from_arrays(pa.array([1, 2, 3, 4, 5, 6], type=pa.int64()), 2)
+        pq_file = tmp_path / "fsl.parquet"
+        pq.write_table(pa.table({CURATOR_DEDUP_ID_STR: fsl}), pq_file)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        output_task = stage.process(FileGroupTask(dataset_name="fsl", data=[str(pq_file)], _metadata={}))
+        result_table = pq.read_table(output_task.data[0])
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == [1, 3, 5]
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == [2, 4, 6]
+
+        # Direct tests for sliced Arrow list arrays (non-zero list & values offsets)
+        v_buf = pa.array([999, 10, 20, 30, 40, 50, 888], type=pa.int64()).slice(1, 5)
+        list_arr = pa.ListArray.from_arrays(pa.array([0, 2, 2, 5], type=pa.int32()), v_buf).slice(1, 2)
+        x_arr, y_arr = _expand_bucket_list_edges(list_arr)
+        assert x_arr.to_pylist() == [30, 40]
+        assert y_arr.to_pylist() == [40, 50]
+
+        large_arr = pa.LargeListArray.from_arrays(
+            pa.array([0, 1, 5], type=pa.int64()),
+            pa.array([7, 1, 2, 3, 4], type=pa.int64()),
+        )
+        x_lg, y_lg = _expand_bucket_list_edges(large_arr)
+        assert x_lg.to_pylist() == [1, 2, 3]
+        assert y_lg.to_pylist() == [2, 3, 4]
+
+        # Non-list fallback (e.g., null array) and FixedSizeList with list_size=1
+        x_null, y_null = _expand_bucket_list_edges(pa.array([], type=pa.null()))
+        assert len(x_null) == 0
+        assert len(y_null) == 0
+        x_fsl1, y_fsl1 = _expand_bucket_list_edges(
+            pa.FixedSizeListArray.from_arrays(pa.array(np.array([1, 2], dtype=np.int64)), 1)
+        )
+        assert len(x_fsl1) == 0
+        assert len(y_fsl1) == 0
