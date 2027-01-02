@@ -1160,6 +1160,7 @@ entries:
       --enable-utmos
       --enable-band-filter
       --enable-speaker-separation
+      --fanout-target-rows-per-block=64
     sink_data:
       - name: slack
         additional_metrics:
