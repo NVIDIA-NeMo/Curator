@@ -138,7 +138,7 @@ def _iter_var_list_edges_chunked(arr: pa.Array, max_edges: int) -> Iterator[tupl
             continue
 
         sub_offsets.append(sub_offsets[-1] + b_len)
-        chunk_x.append(arr.values.slice(b_start, b_len - 1))
+        chunk_x.append(arr.values.slice(b_start, b_len))
         chunk_edges += n_edges
         if chunk_edges >= max_edges:
             if (flushed := _flush_packed_buckets(sub_offsets, chunk_x)) is not None:

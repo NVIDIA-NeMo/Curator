@@ -531,3 +531,52 @@ class TestBucketsToEdgesStage:
         monkeypatch.setattr(pq.ParquetFile, "close", spy_close)
         stage.process(FileGroupTask(dataset_name="promote2", data=[str(f_int64), str(f_int32)], _metadata={}))
         assert closed_count == 2
+
+    def test_chunked_packing_with_oversized_and_regular_buckets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Chunked packing keeps full slice lengths when mixing oversized and regular buckets."""
+        # 1) Single giant bucket exceeding default _FLUSH_EDGE_THRESHOLD (1,000,000)
+        giant_n = b2e_module._FLUSH_EDGE_THRESHOLD + 1
+        giant_bucket = pa.array(np.arange(giant_n, dtype=np.int64))
+        giant_list = pa.ListArray.from_arrays(pa.array([0, giant_n], type=pa.int32()), giant_bucket)
+        giant_file = tmp_path / "giant.parquet"
+        pq.write_table(pa.table({CURATOR_DEDUP_ID_STR: giant_list}), giant_file)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "giant_out"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        giant_task = stage.process(FileGroupTask(dataset_name="giant", data=[str(giant_file)], _metadata={}))
+        giant_table = pq.read_table(giant_task.data[0])
+        assert giant_task._metadata["task_weight"] == giant_n - 1
+        assert giant_table.num_rows == giant_n - 1
+        assert giant_table.column(f"{CURATOR_DEDUP_ID_STR}_x")[0].as_py() == 0
+        assert giant_table.column(f"{CURATOR_DEDUP_ID_STR}_y")[0].as_py() == 1
+        assert giant_table.column(f"{CURATOR_DEDUP_ID_STR}_x")[giant_n - 2].as_py() == giant_n - 2
+        assert giant_table.column(f"{CURATOR_DEDUP_ID_STR}_y")[giant_n - 2].as_py() == giant_n - 1
+
+        # 2) Same batch containing oversized and regular buckets exercises _iter_var_list_edges_chunked packing
+        mixed_buckets = [[10, 20, 30, 40, 50], [1, 2, 3], [100, 200, 300, 400, 500, 600], [7, 8, 9, 10]]
+        mixed_file = tmp_path / "mixed_chunked.parquet"
+        pq.write_table(
+            pa.table({CURATOR_DEDUP_ID_STR: pa.array(mixed_buckets, type=pa.list_(pa.int64()))}),
+            mixed_file,
+        )
+        monkeypatch.setattr(b2e_module, "_FLUSH_EDGE_THRESHOLD", 4)
+        mixed_stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "mixed_out"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        mixed_task = mixed_stage.process(
+            FileGroupTask(dataset_name="mixed_chunked", data=[str(mixed_file)], _metadata={})
+        )
+        mixed_table = pq.read_table(mixed_task.data[0])
+        expected_x = [v for b in mixed_buckets for v in b[:-1]]
+        expected_y = [v for b in mixed_buckets for v in b[1:]]
+        assert mixed_task._metadata["task_weight"] == len(expected_x)
+        assert mixed_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == expected_x
+        assert mixed_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == expected_y
+
