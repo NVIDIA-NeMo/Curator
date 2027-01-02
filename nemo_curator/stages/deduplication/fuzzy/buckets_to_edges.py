@@ -115,24 +115,8 @@ def _slice_single_bucket_edges(
         yield bucket_vals.slice(pos, step), bucket_vals.slice(pos + 1, step)
 
 
-def _expand_bucket_pairs_bounded(
-    arr: pa.Array,
-    max_edges: int,
-) -> Iterator[tuple[pa.Array, pa.Array]]:
-    """Yield edge pairs for an Arrow list array, chunking oversized single buckets."""
-    if not (pa.types.is_list(arr.type) or pa.types.is_large_list(arr.type)) or len(arr) == 0:
-        x_arr, y_arr = _expand_bucket_list_edges(arr)
-        if len(x_arr):
-            yield x_arr, y_arr
-        return
-
+def _iter_var_list_edges_chunked(arr: pa.Array, max_edges: int) -> Iterator[tuple[pa.Array, pa.Array]]:
     offsets = arr.offsets.to_numpy(zero_copy_only=False)
-    if int(np.max(offsets[1:] - offsets[:-1])) <= max_edges:
-        x_arr, y_arr = _expand_bucket_list_edges(arr)
-        if len(x_arr):
-            yield x_arr, y_arr
-        return
-
     sub_offsets: list[int] = [0]
     chunk_x: list[pa.Array] = []
     chunk_edges = 0
@@ -165,6 +149,27 @@ def _expand_bucket_pairs_bounded(
 
     if chunk_edges and (flushed := _flush_packed_buckets(sub_offsets, chunk_x)) is not None:
         yield flushed
+
+
+def _expand_bucket_pairs_bounded(
+    arr: pa.Array,
+    max_edges: int,
+) -> Iterator[tuple[pa.Array, pa.Array]]:
+    """Yield edge pairs for an Arrow list array, chunking oversized single buckets."""
+    if not (pa.types.is_list(arr.type) or pa.types.is_large_list(arr.type)) or len(arr) == 0:
+        x_arr, y_arr = _expand_bucket_list_edges(arr)
+        if len(x_arr):
+            yield x_arr, y_arr
+        return
+
+    offsets = arr.offsets.to_numpy(zero_copy_only=False)
+    if int(np.max(offsets[1:] - offsets[:-1])) <= max_edges:
+        x_arr, y_arr = _expand_bucket_list_edges(arr)
+        if len(x_arr):
+            yield x_arr, y_arr
+        return
+
+    yield from _iter_var_list_edges_chunked(arr, max_edges)
 
 
 class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
