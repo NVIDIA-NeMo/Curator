@@ -150,11 +150,12 @@ def _to_faith_float_array(series: pd.Series) -> np.ndarray:
 
 
 def _average_positive_reduceat(values: np.ndarray, group_starts: np.ndarray) -> np.ndarray:
-    """Average strictly positive values per group, rounded to 2 decimal places."""
+    """Average strictly positive values per group using Python float rounding semantics."""
     pos_vals = np.where(values > 0.0, values, 0.0)
     pos_counts = np.add.reduceat((values > 0.0).astype(np.int64), group_starts)
     pos_sums = np.add.reduceat(pos_vals, group_starts)
-    return np.where(pos_counts > 0, np.round(pos_sums / np.maximum(pos_counts, 1), 2), 0.0)
+    raw_avgs = np.where(pos_counts > 0, pos_sums / np.maximum(pos_counts, 1), 0.0)
+    return np.fromiter((round(val, 2) for val in raw_avgs.tolist()), dtype=np.float64, count=len(raw_avgs))
 
 
 def _compute_faith_avg_array(dim_matrix: np.ndarray) -> np.ndarray:
@@ -247,6 +248,7 @@ def _assemble_output_frame(
     return pd.DataFrame(
         {
             **{col: column_overrides.get(col, series.array) for col, series in base_series.items()},
+            **{col: values for col, values in column_overrides.items() if col not in base_series},
             **extra_columns,
         }
     )

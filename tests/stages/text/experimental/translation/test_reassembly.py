@@ -497,3 +497,28 @@ class TestEdgeCases:
         assert res.loc[0, "text"] == "Bonjour --- Monde!"
         seg_map = json.loads(res.loc[0, "_segmented_translation_map"])
         assert seg_map == {"text": [{"src": "Hello", "tgt": "Bonjour"}, {"src": "World", "tgt": "Monde"}]}
+
+    def test_faith_rounding_exact_parity_and_missing_source_column_replacement(self) -> None:
+        """FAITH rounding matches Python round(2.675, 2) == 2.67 and replace_source_fields adds missing text col."""
+        meta = json.dumps({"mode": "coarse", "template": [None, None], "leading_spaces": ["", ""]})
+        df = pd.DataFrame(
+            {
+                "_seg_metadata": [meta, meta],
+                "_seg_doc_id": [1, 1],
+                "_translated": ["Part1", "Part2"],
+                "faith_fluency": [2.67, 2.68],
+                "faith_accuracy": [2.67, 2.68],
+                "faith_idiomaticity": [2.67, 2.68],
+                "faith_terminology": [2.67, 2.68],
+                "faith_handling_of_format": [2.67, 2.68],
+            }
+        )
+        stage = ReassemblyStage(replace_source_fields=True, aggregate_faith_scores=True)
+        res = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+        # (2.67 + 2.68) / 2 == 2.675 -> Python round(2.675, 2) is 2.67 (whereas np.round gives 2.68)
+        assert res.loc[0, "faith_fluency"] == round((2.67 + 2.68) / 2, 2)
+        assert res.loc[0, "faith_fluency"] < 2.675
+        assert res.loc[0, "faith_avg"] == 2.67
+        # Standalone batch omitted 'text'; replace_source_fields=True must still emit 'text'
+        assert "text" in res.columns
+        assert res.loc[0, "text"] == "Part1\nPart2"
