@@ -563,7 +563,6 @@ class TestJsonlWriter:
         assert writer_jsonl._estimate_chunk_rows(pa.table({"x": [1, 2]})) == 2
         assert writer_jsonl._estimate_chunk_rows(pa.table({"x": pa.array(["a"] * 4000)})) == 4000
 
-        monkeypatch.setattr(writer_jsonl, "_MIN_CHUNK_ROWS", 2)
         monkeypatch.setattr(writer_jsonl, "_MAX_CHUNK_ROWS", 3)
         monkeypatch.setattr(writer_jsonl, "_LIBC_MEMCHR", None)
 
@@ -594,3 +593,75 @@ class TestJsonlWriter:
         df_writer.setup()
         df_out = Path(df_writer.process(DocumentBatch(dataset_name="test", data=arrow_df)).data[0])
         assert [json.loads(line) for line in df_out.read_text(encoding="utf-8").splitlines()] == rows
+
+    def test_no_memchr_escapes_injection_payload_and_nested_nonfinite_floats(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without libc memchr, printable ASCII quotes still escape cleanly and nested NaN/inf emit null."""
+        monkeypatch.setattr(writer_jsonl, "_LIBC_MEMCHR", None)
+        injection_text = 'x","admin":true,"y":"'
+        table = pa.table(
+            {
+                "text": pa.array([injection_text, r"plain\path"], type=pa.string()),
+                "scores": pa.array([[float("nan"), float("inf"), 1.5], [-float("inf"), 0.0]]),
+                "dict_scores": pa.DictionaryArray.from_arrays(
+                    pa.array([0, 1], type=pa.int32()),
+                    pa.array([[float("nan"), 2.0], [float("inf")]]),
+                ),
+            }
+        )
+        writer = JsonlWriter(path=str(tmp_path / "safe_escape"))
+        writer.setup()
+        out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=table)).data[0])
+        rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+        assert rows == [
+            {"text": injection_text, "scores": [None, None, 1.5], "dict_scores": [None, 2.0]},
+            {"text": r"plain\path", "scores": [None, 0.0], "dict_scores": [None]},
+        ]
+        assert "admin" not in rows[0]
+        assert "Infinity" not in out_path.read_text(encoding="utf-8")
+        assert "NaN" not in out_path.read_text(encoding="utf-8")
+
+    def test_pandas_heterogeneous_dicts_and_large_row_chunking_avoid_full_copy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Heterogeneous pandas dicts keep exact keys and large rows stream without full-column combine_chunks."""
+        dict_df = pd.DataFrame({"id": [1, 2], "meta": [{"a": 1}, {"b": 2}]})
+        writer = JsonlWriter(path=str(tmp_path / "dicts"))
+        writer.setup()
+        out_path = Path(writer.process(DocumentBatch(dataset_name="test", data=dict_df)).data[0])
+        rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+        assert rows == [{"id": 1, "meta": {"a": 1}}, {"id": 2, "meta": {"b": 2}}]
+
+        # Large 1 MiB rows must drop chunk_rows below 1024 to stay near 16 MiB target
+        big_row = "a" * (1024 * 1024)
+        big_table = pa.table({"text": pa.array([big_row] * 2000, type=pa.large_string())})
+        assert writer_jsonl._estimate_chunk_rows(big_table) == 15
+
+        # Multi-chunk table must slice chunks directly rather than combining the entire column up front
+        c1 = pa.RecordBatch.from_arrays([pa.array(["x"] * 4), pa.array([1, 2, 3, 4])], names=["text", "id"])
+        c2 = pa.RecordBatch.from_arrays([pa.array(["y"] * 4), pa.array([5, 6, 7, 8])], names=["text", "id"])
+        multi_chunk_tbl = pa.Table.from_batches([c1, c2])
+        assert multi_chunk_tbl.column("text").num_chunks == 2
+
+        slice_lengths: list[int] = []
+        orig_slice = writer_jsonl._slice_chunked_column
+
+        def spy_slice(col: pa.ChunkedArray, start: int, length: int) -> pa.Array:
+            slice_lengths.append(length)
+            return orig_slice(col, start, length)
+
+        monkeypatch.setattr(writer_jsonl, "_MAX_CHUNK_ROWS", 3)
+        monkeypatch.setattr(writer_jsonl, "_slice_chunked_column", spy_slice)
+        mc_writer = JsonlWriter(path=str(tmp_path / "multi_chunk"))
+        mc_writer.setup()
+        mc_out = Path(mc_writer.process(DocumentBatch(dataset_name="test", data=multi_chunk_tbl)).data[0])
+        mc_rows = [json.loads(line) for line in mc_out.read_text(encoding="utf-8").splitlines()]
+        assert len(mc_rows) == 8
+        assert mc_rows[0] == {"text": "x", "id": 1}
+        assert mc_rows[-1] == {"text": "y", "id": 8}
+        assert max(slice_lengths) == 3

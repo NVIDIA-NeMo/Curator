@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
 
 _SUPPORTED_WRITE_KWARGS = frozenset({"lines", "orient", "force_ascii", "compression", "storage_options"})
 _CHUNK_TARGET_BYTES = 16 * 1024 * 1024
-_MIN_CHUNK_ROWS = 1_024
 _MAX_CHUNK_ROWS = 16_384
 _INT32_MAX_BYTES = (1 << 31) - 1
 _ASCII_CTRL_LIMIT = 0x20
@@ -69,14 +69,28 @@ def _load_libc_memchr() -> _MemchrFn | None:
 _LIBC_MEMCHR = _load_libc_memchr()
 
 
-def _buf_contains_byte(buf: pa.Buffer, offset: int, length: int, byte_val: int) -> bool:
-    return length > 0 and _LIBC_MEMCHR is not None and _LIBC_MEMCHR(buf.address + offset, byte_val, length) is not None
+def _buf_contains_byte(u8: np.ndarray, byte_val: int) -> bool:
+    if len(u8) == 0:
+        return False
+    if _LIBC_MEMCHR is not None:
+        return _LIBC_MEMCHR(u8.ctypes.data, byte_val, len(u8)) is not None
+    return bool(np.any(u8 == byte_val))
 
 
 def _is_string_like(arrow_type: pa.DataType) -> bool:
     if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
         return True
     return hasattr(pa.types, "is_string_view") and pa.types.is_string_view(arrow_type)
+
+
+def _type_contains_struct(arrow_type: pa.DataType) -> bool:
+    if pa.types.is_struct(arrow_type):
+        return True
+    if pa.types.is_dictionary(arrow_type):
+        return _type_contains_struct(arrow_type.value_type)
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
+        return _type_contains_struct(arrow_type.value_type)
+    return False
 
 
 def _is_type_arrow_serializable(arrow_type: pa.DataType) -> bool:
@@ -100,8 +114,10 @@ def _is_type_arrow_serializable(arrow_type: pa.DataType) -> bool:
     return True
 
 
-def _is_table_arrow_serializable(table: pa.Table) -> bool:
+def _is_table_arrow_serializable(table: pa.Table, *, allow_structs: bool = True) -> bool:
     if len(set(table.column_names)) != table.num_columns:
+        return False
+    if not allow_structs and any(_type_contains_struct(field.type) for field in table.schema):
         return False
     return all(_is_type_arrow_serializable(field.type) for field in table.schema)
 
@@ -140,8 +156,8 @@ def _scan_string_slice_buffers(arr: pa.Array) -> tuple[bool, bool, bool, bool]:
     u8 = np.frombuffer(v_buf, dtype=np.uint8, count=total_b, offset=base_off)
     has_ctrl = int(u8.min()) < _ASCII_CTRL_LIMIT
     has_non_ascii = int(u8.max()) >= _ASCII_UPPER_BOUND
-    has_bslash = _buf_contains_byte(v_buf, base_off, total_b, _BYTE_BACKSLASH)
-    has_quote = _buf_contains_byte(v_buf, base_off, total_b, _BYTE_QUOTE)
+    has_bslash = _buf_contains_byte(u8, _BYTE_BACKSLASH)
+    has_quote = _buf_contains_byte(u8, _BYTE_QUOTE)
     return has_ctrl, has_non_ascii, has_bslash, has_quote
 
 
@@ -185,6 +201,21 @@ def _format_plain_string_fragments(arr: pa.Array, force_ascii: bool) -> list[pa.
     return [_escape_string_slice(arr, force_ascii)]
 
 
+def _sanitize_nested_json(val: object) -> object:
+    """Recursively convert non-finite floats (NaN/inf) to None for strict RFC-8259 JSON output."""
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, list):
+        return [_sanitize_nested_json(item) for item in val]
+    if isinstance(val, dict):
+        return {k: _sanitize_nested_json(v) for k, v in val.items()}
+    return val
+
+
+def _dumps_nested_json(val: object, force_ascii: bool) -> str:
+    return json.dumps(_sanitize_nested_json(val), ensure_ascii=force_ascii, allow_nan=False)
+
+
 def _format_dictionary_values(dictionary: pa.Array, value_type: pa.DataType, force_ascii: bool) -> pa.Array:
     if _is_string_like(value_type):
         return _escape_string_slice(dictionary, force_ascii)
@@ -198,24 +229,25 @@ def _format_dictionary_values(dictionary: pa.Array, value_type: pa.DataType, for
     if pa.types.is_boolean(value_type):
         return pc.if_else(pc.is_valid(dictionary), pc.if_else(dictionary, "true", "false"), "null")
     return pa.array(
-        ["null" if val is None else json.dumps(val, ensure_ascii=force_ascii) for val in dictionary.to_pylist()],
+        ["null" if val is None else _dumps_nested_json(val, force_ascii) for val in dictionary.to_pylist()],
         type=pa.string(),
     )
 
 
 def _format_nested_or_object_slice(arr: pa.Array, force_ascii: bool) -> pa.Array:
     return pa.array(
-        ["null" if val is None else json.dumps(val, ensure_ascii=force_ascii) for val in arr.to_pylist()],
+        ["null" if val is None else _dumps_nested_json(val, force_ascii) for val in arr.to_pylist()],
         type=pa.string(),
     )
 
 
-def _format_non_string_slice(
-    arr: pa.Array,
-    dict_values: pa.Array | None,
-    n_rows: int,
-    force_ascii: bool,
-) -> pa.Array:
+def _format_dictionary_slice(arr: pa.Array, force_ascii: bool) -> pa.Array:
+    dict_values = _format_dictionary_values(arr.dictionary, arr.type.value_type, force_ascii)
+    formatted = dict_values.take(arr.indices)
+    return pc.if_else(arr.is_null(), "null", formatted) if arr.null_count > 0 else formatted
+
+
+def _format_non_string_slice(arr: pa.Array, n_rows: int, force_ascii: bool) -> pa.Array:
     arrow_type = arr.type
     if pa.types.is_integer(arrow_type):
         formatted = pc.cast(arr, pa.string())
@@ -229,16 +261,16 @@ def _format_non_string_slice(
     if pa.types.is_null(arrow_type):
         repeated = pa.repeat(pa.scalar("null", type=pa.string()), n_rows)
         return repeated.combine_chunks() if isinstance(repeated, pa.ChunkedArray) else repeated
-    if dict_values is not None:
-        formatted = dict_values.take(arr.indices)
-        return pc.if_else(arr.is_null(), "null", formatted) if arr.null_count > 0 else formatted
+    if pa.types.is_dictionary(arrow_type):
+        return _format_dictionary_slice(arr, force_ascii)
     return _format_nested_or_object_slice(arr, force_ascii)
 
 
-def _prepare_string_column(arr: pa.Array, n_rows: int) -> pa.Array:
-    if pa.types.is_string(arr.type):
+def _prepare_string_slice(arr: pa.Array) -> pa.Array:
+    n_rows = len(arr)
+    if pa.types.is_string(arr.type) or n_rows == 0:
         return arr
-    if pa.types.is_large_string(arr.type) and n_rows > 0:
+    if pa.types.is_large_string(arr.type):
         o_buf = arr.buffers()[1]
         if o_buf is not None:
             offs = np.frombuffer(o_buf, dtype=np.int64, count=n_rows + 1, offset=arr.offset * 8)
@@ -247,20 +279,25 @@ def _prepare_string_column(arr: pa.Array, n_rows: int) -> pa.Array:
     return arr
 
 
+def _slice_chunked_column(col: pa.ChunkedArray, start: int, length: int) -> pa.Array:
+    if col.num_chunks == 1:
+        return col.chunk(0).slice(start, length)
+    return col.slice(start, length).combine_chunks()
+
+
 def _estimate_chunk_rows(table: pa.Table) -> int:
     n_rows = table.num_rows
-    if n_rows <= _MIN_CHUNK_ROWS:
+    if n_rows <= 1:
         return n_rows
     avg_bytes_per_row = max(table.nbytes / n_rows, 1.0)
     target_rows = int(_CHUNK_TARGET_BYTES / avg_bytes_per_row)
-    return min(n_rows, max(_MIN_CHUNK_ROWS, min(_MAX_CHUNK_ROWS, target_rows)))
+    return min(n_rows, max(1, min(_MAX_CHUNK_ROWS, target_rows)))
 
 
 @dataclass(slots=True)
 class _PreparedColumns:
-    cols: list[pa.Array]
+    cols: list[pa.ChunkedArray]
     col_is_str: list[bool]
-    col_dicts: list[pa.Array | None]
     key_prefixes: list[pa.Scalar]
     force_ascii: bool
 
@@ -273,12 +310,12 @@ def _write_chunk(
 ) -> int:
     args: list[pa.Array | pa.Scalar] = []
     for ci, col in enumerate(prepared.cols):
-        sl = col.slice(start, length)
+        sl = _slice_chunked_column(col, start, length)
         args.append(prepared.key_prefixes[ci])
         if prepared.col_is_str[ci]:
-            args.extend(_format_plain_string_fragments(sl, prepared.force_ascii))
+            args.extend(_format_plain_string_fragments(_prepare_string_slice(sl), prepared.force_ascii))
         else:
-            args.append(_format_non_string_slice(sl, prepared.col_dicts[ci], length, prepared.force_ascii))
+            args.append(_format_non_string_slice(sl, length, prepared.force_ascii))
     args.append("}\n")
     args.append("")
 
@@ -314,19 +351,9 @@ def _write_arrow_jsonl(
             out_file.write(b"{}\n" * n_rows)
         return
 
-    cols = [
-        _prepare_string_column(col.combine_chunks(), n_rows) if _is_string_like(col.type) else col.combine_chunks()
-        for col in table.columns
-    ]
     prepared = _PreparedColumns(
-        cols=cols,
-        col_is_str=[pa.types.is_string(col.type) for col in cols],
-        col_dicts=[
-            _format_dictionary_values(col.dictionary, col.type.value_type, force_ascii)
-            if pa.types.is_dictionary(col.type)
-            else None
-            for col in cols
-        ],
+        cols=list(table.columns),
+        col_is_str=[_is_string_like(col.type) for col in table.columns],
         key_prefixes=[
             pa.scalar(
                 ("{" if ci == 0 else ",") + json.dumps(name, ensure_ascii=force_ascii) + ":",
@@ -353,7 +380,7 @@ class JsonlWriter(BaseWriter):
     write_kwargs: dict[str, Any] = field(default_factory=dict)
     name: str = "jsonl_writer"
 
-    def _write_arrow(self, table: pa.Table, file_path: str) -> bool:
+    def _write_arrow(self, table: pa.Table, file_path: str, *, allow_structs: bool = True) -> bool:
         """Stream Arrow columns directly to JSONL when write_kwargs are compatible with pandas.to_json."""
         resolved = _resolve_fast_path_options(self.write_kwargs)
         if resolved is None:
@@ -361,7 +388,7 @@ class JsonlWriter(BaseWriter):
 
         if self.fields is not None:
             table = table.select(self.fields)
-        if not _is_table_arrow_serializable(table):
+        if not _is_table_arrow_serializable(table, allow_structs=allow_structs):
             return False
 
         force_ascii, compression = resolved
@@ -388,7 +415,7 @@ class JsonlWriter(BaseWriter):
                     table = pa.Table.from_pandas(df, preserve_index=False)
                 except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError):
                     table = None
-                if table is not None and self._write_arrow(table, file_path):
+                if table is not None and self._write_arrow(table, file_path, allow_structs=False):
                     return
                 write_kwargs = {
                     "lines": True,
