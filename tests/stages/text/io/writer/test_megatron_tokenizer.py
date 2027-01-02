@@ -16,15 +16,21 @@ import os
 import struct
 import time
 import uuid
-from typing import Any
+import warnings
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
+from typing import Any, BinaryIO
 from unittest import mock
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from nemo_curator.stages.text.io.writer.megatron_tokenizer import _INDEX_HEADER, MegatronTokenizerWriter
 from nemo_curator.tasks import DocumentBatch
+from nemo_curator.utils.merge_file_prefixes import read_index
 
 
 class MockTokenizerOutput:
@@ -39,7 +45,16 @@ def mock_tokenizer() -> Mock:
     tokenizer.vocab_size = 2**12
     tokenizer.eos_token_id = 1
 
-    def mock_batch_encode_plus(texts: list[str], **kwargs: Any) -> MockTokenizerOutput:  # noqa: ANN401 ARG001
+    def mock_tokenize(texts: list[str], **kwargs: Any) -> MockTokenizerOutput:  # noqa: ANN401
+        # HF tokenizers interpret a 2-tuple as a single (text, text_pair); enforce a list and flags.
+        assert isinstance(texts, list), f"Expected list[str] for HF tokenizer __call__, got {type(texts).__name__}"
+        assert kwargs == {
+            "padding": False,
+            "truncation": False,
+            "add_special_tokens": False,
+            "return_token_type_ids": False,
+            "return_attention_mask": False,
+        }
         input_ids: list[list[int]] = []
         attention_masks: list[list[int]] = []
 
@@ -57,7 +72,7 @@ def mock_tokenizer() -> Mock:
 
         return MockTokenizerOutput(input_ids, attention_masks)
 
-    tokenizer.batch_encode_plus = mock_batch_encode_plus
+    tokenizer.side_effect = mock_tokenize
     return tokenizer
 
 
@@ -87,7 +102,14 @@ def test_mocks_are_working_automatically(tmpdir: str):
     assert stage.tokenizer is not None
     assert stage.tokenizer.vocab_size is not None
     assert stage.tokenizer.eos_token_id is not None
-    assert hasattr(stage.tokenizer, "batch_encode_plus")
+    assert stage.tokenizer(
+        ["hello world"],
+        padding=False,
+        truncation=False,
+        add_special_tokens=False,
+        return_token_type_ids=False,
+        return_attention_mask=False,
+    ).input_ids == [[1000, 1001]]
 
 
 class TestMegatronTokenizerWriter:
@@ -429,3 +451,123 @@ class TestMegatronTokenizerWriter:
         assert os.path.getsize(result1.data[1]) == os.path.getsize(result2.data[1]), (
             f"File sizes should be equal, got {os.path.getsize(result1.data[1])} and {os.path.getsize(result2.data[1])}"
         )
+
+    @pytest.mark.parametrize("append_eod", [True, False])
+    def test_missing_eos_token_disables_append_eod_without_mutating_stage(
+        self, pandas_document_batch: DocumentBatch, append_eod: bool, tmp_path: Path, setup_mocks: dict[str, Mock]
+    ):
+        setup_mocks["auto_tokenizer"].from_pretrained.return_value.eos_token_id = None
+        writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model", append_eod=append_eod)
+        writer.setup()
+        result = writer.process(pandas_document_batch)
+
+        assert writer.append_eod is append_eod
+        assert result._metadata["eod_token_id"] == -1
+        lengths, _, _ = read_index(result.data[1], fs=writer.fs, bin_size=os.path.getsize(result.data[0]))
+        assert lengths.tolist() == [2, 4, 3]
+
+    def test_missing_vocab_size_and_empty_batch(
+        self, pandas_document_batch: DocumentBatch, tmp_path: Path, setup_mocks: dict[str, Mock]
+    ):
+        setup_mocks["auto_tokenizer"].from_pretrained.return_value.vocab_size = None
+        writer = MegatronTokenizerWriter(path=str(tmp_path / "no_vocab"), model_identifier="test/model")
+        writer.setup()
+        assert writer.process(pandas_document_batch)._metadata["token_size"] == 4
+
+        empty_batch = DocumentBatch(
+            dataset_name="test_dataset",
+            data=pd.DataFrame({"text": pd.Series([], dtype="object")}),
+            _metadata={"source_files": ["empty.jsonl"]},
+        )
+        res = writer.process(empty_batch)
+        assert os.path.getsize(res.data[0]) == 0
+        lengths, docs, _ = read_index(res.data[1], fs=writer.fs, bin_size=0)
+        assert lengths.tolist() == []
+        assert docs.tolist() == [0]
+
+    @pytest.mark.parametrize(
+        ("sequence_lengths", "token_size"),
+        [
+            ([300_000_000, 300_000_000, 300_000_000, 7], 4),
+            ([600_000_000, 600_000_000, 600_000_000, 600_000_000], 2),
+            ([], 4),
+        ],
+    )
+    def test_write_idx_data_int64_pointers_past_2gib(
+        self, sequence_lengths: list[int], token_size: int, tmp_path: Path
+    ):
+        """Sequence pointers stay exact int64 byte offsets past 2 GiB with no overflow warnings."""
+        writer = MegatronTokenizerWriter(path=str(tmp_path / "pointers"), model_identifier="test/model")
+        prefix = os.path.join(writer._fs_path, "large")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            writer.write_idx_data(prefix, token_size, 4 if token_size == 4 else 8, sequence_lengths)
+
+        lengths, _, _ = read_index(prefix + ".idx", fs=writer.fs)
+        assert lengths.tolist() == sequence_lengths
+        raw = Path(prefix + ".idx").read_bytes()
+        ptrs = np.frombuffer(raw, dtype="<i8", count=len(sequence_lengths), offset=34 + 4 * len(sequence_lengths))
+        expected, offset = [], 0
+        for length in sequence_lengths:
+            expected.append(offset)
+            offset += length * token_size
+        assert ptrs.tolist() == expected
+
+    def test_write_idx_data_mismatched_token_size_raises_without_writing(self, tmp_path: Path):
+        writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+        with pytest.raises(ValueError, match="token_size"):
+            writer.write_idx_data(
+                os.path.join(writer._fs_path, "bad"), token_size=2, token_dtype_code=4, sequence_lengths=[1]
+            )
+        assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("overwrite", "failure"), [(False, "bin"), (True, "close_idx"), (True, "publish")])
+def test_failed_pair_write_and_retry(
+    tmp_path: Path, pandas_document_batch: DocumentBatch, overwrite: bool, failure: str
+):
+    writer = MegatronTokenizerWriter(path=str(tmp_path), model_identifier="test/model")
+    writer.setup()
+    batch = pandas_document_batch
+    batch._metadata["source_files"] = ["input.jsonl"]
+    if overwrite:
+        writer.process(batch)
+    previous = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    batch.data.loc[0, "text"] = "a longer replacement document"
+
+    original_open, original_replace = writer.fs.open, os.replace
+    error = OSError("simulated storage failure")
+
+    @contextmanager
+    def fail_close(handle: BinaryIO) -> Iterator[BinaryIO]:
+        with handle:
+            yield handle
+        raise error
+
+    def fail_open(path: str, mode: str, **kwargs: Any) -> AbstractContextManager[BinaryIO]:  # noqa: ANN401
+        if mode == "wb" and failure == "bin" and ".bin" in Path(path).suffixes:
+            raise error
+        handle = original_open(path, mode, **kwargs)
+        if mode == "wb" and failure == "close_idx" and ".idx" in Path(path).suffixes:
+            return fail_close(handle)
+        return handle
+
+    def fail_publish(src: str, dst: str) -> None:
+        if failure == "publish" and src.endswith(".tmp") and dst.endswith(".idx"):
+            raise error
+        original_replace(src, dst)
+
+    with (
+        patch.object(writer.fs, "open", side_effect=fail_open),
+        patch("nemo_curator.utils.merge_file_prefixes.os.replace", side_effect=fail_publish),
+        pytest.raises(OSError, match="simulated storage failure") as exc,
+    ):
+        writer.process(batch)
+    assert exc.value is error
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == previous
+
+    result = writer.process(batch)
+    binary, index = map(Path, result.data)
+    assert set(tmp_path.iterdir()) == {binary, index}
+    lengths, _, _ = read_index(str(index), fs=writer.fs, bin_size=binary.stat().st_size)
+    assert lengths.tolist() == [4, 4, 3]
