@@ -46,6 +46,12 @@ python nemo_curator/config/run.py \
   manifest_path=tests/fixtures/audio/tagging/sample_input.jsonl
 ```
 
+**Want GPU utilization?** Add `+gpu_utilization=true` to any `nemo_curator/config/run.py` command (or
+`gpu_utilization: true` to the YAML). The runner then samples this node's GPUs once a second while the
+pipeline runs, on any executor, and logs the mean utilization of each GPU and of all of them. It is off
+by default. The audio benchmark scripts take `--gpu-utilization` and write the same numbers to
+`metrics.json`.
+
 ## Which tutorial should I use?
 
 | I want to... | Tutorial | GPU | Data |

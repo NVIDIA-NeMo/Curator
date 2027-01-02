@@ -213,6 +213,32 @@ def test_pipeline_with_hydra_instantiated_resources():
     assert pipeline.stages[0].resources.gpus == 2.0
 
 
+def test_pipeline_forwards_with_block_to_stage_with():
+    """``with_`` reaches ``.with_()``: keyword arguments for a plain stage, one mapping per sub-stage for a composite."""
+    cfg = OmegaConf.create(
+        {
+            "stages": [
+                {
+                    "_target_": "nemo_curator.stages.audio.common.ManifestReader",
+                    "manifest_path": "manifest.jsonl",
+                    "with_": {"manifest_reader_stage": {"ray_stage_spec": {"fanout_target_rows_per_block": 64}}},
+                },
+                {
+                    "_target_": "nemo_curator.stages.audio.common.PreserveByValueStage",
+                    "input_value_key": "source_lang",
+                    "target_value": "en",
+                    "with_": {"batch_size": 64},
+                },
+            ]
+        }
+    )
+
+    reader, value_filter = create_pipeline_from_yaml(cfg, log_config=False).stages
+
+    assert reader.decompose_and_apply_with()[-1].ray_stage_spec()["fanout_target_rows_per_block"] == 64
+    assert value_filter.batch_size == 64
+
+
 def test_pipeline_with_multiple_stages():
     from nemo_curator.stages.text.modifiers import Modify
     from nemo_curator.stages.text.modifiers.string import UrlRemover
@@ -419,6 +445,22 @@ def test_main_passes_configured_executor_to_pipeline(
     mock_create_ray_client.return_value.start.assert_called_once_with()
     mock_create_pipeline.return_value.run.assert_called_once_with(executor=executor)
     mock_create_ray_client.return_value.stop.assert_called_once_with()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_main_samples_gpu_utilization_only_when_the_yaml_opts_in(enabled: bool):
+    cfg = OmegaConf.create({"stages": [], **({"gpu_utilization": True} if enabled else {})})
+
+    with (
+        patch("nemo_curator.config.run.create_ray_client_from_yaml"),
+        patch("nemo_curator.config.run.create_pipeline_from_yaml"),
+        patch("nemo_curator.config.run.create_executor_from_yaml"),
+        patch("nemo_curator.config.run.GpuUtilizationMonitor") as mock_monitor,
+    ):
+        main.__wrapped__(cfg)
+
+    mock_monitor.assert_called_once_with(enabled=enabled)
+    mock_monitor.return_value.start.return_value.stop.assert_called_once_with()
 
 
 def test_qwen_tutorial_yaml_matches_reference_runner_config():
@@ -1039,8 +1081,8 @@ def test_shipped_config_passes_only_arguments_its_targets_accept(config_name: st
                 key: value
                 for key, value in node.items()
                 # `_` keys are Hydra's own, and `_instantiate_stage` applies
-                # `resources` through `.with_()` rather than the constructor.
-                if not key.startswith("_") and key != "resources"
+                # `resources` and `with_` through `.with_()` rather than the constructor.
+                if not key.startswith("_") and key not in ("resources", "with_")
             }
             try:
                 inspect.signature(hydra.utils.get_class(target)).bind_partial(**kwargs)

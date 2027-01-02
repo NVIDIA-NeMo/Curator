@@ -105,6 +105,11 @@ def process(self, task: InputT) -> OutputT | list[OutputT] | None:
 The framework infers fanout when `process()` has a return annotation containing
 `list[OutputT]`. This includes unions such as `OutputT | list[OutputT] | None`.
 
+`RayDataExecutor` splits a fanout stage's output into one row per block. To use larger
+blocks, set `RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK` in that stage's
+`ray_stage_spec`. Ray Data hands blocks over a few at a time, so larger blocks feed the
+next stages faster when one input fans out into many rows.
+
 ## Optional Lifecycle Methods
 
 ### `setup_on_node()`
@@ -137,7 +142,7 @@ def setup(self, worker_metadata: dict[str, Any]) -> None:
 
 ### `teardown()`
 
-Cleanup after processing.
+Cleanup after processing. `RayDataExecutor` calls it once per actor when Ray Data releases the actor, and waits for it before shutting down Ray; task (non-actor) stages keep no worker state, so it is not called for them. `XennaExecutor` does not call it: Xenna stops its workers with `ray.kill`.
 
 ```python
 def teardown(self) -> None:
@@ -340,6 +345,23 @@ Setting both is harmless — each executor reads only its own spec — but it is
 
 - Omitting either argument preserves that method's current result.
 - Passing `None` explicitly resets that method to executor-controlled behavior.
+
+A stage entry in a YAML pipeline run with `nemo_curator/config/run.py` can pass the same arguments in a `with_` block. For a composite stage, the block holds one mapping per sub-stage name:
+
+```yaml
+stages:
+  - _target_: nemo_curator.stages.audio.common.ManifestReader
+    manifest_path: manifest.jsonl
+    with_:
+      manifest_reader_stage:
+        ray_stage_spec: {fanout_target_rows_per_block: 64}
+  - _target_: nemo_curator.stages.audio.common.PreserveByValueStage
+    input_value_key: source_lang
+    target_value: en
+    with_: {batch_size: 64}
+```
+
+`resources` keeps its own top-level key in YAML.
 
 See [Stage Worker Sizing](/reference/infra/stage-worker-sizing) for merge examples, precedence rules, and invalid combinations. See [Per-Stage Runtime Environments](/reference/infra/per-stage-runtime) for dependency isolation.
 

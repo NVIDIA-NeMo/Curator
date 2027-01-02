@@ -29,7 +29,11 @@ ray.data.from_items(tasks, override_num_blocks=len(tasks))
 ```
 
 This creates one opaque Task row per block. Fanout stages repartition their outputs
-back to one row per block. In practice, **one row = one block = one Task**.
+back to one row per block. In practice, **one row = one block = one Task**, unless a
+fanout stage sets `RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK` in its
+`ray_stage_spec`. Ray Data hands blocks over a few at a time, so one-row blocks cap how
+fast a large fanout feeds the next stages; a value near the next model's `batch_size`
+lifts that cap.
 
 The default stage `batch_size=1` passes one Task to each stage call. Ray cannot see
 or split records contained inside that Task. If a task is too large, too small, or
@@ -50,7 +54,14 @@ strategy as follows:
 For a task stage, `num_workers=N` caps the task pool at N; without it, Ray Data
 controls parallelism through resources and backpressure. For an actor stage,
 `num_workers=N` creates a fixed pool. Otherwise Curator passes `MIN_WORKERS`,
-`MAX_WORKERS`, and `INITIAL_WORKERS` to an autoscaling actor pool.
+`MAX_WORKERS`, and `INITIAL_WORKERS` to an autoscaling actor pool. Without
+`INITIAL_WORKERS`, a GPU actor stage starts with its equal share of the GPUs free at
+pipeline start rather than one actor.
+
+Actor stages that override `teardown()` run it when Ray Data releases the actor; the
+executor waits for every such actor (up to `TEARDOWN_TIMEOUT_S`) before `ray.shutdown()`.
+While an `InferenceServer` is active, the executor caps Ray Data's GPU budget at the
+GPUs free at pipeline start, so GPUs held by served models are not counted.
 
 ## Log-first tuning workflow
 

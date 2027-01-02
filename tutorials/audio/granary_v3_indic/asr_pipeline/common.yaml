@@ -22,6 +22,12 @@ shared:
   manifest_reader:
     _target_: nemo_curator.stages.audio.common.ManifestReader
     manifest_path: ${manifest_path}
+    # Ray Data: the reader's rows leave it in blocks of 64. With the default, one row per block, the later
+    # stages wait on the reader. Xenna ignores the key.
+    with_:
+      manifest_reader_stage:
+        ray_stage_spec:
+          fanout_target_rows_per_block: 64
 
   # AudioSegmentWriter removed the parent WAV path; resample the emitted Opus clip.
   resample_clip:

@@ -43,6 +43,7 @@ from nemo_curator.stages.audio.alm import (
     ALMDataOverlapStage,
 )
 from nemo_curator.stages.audio.common import ManifestWriterStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 
 
 def _collect_output_metrics(
@@ -93,6 +94,7 @@ def run_alm_pipeline_benchmark(  # noqa: PLR0913
     overlap_percentage: int,
     truncation: bool = True,
     execution_mode: str | None = None,
+    gpu_utilization: bool = False,
 ) -> dict[str, Any]:
     """Run the ALM pipeline benchmark and collect comprehensive metrics."""
     benchmark_results_path = Path(benchmark_results_path)
@@ -135,13 +137,16 @@ def run_alm_pipeline_benchmark(  # noqa: PLR0913
     executor_config = {"execution_mode": execution_mode} if execution_mode else None
     exc = setup_executor(executor, config=executor_config)
 
+    gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization)
     run_start_time = time.perf_counter()
 
     try:
         logger.info("Running ALM pipeline...")
         logger.info(f"Pipeline description:\n{pipeline.describe()}")
 
+        gpu_monitor.start()
         output_tasks = pipeline.run(exc)
+        gpu_monitor.stop()
         output_metrics = _collect_output_metrics(output_tasks or [], results_dir, final_manifest)
         run_time_taken = time.perf_counter() - run_start_time
 
@@ -186,6 +191,7 @@ def run_alm_pipeline_benchmark(  # noqa: PLR0913
             "is_success": success,
             "time_taken_s": run_time_taken,
             **output_metrics,
+            **gpu_monitor.metrics(),
             "throughput_entries_per_sec": (
                 output_metrics["num_output_entries"] / run_time_taken if run_time_taken > 0 else 0
             ),
@@ -254,6 +260,9 @@ def main() -> int:
         help="Xenna execution mode (streaming or batch). Only applies to xenna executor. Default: streaming.",
     )
 
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )

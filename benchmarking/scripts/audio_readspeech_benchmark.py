@@ -31,10 +31,12 @@ from typing import Any
 from loguru import logger
 from utils import setup_executor, write_benchmark_results
 
+from nemo_curator.backends.utils import RayStageSpecKeys
 from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.audio import AudioDataFilterStage
 from nemo_curator.stages.audio.datasets.readspeech import CreateInitialManifestReadSpeechStage
 from nemo_curator.stages.audio.io.convert import AudioToDocumentStage
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 from nemo_curator.stages.text.io.writer import JsonlWriter
 
 
@@ -72,6 +74,8 @@ def run_readspeech_benchmark(  # noqa: PLR0913, PLR0915
     enable_speaker_separation: bool = False,
     speaker_exclude_overlaps: bool = True,
     speaker_min_duration: float = 0.8,
+    gpu_utilization: bool = False,
+    fanout_target_rows_per_block: int | None = None,
 ) -> dict[str, Any]:
     """Run the ReadSpeech audio curation benchmark and collect metrics."""
 
@@ -115,14 +119,18 @@ def run_readspeech_benchmark(  # noqa: PLR0913, PLR0915
         description="DNS Challenge Read Speech audio curation benchmark",
     )
 
-    pipeline.add_stage(
-        CreateInitialManifestReadSpeechStage(
-            raw_data_dir=data_dir,
-            max_samples=max_samples,
-            auto_download=auto_download,
-            batch_size=batch_size,
-        )
+    manifest_stage = CreateInitialManifestReadSpeechStage(
+        raw_data_dir=data_dir,
+        max_samples=max_samples,
+        auto_download=auto_download,
+        batch_size=batch_size,
     )
+    if fanout_target_rows_per_block is not None:
+        # The manifest comes from one task. On Ray Data its rows leave that task this many to a block, not one.
+        manifest_stage = manifest_stage.with_(
+            ray_stage_spec={RayStageSpecKeys.FANOUT_TARGET_ROWS_PER_BLOCK: fanout_target_rows_per_block}
+        )
+    pipeline.add_stage(manifest_stage)
 
     pipeline.add_stage(
         AudioDataFilterStage(
@@ -180,11 +188,14 @@ def run_readspeech_benchmark(  # noqa: PLR0913, PLR0915
 
     logger.info(f"Pipeline description:\n{pipeline.describe()}")
 
+    gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization)
     run_start = time.perf_counter()
 
     try:
         logger.info("Running ReadSpeech pipeline...")
+        gpu_monitor.start()
         output_tasks = pipeline.run(executor_obj)
+        gpu_monitor.stop()
         run_time_s = time.perf_counter() - run_start
 
         num_output_segments = _count_jsonl_lines(results_dir)
@@ -224,6 +235,7 @@ def run_readspeech_benchmark(  # noqa: PLR0913, PLR0915
             "num_output_segments": num_output_segments,
             "max_samples_input": max_samples,
             "throughput_segments_per_sec": throughput,
+            **gpu_monitor.metrics(),
         },
         "tasks": output_tasks or [],
     }
@@ -307,6 +319,15 @@ def main() -> int:
         help="Min speaker segment duration in seconds (default: 0.8)",
     )
 
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
+    parser.add_argument(
+        "--fanout-target-rows-per-block",
+        type=int,
+        default=None,
+        help="Ray Data only: rows per block the manifest stage emits (default: one row per block)",
+    )
     parser.add_argument(
         "--save-tasks", action=argparse.BooleanOptionalAction, default=True, help="Save completed tasks in tasks.pkl"
     )

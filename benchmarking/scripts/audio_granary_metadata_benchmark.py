@@ -31,6 +31,7 @@ from omegaconf import DictConfig, OmegaConf
 from utils import write_benchmark_results
 
 from nemo_curator.config.run import create_executor_from_yaml, create_pipeline_from_yaml, create_ray_client_from_yaml
+from nemo_curator.stages.audio.utils import GpuUtilizationMonitor
 
 _LID_REJECTIONS = {
     "skipped due to disagreement between langID models.",
@@ -299,6 +300,7 @@ def run_audio_granary_metadata_benchmark(  # noqa: PLR0913
     yaml_config: Path,
     executor: str | None = None,
     max_input_hours: float | None = None,
+    gpu_utilization: bool = False,
 ) -> dict[str, Any]:
     """Run a metadata stage YAML and validate fan-out coverage and output artifacts."""
     results_path = Path(benchmark_results_path).resolve()
@@ -319,9 +321,11 @@ def run_audio_granary_metadata_benchmark(  # noqa: PLR0913
     pipeline = create_pipeline_from_yaml(cfg)
     executor_obj = create_executor_from_yaml(cfg)
     with create_ray_client_from_yaml(cfg):
+        gpu_monitor = GpuUtilizationMonitor(enabled=gpu_utilization).start()
         start = time.perf_counter()
         tasks = pipeline.run(executor=executor_obj) or []
         run_time_s = time.perf_counter() - start
+        gpu_monitor.stop()
     metrics = _collect_output_metrics(Path(cfg.output_dir) / "metadata.jsonl", input_durations)
     return {
         "params": {
@@ -336,6 +340,7 @@ def run_audio_granary_metadata_benchmark(  # noqa: PLR0913
             "is_success": True,
             "time_taken_s": run_time_s,
             **metrics,
+            **gpu_monitor.metrics(),
             "throughput_tasks_per_sec": metrics["num_tasks_processed"] / run_time_s if run_time_s else 0.0,
             "throughput_audio_hours_per_hour": (
                 metrics["total_audio_duration_hours"] * 3600 / run_time_s if run_time_s else 0.0
@@ -354,6 +359,9 @@ def main() -> int:
     parser.add_argument("--executor", choices=["xenna", "ray_data"], default=None)
     parser.add_argument("--save-tasks", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--max-input-hours", type=float, help="Run on a fixed-seed sample of this many input hours")
+    parser.add_argument(
+        "--gpu-utilization", action="store_true", help="Record this node's mean GPU utilization during the run"
+    )
     args = parser.parse_args()
     save_tasks = vars(args).pop("save_tasks")
     try:
