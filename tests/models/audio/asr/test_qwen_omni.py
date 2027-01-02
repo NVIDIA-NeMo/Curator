@@ -288,6 +288,66 @@ def test_qwen_adapter_discards_and_flags_a_transcript_stopped_at_the_cap() -> No
     assert [r.skip_reason for r in results] == [OUTPUT_TRUNCATED_SKIP_REASON, None]
 
 
+def test_qwen_adapter_fills_transcript_only_for_an_item_that_carries_reference_text() -> None:
+    adapter = QwenOmniASRAdapter(model_id="mock/qwen-omni", prompt_text="Revise the {language} text: {transcript}")
+    item = {"waveform": np.ones(_SR, dtype=np.float32), "sample_rate": _SR, "language": "German"}
+    items = [{**item, "reference_text": "guten {language} Tag"}, item]
+    with _mock_external_qwen_runtime(adapter, generated_batches=[[_vllm_output("a"), _vllm_output("b")]]) as (llm, _):
+        results = adapter.transcribe_batch(items)
+
+    prompts = [request["prompt"] for request in llm.generate.call_args.args[0]]
+    # The transcript goes in as written: a placeholder inside it is not filled.
+    assert "Revise the German text: guten {language} Tag" in prompts[0]
+    # Without reference text the placeholder stays as written, and the item is still transcribed.
+    assert "Revise the German text: {transcript}" in prompts[1]
+    assert [(r.text, r.skipped, r.extras) for r in results] == [("a", False, {}), ("b", False, {})]
+
+
+def test_qwen_adapter_followup_prompt_asks_a_second_turn_and_returns_the_reply_in_extras(tmp_path: Path) -> None:
+    followup_file = tmp_path / "followup.md"
+    followup_file.write_text("Now without fillers, given: {transcript}\n", encoding="utf-8")
+    adapter = QwenOmniASRAdapter(
+        model_id="mock/qwen-omni",
+        prompt_text="Transcribe {language}.",
+        followup_prompt_file=str(followup_file),
+    )
+    waveform = np.ones(_SR, dtype=np.float32)
+    item = {"waveform": waveform, "sample_rate": _SR, "language": "German"}
+    items = [{**item, "reference_text": "hallo"}, item, item, {**item, "waveform": np.zeros(0, dtype=np.float32)}]
+    cut_off = SimpleNamespace(outputs=[SimpleNamespace(text="ähm hal", token_ids=[0], finish_reason="length")])
+    with _mock_external_qwen_runtime(
+        adapter,
+        generated_batches=[[_vllm_output("ähm hallo"), _vllm_output(""), cut_off], [_vllm_output("hallo")]],
+    ) as (llm, mm_info):
+        results = adapter.transcribe_batch(items)
+
+    # Only the item whose first transcript is non-empty and complete gets the second turn.
+    assert [len(call.args[0]) for call in llm.generate.call_args_list] == [3, 1]
+    assert [r.text for r in results] == ["ähm hallo", "", "", ""]
+    assert [r.extras for r in results] == [{"followup_text": "hallo"}, {}, {}, {}]
+    # The second request is that item's own conversation: its first turn with the audio, the reply, the follow-up.
+    messages = mm_info.call_args_list[-1].args[0]
+    assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+    assert messages[0]["content"][0] == {"type": "text", "text": "Transcribe German."}
+    assert messages[0]["content"][1]["audio"] is waveform
+    assert messages[1]["content"] == [{"type": "text", "text": "ähm hallo"}]
+    assert messages[2]["content"] == [{"type": "text", "text": "Now without fillers, given: hallo"}]
+    assert llm.generate.call_args_list[1].args[0][0]["multi_modal_data"]["audio"][0] is waveform
+
+
+def test_qwen_adapter_leaves_out_a_followup_reply_that_is_empty_or_stopped_at_the_cap() -> None:
+    adapter = QwenOmniASRAdapter(model_id="mock/qwen-omni", followup_prompt="Again, without fillers.")
+    items = [{"waveform": np.ones(_SR, dtype=np.float32), "sample_rate": _SR, "language": "English"}] * 2
+    cut_off = SimpleNamespace(outputs=[SimpleNamespace(text="so we", token_ids=[0], finish_reason="length")])
+    with _mock_external_qwen_runtime(
+        adapter,
+        generated_batches=[[_vllm_output("um so we went"), _vllm_output("uh yes")], [cut_off, _vllm_output("")]],
+    ):
+        results = adapter.transcribe_batch(items)
+
+    assert [(r.text, r.skipped, r.extras) for r in results] == [("um so we went", False, {}), ("uh yes", False, {})]
+
+
 def test_qwen_adapter_rejects_non_16khz_audio_before_inference() -> None:
     adapter = QwenOmniASRAdapter(model_id="mock/qwen-omni")
     with (

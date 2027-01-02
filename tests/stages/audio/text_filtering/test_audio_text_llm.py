@@ -692,6 +692,12 @@ def test_completions_follow_reference_validation_policy(
         ("cs", "मेरा कंप्यूटर नया है", "मेरा কম্পিউটার नया है", False),
         ("cs", "मेरा लैपटॉप खराब है", "मेरा laptop खराब है" + " बहुत" * 19, True),
         ("cs", "मेरा लैपटॉप खराब है", "मेरा laptop खराब है" + " बहुत" * 20, False),
+        ("romanization", "मेरा laptop खराब है", "mera laptop kharab hai", True),
+        ("romanization", "२ किताबें", "2 kitaben", True),
+        ("romanization", "दो किताबें", "2 kitaben", False),
+        ("romanization", "मेरा laptop खराब है", "mera laptop खराब hai", False),
+        ("romanization", "मेरा laptop खराब है", "mera laptop kharab\u093e hai", False),
+        ("romanization", "मेरा laptop खराब है", "**mera laptop kharab hai**", False),
     ],
 )
 def test_validation_preserves_reference_behavior(
@@ -826,6 +832,9 @@ def test_rejects_streaming_or_multiple_completions(generation_config: dict) -> N
         ({"notes_key": "_skipme"}, "notes_key"),
         ({"notes_key": "source_lang"}, "notes_key"),
         ({"notes_key": "processed_text"}, "notes|output_text_key"),
+        ({"require_true_key": ""}, "require_true_key"),
+        ({"require_true_key": "processed_text"}, "require_true_key"),
+        ({"require_true_key": "additional_notes"}, "require_true_key"),
     ],
 )
 def test_invalid_limits_and_destructive_field_collisions_fail_early(options: dict, error_field: str) -> None:
@@ -1096,6 +1105,7 @@ def test_invalid_option_types_fail_early(option: dict) -> None:
         {"name": "second", "prompt": "dependent", "text_key": "out", "output_text_key": "other"},
         {"name": "second", "prompt": "different endpoint", "endpoint": "http://other/v1"},
         {"name": "second", "prompt": "gating", "mode": "language_id"},
+        {"name": "second", "prompt": "own row gate", "output_text_key": "other", "require_true_key": "flag"},
     ],
 )
 def test_parallel_groups_reject_conflicting_or_dependent_operations(second: dict) -> None:
@@ -1142,8 +1152,17 @@ def test_other_model_languages_that_route_nothing_do_not_require_a_language() ->
 
 def test_other_model_languages_need_a_language_on_each_row(endpoint: Callable) -> None:
     endpoint(lambda _request: _completion("unused"))
+    stage = _stage(other_model_languages={"fasttext": ["hi"]})
     with pytest.raises(ValueError, match="must be a non-empty string for routed inference"):
-        _stage(other_model_languages={"fasttext": ["hi"]}).process_batch([AudioTask(data={"text": "text"})])
+        stage.process_batch([AudioTask(data={"text": "text"})])
+    # A flagged row sends no request, so it is skipped without a language.
+    flagged = stage.process_batch([AudioTask(data={"text": "text", "source_lang": "", "_skipme": "earlier"})])[0]
+    assert flagged.data["additional_notes"][stage.name] == "skipped (flagged)"
+    with pytest.raises(ValueError, match="must be a non-empty string for routed inference"):
+        _stage(other_model_languages={"fasttext": ["hi"]}, ignore_skip_me=True).process_batch(
+            [AudioTask(data={"text": "text", "_skipme": "earlier"})]
+        )
+    stage.teardown()
 
 
 @pytest.mark.parametrize(
@@ -1167,4 +1186,72 @@ def test_ignore_skip_me_processes_flagged_rows_and_keeps_the_flag(endpoint: Call
     assert task.data["detected_language"] == "English"
     assert task.data["_skipme"] == "prior filter"
     assert task.data["additional_notes"]["LLMLanguageVerification"] == "skipped (already flagged)"
+    stage.teardown()
+
+
+def test_require_true_key_passes_other_rows_through_untouched(endpoint: Callable) -> None:
+    sent = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"][-1]["content"])
+        return _completion("Done.")
+
+    endpoint(handle)
+    stage = _stage(require_true_key="keep")
+    contract = assert_agent_ready(
+        stage,
+        lambda: AudioTask(data={"text": "fixture", "keep": True}),
+        available_keys={"text", "keep"},
+        expected_cardinality="1:1",
+    )
+    tasks = stage.process_batch(
+        [
+            AudioTask(data={"text": "kept", "keep": True}),
+            AudioTask(data={"text": "held back", "keep": False}),
+            AudioTask(data={"text": "no flag"}),
+        ]
+    )
+    stage.teardown()
+
+    assert sent == ["fixture", "kept"]
+    assert tasks[0].data["processed_text"] == "Done."
+    assert tasks[1].data == {"text": "held back", "keep": False}
+    assert tasks[2].data == {"text": "no flag"}
+    assert "keep" in contract.optional_reads.data_keys
+    assert not contract.writes.data_keys
+    gated = contract.conditional_writes[0]
+    assert gated.writes.data_keys == ["processed_text", "additional_notes"]
+    assert gated.requires_keys == ["keep"]
+
+
+def test_require_true_key_gates_every_parallel_operation(endpoint: Callable) -> None:
+    endpoint(lambda _request: _completion("Done."))
+    stage = _stage(
+        prompt="",
+        require_true_key="keep",
+        operations=[
+            {"name": "first", "prompt": "First", "output_text_key": "first"},
+            {"name": "second", "prompt": "Second", "output_text_key": "second"},
+        ],
+    )
+    held_back, kept = stage.process_batch(
+        [AudioTask(data={"text": "held back"}), AudioTask(data={"text": "kept", "keep": 1})]
+    )
+    stage.teardown()
+
+    assert held_back.data == {"text": "held back"}
+    assert kept.data["first"] == kept.data["second"] == "Done."
+
+
+def test_rejected_romanization_is_discarded_and_flags_the_row(endpoint: Callable) -> None:
+    replies = {"नमस्ते": "namaste", "दुनिया": "दुनिया"}
+    endpoint(lambda request: _completion(replies[json.loads(request.content)["messages"][-1]["content"]]))
+    stage = _stage(name="Romanization", validation_mode="romanization", generation_error_text="")
+    tasks = stage.process_batch([AudioTask(data={"text": text}) for text in replies])
+    assert [task.data["processed_text"] for task in tasks] == ["namaste", ""]
+    assert [task.data.get("_skipme", "") for task in tasks] == ["", "Bad romanization:Romanization"]
+    assert tasks[1].data["additional_notes"]["Romanization"] == "fallback (foreign_script: ['DEVANAGARI'])"
+    assert stage._custom_metrics["num_fallbacks"] == 1.0
+    assert stage._custom_metrics["num_truncated_outputs"] == 0.0
+    assert "romanization" in stage.describe().conditional_writes[-1].condition
     stage.teardown()

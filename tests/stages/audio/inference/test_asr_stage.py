@@ -62,6 +62,7 @@ def _make_stage(  # noqa: PLR0913
     extras_key: str | None = None,
     fail_on_audio_error: bool = False,
     words_key: str | None = None,
+    reference_text_key: str | None = None,
 ) -> ASRStage:
     """Build an ASRStage wired to a mock adapter (no real model load)."""
     stage = ASRStage(
@@ -81,6 +82,7 @@ def _make_stage(  # noqa: PLR0913
         extras_key=extras_key,
         fail_on_audio_error=fail_on_audio_error,
         words_key=words_key,
+        reference_text_key=reference_text_key,
     )
     mock_adapter = MagicMock()
     stage._adapter = mock_adapter
@@ -862,6 +864,56 @@ def test_adapter_extras_output_can_be_disabled() -> None:
 
     assert "asr_extras" not in result.data
     assert stage.outputs() == ([], ["pred_text", "_skipme", "additional_notes"])
+
+
+def test_reference_text_reaches_the_adapter_only_for_an_unsplit_row_that_has_it() -> None:
+    sample_rate = 10
+    stage = _make_stage(
+        input_residency="waveform",
+        target_sample_rate=sample_rate,
+        max_audio_sec_per_actor=9.0,
+        max_inference_duration_s=3.0,
+        reference_text_key="text",
+    )
+    # Rows 0 to 2 fit one segment; row 3 (5 s) is split in two. Each waveform holds its row number.
+    tasks = [
+        _make_waveform_task(waveform=np.full(seconds * sample_rate, row, dtype=np.float32), sample_rate=sample_rate)
+        for row, seconds in enumerate([2, 2, 2, 5])
+    ]
+    tasks[0].data["text"] = " hello there "
+    tasks[1].data["text"] = "  "
+    tasks[3].data["text"] = "the transcript of the whole row"
+    stage._adapter.transcribe_batch.side_effect = lambda items: [ASRResult(text="heard") for _ in items]
+
+    results = stage.process_batch(tasks)
+
+    inferred = [item for call in stage._adapter.transcribe_batch.call_args_list for item in call.args[0]]
+    references = sorted((int(item["waveform"][0]), item.get("reference_text", "<absent>")) for item in inferred)
+    # Blank and missing text is not passed on, and neither is text that covers more audio than one segment.
+    assert references == [(0, "hello there"), (1, "<absent>"), (2, "<absent>"), (3, "<absent>"), (3, "<absent>")]
+    # The stage only reads the key.
+    assert [task.data.get("text") for task in results] == [
+        " hello there ",
+        "  ",
+        None,
+        "the transcript of the whole row",
+    ]
+
+
+def test_reference_text_key_is_an_optional_read_that_outputs_and_nested_mode_reject() -> None:
+    kwargs: dict[str, Any] = {
+        "adapter_target": _QWEN_ADAPTER_TARGET,
+        "model_id": "mock/model",
+        "max_audio_sec_per_actor": 2400.0,
+    }
+    stage = ASRStage(**kwargs, reference_text_key="text")
+
+    assert "text" in stage.describe().optional_reads.data_keys
+    assert stage.inputs() == ASRStage(**kwargs).inputs()
+    with pytest.raises(ValueError, match="must not collide with input keys"):
+        ASRStage(**kwargs, reference_text_key="text", pred_text_key="text")
+    with pytest.raises(ValueError, match="not read in nested mode"):
+        ASRStage(**kwargs, reference_text_key="text", nested_key="segments")
 
 
 def test_in_memory_input_contract_requires_waveform_and_sample_rate() -> None:

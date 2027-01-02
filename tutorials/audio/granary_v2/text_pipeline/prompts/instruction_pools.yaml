@@ -1,0 +1,63 @@
+# Prompt pools of InstructionPackerStage (shared.instruction_packer in common.yaml). One prompt per instruction is drawn from the pool named after its type; a row's draw depends on the pools' content and order.
+instruction_pools:
+  # Prompts that fit a transcript with or without punctuation: put in front of the tn-pnc and the tn pool.
+  transcription:
+    - "Transcribe this audio."
+    - "Write out what is being said in this audio clip."
+    - "Convert the speech in this audio to text."
+    - "Listen to the audio and produce an accurate transcript of what is spoken."
+    - "Please transcribe the following audio recording word for word."
+    - "Carefully transcribe the spoken content in this audio file."
+    - "What is being said in this audio? Provide the full transcript."
+    - "Produce a verbatim transcript of the audio."
+    - "You are a professional transcriptionist. Transcribe the following audio recording accurately, capturing every word as spoken."
+    - "Your task is to listen to this audio and write down exactly what is said, including all proper nouns and technical terms."
+    - "Transcribe the audio below. Be precise with names, numbers, and specialized vocabulary."
+    - "Listen carefully and transcribe the audio. Preserve the original phrasing and word choices."
+    - "Generate an accurate text transcript of the speech in this recording."
+  # Transcript with punctuation and capitalization.
+  tn-pnc:
+    - "Transcribe the audio with proper punctuation and capitalization."
+    - "Provide a transcript of this audio including punctuation marks."
+    - "Listen to the audio and write down what is said, using correct punctuation."
+    - "Produce a transcript with sentence boundaries and capitalization."
+    - "Write what is spoken in this clip, including commas, periods, and capital letters where appropriate."
+    - "Transcribe the audio into text, ensuring all punctuation marks are included."
+    - "Transcribe this audio. Include proper punctuation and capitalization."
+  # Transcript whose punctuation and capitalization were not restored.
+  tn:
+    - "Transcribe the audio as plain normalized text, without punctuation or capitalization."
+    - "Write down the spoken words only — no punctuation marks, no capital letters."
+    - "Produce a normalized transcript: lowercase words, no punctuation."
+  itn:
+    - "Transcribe the audio in written form: render numbers, currencies, and dates using digits and symbols."
+    - "Produce a transcript with inverse text normalization — write '25' instead of 'twenty five', '$100' instead of 'a hundred dollars'."
+    - "Transcribe what is said and convert spoken numbers, currencies, and units into their written-form equivalents."
+    - "Write a transcript using digits, symbols, and standard abbreviations rather than spelled-out forms."
+  itn_no-disfluencies:
+    - "Transcribe the audio cleanly: remove filler words ('um', 'uh', 'you know'), repetitions, and false starts. Also apply inverse text normalization (digits, symbols)."
+    - "Produce a clean, readable transcript with disfluencies removed and numbers/units in written form."
+    - "Transcribe what is said but drop all hesitation markers and repeated words; render numbers and currencies as digits."
+    - "Write a polished transcript: strip out fillers and stutters, and use written-form numbers and symbols."
+  captioning:
+    - "Provide a short caption that describes what this audio is about."
+    - "Summarize the content of this audio in one short sentence."
+    - "Generate a brief caption for this audio clip."
+    - "Write a one-line summary of what is said in this recording."
+    - "Describe in a few words the topic of this audio."
+  code_switched:
+    - "Transcribe the audio, preserving any English words in their original Latin spelling and the rest in the native script."
+    - "Produce a code-switched transcript: native-language words in native script, English loanwords in standard English spelling."
+    - "Transcribe what is said, keeping English code-switches in Latin script and native words in their own script."
+    - "Write a transcript that reflects the real code-switched utterance — English words in English, native words in native script."
+  # {source_lang} and {target_lang} are replaced by the names of the row's language and of the translation's language.
+  translation:
+    - "Translate this audio into {target_lang}."
+    - "Listen to the audio and translate what is said into {target_lang}."
+    - "Provide a {target_lang} translation of the speech in this recording."
+    - "Translate the spoken content of this audio into {target_lang}."
+    - "Render what is said in this clip as {target_lang} text."
+    - "This is {source_lang} speech. Translate it into {target_lang}."
+    - "Translate the following {source_lang} audio into {target_lang}."
+    - "Listen to this {source_lang} recording and translate it into {target_lang}."
+    - "Convert the {source_lang} speech in this audio into {target_lang} text."

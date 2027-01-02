@@ -327,6 +327,21 @@ The completed layout is:
     └── preprocessor/mel_basis.pt
 ```
 
+Whisper language ID can also run its encoder on TensorRT; the metadata stages of both Granary trees keep it on
+PyTorch. To switch, build the optional `whisper.plan` in the image that runs the metadata stage (an engine only loads
+under the TensorRT version that built it), then set `backend: tensorrt` and
+`tensorrt_engine_path: ${model_dir}/whisper.plan` under `whisper_lang_i_d`'s `adapter_kwargs` in that stage's
+`common.yaml`:
+
+```bash
+python -m nemo_curator.models.audio.lid.build_whisper_encoder_tensorrt_engine \
+  --checkpoint /models/whisper.pt --output /models/whisper.plan --fp16
+```
+
+The profile covers batches 1–32 of Whisper's fixed 30-second Mel input. Before it writes `whisper.plan` and
+`whisper.plan.json`, the builder loads the engine the way the language-ID stage does and prints how far its features
+and detected languages are from the PyTorch encoder's on random input; it applies no tolerance to them.
+
 Keep `/models` unchanged between runs. Subsequent run
 containers can mount that directory read-only; all worker caches go under
 `output_dir`. Do not enable Hugging Face offline mode until the public-model
@@ -517,9 +532,9 @@ in the ASR tutorial.
 Each recording is decoded whole, whatever its length. A run that stops starts again in a new output directory. The
 [sharded metadata example](#sharded-metadata-example) reads NeMo data configs of plain or tarred shards, skips
 finished shards on a rerun, and writes an audit row instead of stopping for a recording that cannot be decoded or is
-over 12 h. The [sharded ASR example](../asr_pipeline/README.md#sharded-asr-example) runs the English group on the
+over 12 h. The [sharded ASR example](../asr_pipeline/README.md#sharded-asr-example) runs an ASR group on the
 shard manifests it publishes, and the [sharded text example](../text_pipeline/README.md#sharded-text-example) runs
-the text stage on that group's; sharded input for the other ASR groups is a follow-up.
+the text stage on that group's.
 
 ### Sharded metadata example
 
@@ -581,9 +596,9 @@ Limits of this example:
 
 - Publishing is all or nothing. If any shard of the run is incomplete, the second command raises and publishes
   nothing; a run that stopped before publishing repeats its shards on the rerun and keeps the clips it already wrote.
-- Only the English ASR group reads the shard manifests (the
+- Only the ASR groups' `pipeline_sharded.yaml` files read the shard manifests (the
   [sharded ASR example](../asr_pipeline/README.md#sharded-asr-example)), and the
-  [sharded text example](../text_pipeline/README.md#sharded-text-example) reads that group's; the other ASR YAMLs
-  read a single JSONL manifest.
+  [sharded text example](../text_pipeline/README.md#sharded-text-example) reads theirs; each `pipeline.yaml` reads a
+  single JSONL manifest.
 - The reader decodes one shard at a time and passes all of its rows on together, so the decoded audio of one shard
   must fit in a reader worker's memory: about 0.7 GB per hour of 48 kHz audio. Keep shards of long recordings small.

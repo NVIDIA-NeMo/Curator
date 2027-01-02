@@ -16,20 +16,26 @@
 
 from .abbreviation_concat import AbbreviationConcatStage
 from .audio_text_llm import AudioTextLLMStage
+from .contextual_asr_prompt_variant import ContextualASRPromptVariantStage
 from .copy_field import CopyFieldStage
 from .disfluency_wer_guard import DisfluencyWerGuardStage
+from .instruction_packer import InstructionPackerStage
 from .regex_substitution import RegexSubstitutionStage
 from .select_best_prediction import SelectBestPredictionStage
 from .text_language_identification import TextLanguageIDStage
+from .transcript_quality_flag import TranscriptQualityFlagStage
 from .whisper_hallucination import ASRHallucinationStage
 
 __all__ = [
     "ASRHallucinationStage",
     "AbbreviationConcatStage",
     "AudioTextLLMStage",
+    "ContextualASRPromptVariantStage",
     "CopyFieldStage",
     "DisfluencyWerGuardStage",
+    "InstructionPackerStage",
     "RegexSubstitutionStage",
     "SelectBestPredictionStage",
     "TextLanguageIDStage",
+    "TranscriptQualityFlagStage",
 ]

@@ -120,6 +120,18 @@ def test_languages_limit_the_stage_to_its_rows(monkeypatch: pytest.MonkeyPatch, 
     assert other.data == {"pnc_text": "هڪ", "source_lang": "sd"}
 
 
+def test_a_flagged_row_needs_no_language(monkeypatch: pytest.MonkeyPatch, model_file: str) -> None:
+    model = _install(monkeypatch, FakeModel(LID176_LABELS, lambda _text: "hi"))
+    checked = _stage(model_file).process_batch([_row("एक", "", _skipme="language_missing")])[0]
+    unlisted = _stage(model_file, languages=["hi"]).process_batch([_row("एक", "", _skipme="language_missing")])[0]
+
+    assert model.calls == []
+    assert checked.data["additional_notes"]["LanguageID"] == "skipped (flagged)"
+    assert unlisted.data == {"pnc_text": "एक", "source_lang": "", "_skipme": "language_missing"}
+    with pytest.raises(ValueError, match="source language must be a non-empty string"):
+        _stage(model_file).process_batch([_row("एक", "")])
+
+
 def test_an_empty_language_list_loads_no_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "fasttext", None)
     stage = _stage("/missing/lid.176.bin", languages=[])

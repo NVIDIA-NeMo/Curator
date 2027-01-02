@@ -107,11 +107,23 @@ class QwenOmniASRAdapter:
 
     Notable Args:
         prompt_text / *_file: User prompt; ``{language}`` is interpolated
-            per-item when the stage supplies a language. ``*_file`` variants
-            load text from a UTF-8 file at ``__post_init__`` time.
+            per-item when the stage supplies a language, and ``{transcript}``
+            when the item carries ``reference_text``, an existing transcript
+            of its audio for the model to revise. A placeholder the item has
+            no value for stays in the prompt as written, and the item is
+            still transcribed. ``*_file`` variants load text from a UTF-8
+            file at ``__post_init__`` time.
         en_prompt_text / en_prompt_file: override used when language is
             ``"English"``.
-        system_prompt / *_file: optional system message.
+        system_prompt / *_file: optional system message; only ``{language}``
+            is interpolated.
+        followup_prompt / *_file: optional second user turn, off by default.
+            Each item whose first transcript is non-empty and complete is
+            asked this prompt (same placeholders) in a conversation of its
+            own: the first prompt with the audio, the model's transcript, then
+            this prompt. The reply is returned as ``extras["followup_text"]``
+            and does not change the transcript; an empty reply or one that
+            stops at ``max_output_tokens`` is left out.
         prompt_content_order: order of text and audio blocks in each user
             message. ``audio_text`` matches Qwen's official ASR cookbook.
         max_output_tokens: maximum transcription tokens. Kept separate so the
@@ -139,11 +151,14 @@ class QwenOmniASRAdapter:
     max_output_tokens: int = 256
     vllm_kwargs: dict[str, Any] = field(default_factory=_default_vllm_kwargs)
     sampling_kwargs: dict[str, Any] = field(default_factory=_default_sampling_kwargs)
+    followup_prompt: str | None = None
+    followup_prompt_file: str | None = None
 
     def __post_init__(self) -> None:
         self.prompt_text = self._load_text(self.prompt_text, self.prompt_file) or ""
         self.en_prompt_text = self._load_text(self.en_prompt_text, self.en_prompt_file)
         self.system_prompt = self._load_text(self.system_prompt, self.system_prompt_file)
+        self.followup_prompt = self._load_text(self.followup_prompt, self.followup_prompt_file)
 
         if self.max_output_tokens <= 0:
             msg = "max_output_tokens must be positive"
@@ -262,7 +277,9 @@ class QwenOmniASRAdapter:
         Skipped items (empty / unprocessable waveforms) round-trip as
         ``ASRResult(text="", skipped=True)`` to preserve ordering. A transcript
         that stopped at ``max_output_tokens`` is discarded the same way, with
-        ``OUTPUT_TRUNCATED_SKIP_REASON``.
+        ``OUTPUT_TRUNCATED_SKIP_REASON``. An item's optional ``reference_text``
+        fills ``{transcript}`` in its prompts. With ``followup_prompt`` set, an
+        item's reply to it comes back as ``extras["followup_text"]``.
         """
         if not items:
             return []
@@ -276,33 +293,80 @@ class QwenOmniASRAdapter:
                 raise ValueError(msg)
         waveforms = [it["waveform"] for it in items]
         languages = [it.get("language") for it in items]
-        pred_texts, skipped_indices, truncated_indices = self._run_inference(waveforms, languages)
+        references = [it.get("reference_text") for it in items]
+        pred_texts, skipped_indices, truncated_indices = self._run_inference(waveforms, languages, references)
+        followups = (
+            self._run_followup(waveforms, languages, references, pred_texts, truncated_indices)
+            if self.followup_prompt
+            else {}
+        )
+        # shortcut: a row split into several inputs keeps one part's followup_text, join them once such rows need it.
         return [
             ASRResult(text="", skipped=True, skip_reason=OUTPUT_TRUNCATED_SKIP_REASON)
             if i in truncated_indices
-            else ASRResult(text=pred, skipped=(i in skipped_indices))
+            else ASRResult(
+                text=pred,
+                skipped=(i in skipped_indices),
+                extras={"followup_text": followups[i]} if i in followups else {},
+            )
             for i, pred in enumerate(pred_texts)
         ]
 
+    def _run_followup(
+        self,
+        waveforms: list[np.ndarray],
+        languages: list[str | None],
+        references: list[str | None],
+        first_texts: list[str],
+        truncated_indices: set[int],
+    ) -> dict[int, str]:
+        """Ask ``followup_prompt`` after each usable first transcript; return the replies by batch position.
+
+        Each request repeats only its own item's first turn, so a reply depends on no other item.
+        """
+        indices = [i for i, text in enumerate(first_texts) if text and i not in truncated_indices]
+        if not indices:
+            return {}
+        inputs = []
+        for i in indices:
+            messages = self._build_messages(waveforms[i], languages[i], references[i])
+            messages.append({"role": "assistant", "content": [{"type": "text", "text": first_texts[i]}]})
+            followup = self._resolve_prompt(self.followup_prompt or "", languages[i], references[i])
+            messages.append({"role": "user", "content": [{"type": "text", "text": followup}]})
+            inputs.append(self._pack_vllm_inputs(messages))
+        texts, capped = self._infer_batch(inputs, indices, len(first_texts))
+        if capped:
+            logger.warning(
+                "{}/{} follow-up replies stopped at max_output_tokens={}; they are left out",
+                len(capped),
+                len(indices),
+                self.max_output_tokens,
+            )
+        return {i: texts[i] for i in indices if texts[i] and i not in capped}
+
     # Input preparation
 
-    def _resolve_prompt(self, template: str, language: str | None) -> str:
+    def _resolve_prompt(self, template: str, language: str | None, reference_text: str | None = None) -> str:
         result = template
         if language and "{language}" in result:
             result = result.replace("{language}", language)
+        # Filled last, so a placeholder written inside the transcript itself is never filled.
+        if reference_text and "{transcript}" in result:
+            result = result.replace("{transcript}", reference_text)
         return result
 
-    def _get_prompt_text(self, language: str | None) -> str:
+    def _get_prompt_text(self, language: str | None, reference_text: str | None = None) -> str:
         if language == "English" and self.en_prompt_text:
-            return self._resolve_prompt(self.en_prompt_text, language)
-        return self._resolve_prompt(self.prompt_text, language)
+            return self._resolve_prompt(self.en_prompt_text, language, reference_text)
+        return self._resolve_prompt(self.prompt_text, language, reference_text)
 
     def _build_messages(
         self,
         waveform: np.ndarray,
         language: str | None = None,
+        reference_text: str | None = None,
     ) -> list[dict[str, Any]]:
-        prompt = self._get_prompt_text(language)
+        prompt = self._get_prompt_text(language, reference_text)
         messages: list[dict[str, Any]] = []
         if self.system_prompt:
             sys_prompt = self._resolve_prompt(self.system_prompt, language)
@@ -338,6 +402,7 @@ class QwenOmniASRAdapter:
         self,
         waveform: np.ndarray,
         language: str | None = None,
+        reference_text: str | None = None,
     ) -> dict[str, Any] | None:
         try:
             if waveform.size == 0:
@@ -346,7 +411,7 @@ class QwenOmniASRAdapter:
             if waveform.size < _MIN_QWEN_AUDIO_SAMPLES:
                 logger.warning("Skipping too-short waveform ({} samples)", waveform.size)
                 return None
-            messages = self._build_messages(waveform, language)
+            messages = self._build_messages(waveform, language, reference_text)
             inputs = self._pack_vllm_inputs(messages)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -362,9 +427,14 @@ class QwenOmniASRAdapter:
         self,
         waveforms: list[np.ndarray],
         languages: list[str | None] | None = None,
+        reference_texts: list[str | None] | None = None,
     ) -> list[dict[str, Any] | None]:
         langs = languages or [None] * len(waveforms)
-        return [self._prepare_single(waveform, language) for waveform, language in zip(waveforms, langs, strict=True)]
+        refs = reference_texts or [None] * len(waveforms)
+        return [
+            self._prepare_single(waveform, language, reference)
+            for waveform, language, reference in zip(waveforms, langs, refs, strict=True)
+        ]
 
     @staticmethod
     def _first_output_text(output: Any) -> str:  # noqa: ANN401
@@ -405,6 +475,7 @@ class QwenOmniASRAdapter:
         self,
         waveforms: list[np.ndarray],
         languages: list[str | None] | None = None,
+        reference_texts: list[str | None] | None = None,
     ) -> tuple[list[str], set[int], set[int]]:
         """Run batched inference on in-memory waveforms.
 
@@ -413,7 +484,7 @@ class QwenOmniASRAdapter:
         """
         n = len(waveforms)
 
-        prepared = self._prepare_batch(waveforms, languages)
+        prepared = self._prepare_batch(waveforms, languages, reference_texts)
         valid_indices = [i for i, p in enumerate(prepared) if p is not None]
         valid_inputs = [p for p in prepared if p is not None]
         skipped_indices = set(range(n)) - set(valid_indices)

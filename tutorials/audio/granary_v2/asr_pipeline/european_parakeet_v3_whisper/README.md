@@ -7,6 +7,9 @@ Parakeet-TDT-0.6B-v3 and recovers them with Whisper large-v3, and writes `europe
 commands that run this stage, after the [metadata stage](../../metadata/README.md) and before the
 [text stage](../../text_pipeline/README.md).
 
+[pipeline_sharded.yaml](pipeline_sharded.yaml) runs stages 3 to 10 between a shard reader and a per-shard writer; see
+the [sharded ASR example](../README.md#sharded-asr-example).
+
 ## Languages and what each model gets
 
 | Languages | Parakeet-v3 (primary) | Whisper (recovery) |

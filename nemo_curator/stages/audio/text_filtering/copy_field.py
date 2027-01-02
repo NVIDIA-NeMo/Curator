@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from nemo_curator.stages.base import ProcessingStage
@@ -25,19 +26,27 @@ class CopyFieldStage(ProcessingStage[AudioTask, AudioTask]):
 
     A pipeline that leaves out an optional text step lists this stage in its place, so the later stages still read
     that step's output key.
+
+    With ``entry`` set, ``text_key`` holds a mapping, such as the adapter metadata ``ASRStage`` writes under its
+    ``extras_key``, and that entry of it is copied; a row without the mapping or the entry gets empty text.
     """
 
     text_key: str = "pnc_text"
     output_text_key: str = "tn_raw"
     name: str = "CopyField"
     resources: Resources = field(default_factory=lambda: Resources(cpus=1.0))
+    entry: str | None = field(default=None, kw_only=True)
 
     def inputs(self) -> tuple[list[str], list[str]]:
-        return [], [self.text_key]
+        # The mapping is not required: ASRStage, for one, writes its extras only for the rows that have any.
+        return [], ([] if self.entry is not None else [self.text_key])
 
     def outputs(self) -> tuple[list[str], list[str]]:
         return [], [self.output_text_key]
 
     def process(self, task: AudioTask) -> AudioTask:
-        task.data[self.output_text_key] = task.data.get(self.text_key, "")
+        value = task.data.get(self.text_key, "")
+        if self.entry is not None:
+            value = value.get(self.entry, "") if isinstance(value, Mapping) else ""
+        task.data[self.output_text_key] = value
         return task

@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Audio worker resource observations and calibration boundaries."""
+"""Audio worker resource observations and calibration boundaries, and per-row seeded generators."""
+
+import pytest
 
 from nemo_curator.stages.audio.audio_agent import calibration
-from nemo_curator.stages.audio.utils import resource_probe_metrics
+from nemo_curator.stages.audio.utils import resource_probe_metrics, row_rng
 
 
 def test_runtime_resource_probe_keeps_worker_lifetime_memory_out_of_calibration() -> None:
@@ -41,3 +43,14 @@ def test_runtime_resource_probe_keeps_worker_lifetime_memory_out_of_calibration(
     )
 
     assert measured["scorer"] == {"throughput": 2.5, "source": "measured"}
+
+
+def test_a_row_generator_depends_on_the_seed_and_the_row_identifier_alone() -> None:
+    draws = [row_rng(42, "/clips/a.opus", "audio_filepath").random() for _ in range(2)]
+
+    assert draws[0] == draws[1]
+    assert row_rng(42, "/clips/b.opus", "audio_filepath").random() != draws[0]
+    assert row_rng(7, "/clips/a.opus", "audio_filepath").random() != draws[0]
+    for missing in (None, ""):
+        with pytest.raises(ValueError, match="audio_filepath"):
+            row_rng(42, missing, "audio_filepath")

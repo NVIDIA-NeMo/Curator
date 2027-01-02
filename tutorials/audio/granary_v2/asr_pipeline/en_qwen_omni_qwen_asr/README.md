@@ -10,6 +10,14 @@ writes `english_asr.jsonl`, which [../../text_pipeline/pipeline.yaml](../../text
 10 between a shard reader and a per-shard writer; see the
 [sharded ASR example](../README.md#sharded-asr-example).
 
+Two more YAMLs are opt-in. [pipeline_human_transcripts.yaml](pipeline_human_transcripts.yaml) has Qwen3-Omni revise
+the human transcripts of your own clips, in any of its languages, with
+[prompts/omni_reference_improvement_english.yaml](prompts/omni_reference_improvement_english.yaml) for English rows;
+see [Clips with human transcripts](../README.md#clips-with-human-transcripts).
+[pipeline_second_turn.yaml](pipeline_second_turn.yaml) adds a second Qwen3-Omni turn to the stages below, with
+[prompts/omni_followup.yaml](prompts/omni_followup.yaml); see
+[Second Qwen3-Omni turn](../README.md#second-qwen3-omni-turn).
+
 ## Languages and what each model gets
 
 | Language | Qwen3-Omni (primary) | Qwen3-ASR (recovery) |

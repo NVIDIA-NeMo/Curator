@@ -208,6 +208,14 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     A row whose ``read_error_key`` is true has no audio (a reader's placeholder
     for an unreadable recording). It is not sent to the adapter: it gets an
     empty ``pred_text_key``, a note, and ``_skipme`` if that is not already set.
+
+    Reference text: with ``reference_text_key`` set, a row's non-blank text
+    under that key (an existing transcript of the audio, such as a human one)
+    reaches the adapter as the item's ``reference_text``, for an adapter whose
+    prompt uses it (``QwenOmniASRAdapter`` fills ``{transcript}``). The stage
+    only reads the key. A row split into several segments is sent without
+    it, because the text covers the whole row; nested mode does not read it,
+    so the key cannot be combined with ``nested_key``.
     """
 
     # Adapter selection.
@@ -255,6 +263,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
     nested_on_error: Literal["retry", "raise"] = field(default="retry", kw_only=True)
     input_residency: InputResidency | None = field(default=None, kw_only=True)
     audio_read_threads: int = field(default=1, kw_only=True)
+    reference_text_key: str | None = field(default=None, kw_only=True)
 
     BATCH_ONLY = True
     INTERNAL_KEY_FIELDS = frozenset(
@@ -318,6 +327,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             self.sample_rate_key,
             self.source_lang_key,
             self.read_error_key,
+            self.reference_text_key,
         } - {None, ""}
         output_keys = {
             self.pred_text_key,
@@ -365,6 +375,9 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             raise ValueError(msg)
         if self.nested_on_error not in {"retry", "raise"}:
             msg = f"ASRStage.nested_on_error must be 'retry' or 'raise', got {self.nested_on_error!r}"
+            raise ValueError(msg)
+        if self.reference_text_key and self.nested_key is not None:
+            msg = "ASRStage.reference_text_key is not read in nested mode; leave it unset when nested_key is set"
             raise ValueError(msg)
 
     @staticmethod
@@ -507,7 +520,15 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
             reads_one_of=reads,
             optional_reads=IOSpec(
                 data_keys=[
-                    key for key in (self.source_lang_key, self.skip_me_key, self.notes_key, self.read_error_key) if key
+                    key
+                    for key in (
+                        self.source_lang_key,
+                        self.skip_me_key,
+                        self.notes_key,
+                        self.read_error_key,
+                        self.reference_text_key,
+                    )
+                    if key
                 ]
             ),
             writes=IOSpec(data_keys=writes),
@@ -559,6 +580,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 item["sample_rate"] = task.data.get(self.sample_rate_key)
             else:
                 item["audio_filepath"] = task.data[self.audio_filepath_key]
+            if self.reference_text_key:
+                reference = str(task.data.get(self.reference_text_key) or "").strip()
+                if reference:
+                    item["reference_text"] = reference
             items.append(item)
         return items
 
@@ -897,6 +922,10 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                 by_index[index] = ASRResult(text="", skipped=True, skip_reason="audio_load_error")
                 continue
             segments = self._plan_segments(int(waveform.shape[0]))
+            # The reference covers the whole row, so no single segment of a split row may be paired with it.
+            reference = (
+                {"reference_text": item["reference_text"]} if len(segments) == 1 and "reference_text" in item else {}
+            )
             for segment in segments:
                 adapter_parent_indices.append(index)
                 adapter_offsets.append(segment.start_sample / self.target_sample_rate)
@@ -911,6 +940,7 @@ class ASRStage(AgentReady, AdapterInferenceStage[ASRAdapter]):
                         "language": item["language"],
                         "language_code": item["language_code"],
                         "task_id": item["task_id"],
+                        **reference,
                     }
                 )
 

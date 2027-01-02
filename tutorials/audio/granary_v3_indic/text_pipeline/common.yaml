@@ -3,7 +3,8 @@
 # Stages, settings and text server of the Indic text YAML, which lists the stages it runs as ${shared.<name>}.
 defaults:
   - prompts: [pnc_restoration, language_id, text_normalization, captioning, code_switching, speech_qa,
-      itn_restoration, disfluency_removal, pnc_restoration_indic, pnc_language_rules, itn_restoration_indic, itn_language_rules]
+      itn_restoration, disfluency_removal, pnc_restoration_indic, pnc_language_rules, itn_restoration_indic, itn_language_rules,
+      text_normalization_indic, tn_language_rules, romanization, romanization_language_rules]
   - _self_
 manifest_path: ???
 model_dir: ???
@@ -183,7 +184,7 @@ shared:
     output_text_key: tn_raw
 
   # Not in the stage list; list it in place of copy_pnc_to_tn to normalize with the LLM.
-  text_normalization:
+  text_normalization: &text_normalization
     <<: *text_stage
     name: TextNormalization
     prompt: ${prompts.text_normalization}
@@ -191,6 +192,12 @@ shared:
     output_text_key: tn_raw
     validation_mode: tn
     generation_config: *text_generation
+
+  # Not in the stage list; list it in place of copy_pnc_to_tn to normalize with the examples for each row's source_lang.
+  text_normalization_indic:
+    <<: *text_normalization
+    prompt: ${prompts.text_normalization_indic}
+    language_rules: ${prompts.tn_language_rules}
 
   # Not in the stage list; list it after copy_pnc_to_tn to caption each row.
   captioning:
@@ -219,6 +226,20 @@ shared:
         # A rejected request yields no Q/A pair, as the prompt's own SKIP answer does; never the transcript.
         generation_error_text: SKIP
         prompt: ${prompts.speech_qa}
+
+  # Not in the stage list; list it after fused_text_l_l_m to romanize code_switched_text with the guidance for each
+  # row's source_lang. A reply that is not Latin script only is rejected and its row flagged.
+  romanization:
+    <<: *text_stage
+    name: Romanization
+    prompt: ${prompts.romanization}
+    language_rules: ${prompts.romanization_language_rules}
+    text_key: code_switched_text
+    output_text_key: romanized_text
+    validation_mode: romanization
+    generation_config: *text_generation
+    # A failed, cut-off or rejected reply leaves the field empty; never the transcript in its own script.
+    generation_error_text: ''
 
   # ITN and disfluency removal are not in the stage list; see ../README.md to add them.
   i_t_n_restoration: &itn_restoration

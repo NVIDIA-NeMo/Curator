@@ -49,9 +49,9 @@ class TextLanguageIDStage(ProcessingStage[AudioTask, AudioTask]):
 
     ``adapter_target`` names the model's adapter class and ``adapter_kwargs`` its constructor arguments. ``languages``
     limits the stage to rows whose ``source_lang_key`` is listed; other rows pass through untouched, and an empty
-    list loads no model. ``None`` checks every row. Unless ``languages`` is empty, every row needs a non-empty
-    ``source_lang_key`` (``ValueError`` otherwise). Flagged rows are skipped unless ``ignore_skip_me`` is set;
-    verification never replaces an existing skip reason.
+    list loads no model. ``None`` checks every row. Unless ``languages`` is empty, every row that is identified
+    needs a non-empty ``source_lang_key`` (``ValueError`` otherwise). Flagged rows are skipped unless
+    ``ignore_skip_me`` is set, with or without a language; verification never replaces an existing skip reason.
     """
 
     adapter_target: str = ""
@@ -104,11 +104,15 @@ class TextLanguageIDStage(ProcessingStage[AudioTask, AudioTask]):
         routed: list[AudioTask] = []
         eligible: list[AudioTask] = []
         for task in tasks:
-            language = _normalize_language_code(task.data.get(self.source_lang_key))
+            flagged = bool(task.data.get(self.skip_me_key)) and not self.ignore_skip_me
+            raw_language = task.data.get(self.source_lang_key)
+            # A flagged row is not identified, so it needs no language; with a language list it is not this stage's row.
+            missing = flagged and (not isinstance(raw_language, str) or not raw_language.strip())
+            language = "" if missing else _normalize_language_code(raw_language)
             if self.languages is not None and language not in self.languages:
                 continue
             routed.append(task)
-            if task.data.get(self.skip_me_key) and not self.ignore_skip_me:
+            if flagged:
                 task.data[self.output_text_key] = ""
                 set_note(task.data, self.name, "skipped (flagged)", self.notes_key)
                 continue
