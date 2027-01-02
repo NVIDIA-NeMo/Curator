@@ -28,6 +28,7 @@ from nemo_curator.stages.audio._agent._agent_ready import (
     StageContract,
 )
 from nemo_curator.stages.audio.text_filtering.code_switch_guard import code_switch_problem, repair_code_switch
+from nemo_curator.stages.audio.text_filtering.contextual_asr_prompt_variant import PROMPT_VARIANTS
 from nemo_curator.stages.audio.text_filtering.language_utils import LANG_CODE_TO_NAME
 from nemo_curator.stages.audio.utils import row_rng, set_note
 from nemo_curator.stages.base import ProcessingStage
@@ -39,14 +40,6 @@ _TRANSCRIPTION = "transcription"
 _POOL_NAMES = frozenset(
     {_TRANSCRIPTION, "tn-pnc", "tn", "itn", "itn_no-disfluencies", "captioning", "code_switched", "translation"}
 )
-# Prompt fields of the context mapping, in packing order; the instruction type is the field name without "_prompt".
-_CONTEXT_PROMPT_FIELDS = (
-    "coarse_context_prompt",
-    "fine_context_prompt",
-    "distractor_prompt",
-    "partial_context_prompt",
-    "negative_context_prompt",
-)
 _MAX_EDITS_IN_NOTE = 4
 
 
@@ -55,8 +48,7 @@ def _has_text(value: object) -> bool:
 
 
 def _language_name(code: object) -> str:
-    # shortcut: a code missing from LANG_CODE_TO_NAME goes into the prompt as the raw code; use an ISO 639 lookup
-    # once translations in languages outside that table are packed.
+    # shortcut: a code missing from LANG_CODE_TO_NAME is used raw, add an ISO 639 lookup once such codes are packed.
     code = str(code or "")
     return LANG_CODE_TO_NAME.get(code.lower(), code)
 
@@ -315,7 +307,7 @@ class InstructionPackerStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
 
         context = data.get(self.context_asr_key)
         if transcript and isinstance(context, dict):
-            for name in _CONTEXT_PROMPT_FIELDS:
+            for name in PROMPT_VARIANTS:
                 if _has_text(context.get(name)):
                     kind = f"context_asr-{name.removesuffix('_prompt')}"
                     packed.append(_instruction(context[name].strip(), transcript, kind, language))

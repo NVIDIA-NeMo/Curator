@@ -202,8 +202,7 @@ def test_each_other_sharded_asr_yaml_runs_its_group_between_the_shard_reader_and
     # Every stage of pipeline.yaml after its reader and row filter runs here, in the same order.
     assert [type(stage).__name__ for stage in plain[:2]] == ["ManifestReader", "PreserveByValueConditionsStage"]
     assert [stage.name for stage in sharded[1:-1]] == [stage.name for stage in plain[2:-1]]
-    # The languages the row filter of pipeline.yaml keeps are the ones the primary transcribes; the other rows stay,
-    # flagged. Nothing else about the model stages differs.
+    # The primary transcribes the languages pipeline.yaml's row filter keeps; other rows stay, flagged.
     primary = sharded[2]
     assert sorted(primary.supported_language_codes) == sorted(row["target_value"] for row in plain[1].conditions)
     assert (primary.default_language, primary.unsupported_language_marks_skip) == (None, True)

@@ -40,8 +40,7 @@ _OUTPUT = WhisperTensorRTEncoder._OUTPUT
 @torch.inference_mode()
 def _export_onnx(model: torch.nn.Module, onnx_path: Path, mel_shape: tuple[int, int]) -> None:
     mel = torch.randn((2, *mel_shape), device=model.device)
-    # Whisper's own switch to its explicit attention math keeps the fused
-    # scaled_dot_product_attention call out of the traced graph.
+    # Whisper's own switch keeps the fused scaled_dot_product_attention call out of the traced graph.
     with _import_whisper().model.disable_sdpa():
         torch.onnx.export(
             model.encoder,
@@ -72,8 +71,7 @@ def _build_engine(
     builder = trt.Builder(trt_logger)
     network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
     parser = trt.OnnxParser(network, trt_logger)
-    # Parse from the file, not its bytes: encoders above 2 GB are exported with
-    # external weight files that TensorRT resolves beside the ONNX path.
+    # Parse the file, not its bytes: an encoder above 2 GB has external weight files TensorRT finds beside it.
     if not parser.parse_from_file(str(onnx_path)):
         errors = "\n".join(str(parser.get_error(index)) for index in range(parser.num_errors))
         msg = f"Failed to parse {onnx_path}:\n{errors}"
@@ -118,8 +116,7 @@ def _verify(model: torch.nn.Module, engine_path: Path, shape: tuple[int, int, in
         actual = encoder(mel).to(expected.dtype)
         expected_tokens, _ = model.detect_language(expected)
         actual_tokens, _ = model.detect_language(actual)
-        # shortcut: reports the differences without a pass/fail tolerance, add one
-        # when the acceptable FP16 difference has been measured.
+        # shortcut: reports the differences without a pass/fail tolerance, add one once the FP16 difference is measured.
         return {
             "feature_max_abs_diff": float((expected - actual).abs().max()),
             "language_agreement": float((expected_tokens == actual_tokens).float().mean()),

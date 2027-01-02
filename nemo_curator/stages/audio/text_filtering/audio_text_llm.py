@@ -234,8 +234,7 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     optional_reads.append(operation.language_key)
             if operation.skip_if_output_exists or operation.mode != "recover_entities":
                 optional_reads.append(operation.output_text_key)
-            # Rows held back by require_true_key or routed to another model by other_model_languages pass through
-            # without these keys.
+            # Rows held back by require_true_key or routed away by other_model_languages pass through without the keys.
             gate = [operation.require_true_key] if operation.require_true_key else []
             optional_reads.extend(gate)
             conditions = [f"'{key}' is truthy" for key in gate]
@@ -934,12 +933,10 @@ class AudioTextLLMStage(AgentReady, ProcessingStage[AudioTask, AudioTask]):
                     for ch in output_text
                 ):
                     return False, "foreign_mark"
-                # shortcut: added Markdown is rejected, not stripped, and a short repetition loop is not detected
-                # (a runaway one stops at max_tokens or max_added_words); handle both here if such rows matter.
+                # shortcut: added Markdown is rejected, not stripped; short repetition loops pass, fix both if needed.
                 if any(output_text.count(mark) > input_text.count(mark) for mark in ("```", "*", "#")):
                     return False, "markup_added"
-            # A reply this much longer than its input is an explanation (or, for code switching, a romanization),
-            # not a rewrite.
+            # A reply this much longer than its input is an explanation (or, under 'cs', a romanization), not a rewrite.
             if len(out_words) - len(in_words) >= self.max_added_words:
                 return False, f"added_words ({len(in_words)}->{len(out_words)})"
         elif self.validation_mode == "tn":

@@ -195,8 +195,7 @@ class TranscriptQualityFlagStage(AgentReady, ProcessingStage[AudioTask, AudioTas
             return task
         reference = _normalize_for_error_rate(str(reference))
         hypothesis = _normalize_for_error_rate(str(hypothesis))
-        # shortcut: the shared helpers round to 0.01 %, so a rate up to 0.005 above max_wer_pct still passes
-        # (first possible at 299 reference tokens); compare the unrounded ratio if that edge matters.
+        # shortcut: helpers round to 0.01 %, so a rate 0.005 above max_wer_pct passes, compare unrounded if it matters.
         if is_scriptio_continua(data.get(self.language_key)):
             # Spaces mark no word boundary in these scripts, so a difference in spacing is not an error.
             error_rate = character_error_rate_percent("".join(reference.split()), "".join(hypothesis.split()))

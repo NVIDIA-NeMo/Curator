@@ -29,8 +29,7 @@ from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.stages.resources import Resources
 from nemo_curator.tasks import AudioTask
 
-# The schema the extraction prompt asks for: nine entity buckets, five speaking styles, at most
-# three domain labels and eight distractors, and 1-5 scales.
+# The schema the extraction prompt asks for: entity buckets, speaking styles, caps on domains and distractors.
 ENTITY_CATEGORIES = (
     "person_name",
     "company_name",
@@ -75,14 +74,12 @@ _TRAILING_COMMA = re.compile(r",\s*([}\]])")
 
 def _parse_reply(reply: str) -> dict[str, Any] | None:
     """The JSON object in a model reply, or None when it holds none."""
-    # shortcut: the object is taken from the first "{" to the last "}", so a reply with a second object or a later
-    # "}" is not parsed; scan with json.JSONDecoder.raw_decode if such replies appear.
+    # shortcut: takes first "{" to last "}", so a reply with a second object fails; use raw_decode if they appear.
     match = _JSON_OBJECT.search(_THINK_BLOCK.sub("", reply))
     if match is None:
         return None
     text = match.group()
-    # Valid JSON is read as it stands; comments and trailing commas are removed only from a reply that fails to
-    # parse, because that removal also cuts a string holding "//".
+    # Comments and trailing commas are removed only from a reply that fails to parse: that also cuts a "//" string.
     for candidate in (text, _TRAILING_COMMA.sub(r"\1", _COMMENT.sub("", text))):
         try:
             parsed = json.loads(candidate, strict=False)

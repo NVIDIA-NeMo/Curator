@@ -300,8 +300,7 @@ class QwenOmniASRAdapter:
             if self.followup_prompt
             else {}
         )
-        # shortcut: a row the stage splits into several model inputs keeps the followup_text of one part only (the
-        # stage merges the parts' extras key by key), join the parts there once rows that long need this turn.
+        # shortcut: a row split into several inputs keeps one part's followup_text, join them once such rows need it.
         return [
             ASRResult(text="", skipped=True, skip_reason=OUTPUT_TRUNCATED_SKIP_REASON)
             if i in truncated_indices

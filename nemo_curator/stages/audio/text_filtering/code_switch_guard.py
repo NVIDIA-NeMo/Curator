@@ -58,22 +58,7 @@ _SYLLABLE_NAME_LEN = 3
 _LATIN_LANGUAGE_MIN = 0.8
 _MIN_WORD_COVER = 0.5
 _TRANSLATION = "target is a translation into Latin script"
-_FOLD = str.maketrans(
-    {
-        "c": "k",
-        "q": "k",
-        "w": "v",
-        "z": "s",
-        "y": "i",
-        "j": "k",
-        "x": "s",
-        "f": "p",
-        "b": "p",
-        "d": "t",
-        "g": "k",
-        "h": "",
-    }
-)
+_FOLD = str.maketrans("cqwzyjxfbdg", "kkvsikspptk", "h")
 
 
 # English spelling to sound, applied to Latin-script words before comparing them with a romanized native word
