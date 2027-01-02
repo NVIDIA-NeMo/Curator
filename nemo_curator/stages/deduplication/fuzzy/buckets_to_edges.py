@@ -99,6 +99,79 @@ def _expand_bucket_list_edges(arr: pa.Array) -> tuple[pa.Array, pa.Array]:
     return empty, empty
 
 
+def _expand_bucket_pairs_bounded(
+    arr: pa.Array,
+    max_edges: int,
+) -> Iterator[tuple[pa.Array, pa.Array]]:
+    """Yield edge pairs for an Arrow list array, chunking oversized single buckets."""
+    arr_type = arr.type
+    if not (pa.types.is_list(arr_type) or pa.types.is_large_list(arr_type)) or len(arr) == 0:
+        x_arr, y_arr = _expand_bucket_list_edges(arr)
+        if len(x_arr):
+            yield x_arr, y_arr
+        return
+
+    offsets = arr.offsets.to_numpy(zero_copy_only=False)
+    max_bucket_edges = int(np.max(offsets[1:] - offsets[:-1]))
+    if max_bucket_edges <= max_edges:
+        x_arr, y_arr = _expand_bucket_list_edges(arr)
+        if len(x_arr):
+            yield x_arr, y_arr
+        return
+
+    val_type = arr_type.value_type
+    sub_offsets: list[int] = [0]
+    chunk_x: list[pa.Array] = []
+    chunk_y: list[pa.Array] = []
+    chunk_edges = 0
+
+    for i in range(len(arr)):
+        b_start = int(offsets[i])
+        b_len = int(offsets[i + 1]) - b_start
+        if b_len <= 1:
+            continue
+
+        n_edges = b_len - 1
+        if n_edges > max_edges:
+            if chunk_edges:
+                packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
+                x_arr, y_arr = _expand_var_list_edges(packed)
+                if len(x_arr):
+                    yield x_arr, y_arr
+                chunk_x.clear()
+                chunk_y.clear()
+                chunk_edges = 0
+                sub_offsets = [0]
+
+            bucket_vals = arr.values.slice(b_start, b_len)
+            pos = 0
+            while pos < n_edges:
+                step = min(max_edges, n_edges - pos)
+                yield bucket_vals.slice(pos, step), bucket_vals.slice(pos + 1, step)
+                pos += step
+            continue
+
+        sub_offsets.append(sub_offsets[-1] + b_len)
+        chunk_x.append(arr.values.slice(b_start, b_len - 1))
+        chunk_y.append(arr.values.slice(b_start + 1, b_len - 1))
+        chunk_edges += n_edges
+        if chunk_edges >= max_edges:
+            packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
+            x_arr, y_arr = _expand_var_list_edges(packed)
+            if len(x_arr):
+                yield x_arr, y_arr
+            chunk_x.clear()
+            chunk_y.clear()
+            chunk_edges = 0
+            sub_offsets = [0]
+
+    if chunk_edges:
+        packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
+        x_arr, y_arr = _expand_var_list_edges(packed)
+        if len(x_arr):
+            yield x_arr, y_arr
+
+
 class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
     """
     Stage that takes in a file consiting of LSH bucket ids and document ids belonging to the bucket
@@ -141,36 +214,43 @@ class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
             if len(unused_keys) > 0:
                 logger.warning(f"{unused_keys} will be ignored as this stage only supports 'storage_options'.")
 
-    def _resolve_edge_value_type(self, parquet_files: list[pq.ParquetFile]) -> pa.DataType:
-        val_types: list[pa.DataType] = []
-        for parquet_file in parquet_files:
-            field_type = parquet_file.schema_arrow.field(self.document_id_field).type
-            if _is_list_like(field_type):
-                val_type = field_type.value_type
-                if not pa.types.is_null(val_type) and val_type not in val_types:
-                    val_types.append(val_type)
-
-        if not val_types:
-            return pa.null()
-        if len(val_types) == 1:
-            return val_types[0]
-        return pa.unify_schemas([pa.schema([("v", t)]) for t in val_types]).field("v").type
-
-    def _open_parquet_files(self, paths: list[str]) -> list[pq.ParquetFile]:
+    def _resolve_input_schema(self, paths: list[str]) -> tuple[dict[str, Any], pa.Schema]:
+        """Read Parquet footers with short-lived readers and resolve a unified edge value type."""
         fs_by_protocol: dict[str, Any] = {}
-        parquet_files: list[pq.ParquetFile] = []
+        val_types: list[pa.DataType] = []
+
         for path in paths:
             protocol, _ = split_protocol(path)
             input_fs = fs_by_protocol.get(protocol)
             if input_fs is None:
                 input_fs = get_fs(path, self.read_storage_options)
                 fs_by_protocol[protocol] = input_fs
-            parquet_files.append(pq.ParquetFile(path, filesystem=input_fs))
-        return parquet_files
+            file_schema = pq.read_schema(path, filesystem=input_fs)
+            field_type = file_schema.field(self.document_id_field).type
+            if _is_list_like(field_type):
+                val_type = field_type.value_type
+                if not pa.types.is_null(val_type) and val_type not in val_types:
+                    val_types.append(val_type)
+
+        if not val_types:
+            value_type = pa.null()
+        elif len(val_types) == 1:
+            value_type = val_types[0]
+        else:
+            unified = pa.unify_schemas(
+                [pa.schema([("v", t)]) for t in val_types],
+                promote_options="permissive",
+            )
+            value_type = unified.field("v").type
+
+        x_col = f"{self.document_id_field}_x"
+        y_col = f"{self.document_id_field}_y"
+        return fs_by_protocol, pa.schema([(x_col, value_type), (y_col, value_type)])
 
     def _iter_expanded_edge_batches(
         self,
-        parquet_files: list[pq.ParquetFile],
+        paths: list[str],
+        fs_by_protocol: dict[str, Any],
         schema: pa.Schema,
     ) -> Iterator[pa.RecordBatch]:
         value_type = schema.field(0).type
@@ -183,39 +263,48 @@ class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
             y_col = pending_y[0] if len(pending_y) == 1 else pa.concat_arrays(pending_y)
             return pa.RecordBatch.from_arrays([x_col, y_col], schema=schema)
 
-        for parquet_file in parquet_files:
-            for record_batch in parquet_file.iter_batches(
-                columns=[self.document_id_field],
-                batch_size=_STREAM_BATCH_ROWS,
-            ):
-                x_arr, y_arr = _expand_bucket_list_edges(record_batch.column(0))
-                if len(x_arr) == 0:
-                    continue
-                if x_arr.type != value_type:
-                    x_arr = x_arr.cast(value_type)
-                    y_arr = y_arr.cast(value_type)
-                pending_x.append(x_arr)
-                pending_y.append(y_arr)
-                pending_edges += len(x_arr)
-                if pending_edges >= _FLUSH_EDGE_THRESHOLD:
-                    yield make_batch()
-                    pending_x.clear()
-                    pending_y.clear()
-                    pending_edges = 0
+        for path in paths:
+            protocol, _ = split_protocol(path)
+            input_fs = fs_by_protocol[protocol]
+            with pq.ParquetFile(path, filesystem=input_fs) as parquet_file:
+                for record_batch in parquet_file.iter_batches(
+                    columns=[self.document_id_field],
+                    batch_size=_STREAM_BATCH_ROWS,
+                ):
+                    for x_arr, y_arr in _expand_bucket_pairs_bounded(record_batch.column(0), _FLUSH_EDGE_THRESHOLD):
+                        if len(x_arr) == 0:
+                            continue
+                        if x_arr.type != value_type:
+                            x_arr = x_arr.cast(value_type)
+                            y_arr = y_arr.cast(value_type)
+                        if pending_edges and pending_edges + len(x_arr) > _FLUSH_EDGE_THRESHOLD:
+                            yield make_batch()
+                            pending_x.clear()
+                            pending_y.clear()
+                            pending_edges = 0
+                        pending_x.append(x_arr)
+                        pending_y.append(y_arr)
+                        pending_edges += len(x_arr)
+                        if pending_edges >= _FLUSH_EDGE_THRESHOLD:
+                            yield make_batch()
+                            pending_x.clear()
+                            pending_y.clear()
+                            pending_edges = 0
 
         if pending_edges:
             yield make_batch()
 
     def _write_edge_batches(
         self,
-        parquet_files: list[pq.ParquetFile],
+        paths: list[str],
+        fs_by_protocol: dict[str, Any],
         output_path: str,
         schema: pa.Schema,
     ) -> int:
         total_edges = 0
         writer: pq.ParquetWriter | None = None
         try:
-            for batch in self._iter_expanded_edge_batches(parquet_files, schema):
+            for batch in self._iter_expanded_edge_batches(paths, fs_by_protocol, schema):
                 if writer is None:
                     writer = pq.ParquetWriter(output_path, schema, filesystem=self.output_fs)
                 writer.write_batch(batch)
@@ -233,14 +322,10 @@ class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
         return total_edges
 
     def process(self, task: FileGroupTask) -> FileGroupTask:
-        parquet_files = self._open_parquet_files(task.data)
-        x_col = f"{self.document_id_field}_x"
-        y_col = f"{self.document_id_field}_y"
-        value_type = self._resolve_edge_value_type(parquet_files)
-        schema = pa.schema([(x_col, value_type), (y_col, value_type)])
+        fs_by_protocol, schema = self._resolve_input_schema(task.data)
 
         output_path = self.output_fs.sep.join([self.output_path, f"{task.task_id}.parquet"])
-        total_edges = self._write_edge_batches(parquet_files, output_path, schema)
+        total_edges = self._write_edge_batches(task.data, fs_by_protocol, output_path, schema)
 
         return FileGroupTask(
             dataset_name=f"{task.dataset_name}_edges",

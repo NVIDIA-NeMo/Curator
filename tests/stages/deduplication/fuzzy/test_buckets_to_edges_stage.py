@@ -484,3 +484,50 @@ class TestBucketsToEdgesStage:
         )
         assert len(x_fsl1) == 0
         assert len(y_fsl1) == 0
+
+    def test_compatible_numeric_type_promotion_and_bounded_giant_bucket(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Compatible integer types across files promote cleanly and oversized buckets stream in bounded chunks."""
+        f_int64 = tmp_path / "part_int64.parquet"
+        f_int32 = tmp_path / "part_int32.parquet"
+        pq.write_table(
+            pa.table({CURATOR_DEDUP_ID_STR: pa.array([[1, 2, 3]], type=pa.list_(pa.int64()))}),
+            f_int64,
+        )
+        pq.write_table(
+            pa.table({CURATOR_DEDUP_ID_STR: pa.array([[4, 5, 6, 7, 8, 9, 10]], type=pa.list_(pa.int32()))}),
+            f_int32,
+        )
+
+        monkeypatch.setattr(b2e_module, "_FLUSH_EDGE_THRESHOLD", 3)
+
+        stage = BucketsToEdgesStage(
+            output_path=str(tmp_path / "output"),
+            document_id_field=CURATOR_DEDUP_ID_STR,
+        )
+        output_task = stage.process(
+            FileGroupTask(dataset_name="promote", data=[str(f_int64), str(f_int32)], _metadata={})
+        )
+
+        result_table = pq.read_table(output_task.data[0])
+        assert output_task._metadata["task_weight"] == 8
+        assert result_table.schema.field(f"{CURATOR_DEDUP_ID_STR}_x").type == pa.int64()
+        assert result_table.schema.field(f"{CURATOR_DEDUP_ID_STR}_y").type == pa.int64()
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_x").to_pylist() == [1, 2, 4, 5, 6, 7, 8, 9]
+        assert result_table.column(f"{CURATOR_DEDUP_ID_STR}_y").to_pylist() == [2, 3, 5, 6, 7, 8, 9, 10]
+
+        # Verify ParquetFile handles are opened one file at a time and explicitly closed
+        closed_count = 0
+        orig_close = pq.ParquetFile.close
+
+        def spy_close(self: pq.ParquetFile, *args: object, **kwargs: object) -> None:
+            nonlocal closed_count
+            closed_count += 1
+            orig_close(self, *args, **kwargs)
+
+        monkeypatch.setattr(pq.ParquetFile, "close", spy_close)
+        stage.process(FileGroupTask(dataset_name="promote2", data=[str(f_int64), str(f_int32)], _metadata={}))
+        assert closed_count == 2
