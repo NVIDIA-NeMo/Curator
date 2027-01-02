@@ -31,9 +31,30 @@ except ImportError:
 # The motion detection algorithm can't handle any resolutions less than this.
 _MIN_SIDE_RESOLUTION = 256
 _CV2_INSTALL_HINT = (
-    "opencv-python-headless is required for the motion vector backend. "
-    "Install with: pip install nemo_curator[cv2]"
+    "opencv-python-headless is required for the motion vector backend. Install with: pip install nemo_curator[cv2]"
 )
+# FFmpeg software decoders that emit AV_FRAME_DATA_MOTION_VECTORS under export_mvs.
+_MOTION_VECTOR_SUPPORTED_CODECS = frozenset(
+    (
+        "h264",
+        "mpeg1video",
+        "mpeg2video",
+        "mpeg4",
+        "h263",
+        "h263i",
+        "h263p",
+        "flv",
+        "msmpeg4v1",
+        "msmpeg4v2",
+        "msmpeg4",
+        "wmv1",
+        "wmv2",
+    )
+)
+
+
+class UnsupportedMotionVectorCodecError(Exception):
+    """Raised when the video codec does not export FFmpeg motion vectors."""
 
 
 class VideoResolutionTooSmallError(Exception):
@@ -169,7 +190,7 @@ def motion_vectors_to_flowfield(mvs: Tensor, size: list[int], flow: Tensor | Non
     return flow
 
 
-def decode_for_motion(  # noqa: C901
+def decode_for_motion(  # noqa: C901, PLR0912
     video: io.BytesIO,
     thread_count: int = 4,
     target_fps: float = 2.0,
@@ -196,6 +217,7 @@ def decode_for_motion(  # noqa: C901
     with cast("av.container.InputContainer", av.open(video, metadata_errors="ignore")) as input_container:
         stream = input_container.streams.video[0]
         ctx = stream.codec_context
+        codec_name = getattr(ctx, "name", None)
         # Set this flag to return motion vectors
         ctx.flags2 |= av.codec.context.Flags2.export_mvs
         ctx.thread_type = av.codec.context.ThreadType.AUTO
@@ -228,13 +250,15 @@ def decode_for_motion(  # noqa: C901
         # If source is 30fps and target is 2fps, we sample every 15 frames
         sample_step = max(1, round(source_fps / target_fps))
 
+        decoded_frame = False
         for i, frame in enumerate(input_container.decode(video=0)):
             # Only process frames at our target step interval
             if i % sample_step != 0:
                 continue
 
             # Process shape info from first frame
-            if i == 0:
+            if not decoded_frame:
+                decoded_frame = True
                 shape = torch.Size([frame.height, frame.width, 3])
                 if shape[0] < _MIN_SIDE_RESOLUTION or shape[1] < _MIN_SIDE_RESOLUTION:
                     error_msg = f"Expected min resolution of {_MIN_SIDE_RESOLUTION}, but got a resolution of {shape}"
@@ -252,6 +276,19 @@ def decode_for_motion(  # noqa: C901
             # Early stopping optimization: limit based on calculated max frames
             if len(mv_data) >= max_frames:
                 break
+
+        if (
+            decoded_frame
+            and not mv_data
+            and isinstance(codec_name, str)
+            and codec_name
+            and codec_name.lower() not in _MOTION_VECTOR_SUPPORTED_CODECS
+        ):
+            error_msg = (
+                f"Codec '{codec_name}' does not export motion vectors via FFmpeg export_mvs "
+                "(requires H.264 or MPEG-1/2/4, e.g., h264_nvenc or libopenh264)."
+            )
+            raise UnsupportedMotionVectorCodecError(error_msg)
 
     return DecodedData(frames=mv_data, frame_size=shape)
 

@@ -12,17 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import pathlib
 import uuid
 from unittest.mock import Mock, patch
 
+import av
+import numpy as np
+import pytest
 import torch
 
+from nemo_curator.pipeline import Pipeline
 from nemo_curator.stages.resources import Resources
+from nemo_curator.stages.video.clipping.clip_extraction_stages import ClipTranscodingStage
 from nemo_curator.stages.video.filtering.motion_filter import MotionFilterStage, MotionVectorDecodeStage
 from nemo_curator.stages.video.filtering.motion_vector_backend import (
     DecodedData,
     MotionInfo,
+    UnsupportedMotionVectorCodecError,
     VideoResolutionTooSmallError,
 )
 from nemo_curator.tasks.video import Clip, ClipStats, Video, VideoMetadata, VideoTask
@@ -129,6 +136,38 @@ class TestMotionVectorDecodeStage:
             assert result == self.mock_task
             assert all(clip.decoded_motion_data is None for clip in result.data.clips)
             assert all(clip.errors["motion_decode"] == "resolution_too_small" for clip in result.data.clips)
+
+    @pytest.mark.parametrize(
+        ("encoders", "should_fail"),
+        [
+            (["libvpx-vp9"], True),
+            (["h264_nvenc", "libvpx-vp9"], True),
+            (["h264_nvenc"], False),
+            (["libopenh264"], False),
+            (["libvpx-vp9", "libopenh264"], False),
+            ([], False),
+        ],
+    )
+    def test_validate_pipeline_transcode_encoders(self, encoders: list[str], should_fail: bool):
+        stages = [ClipTranscodingStage(encoder=e) for e in encoders] + [MotionVectorDecodeStage()]
+        pipeline = Pipeline(name="motion_check", stages=stages)
+        if should_fail:
+            with pytest.raises(ValueError, match=r"libvpx-vp9.*h264_nvenc.*libopenh264"):
+                pipeline.build()
+            assert stages[0].is_source_stage is False
+        else:
+            pipeline.build()
+
+    def test_process_with_unsupported_codec_error(self):
+        with (
+            patch("nemo_curator.stages.video.filtering.motion_vector_backend.decode_for_motion") as mock_decode,
+            patch("nemo_curator.stages.video.filtering.motion_filter.logger") as mock_logger,
+        ):
+            mock_decode.side_effect = UnsupportedMotionVectorCodecError("vp9 unsupported")
+            result = self.stage.process(self.mock_task)
+            assert all(clip.decoded_motion_data is None for clip in result.data.clips)
+            assert all(clip.errors["motion_decode"] == "unsupported_codec" for clip in result.data.clips)
+            mock_logger.warning.assert_called_once()
 
     def test_process_with_decode_exception(self):
         """Test processing clips with decode exception."""
@@ -329,6 +368,77 @@ class TestMotionFilterStage:
         for clip in result.data.filtered_clips:
             assert clip.motion_score_global_mean == -1.0
             assert clip.motion_score_per_patch_min_256 == -1.0
+
+    @pytest.mark.parametrize("score_only", [False, True])
+    def test_process_unsupported_codec_clips_retained_with_mixed_clips(self, score_only: bool):
+        unsupported = Clip(
+            uuid=uuid.uuid4(),
+            source_video="test_video.mp4",
+            span=(10.0, 15.0),
+            buffer=b"vp9",
+            decoded_motion_data=None,
+            errors={"motion_decode": "unsupported_codec"},
+        )
+        static_clip, moving_clip = self.mock_video.clips
+        self.mock_video.clips = [unsupported, static_clip, moving_clip]
+        stage = MotionFilterStage(score_only=score_only)
+
+        with patch("nemo_curator.stages.video.filtering.motion_vector_backend.check_if_small_motion") as mock_check:
+            mock_check.side_effect = [
+                MotionInfo(is_small_motion=True, per_patch_min_256=5e-7, global_mean=5e-4),
+                MotionInfo(is_small_motion=False, per_patch_min_256=1e-3, global_mean=2e-3),
+            ]
+            result = stage.process(self.mock_task)
+
+        expected_kept = [unsupported, static_clip, moving_clip] if score_only else [unsupported, moving_clip]
+        assert result.data.clips == expected_kept
+        assert result.data.filtered_clips == ([] if score_only else [static_clip])
+        assert unsupported.motion_score_global_mean is None
+        assert unsupported.motion_score_per_patch_min_256 is None
+
+    def test_real_vp9_clips_valid_kept_and_invalid_rejected_end_to_end(self):
+        def _encode_vp9(size: int) -> bytes:
+            buf = io.BytesIO()
+            with av.open(buf, mode="w", format="mp4") as out:
+                stream = out.add_stream("libvpx-vp9", rate=10)
+                stream.width, stream.height, stream.pix_fmt = size, size, "yuv420p"
+                for i in range(6):
+                    img = np.zeros((size, size, 3), dtype=np.uint8)
+                    img[size // 4 : (3 * size) // 4, i * 10 : i * 10 + size // 4] = (220, 120, 40)
+                    for pkt in stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                        out.mux(pkt)
+                for pkt in stream.encode():
+                    out.mux(pkt)
+            return buf.getvalue()
+
+        valid_bytes = _encode_vp9(256)
+        damaged_bytes = bytearray(valid_bytes)
+        mdat_idx = damaged_bytes.find(b"mdat")
+        for pos in range(mdat_idx + 8, min(mdat_idx + 200, len(damaged_bytes))):
+            damaged_bytes[pos] ^= 0xFF
+
+        valid_clip = Clip(uuid=uuid.uuid4(), source_video="vp9.mp4", span=(0.0, 0.6), buffer=valid_bytes, errors={})
+        small_clip = Clip(
+            uuid=uuid.uuid4(), source_video="vp9_128.mp4", span=(0.0, 0.6), buffer=_encode_vp9(128), errors={}
+        )
+        damaged_clip = Clip(
+            uuid=uuid.uuid4(), source_video="vp9_damaged.mp4", span=(0.0, 0.6), buffer=bytes(damaged_bytes), errors={}
+        )
+        self.mock_video.clips = [valid_clip, small_clip, damaged_clip]
+
+        task = MotionVectorDecodeStage(num_cpus_per_worker=1.0, target_fps=10.0, target_duration_ratio=1.0).process(
+            self.mock_task
+        )
+        task = MotionFilterStage(num_gpus_per_worker=0).process(task)
+
+        assert task.data.clips == [valid_clip]
+        assert task.data.filtered_clips == [small_clip, damaged_clip]
+        assert valid_clip.errors["motion_decode"] == "unsupported_codec"
+        assert (valid_clip.motion_score_global_mean, valid_clip.motion_score_per_patch_min_256) == (None, None)
+        assert small_clip.errors["motion_decode"] == "resolution_too_small"
+        assert (small_clip.motion_score_global_mean, small_clip.motion_score_per_patch_min_256) == (-1.0, -1.0)
+        assert damaged_clip.errors["motion_decode"] == "decode_failed"
+        assert (damaged_clip.motion_score_global_mean, damaged_clip.motion_score_per_patch_min_256) == (-1.0, -1.0)
 
     def test_process_with_score_only_mode(self):
         """Test processing with score_only mode."""

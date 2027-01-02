@@ -15,6 +15,7 @@
 import io
 from unittest.mock import Mock, patch
 
+import av
 import numpy as np
 import pytest
 import torch
@@ -22,6 +23,7 @@ import torch
 from nemo_curator.stages.video.filtering.motion_vector_backend import (
     DecodedData,
     MotionInfo,
+    UnsupportedMotionVectorCodecError,
     VideoResolutionTooSmallError,
     check_if_small_motion,
     decode_for_motion,
@@ -207,11 +209,84 @@ class TestDecodeForMotion:
             with pytest.raises(VideoResolutionTooSmallError):
                 decode_for_motion(mock_video)
 
+    @pytest.mark.parametrize("codec_name", ["vp9", "VP9", "hevc", "av1", "h264_cuvid"])
+    def test_unsupported_codec_rejected_after_frame_validation(self, codec_name: str):
+        with patch("av.open") as mock_open:
+            mock_frame = Mock(height=480, width=640, side_data=[])
+            mock_stream = Mock(average_rate=30.0, duration=30, time_base=1.0)
+            mock_stream.codec_context = Mock(name=codec_name, flags2=0)
+            mock_stream.codec_context.name = codec_name
+            mock_container = Mock(
+                duration=30,
+                __enter__=Mock(side_effect=lambda *_: mock_container),
+                __exit__=Mock(return_value=None),
+            )
+            mock_container.streams.video = [mock_stream]
+            mock_container.decode.return_value = iter([mock_frame])
+            mock_open.return_value = mock_container
+
+            with pytest.raises(UnsupportedMotionVectorCodecError, match=codec_name):
+                decode_for_motion(io.BytesIO(b"mock"))
+            mock_container.decode.assert_called_once_with(video=0)
+
+    def test_real_pyav_codec_enforcement_and_motion_vectors(self):
+        """Real PyAV streams validate VP9 frames/resolution and accept MPEG-4 / MSMPEG4 motion vectors."""
+
+        def _encode(codec: str, fmt: str = "mp4", size: int = 256, num_frames: int = 12) -> io.BytesIO:
+            buf = io.BytesIO()
+            with av.open(buf, mode="w", format=fmt) as out:
+                stream = out.add_stream(codec, rate=10)
+                stream.width, stream.height, stream.pix_fmt = size, size, "yuv420p"
+                for i in range(num_frames):
+                    img = np.zeros((size, size, 3), dtype=np.uint8)
+                    x = (i * 16) % (size - 32)
+                    img[size // 4 : (3 * size) // 4, x : x + 32] = (220, 120, 40)
+                    for pkt in stream.encode(av.VideoFrame.from_ndarray(img, format="rgb24")):
+                        out.mux(pkt)
+                for pkt in stream.encode():
+                    out.mux(pkt)
+            buf.seek(0)
+            return buf
+
+        valid_vp9 = _encode("libvpx-vp9")
+        with pytest.raises(UnsupportedMotionVectorCodecError, match="vp9"):
+            decode_for_motion(valid_vp9, thread_count=1, target_fps=10.0, target_duration_ratio=1.0)
+
+        with pytest.raises(VideoResolutionTooSmallError):
+            decode_for_motion(
+                _encode("libvpx-vp9", size=128), thread_count=1, target_fps=10.0, target_duration_ratio=1.0
+            )
+
+        damaged_vp9 = bytearray(valid_vp9.getvalue())
+        mdat_idx = damaged_vp9.find(b"mdat")
+        for pos in range(mdat_idx + 8, min(mdat_idx + 200, len(damaged_vp9))):
+            damaged_vp9[pos] ^= 0xFF
+        with pytest.raises(av.error.InvalidDataError):
+            decode_for_motion(
+                io.BytesIO(bytes(damaged_vp9)), thread_count=1, target_fps=10.0, target_duration_ratio=1.0
+            )
+
+        for codec, fmt in (("mpeg4", "mp4"), ("msmpeg4", "avi")):
+            result = decode_for_motion(
+                _encode(codec, fmt=fmt), thread_count=1, target_fps=10.0, target_duration_ratio=1.0
+            )
+            assert result.frame_size == torch.Size([256, 256, 3])
+            assert any(len(mvs) > 0 for mvs in result.frames)
+
+        # Single-frame msmpeg4 emits no motion vectors and must not be misclassified as unsupported_codec.
+        single_msmpeg4 = decode_for_motion(
+            _encode("msmpeg4", fmt="avi", num_frames=1), thread_count=1, target_fps=10.0, target_duration_ratio=1.0
+        )
+        assert single_msmpeg4.frames == []
+
     def test_successful_decode(self):
         """Test successful decode operation."""
         mock_video = io.BytesIO(b"mock_video_data")
 
-        with patch("av.logging.restore_default_callback") as mock_restore_default_callback, patch("av.open") as mock_open:
+        with (
+            patch("av.logging.restore_default_callback") as mock_restore_default_callback,
+            patch("av.open") as mock_open,
+        ):
             # Mock motion vector side data
             mock_side_data = Mock()
             mock_side_data.type = Mock()

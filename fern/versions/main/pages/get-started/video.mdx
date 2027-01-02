@@ -28,7 +28,7 @@ Prepare the software, GPU, and input data before you run a video pipeline:
 - Ubuntu 20.04, 22.04, or 24.04; Python 3.11, 3.12, or 3.13; `uv`; and Git.
 - An NVIDIA GPU from the Turing architecture or newer, with compute capability 7.5 or higher and CUDA 13 or later. CPU-only processing is not supported.
 - VRAM requirements depend on the pipeline: approximately 16 GB for splitting and embedding, 38 GB for captioning with embedding, or 21 GB for reduced configurations with lower batch sizes and FP8.
-- FFmpeg 8.0 or later with `h264_nvenc` or `libvpx-vp9`. NVIDIA A100 and H100 GPUs do not include NVENC hardware.
+- FFmpeg 8.0 or later with `h264_nvenc`, `libvpx-vp9`, or `libopenh264`. NVIDIA A100 and H100 GPUs do not include NVENC hardware; use `libvpx-vp9` when motion filtering is disabled, or `libopenh264` when enabling motion filtering.
 - Input videos in a local directory or an S3-compatible location.
 
 Install `uv` if it is not already available. Refer to the [NeMo Curator Installation Guide](/get-started/installation) for setup details.
@@ -96,7 +96,7 @@ Complete these five steps to install Curator, verify FFmpeg, run the splitting e
    ffmpeg -decoders | grep -E '^[[:space:]]+V[^[:space:]]+[[:space:]]+h264[[:space:]]'
    ```
 
-   If an encoder or decoder is missing, follow [Install FFmpeg and Encoders](#install-ffmpeg-and-encoders). Use `libvpx-vp9` on GPUs without NVENC, including NVIDIA A100 and H100.
+   If an encoder or decoder is missing, follow [Install FFmpeg and Encoders](#install-ffmpeg-and-encoders). On GPUs without NVENC (including NVIDIA A100 and H100), use `libvpx-vp9` when motion filtering is disabled, or `libopenh264` when enabling motion filtering.
 
 <a id="prepare-model-weights" />
 <a id="set-up-data-directories" />
@@ -130,7 +130,7 @@ Complete these five steps to install Curator, verify FFmpeg, run the splitting e
      --verbose
    ```
 
-   Use `--transcode-encoder libvpx-vp9` when your GPU does not include NVENC hardware. `libopenh264` requires a user-installed FFmpeg build.
+   On GPUs without NVENC hardware, use `--transcode-encoder libvpx-vp9` when motion filtering is disabled, or `--transcode-encoder libopenh264` (built by `docker/common/install_ffmpeg.sh`) when enabling motion filtering.
 
 5. Confirm that the output directory contains clips, embeddings, and a manifest. Refer to [Pipeline Output](#pipeline-output) for the file layout and manifest example.
 
@@ -175,7 +175,7 @@ If an encoder or decoder is missing, reinstall FFmpeg with the required options 
 Refer to [Clip Encoding](/curate-video/process-data/transcoding) to select an encoder and verify NVENC support on your system.
 
 <Note>
-On GPUs without NVENC hardware, such as NVIDIA A100 and NVIDIA H100, use `--transcode-encoder libvpx-vp9`. The maintained `docker/common/install_ffmpeg.sh` provides software H.264 decoding and the `libopenh264` encoder.
+On GPUs without NVENC hardware, such as NVIDIA A100 and NVIDIA H100, use `--transcode-encoder libvpx-vp9` when motion filtering is disabled, or `--transcode-encoder libopenh264` (built by `docker/common/install_ffmpeg.sh`) when enabling motion filtering (VP9 does not export FFmpeg motion vectors).
 </Note>
 
 ## Available Models
@@ -243,7 +243,7 @@ The example uses fixed-stride splitting. The `transnetv2` option supports scene-
 | **Embedding** | &nbsp; | &nbsp; |
 | `--embedding-algorithm` | `cosmos-embed1-224p`, `cosmos-embed1-336p`, `cosmos-embed1-448p` | Embedding model to use |
 | **Encoding** | &nbsp; | &nbsp; |
-| `--transcode-encoder` | `h264_nvenc`, `libvpx-vp9`, `libopenh264` | Video encoder for output clips. Use `libvpx-vp9` (CPU) on GPUs without NVENC such as A100/H100. `libopenh264` is accepted but requires a user-installed FFmpeg build. Refer to [software codec support](/get-started/installation#software-h264hevcav1-codec-support-advanced). |
+| `--transcode-encoder` | `h264_nvenc`, `libvpx-vp9`, `libopenh264` | Video encoder for output clips. On GPUs without NVENC (such as A100/H100), use `libvpx-vp9` when motion filtering is disabled, or `libopenh264` (built by `docker/common/install_ffmpeg.sh`) when enabling motion filtering. Refer to [software codec support](/get-started/installation#software-h264hevcav1-codec-support-advanced). |
 | `--transcode-use-hwaccel` | Flag | Enable hardware acceleration for encoding (only valid with `h264_nvenc`). |
 | **Optional Features** | &nbsp; | &nbsp; |
 | `--generate-captions` | Flag | Generate text captions for each clip |

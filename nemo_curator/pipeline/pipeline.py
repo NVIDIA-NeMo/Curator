@@ -130,6 +130,9 @@ class Pipeline:
         # 2. Decompose composite stages into execution stages
         execution_stages, decomposition_info = self._decompose_stages(self.stages)
 
+        for idx, stage in enumerate(execution_stages):
+            stage.validate_pipeline(execution_stages[:idx])
+
         self.stages = execution_stages
         self.decomposition_info = decomposition_info
 
