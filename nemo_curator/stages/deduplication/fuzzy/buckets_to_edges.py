@@ -105,13 +105,22 @@ def _flush_packed_buckets(sub_offsets: list[int], chunk_x: list[pa.Array]) -> tu
     return (x_arr, y_arr) if len(x_arr) else None
 
 
+def _slice_single_bucket_edges(
+    bucket_vals: pa.Array,
+    n_edges: int,
+    max_edges: int,
+) -> Iterator[tuple[pa.Array, pa.Array]]:
+    for pos in range(0, n_edges, max_edges):
+        step = min(max_edges, n_edges - pos)
+        yield bucket_vals.slice(pos, step), bucket_vals.slice(pos + 1, step)
+
+
 def _expand_bucket_pairs_bounded(
     arr: pa.Array,
     max_edges: int,
 ) -> Iterator[tuple[pa.Array, pa.Array]]:
     """Yield edge pairs for an Arrow list array, chunking oversized single buckets."""
-    arr_type = arr.type
-    if not (pa.types.is_list(arr_type) or pa.types.is_large_list(arr_type)) or len(arr) == 0:
+    if not (pa.types.is_list(arr.type) or pa.types.is_large_list(arr.type)) or len(arr) == 0:
         x_arr, y_arr = _expand_bucket_list_edges(arr)
         if len(x_arr):
             yield x_arr, y_arr
@@ -141,10 +150,7 @@ def _expand_bucket_pairs_bounded(
             chunk_x.clear()
             chunk_edges = 0
             sub_offsets = [0]
-            bucket_vals = arr.values.slice(b_start, b_len)
-            for pos in range(0, n_edges, max_edges):
-                step = min(max_edges, n_edges - pos)
-                yield bucket_vals.slice(pos, step), bucket_vals.slice(pos + 1, step)
+            yield from _slice_single_bucket_edges(arr.values.slice(b_start, b_len), n_edges, max_edges)
             continue
 
         sub_offsets.append(sub_offsets[-1] + b_len)
