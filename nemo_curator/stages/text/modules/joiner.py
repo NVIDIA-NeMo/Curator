@@ -14,10 +14,79 @@
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from nemo_curator.stages.base import ProcessingStage
 from nemo_curator.tasks import DocumentBatch
+
+
+def _factorize_na_last(series: pd.Series) -> np.ndarray:
+    """Factorize series with missing values placed strictly last (matching sort_values na_position='last')."""
+    codes = pd.factorize(series, sort=True, use_na_sentinel=True)[0]
+    return np.where(codes < 0, len(codes), codes)
+
+
+def _compute_sorted_order(df: pd.DataFrame, doc_col: str, seg_col: str) -> np.ndarray:
+    """Return row permutation sorted stably by (doc_col, seg_col)."""
+    seg_s = df[seg_col]
+    doc_s = df[doc_col]
+    seg_key = _factorize_na_last(seg_s) if seg_s.hasnans else seg_s.to_numpy()
+    doc_key = _factorize_na_last(doc_s) if doc_s.hasnans else doc_s.to_numpy()
+    try:
+        return np.lexsort((seg_key, doc_key))
+    except TypeError:
+        return np.lexsort((_factorize_na_last(seg_s), _factorize_na_last(doc_s)))
+
+
+def _group_bounds(sorted_doc_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute contiguous [start, end) slice bounds for each document group."""
+    n = len(sorted_doc_ids)
+    if n == 1:
+        return np.array([0], dtype=np.intp), np.array([1], dtype=np.intp)
+
+    changes = np.empty(n, dtype=np.bool_)
+    changes[0] = True
+    changes[1:] = sorted_doc_ids[1:] != sorted_doc_ids[:-1]
+    starts = np.flatnonzero(changes)
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:]
+    ends[-1] = n
+    return starts, ends
+
+
+def _first_non_null_per_group(series: pd.Series, order: np.ndarray, starts: list[int], ends: list[int]) -> pd.Series:
+    """Return the first non-null value per group, preserving the column's pandas dtype."""
+    values = series.to_numpy()[order]
+    out = [None] * len(starts)
+    for gi, (s, e) in enumerate(zip(starts, ends, strict=True)):
+        for idx in range(s, e):
+            val = values[idx]
+            if not pd.isna(val):
+                out[gi] = val
+                break
+    dtype = series.dtype
+    if isinstance(dtype, pd.CategoricalDtype):
+        return pd.Series(pd.Categorical(out, dtype=dtype))
+    return pd.Series(out, dtype=dtype)
+
+
+def _join_unbounded_texts(
+    texts_list: list,
+    starts: list[int],
+    ends: list[int],
+    sep: str,
+    has_nulls: bool,
+) -> list:
+    if has_nulls:
+        return [sep.join(str(v) for v in texts_list[s:e] if not pd.isna(v)) for s, e in zip(starts, ends, strict=True)]
+    try:
+        return [texts_list[s] if e - s == 1 else sep.join(texts_list[s:e]) for s, e in zip(starts, ends, strict=True)]
+    except TypeError:
+        return [
+            texts_list[s] if e - s == 1 else sep.join(str(v) for v in texts_list[s:e])
+            for s, e in zip(starts, ends, strict=True)
+        ]
 
 
 @dataclass
@@ -92,53 +161,102 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
             output_cols.append(self.length_field)
         return ["data"], output_cols
 
-    def _join_segments(self, group: pd.DataFrame) -> pd.DataFrame:
-        """Join segments with max_length constraint."""
-        # Ensure segments are processed in order.
-        group = group.sort_values(self.segment_id_field)
-        joined_rows = []
-        current_seg_id = 0
-        accumulator_text = None
-        accumulator_length = 0
-        accumulator_row = None
+    def _join_unbounded(
+        self,
+        df: pd.DataFrame,
+        order: np.ndarray,
+        group_starts: np.ndarray,
+        group_ends: np.ndarray,
+    ) -> pd.DataFrame:
+        if len(group_starts) == len(df):
+            return df.take(order)
 
-        for _, row in group.iterrows():
-            if accumulator_row is None:
-                # Start a new accumulation with the first segment.
-                accumulator_text = row[self.text_field]
-                accumulator_length = row[self.length_field]
-                accumulator_row = row.copy()
+        out_src_indices = order[group_starts]
+        starts_list = group_starts.tolist()
+        ends_list = group_ends.tolist()
+        texts_list = df[self.text_field].to_numpy()[order].tolist()
+        joined_texts = _join_unbounded_texts(
+            texts_list,
+            starts_list,
+            ends_list,
+            self.separator,
+            df[self.text_field].hasnans,
+        )
+
+        columns = {}
+        for col in df.columns:
+            if col == self.text_field:
+                columns[col] = joined_texts
+            elif df[col].hasnans:
+                columns[col] = _first_non_null_per_group(df[col], order, starts_list, ends_list).array
             else:
-                # Calculate what the new length would be if we joined this segment.
-                proposed_length = accumulator_length + row[self.length_field] + len(self.separator)
-                if proposed_length <= self.max_length:
-                    accumulator_text = accumulator_text + self.separator + row[self.text_field]
-                    accumulator_length = proposed_length
+                columns[col] = df[col].array.take(out_src_indices)
+        return pd.DataFrame(columns)
+
+    def _join_with_max_length(
+        self,
+        df: pd.DataFrame,
+        order: np.ndarray,
+        starts: list[int],
+        ends: list[int],
+        length_col: str,
+    ) -> pd.DataFrame:
+        sep = self.separator
+        sep_len = len(sep)
+        max_length = self.max_length
+
+        texts_list = df[self.text_field].to_numpy()[order].tolist()
+        lengths_list = df[length_col].to_numpy()[order].tolist()
+
+        out_src_pos: list[int] = []
+        out_texts: list = []
+        out_lengths: list = []
+        out_seg_ids: list[int] = []
+
+        for s, e in zip(starts, ends, strict=True):
+            if e - s == 1:
+                out_src_pos.append(s)
+                out_texts.append(texts_list[s])
+                out_lengths.append(lengths_list[s])
+                out_seg_ids.append(0)
+                continue
+
+            acc_pos = s
+            parts = [texts_list[s]]
+            acc_len = lengths_list[s]
+            seg_id = 0
+            for idx in range(s + 1, e):
+                proposed_len = acc_len + lengths_list[idx] + sep_len
+                if proposed_len <= max_length:
+                    parts.append(texts_list[idx])
+                    acc_len = proposed_len
                 else:
-                    # Commit the current accumulation as one joined segment.
-                    new_row = accumulator_row.copy()
-                    new_row[self.text_field] = accumulator_text
-                    new_row[self.length_field] = accumulator_length
-                    new_row[self.segment_id_field] = current_seg_id
-                    joined_rows.append(new_row)
-                    current_seg_id += 1
-                    # Start a new accumulation with the current row.
-                    accumulator_text = row[self.text_field]
-                    accumulator_length = row[self.length_field]
-                    accumulator_row = row.copy()
+                    out_src_pos.append(acc_pos)
+                    out_texts.append(sep.join(parts))
+                    out_lengths.append(acc_len)
+                    out_seg_ids.append(seg_id)
+                    seg_id += 1
+                    acc_pos = idx
+                    parts = [texts_list[idx]]
+                    acc_len = lengths_list[idx]
 
-        # Commit the last accumulated segment.
-        if accumulator_row is not None:
-            new_row = accumulator_row.copy()
-            new_row[self.text_field] = accumulator_text
-            new_row[self.length_field] = accumulator_length
-            new_row[self.segment_id_field] = current_seg_id
-            joined_rows.append(new_row)
+            out_src_pos.append(acc_pos)
+            out_texts.append(sep.join(parts))
+            out_lengths.append(acc_len)
+            out_seg_ids.append(seg_id)
 
-        if joined_rows:
-            return pd.DataFrame(joined_rows)
-        else:
-            return pd.DataFrame(columns=group.columns)
+        out_src_indices = order[np.asarray(out_src_pos, dtype=np.intp)]
+        columns = {}
+        for col in df.columns:
+            if col == self.text_field:
+                columns[col] = out_texts
+            elif col == length_col:
+                columns[col] = pd.Series(out_lengths, dtype=df[length_col].dtype).array
+            elif col == self.segment_id_field:
+                columns[col] = pd.Series(out_seg_ids, dtype=df[self.segment_id_field].dtype).array
+            else:
+                columns[col] = df[col].array.take(out_src_indices)
+        return pd.DataFrame(columns)
 
     def process(self, batch: DocumentBatch) -> DocumentBatch:
         """
@@ -155,30 +273,28 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
         if df.empty:
             return batch
 
-        if self.max_length is None:
-            # Sort the segments by the segment_id_field to maintain proper order before aggregating.
-            df_sorted = df.sort_values(self.segment_id_field)
+        doc_series = df[self.document_id_field]
+        if doc_series.hasnans:
+            df = df.loc[doc_series.notna()]
+            if df.empty:
+                cols = [c for c in df.columns if not (self.drop_segment_id_field and c == self.segment_id_field)]
+                return DocumentBatch(
+                    dataset_name=batch.dataset_name,
+                    data=pd.DataFrame(columns=cols),
+                    _metadata=batch._metadata,
+                    _stage_perf=batch._stage_perf,
+                )
 
-            # Build aggregation functions to preserve all original columns:
-            # - For self.text_field, join all segments using the separator.
-            # - For all other columns (except self.document_id_field, which is our grouping key), take the first occurrence.
-            agg_funcs = {}
-            for col in df_sorted.columns:
-                if col == self.text_field:
-                    agg_funcs[col] = lambda texts: self.separator.join(texts.astype(str))
-                elif col != self.document_id_field:
-                    agg_funcs[col] = "first"
+        order = _compute_sorted_order(df, self.document_id_field, self.segment_id_field)
+        sorted_doc_ids = df[self.document_id_field].to_numpy()[order]
+        group_starts, group_ends = _group_bounds(sorted_doc_ids)
 
-            # Group by document_id_field while keeping the key as a column.
-            joined = df_sorted.groupby(self.document_id_field, as_index=False).agg(agg_funcs)
+        if self.max_length is None or self.length_field is None:
+            joined = self._join_unbounded(df, order, group_starts, group_ends)
         else:
-            # Use the more complex joining logic with max_length constraint
-            joined_groups = []
-            for _doc_id, group in df.groupby(self.document_id_field):
-                joined_group = self._join_segments(group)
-                joined_groups.append(joined_group)
-
-            joined = pd.concat(joined_groups, ignore_index=True) if joined_groups else pd.DataFrame(columns=df.columns)
+            joined = self._join_with_max_length(
+                df, order, group_starts.tolist(), group_ends.tolist(), self.length_field
+            )
 
         if self.drop_segment_id_field and self.segment_id_field in joined.columns:
             joined = joined.drop(columns=self.segment_id_field)
