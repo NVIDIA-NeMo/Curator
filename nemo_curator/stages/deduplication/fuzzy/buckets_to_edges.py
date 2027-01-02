@@ -99,6 +99,12 @@ def _expand_bucket_list_edges(arr: pa.Array) -> tuple[pa.Array, pa.Array]:
     return empty, empty
 
 
+def _flush_packed_buckets(sub_offsets: list[int], chunk_x: list[pa.Array]) -> tuple[pa.Array, pa.Array] | None:
+    packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
+    x_arr, y_arr = _expand_var_list_edges(packed)
+    return (x_arr, y_arr) if len(x_arr) else None
+
+
 def _expand_bucket_pairs_bounded(
     arr: pa.Array,
     max_edges: int,
@@ -112,17 +118,14 @@ def _expand_bucket_pairs_bounded(
         return
 
     offsets = arr.offsets.to_numpy(zero_copy_only=False)
-    max_bucket_edges = int(np.max(offsets[1:] - offsets[:-1]))
-    if max_bucket_edges <= max_edges:
+    if int(np.max(offsets[1:] - offsets[:-1])) <= max_edges:
         x_arr, y_arr = _expand_bucket_list_edges(arr)
         if len(x_arr):
             yield x_arr, y_arr
         return
 
-    val_type = arr_type.value_type
     sub_offsets: list[int] = [0]
     chunk_x: list[pa.Array] = []
-    chunk_y: list[pa.Array] = []
     chunk_edges = 0
 
     for i in range(len(arr)):
@@ -133,43 +136,29 @@ def _expand_bucket_pairs_bounded(
 
         n_edges = b_len - 1
         if n_edges > max_edges:
-            if chunk_edges:
-                packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
-                x_arr, y_arr = _expand_var_list_edges(packed)
-                if len(x_arr):
-                    yield x_arr, y_arr
-                chunk_x.clear()
-                chunk_y.clear()
-                chunk_edges = 0
-                sub_offsets = [0]
-
+            if chunk_edges and (flushed := _flush_packed_buckets(sub_offsets, chunk_x)) is not None:
+                yield flushed
+            chunk_x.clear()
+            chunk_edges = 0
+            sub_offsets = [0]
             bucket_vals = arr.values.slice(b_start, b_len)
-            pos = 0
-            while pos < n_edges:
+            for pos in range(0, n_edges, max_edges):
                 step = min(max_edges, n_edges - pos)
                 yield bucket_vals.slice(pos, step), bucket_vals.slice(pos + 1, step)
-                pos += step
             continue
 
         sub_offsets.append(sub_offsets[-1] + b_len)
         chunk_x.append(arr.values.slice(b_start, b_len - 1))
-        chunk_y.append(arr.values.slice(b_start + 1, b_len - 1))
         chunk_edges += n_edges
         if chunk_edges >= max_edges:
-            packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
-            x_arr, y_arr = _expand_var_list_edges(packed)
-            if len(x_arr):
-                yield x_arr, y_arr
+            if (flushed := _flush_packed_buckets(sub_offsets, chunk_x)) is not None:
+                yield flushed
             chunk_x.clear()
-            chunk_y.clear()
             chunk_edges = 0
             sub_offsets = [0]
 
-    if chunk_edges:
-        packed = pa.ListArray.from_arrays(pa.array(sub_offsets, type=pa.int64()), pa.concat_arrays(chunk_x))
-        x_arr, y_arr = _expand_var_list_edges(packed)
-        if len(x_arr):
-            yield x_arr, y_arr
+    if chunk_edges and (flushed := _flush_packed_buckets(sub_offsets, chunk_x)) is not None:
+        yield flushed
 
 
 class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
@@ -271,12 +260,11 @@ class BucketsToEdgesStage(ProcessingStage[FileGroupTask, FileGroupTask]):
                     columns=[self.document_id_field],
                     batch_size=_STREAM_BATCH_ROWS,
                 ):
-                    for x_arr, y_arr in _expand_bucket_pairs_bounded(record_batch.column(0), _FLUSH_EDGE_THRESHOLD):
-                        if len(x_arr) == 0:
+                    for raw_x, raw_y in _expand_bucket_pairs_bounded(record_batch.column(0), _FLUSH_EDGE_THRESHOLD):
+                        if len(raw_x) == 0:
                             continue
-                        if x_arr.type != value_type:
-                            x_arr = x_arr.cast(value_type)
-                            y_arr = y_arr.cast(value_type)
+                        x_arr = raw_x.cast(value_type) if raw_x.type != value_type else raw_x
+                        y_arr = raw_y.cast(value_type) if raw_y.type != value_type else raw_y
                         if pending_edges and pending_edges + len(x_arr) > _FLUSH_EDGE_THRESHOLD:
                             yield make_batch()
                             pending_x.clear()

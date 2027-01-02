@@ -436,7 +436,7 @@ class TestBucketsToEdgesStage:
             output_task = stage.process(task)
 
         assert read_columns == [[CURATOR_DEDUP_ID_STR]]
-        assert write_batch_sizes == [12, 8]
+        assert write_batch_sizes == [6, 6, 8]
         assert output_task._metadata["task_weight"] == 20
         result_table = pq.read_table(output_task.data[0])
         assert result_table.num_rows == 20
