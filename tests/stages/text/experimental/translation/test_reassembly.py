@@ -381,3 +381,144 @@ class TestEdgeCases:
         ]
         assert result_df.iloc[0]["messages"] == expected
         assert result_df.iloc[0]["translated_text"] == expected
+
+    def test_faith_score_aggregation_present_and_missing(self) -> None:
+        """FAITH scores, parse failures, and per-segment JSON are aggregated accurately without iterrows."""
+        meta = json.dumps({"mode": "coarse", "template": [None, None], "leading_spaces": ["", ""]})
+        meta_single = json.dumps({"mode": "coarse", "template": [None], "leading_spaces": [""]})
+        df = pd.DataFrame(
+            {
+                "id": [10, 10, 20, 20, 30],
+                "_seg_segments": ["a1", "a2", "b1", "b2", "c1"],
+                "_seg_metadata": [meta, meta, meta, meta, meta_single],
+                "_seg_doc_id": [1, 1, 2, 2, 3],
+                "_translated": ["t1", "t2", "u1", "u2", "v1"],
+                "_translation_time": [0.1, 0.2, 0.3, np.nan, 0.4],
+                "faith_fluency": [4.0, 5.0, 0.0, None, 0.0],
+                "faith_accuracy": [3.0, 4.0, 0.0, 0.0, 0.0],
+                "faith_idiomaticity": [0.0, 0.0, 4.5, 3.5, 0.0],
+                "faith_terminology": [5.0, 5.0, 0.0, 0.0, 0.0],
+                "faith_handling_of_format": [2.0, 4.0, 0.0, 0.0, 0.0],
+                "faith_parse_failed": [False, True, False, False, True],
+            }
+        )
+        stage = ReassemblyStage(aggregate_faith_scores=True)
+        res = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+
+        assert res.loc[0, "translation_time"] == pytest.approx(0.3)
+        assert res.loc[1, "translation_time"] == pytest.approx(0.3)
+        assert res.loc[0, "faith_fluency"] == pytest.approx(4.5)
+        assert res.loc[0, "faith_accuracy"] == pytest.approx(3.5)
+        assert res.loc[0, "faith_idiomaticity"] == pytest.approx(0.0)
+        assert res.loc[0, "faith_terminology"] == pytest.approx(5.0)
+        assert res.loc[0, "faith_handling_of_format"] == pytest.approx(3.0)
+        assert res.loc[0, "faith_avg"] == pytest.approx((4.5 + 3.5 + 5.0 + 3.0) / 4)
+        assert bool(res.loc[0, "faith_parse_failed"]) is True
+        assert bool(res.loc[1, "faith_parse_failed"]) is False
+        assert res.loc[1, "faith_fluency"] == 0.0
+        assert res.loc[2, "faith_avg"] == 0.0
+        assert bool(res.loc[2, "faith_parse_failed"]) is True
+
+        seg_scores_0 = json.loads(res.loc[0, "faith_segment_scores"])
+        assert len(seg_scores_0) == 2
+        assert seg_scores_0[0]["Fluency"] == 4.0
+        assert seg_scores_0[1]["Accuracy"] == 4.0
+
+        # When FAITH columns are absent, default zero/false/empty columns are emitted
+        no_faith_res = stage.process(
+            DocumentBatch(data=df.drop(columns=[c for c in df.columns if c.startswith("faith_")]), dataset_name="test")
+        ).to_pandas()
+        assert no_faith_res.loc[0, "faith_avg"] == 0.0
+        assert bool(no_faith_res.loc[0, "faith_parse_failed"]) is False
+        assert no_faith_res.loc[0, "faith_segment_scores"] == "[]"
+
+    def test_skip_mode_errors_helpers_and_unsorted_index(self) -> None:
+        """Skip mode, translation errors, missing optional columns, and non-monotonic indices work cleanly."""
+        meta_skip = json.dumps({"mode": "skip"})
+        meta_doc = json.dumps({"mode": "coarse", "template": [None, None], "leading_spaces": ["", ""]})
+        df = pd.DataFrame(
+            {
+                "id": [2, 2, 1],
+                "text": ["orig_s1", "orig_s2", "orig_skip"],
+                "_seg_segments": ["s1", "s2", "skip_seg"],
+                "_seg_metadata": [meta_doc, meta_doc, meta_skip],
+                "_seg_doc_id": [2, 2, 1],
+                "_translated": ["second_part", "first_part", "ignored"],
+                "_translation_error": ["err_b", "   ", "err_a"],
+            },
+            index=[100, 5, 50],
+        )
+        stage = ReassemblyStage(replace_source_fields=True, emit_metadata_helpers=True)
+        res = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+
+        assert list(res["_seg_doc_id"]) if "_seg_doc_id" in res.columns else list(res["id"]) == [1, 2]
+        assert res.loc[0, "translated_text"] == ""
+        assert res.loc[0, "_translation_map"] == "{}"
+        assert res.loc[0, "translation_time"] == 0.0
+        assert res.loc[0, "translation_errors"] == "err_a"
+        # Non-monotonic index: row at index 5 ("first_part") precedes row at index 100 ("second_part")
+        assert res.loc[1, "translated_text"] == "first_part\nsecond_part"
+        assert res.loc[1, "text"] == "first_part\nsecond_part"
+        assert res.loc[1, "translation_errors"] == "err_b"
+        assert json.loads(res.loc[1, "_translation_map"]) == {"text": "first_part\nsecond_part"}
+
+        # All-null _seg_doc_id produces empty output with expected schema
+        all_null_df = df.copy()
+        all_null_df["_seg_doc_id"] = [None, None, None]
+        empty_res = stage.process(DocumentBatch(data=all_null_df, dataset_name="test")).to_pandas()
+        assert empty_res.empty
+        assert "translated_text" in empty_res.columns
+
+    def test_fine_mode_reassembly_without_spacy(self) -> None:
+        """Fine-mode metadata reassembles translatable units and separators directly."""
+        fine_meta = json.dumps(
+            {
+                "mode": "fine",
+                "units": [
+                    {"original": "Hello", "separator": " ", "translatable": True},
+                    {"original": "---", "separator": " ", "translatable": False},
+                    {"original": "World", "separator": "!", "translatable": True},
+                ],
+            }
+        )
+        df = pd.DataFrame(
+            {
+                "id": [1, 1],
+                "text": ["Hello", "World"],
+                "_seg_segments": ["Hello", "World"],
+                "_seg_metadata": [fine_meta, fine_meta],
+                "_seg_doc_id": [1, 1],
+                "_translated": ["Bonjour", "Monde"],
+            }
+        )
+        stage = ReassemblyStage(replace_source_fields=True, emit_metadata_helpers=True)
+        res = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+        assert res.loc[0, "translated_text"] == "Bonjour --- Monde!"
+        assert res.loc[0, "text"] == "Bonjour --- Monde!"
+        seg_map = json.loads(res.loc[0, "_segmented_translation_map"])
+        assert seg_map == {"text": [{"src": "Hello", "tgt": "Bonjour"}, {"src": "World", "tgt": "Monde"}]}
+
+    def test_faith_rounding_exact_parity_and_missing_source_column_replacement(self) -> None:
+        """FAITH rounding matches Python round(2.675, 2) == 2.67 and replace_source_fields adds missing text col."""
+        meta = json.dumps({"mode": "coarse", "template": [None, None], "leading_spaces": ["", ""]})
+        df = pd.DataFrame(
+            {
+                "_seg_metadata": [meta, meta],
+                "_seg_doc_id": [1, 1],
+                "_translated": ["Part1", "Part2"],
+                "faith_fluency": [2.67, 2.68],
+                "faith_accuracy": [2.67, 2.68],
+                "faith_idiomaticity": [2.67, 2.68],
+                "faith_terminology": [2.67, 2.68],
+                "faith_handling_of_format": [2.67, 2.68],
+            }
+        )
+        stage = ReassemblyStage(replace_source_fields=True, aggregate_faith_scores=True)
+        res = stage.process(DocumentBatch(data=df, dataset_name="test")).to_pandas()
+        # (2.67 + 2.68) / 2 == 2.675 -> Python round(2.675, 2) is 2.67 (whereas np.round gives 2.68)
+        assert res.loc[0, "faith_fluency"] == round((2.67 + 2.68) / 2, 2)
+        assert res.loc[0, "faith_fluency"] < 2.675
+        assert res.loc[0, "faith_avg"] == 2.67
+        # Standalone batch omitted 'text'; replace_source_fields=True must still emit 'text'
+        assert "text" in res.columns
+        assert res.loc[0, "text"] == "Part1\nPart2"
