@@ -27,14 +27,24 @@ def _factorize_na_last(series: pd.Series) -> np.ndarray:
     return np.where(codes < 0, len(codes), codes)
 
 
+def _series_sort_key(series: pd.Series) -> np.ndarray:
+    """Return sort key preserving pandas sort_values order (including categoricals and NaNs last)."""
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        codes = series.cat.codes.to_numpy()
+        if series.hasnans:
+            return np.where(codes < 0, len(series.cat.categories), codes)
+        return codes
+    if series.hasnans:
+        return _factorize_na_last(series)
+    return series.to_numpy()
+
+
 def _compute_sorted_order(df: pd.DataFrame, doc_col: str, seg_col: str) -> np.ndarray:
     """Return row permutation sorted stably by (doc_col, seg_col)."""
     seg_s = df[seg_col]
     doc_s = df[doc_col]
-    seg_key = _factorize_na_last(seg_s) if seg_s.hasnans else seg_s.to_numpy()
-    doc_key = _factorize_na_last(doc_s) if doc_s.hasnans else doc_s.to_numpy()
     try:
-        return np.lexsort((seg_key, doc_key))
+        return np.lexsort((_series_sort_key(seg_s), _series_sort_key(doc_s)))
     except TypeError:
         return np.lexsort((_factorize_na_last(seg_s), _factorize_na_last(doc_s)))
 
@@ -57,13 +67,13 @@ def _group_bounds(sorted_doc_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def _first_non_null_per_group(series: pd.Series, order: np.ndarray, starts: list[int], ends: list[int]) -> pd.Series:
     """Return the first non-null value per group, preserving the column's pandas dtype."""
+    not_null = series.notna().to_numpy()[order]
     values = series.to_numpy()[order]
     out = [None] * len(starts)
     for gi, (s, e) in enumerate(zip(starts, ends, strict=True)):
         for idx in range(s, e):
-            val = values[idx]
-            if not pd.isna(val):
-                out[gi] = val
+            if not_null[idx]:
+                out[gi] = values[idx]
                 break
     dtype = series.dtype
     if isinstance(dtype, pd.CategoricalDtype):
@@ -73,20 +83,19 @@ def _first_non_null_per_group(series: pd.Series, order: np.ndarray, starts: list
 
 def _join_unbounded_texts(
     texts_list: list,
-    starts: list[int],
-    ends: list[int],
+    bounds: list[tuple[int, int]],
     sep: str,
     has_nulls: bool,
 ) -> list:
     if has_nulls:
-        return [sep.join(str(v) for v in texts_list[s:e] if not pd.isna(v)) for s, e in zip(starts, ends, strict=True)]
+        return [sep.join(str(v) for v in texts_list[s:e] if not pd.isna(v)) for s, e in bounds]
     try:
-        return [texts_list[s] if e - s == 1 else sep.join(texts_list[s:e]) for s, e in zip(starts, ends, strict=True)]
-    except TypeError:
         return [
-            texts_list[s] if e - s == 1 else sep.join(str(v) for v in texts_list[s:e])
-            for s, e in zip(starts, ends, strict=True)
+            texts_list[s] if (e - s == 1 and isinstance(v := texts_list[s], str)) else sep.join(texts_list[s:e])
+            for s, e in bounds
         ]
+    except TypeError:
+        return [str(texts_list[s]) if e - s == 1 else sep.join(str(v) for v in texts_list[s:e]) for s, e in bounds]
 
 
 @dataclass
@@ -168,20 +177,29 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
         group_starts: np.ndarray,
         group_ends: np.ndarray,
     ) -> pd.DataFrame:
+        text_series = df[self.text_field]
+        has_nulls = text_series.hasnans
+        is_string_col = pd.api.types.is_string_dtype(text_series)
+
         if len(group_starts) == len(df):
-            return df.take(order)
+            if is_string_col and not has_nulls:
+                return df.take(order)
+            out_src_indices = order[group_starts]
+            bounds = list(zip(group_starts.tolist(), group_ends.tolist(), strict=True))
+            texts_list = text_series.to_numpy()[order].tolist()
+            joined_texts = _join_unbounded_texts(texts_list, bounds, self.separator, has_nulls)
+            columns = {}
+            for col in df.columns:
+                if col == self.text_field:
+                    columns[col] = joined_texts
+                else:
+                    columns[col] = df[col].array.take(out_src_indices)
+            return pd.DataFrame(columns)
 
         out_src_indices = order[group_starts]
-        starts_list = group_starts.tolist()
-        ends_list = group_ends.tolist()
-        texts_list = df[self.text_field].to_numpy()[order].tolist()
-        joined_texts = _join_unbounded_texts(
-            texts_list,
-            starts_list,
-            ends_list,
-            self.separator,
-            df[self.text_field].hasnans,
-        )
+        bounds = list(zip(group_starts.tolist(), group_ends.tolist(), strict=True))
+        texts_list = text_series.to_numpy()[order].tolist()
+        joined_texts = _join_unbounded_texts(texts_list, bounds, self.separator, has_nulls)
 
         columns = {}
         for col in df.columns:
@@ -232,7 +250,7 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
                     acc_len = proposed_len
                 else:
                     out_src_pos.append(acc_pos)
-                    out_texts.append(sep.join(parts))
+                    out_texts.append(parts[0] if len(parts) == 1 else sep.join(parts))
                     out_lengths.append(acc_len)
                     out_seg_ids.append(seg_id)
                     seg_id += 1
@@ -241,7 +259,7 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
                     acc_len = lengths_list[idx]
 
             out_src_pos.append(acc_pos)
-            out_texts.append(sep.join(parts))
+            out_texts.append(parts[0] if len(parts) == 1 else sep.join(parts))
             out_lengths.append(acc_len)
             out_seg_ids.append(seg_id)
 
@@ -251,9 +269,9 @@ class DocumentJoiner(ProcessingStage[DocumentBatch, DocumentBatch]):
             if col == self.text_field:
                 columns[col] = out_texts
             elif col == length_col:
-                columns[col] = pd.Series(out_lengths, dtype=df[length_col].dtype).array
+                columns[col] = pd.Series(out_lengths).array
             elif col == self.segment_id_field:
-                columns[col] = pd.Series(out_seg_ids, dtype=df[self.segment_id_field].dtype).array
+                columns[col] = pd.Series(out_seg_ids, dtype="int64").array
             else:
                 columns[col] = df[col].array.take(out_src_indices)
         return pd.DataFrame(columns)

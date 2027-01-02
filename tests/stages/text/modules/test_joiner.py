@@ -475,3 +475,79 @@ class TestDocumentJoiner:
         mixed = pd.DataFrame({"id": [1, "a"], "segment_id": [0, 0], "text": ["x", "y"]})
         mixed_res = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=mixed)).to_pandas()
         assert len(mixed_res) == 2
+
+    def test_list_metadata_non_null_preservation(self):
+        """List/array metadata values mixed with nulls are selected without pd.isna ambiguity."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 2, 2, 3, 3],
+                "segment_id": [0, 1, 0, 1, 0, 1],
+                "text": ["a", "b", "c", "d", "e", "f"],
+                "tags": [["x", "y"], None, None, ["z"], None, None],
+            }
+        )
+        result = DocumentJoiner(separator=" ").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert list(result["id"]) == [1, 2, 3]
+        assert list(result["text"]) == ["a b", "c d", "e f"]
+        assert result["tags"].iloc[0] == ["x", "y"]
+        assert result["tags"].iloc[1] == ["z"]
+        assert result["tags"].iloc[2] is None
+
+    def test_bounded_mode_widens_length_and_categorical_segment_id(self):
+        """Bounded mode widens overflowing length dtypes and emits integer segment_ids for categoricals."""
+        df = pd.DataFrame(
+            {
+                "id": [1, 1],
+                "segment_id": pd.Categorical(["second", "first"], categories=["second", "first"], ordered=True),
+                "text": ["a" * 200, "b" * 200],
+                "length": pd.Series([200, 200], dtype="uint8"),
+            }
+        )
+        joiner = DocumentJoiner(
+            separator="",
+            max_length=500,
+            length_field="length",
+            drop_segment_id_field=False,
+        )
+        result = joiner.process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert len(result) == 1
+        assert result.iloc[0]["length"] == 400
+        assert result.iloc[0]["segment_id"] == 0
+        assert result.iloc[0]["text"] == "a" * 200 + "b" * 200
+
+    def test_non_string_singleton_converts_to_string(self):
+        """Single-segment documents with non-string text convert to strings in mixed and all-singleton batches."""
+        mixed = pd.DataFrame({"id": [1, 1, 2], "segment_id": [0, 1, 0], "text": [10, 20, 30]})
+        mixed_res = DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=mixed)).to_pandas()
+        assert list(mixed_res["text"]) == ["10-20", "30"]
+        assert all(isinstance(v, str) for v in mixed_res["text"])
+
+        all_single = pd.DataFrame({"id": [2, 1], "segment_id": [0, 0], "text": [30, 10]})
+        single_res = (
+            DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=all_single)).to_pandas()
+        )
+        assert list(single_res["id"]) == [1, 2]
+        assert list(single_res["text"]) == ["10", "30"]
+        assert all(isinstance(v, str) for v in single_res["text"])
+
+    def test_categorical_segment_id_preserves_declared_order(self):
+        """Ordered categorical segment_ids follow declared category order rather than alphabetical order."""
+        cat_dtype = pd.CategoricalDtype(["second", "first", "third"], ordered=True)
+        df = pd.DataFrame(
+            {
+                "id": [1, 1, 1],
+                "segment_id": pd.Series(["first", "third", "second"], dtype=cat_dtype),
+                "text": ["B", "C", "A"],
+                "length": [1, 1, 1],
+            }
+        )
+        unbounded = DocumentJoiner(separator="-").process(DocumentBatch(dataset_name="test", data=df)).to_pandas()
+        assert unbounded.iloc[0]["text"] == "A-B-C"
+
+        bounded = (
+            DocumentJoiner(separator="-", max_length=10, length_field="length")
+            .process(DocumentBatch(dataset_name="test", data=df))
+            .to_pandas()
+        )
+        assert bounded.iloc[0]["text"] == "A-B-C"
+        assert bounded.iloc[0]["length"] == 5
