@@ -100,8 +100,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model-name",
         type=str,
-        default="nvidia/nemotron-3-super-120b-a12b",
-        help="Model identifier (e.g. 'nvidia/nemotron-3-super-120b-a12b')",
+        default="nvidia/nemotron-3.5-lightning-30b-a3b",
+        help="Model identifier (e.g. 'nvidia/nemotron-3.5-lightning-30b-a3b')",
     )
     parser.add_argument(
         "--model-alias",
